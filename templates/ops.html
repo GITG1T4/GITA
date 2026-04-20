@@ -1,0 +1,183 @@
+{% extends "base.html" %}
+
+{% block page_title %}OPS Panel{% endblock %}
+
+{% block content %}
+<section class="hero-panel">
+    <div class="hero-copy">
+        <div class="hero-tags">
+            <span class="tag-chip">OPS PANEL</span>
+            <span class="tag-chip muted">OPERASIONAL HARIAN</span>
+        </div>
+        <div class="eyebrow">Request Operasional</div>
+        <h3>Monitor request OPS, status approval, dan pola pengeluaran harian dalam satu layar.</h3>
+        <p>Panel ini membaca data yang sama dengan alur request OPS di bot Telegram, jadi owner dan admin bisa melihat ritme permintaan tanpa pindah alat.</p>
+        <form class="date-toolbar" method="get">
+            <label>
+                <span>Tanggal data</span>
+                <input type="date" name="date" value="{{ selected_date_value }}">
+            </label>
+            <button type="submit" class="primary-btn">Cek Data</button>
+            <a href="{{ url_for('ops_page') }}" class="ghost-btn">Reset</a>
+        </form>
+    </div>
+    <div class="hero-visual">
+        <div class="hero-screen compact-screen">
+            <div class="screen-row">
+                <span class="screen-label">Tanggal</span>
+                <strong>{{ ops_overview.date }}</strong>
+            </div>
+            <div class="screen-row">
+                <span class="screen-label">Requests</span>
+                <strong>{{ ops_overview.total_requests }}</strong>
+            </div>
+            <div class="screen-row">
+                <span class="screen-label">Approved</span>
+                <strong>{{ ops_overview.status_counts["APPROVED"] }}</strong>
+            </div>
+        </div>
+    </div>
+</section>
+
+<section class="card-grid four">
+    <article class="surface-card kpi-card">
+        <span class="eyebrow">Total Request</span>
+        <div class="big-number">{{ ops_overview.total_requests }}</div>
+        <p>Jumlah request OPS yang masuk pada tanggal aktif.</p>
+    </article>
+    <article class="surface-card kpi-card">
+        <span class="eyebrow">Total Nominal</span>
+        <div class="big-number small">{{ ops_overview.total_nominal }}</div>
+        <p>Total nilai pengajuan operasional dari semua request.</p>
+    </article>
+    <article class="surface-card kpi-card">
+        <span class="eyebrow">Total Approved</span>
+        <div class="big-number small">{{ ops_overview.total_approved }}</div>
+        <p>Total nilai yang sudah disetujui owner atau admin.</p>
+    </article>
+    <article class="surface-card kpi-card alert-card">
+        <span class="eyebrow">Pending</span>
+        <div class="big-number">{{ ops_overview.status_counts["PENDING"] }}</div>
+        <p>Request yang masih menunggu keputusan.</p>
+    </article>
+</section>
+
+<section class="panel-row">
+    <article class="surface-card wide">
+        <div class="section-heading">
+            <h3>Status OPS</h3>
+            <span class="pill">Distribution</span>
+        </div>
+        <div class="ops-status-grid">
+            {% for item in ops_overview.status_chart %}
+            <div class="ops-status-card">
+                <span>{{ item.label }}</span>
+                <strong>{{ item.value }}</strong>
+            </div>
+            {% endfor %}
+        </div>
+    </article>
+
+    <article class="surface-card">
+        <div class="section-heading">
+            <h3>Top Metode</h3>
+            <span class="pill">Pembayaran</span>
+        </div>
+        <div class="mini-bars">
+            {% for label, value in ops_overview.top_methods %}
+            <div class="mini-bar-row">
+                <span>{{ label }}</span>
+                <div class="mini-bar"><i style="width: {{ (value / ops_overview.total_requests * 100) if ops_overview.total_requests else 0 }}%"></i></div>
+                <strong>{{ value }}</strong>
+            </div>
+            {% else %}
+            <p class="support-copy">Belum ada metode tercatat.</p>
+            {% endfor %}
+        </div>
+    </article>
+</section>
+
+<section class="panel-row">
+    <article class="surface-card wide">
+        <div class="section-heading">
+            <h3>Keperluan Teratas</h3>
+            <span class="pill">Need Mix</span>
+        </div>
+        <div class="mini-bars">
+            {% for label, value in ops_overview.top_purposes %}
+            <div class="mini-bar-row">
+                <span>{{ label }}</span>
+                <div class="mini-bar"><i style="width: {{ (value / ops_overview.total_requests * 100) if ops_overview.total_requests else 0 }}%"></i></div>
+                <strong>{{ value }}</strong>
+            </div>
+            {% else %}
+            <p class="support-copy">Belum ada keperluan tercatat.</p>
+            {% endfor %}
+        </div>
+    </article>
+
+    <article class="surface-card">
+        <div class="section-heading">
+            <h3>Quick Insight</h3>
+            <span class="pill">Summary</span>
+        </div>
+        <div class="ops-insight-stack">
+            <div class="ops-insight-card">
+                <span>Completed</span>
+                <strong>{{ ops_overview.status_counts["COMPLETED"] }}</strong>
+            </div>
+            <div class="ops-insight-card">
+                <span>Rejected</span>
+                <strong>{{ ops_overview.status_counts["REJECTED"] }}</strong>
+            </div>
+            <div class="ops-insight-card">
+                <span>Approved</span>
+                <strong>{{ ops_overview.status_counts["APPROVED"] }}</strong>
+            </div>
+        </div>
+    </article>
+</section>
+
+<section class="surface-card">
+    <div class="section-heading">
+        <h3>Request OPS Terbaru</h3>
+        <span class="pill">{{ ops_overview.latest_requests|length }} item</span>
+    </div>
+    <div class="table-wrap">
+        <table>
+            <thead>
+                <tr>
+                    <th>Request</th>
+                    <th>Waktu</th>
+                    <th>Nama</th>
+                    <th>Keperluan</th>
+                    <th>Metode</th>
+                    <th>Plat</th>
+                    <th>Status</th>
+                    <th>Nominal</th>
+                    <th>Approved</th>
+                    <th>Approval By</th>
+                </tr>
+            </thead>
+            <tbody>
+                {% for row in ops_overview.latest_requests %}
+                <tr>
+                    <td>{{ row.request_id or "Belum ada data" }}</td>
+                    <td>{{ row.timestamp or "Belum ada data" }}</td>
+                    <td>{{ row.nama_teknisi or "Belum ada data" }}</td>
+                    <td>{{ row.keperluan or "Belum ada data" }}</td>
+                    <td>{{ row.metode or "Belum ada data" }}</td>
+                    <td>{{ row.plat or "Belum ada data" }}</td>
+                    <td><span class="status-chip {{ row.status|lower }}">{{ row.status }}</span></td>
+                    <td>{{ "Rp {:,}".format(row.nominal).replace(",", ".") if row.nominal else "Rp 0" }}</td>
+                    <td>{{ "Rp {:,}".format(row.approved).replace(",", ".") if row.approved else "Rp 0" }}</td>
+                    <td>{{ row.approved_by or "Belum ada data" }}</td>
+                </tr>
+                {% else %}
+                <tr><td colspan="10">Belum ada request OPS pada tanggal ini.</td></tr>
+                {% endfor %}
+            </tbody>
+        </table>
+    </div>
+</section>
+{% endblock %}

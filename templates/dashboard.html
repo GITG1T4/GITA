@@ -1,0 +1,284 @@
+{% extends "base.html" %}
+
+{% block page_title %}Dashboard{% endblock %}
+
+{% block content %}
+<section class="hero-panel">
+    <div class="hero-copy">
+        <div class="hero-tags">
+            <span class="tag-chip">LIVE SNAPSHOT</span>
+            <span class="tag-chip muted">ABSENSI TEAM SA PALANGKARAYA</span>
+        </div>
+        <div class="eyebrow">Ringkasan Harian</div>
+        <h3>Command center absensi teknisi yang lebih cepat, lebih rapi, dan siap pantau lapangan.</h3>
+        <p>Semua metrik utama, progres per grup, heatmap kehadiran, dan OPS harian dibaca dari sumber data yang sama dengan bot Telegram, jadi operasional tetap satu napas.</p>
+        <form class="date-toolbar" method="get">
+            <label>
+                <span>Tanggal data</span>
+                <input type="date" name="date" value="{{ selected_date_value }}">
+            </label>
+            <button type="submit" class="primary-btn">Cek Data</button>
+            <a href="{{ url_for('dashboard') }}" class="ghost-btn">Reset</a>
+        </form>
+    </div>
+    <div class="hero-visual">
+        <div class="hero-screen">
+            <div class="screen-row">
+                <span class="screen-label">Target Date</span>
+                <strong>{{ stats.tanggal_absen }}</strong>
+            </div>
+            <div class="screen-row">
+                <span class="screen-label">Coverage</span>
+                <strong>{{ stats.persen_hadir }}%</strong>
+            </div>
+            <div class="screen-row">
+                <span class="screen-label">OPS Hari Ini</span>
+                <strong>{{ ops_overview.total_requests }} Request</strong>
+            </div>
+            <div class="screen-grid">
+                <div class="metric-card">
+                    <span class="metric-label">Sudah Absen</span>
+                    <strong>{{ stats.hadir_count }}</strong>
+                    <small>{{ stats.persen_hadir }}%</small>
+                </div>
+                <div class="metric-card warn">
+                    <span class="metric-label">Belum Absen</span>
+                    <strong>{{ stats.belum_count }}</strong>
+                    <small>{{ stats.persen_belum }}%</small>
+                </div>
+            </div>
+        </div>
+    </div>
+</section>
+
+<section class="card-grid four">
+    <article class="surface-card kpi-card">
+        <span class="eyebrow">Total Teknisi</span>
+        <div class="big-number">{{ stats.total_count }}</div>
+        <p>Master teknisi aktif untuk tanggal yang sedang dipantau.</p>
+    </article>
+    <article class="surface-card kpi-card">
+        <span class="eyebrow">Tepat Waktu</span>
+        <div class="big-number">{{ stats.tepat_waktu_count }}</div>
+        <p>Absen tercatat sebelum batas disiplin jam 07.00 WIB.</p>
+    </article>
+    <article class="surface-card kpi-card alert-card">
+        <span class="eyebrow">Telat</span>
+        <div class="big-number">{{ stats.telat_count }}</div>
+        <p>Perlu perhatian untuk pembinaan ritme kehadiran.</p>
+    </article>
+    <article class="surface-card kpi-card">
+        <span class="eyebrow">OPS Hari Ini</span>
+        <div class="big-number small">{{ ops_overview.total_nominal }}</div>
+        <p>Total nilai request operasional untuk tanggal aktif.</p>
+    </article>
+</section>
+
+<section class="panel-row">
+    <article class="surface-card wide chart-panel">
+        <div class="section-heading">
+            <h3>Tren Kehadiran 14 Hari</h3>
+            <span class="pill">Hadir &bull; Belum &bull; Telat</span>
+        </div>
+        <div class="chart-legend">
+            <span><i class="legend-dot hadir"></i> Hadir</span>
+            <span><i class="legend-dot belum"></i> Belum</span>
+            <span><i class="legend-dot telat"></i> Telat</span>
+        </div>
+        <div class="trend-chart-shell">
+            <svg id="attendanceTrendChart" class="trend-chart" viewBox="0 0 860 320" preserveAspectRatio="none"></svg>
+        </div>
+    </article>
+
+    <article class="surface-card spotlight-card">
+        <div class="section-heading">
+            <h3>Radar Keterlambatan</h3>
+            <a href="{{ url_for('ai_page', date=selected_date_value, q='/ai siapa yang paling sering telat') }}" class="text-link">Buka AI</a>
+        </div>
+        <p class="support-copy">Teknisi yang paling sering tercatat telat akan muncul di panel ini untuk memudahkan follow up cepat.</p>
+        <ol class="compact-list">
+            {% for nama, jumlah in top_late %}
+            <li>
+                <span>{{ nama }}</span>
+                <strong>{{ jumlah }}x</strong>
+            </li>
+            {% else %}
+            <li>Tidak ada data telat.</li>
+            {% endfor %}
+        </ol>
+    </article>
+</section>
+
+<section class="panel-row">
+    <article class="surface-card wide">
+        <div class="section-heading">
+            <h3>Progress Per Grup</h3>
+            <a href="{{ url_for('teknisi_list', date=selected_date_value) }}" class="text-link">Lihat semua teknisi</a>
+        </div>
+        <div class="group-grid">
+            {% for item in group_overview %}
+            <div class="group-card">
+                <div class="group-title">{{ item.name }}</div>
+                <div class="group-progress">
+                    <div class="bar">
+                        <span style="width: {{ item.percent }}%"></span>
+                    </div>
+                    <div class="group-stat">{{ item.present }}/{{ item.total }} hadir</div>
+                </div>
+                <div class="group-foot">
+                    <span>{{ item.percent }}%</span>
+                    <span>{{ item.absent }} belum absen</span>
+                </div>
+            </div>
+            {% endfor %}
+        </div>
+    </article>
+
+    <article class="surface-card">
+        <div class="section-heading">
+            <h3>Heatmap Kehadiran</h3>
+            <span class="pill">35 Hari</span>
+        </div>
+        <div class="heatmap-grid">
+            {% for item in attendance_heatmap %}
+            <div class="heatmap-cell level-{{ item.level }}" title="{{ item.date }} | {{ item.hadir }}/{{ item.total }} hadir | {{ item.percent }}%">
+                <span>{{ item.short_label }}</span>
+            </div>
+            {% endfor %}
+        </div>
+        <div class="heatmap-scale">
+            <span>Rendah</span>
+            <div class="heatmap-scale-bar">
+                <i class="level-0"></i><i class="level-1"></i><i class="level-2"></i><i class="level-3"></i><i class="level-4"></i>
+            </div>
+            <span>Tinggi</span>
+        </div>
+    </article>
+</section>
+
+<section class="surface-card ops-highlight">
+    <div class="section-heading">
+        <h3>OPS Harian</h3>
+        <a href="{{ url_for('ops_page', date=selected_date_value) }}" class="text-link">Buka panel OPS</a>
+    </div>
+    <div class="ops-kpi-grid">
+        <div class="ops-kpi">
+            <span>Total Request</span>
+            <strong>{{ ops_overview.total_requests }}</strong>
+        </div>
+        <div class="ops-kpi">
+            <span>Total Nominal</span>
+            <strong>{{ ops_overview.total_nominal }}</strong>
+        </div>
+        <div class="ops-kpi">
+            <span>Total Approved</span>
+            <strong>{{ ops_overview.total_approved }}</strong>
+        </div>
+        <div class="ops-kpi">
+            <span>Completed</span>
+            <strong>{{ ops_overview.status_counts["COMPLETED"] }}</strong>
+        </div>
+    </div>
+    <div class="ops-mini-table">
+        <table>
+            <thead>
+                <tr>
+                    <th>Request</th>
+                    <th>Nama</th>
+                    <th>Keperluan</th>
+                    <th>Status</th>
+                    <th>Nominal</th>
+                </tr>
+            </thead>
+            <tbody>
+                {% for row in ops_overview.latest_requests %}
+                <tr>
+                    <td>{{ row.request_id or "Belum ada data" }}</td>
+                    <td>{{ row.nama_teknisi or "Belum ada data" }}</td>
+                    <td>{{ row.keperluan or "Belum ada data" }}</td>
+                    <td><span class="status-chip {{ row.status|lower }}">{{ row.status }}</span></td>
+                    <td>{{ "Rp {:,}".format(row.nominal).replace(",", ".") if row.nominal else "Rp 0" }}</td>
+                </tr>
+                {% else %}
+                <tr><td colspan="5">Belum ada request OPS pada tanggal ini.</td></tr>
+                {% endfor %}
+            </tbody>
+        </table>
+    </div>
+</section>
+
+<script>
+    (function () {
+        const chartNode = document.getElementById("attendanceTrendChart");
+        if (!chartNode) return;
+
+        const data = {{ attendance_trend|tojson }};
+        if (!Array.isArray(data) || !data.length) return;
+
+        const width = 860;
+        const height = 320;
+        const padding = { top: 18, right: 20, bottom: 42, left: 42 };
+        const chartWidth = width - padding.left - padding.right;
+        const chartHeight = height - padding.top - padding.bottom;
+        const maxValue = Math.max(...data.map(item => Math.max(item.hadir, item.belum, item.telat, 1)));
+
+        function x(index) {
+            return padding.left + (chartWidth / Math.max(data.length - 1, 1)) * index;
+        }
+
+        function y(value) {
+            const ratio = value / maxValue;
+            return padding.top + chartHeight - (ratio * chartHeight);
+        }
+
+        function pathFor(key) {
+            return data.map((item, index) => `${index === 0 ? "M" : "L"} ${x(index)} ${y(item[key])}`).join(" ");
+        }
+
+        const ns = "http://www.w3.org/2000/svg";
+        chartNode.innerHTML = "";
+
+        for (let step = 0; step <= 4; step++) {
+            const line = document.createElementNS(ns, "line");
+            const yy = padding.top + (chartHeight / 4) * step;
+            line.setAttribute("x1", String(padding.left));
+            line.setAttribute("x2", String(width - padding.right));
+            line.setAttribute("y1", String(yy));
+            line.setAttribute("y2", String(yy));
+            line.setAttribute("class", "chart-grid-line");
+            chartNode.appendChild(line);
+        }
+
+        data.forEach((item, index) => {
+            const label = document.createElementNS(ns, "text");
+            label.setAttribute("x", String(x(index)));
+            label.setAttribute("y", String(height - 12));
+            label.setAttribute("text-anchor", "middle");
+            label.setAttribute("class", "chart-axis-label");
+            label.textContent = item.short_label;
+            chartNode.appendChild(label);
+        });
+
+        ["hadir", "belum", "telat"].forEach((key) => {
+            const path = document.createElementNS(ns, "path");
+            path.setAttribute("d", pathFor(key));
+            path.setAttribute("class", `chart-line ${key}`);
+            chartNode.appendChild(path);
+        });
+
+        data.forEach((item, index) => {
+            ["hadir", "belum", "telat"].forEach((key) => {
+                const point = document.createElementNS(ns, "circle");
+                point.setAttribute("cx", String(x(index)));
+                point.setAttribute("cy", String(y(item[key])));
+                point.setAttribute("r", "4.5");
+                point.setAttribute("class", `chart-point ${key}`);
+                const title = document.createElementNS(ns, "title");
+                title.textContent = `${item.date} | ${key.toUpperCase()}: ${item[key]}`;
+                point.appendChild(title);
+                chartNode.appendChild(point);
+            });
+        });
+    })();
+</script>
+{% endblock %}

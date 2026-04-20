@@ -1,0 +1,85 @@
+{% extends "base.html" %}
+
+{% block page_title %}Daftar Teknisi{% endblock %}
+
+{% block content %}
+<section class="surface-card filter-panel">
+    <form class="filter-grid" method="get">
+        <label>
+            <span>Tanggal</span>
+            <input type="date" name="date" value="{{ selected_date_value }}">
+        </label>
+        <label>
+            <span>Cari</span>
+            <input type="text" name="q" value="{{ query }}" placeholder="Nama, NIK, STO, username">
+        </label>
+        <label>
+            <span>Status</span>
+            <select name="status">
+                <option value="all" {% if status_filter == "all" %}selected{% endif %}>Semua</option>
+                <option value="sudah absen" {% if status_filter == "sudah absen" %}selected{% endif %}>Sudah Absen</option>
+                <option value="belum absen" {% if status_filter == "belum absen" %}selected{% endif %}>Belum Absen</option>
+            </select>
+        </label>
+        <label>
+            <span>Grup</span>
+            <select name="group">
+                <option value="all">Semua</option>
+                {% for group in groups %}
+                <option value="{{ group }}" {% if group_filter == group %}selected{% endif %}>{{ group }}</option>
+                {% endfor %}
+            </select>
+        </label>
+        <label>
+            <span>STO</span>
+            <select name="sto">
+                <option value="all">Semua</option>
+                {% for sto in stos %}
+                <option value="{{ sto }}" {% if sto_filter == sto %}selected{% endif %}>{{ sto }}</option>
+                {% endfor %}
+            </select>
+        </label>
+        <button type="submit" class="primary-btn">Terapkan Filter</button>
+    </form>
+</section>
+
+<section class="surface-card">
+    <div class="section-heading">
+        <h3>Teknisi Tanggal {{ target_label }}</h3>
+        <span class="pill">{{ total_rows }} data</span>
+    </div>
+    <div class="table-wrap">
+        <table>
+            <thead>
+                <tr>
+                    <th>Nama</th>
+                    <th>NIK</th>
+                    <th>Grup</th>
+                    <th>STO</th>
+                    <th>Status Hari Ini</th>
+                    <th>Keterangan Terakhir</th>
+                    <th>Waktu Terakhir</th>
+                </tr>
+            </thead>
+            <tbody>
+                {% for row in rows %}
+                <tr>
+                    <td>
+                        <a class="text-link" href="{{ url_for('teknisi_detail', nama=row.nama, date=selected_date_value) }}">{{ row.nama }}</a>
+                        {% if row.username %}<div class="subtle-meta">@{{ row.username }}</div>{% endif %}
+                    </td>
+                    <td>{{ row.nik or "Belum ada data" }}</td>
+                    <td>{{ row.group_name }}</td>
+                    <td>{{ row.sto or "Belum ada data" }}</td>
+                    <td><span class="status-chip {{ 'success' if row.is_present_today else 'warn' }}">{{ row.status_today }}</span></td>
+                    <td>{{ row.latest_keterangan or "Belum ada histori" }}</td>
+                    <td>{{ row.latest_timestamp or "Belum ada histori" }}</td>
+                </tr>
+                {% else %}
+                <tr><td colspan="7">Tidak ada teknisi yang cocok dengan filter.</td></tr>
+                {% endfor %}
+            </tbody>
+        </table>
+    </div>
+</section>
+{% endblock %}

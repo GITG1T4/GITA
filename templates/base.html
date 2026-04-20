@@ -1,0 +1,229 @@
+<!doctype html>
+<html lang="id">
+<head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>{{ app_title }}</title>
+    <link rel="stylesheet" href="{{ url_for('static', filename='web.css') }}">
+</head>
+<body>
+    <div class="ambient ambient-one"></div>
+    <div class="ambient ambient-two"></div>
+    <div class="ambient-grid"></div>
+
+    <div class="page-shell">
+        <aside class="sidebar">
+            <div class="brand">
+                <div class="brand-mark">SA</div>
+                <div>
+                    <div class="eyebrow">Field Ops Command</div>
+                    <h1>Absen Lensa</h1>
+                </div>
+            </div>
+
+            <nav class="nav">
+                <a href="{{ url_for('dashboard', date=selected_date_value) }}" class="nav-link {% if request.endpoint == 'dashboard' %}active{% endif %}">Dashboard</a>
+                <a href="{{ url_for('teknisi_list', date=selected_date_value) }}" class="nav-link {% if request.endpoint == 'teknisi_list' %}active{% endif %}">Teknisi</a>
+                <a href="{{ url_for('ops_page', date=selected_date_value) }}" class="nav-link {% if request.endpoint == 'ops_page' %}active{% endif %}">OPS Panel</a>
+                <a href="{{ url_for('ai_page', date=selected_date_value) }}" class="nav-link {% if request.endpoint == 'ai_page' %}active{% endif %}">AI Center</a>
+            </nav>
+
+            <div class="sidebar-card">
+                <div class="eyebrow">Tanggal Operasional</div>
+                <div class="sidebar-value">{{ target_label }}</div>
+                <p>Semua modul membaca tanggal aktif yang sama supaya dashboard, detail teknisi, dan AI tetap sinkron.</p>
+            </div>
+
+            <div class="sidebar-card compact">
+                <div class="eyebrow">Status Sistem</div>
+                <div class="sidebar-list">
+                    <div><span>AI Live</span><strong>{{ "AKTIF" if real_ai_enabled else "LOKAL" }}</strong></div>
+                    <div><span>Provider</span><strong>{{ real_ai_provider }}</strong></div>
+                    <div><span>Model</span><strong>{{ real_ai_model }}</strong></div>
+                </div>
+            </div>
+        </aside>
+
+        <main class="main-content">
+            <header class="topbar">
+                <div>
+                    <div class="eyebrow">Monitoring Real-Time</div>
+                    <h2>{% block page_title %}{% endblock %}</h2>
+                </div>
+                <div class="topbar-meta">
+                    <div class="refresh-controls">
+                        <button type="button" class="ghost-btn refresh-btn" id="manualRefreshBtn">Refresh</button>
+                        <label class="refresh-select">
+                            <span>Auto refresh</span>
+                            <select id="autoRefreshMinutes">
+                                <option value="0">Off</option>
+                                <option value="1">1 menit</option>
+                                <option value="3">3 menit</option>
+                                <option value="5">5 menit</option>
+                                <option value="10">10 menit</option>
+                                <option value="15">15 menit</option>
+                            </select>
+                        </label>
+                        <button type="button" class="primary-btn refresh-toggle" id="autoRefreshToggle">Mulai Auto</button>
+                    </div>
+                    <div class="live-clock-card">
+                        <div class="eyebrow">Clock / WIB</div>
+                        <div class="live-clock-time" id="liveClockTime">--:--:--</div>
+                        <div class="live-clock-date" id="liveClockDate">--</div>
+                        <div class="live-clock-note" id="autoRefreshStatus">Auto refresh nonaktif</div>
+                    </div>
+                </div>
+            </header>
+
+            {% block content %}{% endblock %}
+        </main>
+    </div>
+
+    <script>
+        (function () {
+            const timeNode = document.getElementById("liveClockTime");
+            const dateNode = document.getElementById("liveClockDate");
+            const statusNode = document.getElementById("autoRefreshStatus");
+            const refreshButton = document.getElementById("manualRefreshBtn");
+            const refreshSelect = document.getElementById("autoRefreshMinutes");
+            const toggleButton = document.getElementById("autoRefreshToggle");
+            if (!timeNode || !dateNode) return;
+
+            const timeFormat = new Intl.DateTimeFormat("id-ID", {
+                timeZone: "Asia/Jakarta",
+                hour: "2-digit",
+                minute: "2-digit",
+                second: "2-digit",
+                hour12: false,
+            });
+
+            const dateFormat = new Intl.DateTimeFormat("id-ID", {
+                timeZone: "Asia/Jakarta",
+                weekday: "long",
+                day: "2-digit",
+                month: "long",
+                year: "numeric",
+            });
+
+            const storageMinutesKey = "absen-lensa-auto-refresh-minutes";
+            const storageEnabledKey = "absen-lensa-auto-refresh-enabled";
+            let countdownTimer = null;
+            let reloadTimer = null;
+            let secondsLeft = 0;
+
+            function tick() {
+                const now = new Date();
+                timeNode.textContent = timeFormat.format(now);
+                dateNode.textContent = dateFormat.format(now);
+            }
+
+            function readMinutes() {
+                const saved = window.localStorage.getItem(storageMinutesKey) || "0";
+                return Number.parseInt(saved, 10) || 0;
+            }
+
+            function isEnabled() {
+                return window.localStorage.getItem(storageEnabledKey) === "1";
+            }
+
+            function stopAutoRefresh(updateStorage = true) {
+                if (reloadTimer) {
+                    window.clearTimeout(reloadTimer);
+                    reloadTimer = null;
+                }
+                if (countdownTimer) {
+                    window.clearInterval(countdownTimer);
+                    countdownTimer = null;
+                }
+                secondsLeft = 0;
+                if (updateStorage) {
+                    window.localStorage.setItem(storageEnabledKey, "0");
+                }
+                if (toggleButton) {
+                    toggleButton.textContent = "Mulai Auto";
+                }
+                if (statusNode) {
+                    statusNode.textContent = "Auto refresh nonaktif";
+                }
+            }
+
+            function updateCountdownLabel(minutes) {
+                if (!statusNode) return;
+                const mm = String(Math.floor(secondsLeft / 60)).padStart(2, "0");
+                const ss = String(secondsLeft % 60).padStart(2, "0");
+                statusNode.textContent = `Auto refresh ${minutes} menit • reload dalam ${mm}:${ss}`;
+            }
+
+            function startAutoRefresh() {
+                const minutes = Number.parseInt(refreshSelect?.value || "0", 10) || 0;
+                if (minutes <= 0) {
+                    stopAutoRefresh();
+                    return;
+                }
+
+                stopAutoRefresh(false);
+                window.localStorage.setItem(storageEnabledKey, "1");
+                window.localStorage.setItem(storageMinutesKey, String(minutes));
+
+                secondsLeft = minutes * 60;
+                updateCountdownLabel(minutes);
+                if (toggleButton) {
+                    toggleButton.textContent = "Stop Auto";
+                }
+
+                countdownTimer = window.setInterval(() => {
+                    secondsLeft -= 1;
+                    if (secondsLeft <= 0) {
+                        window.clearInterval(countdownTimer);
+                        countdownTimer = null;
+                    } else {
+                        updateCountdownLabel(minutes);
+                    }
+                }, 1000);
+
+                reloadTimer = window.setTimeout(() => {
+                    window.location.reload();
+                }, minutes * 60 * 1000);
+            }
+
+            if (refreshButton) {
+                refreshButton.addEventListener("click", () => window.location.reload());
+            }
+
+            if (refreshSelect) {
+                refreshSelect.value = String(readMinutes());
+                refreshSelect.addEventListener("change", () => {
+                    window.localStorage.setItem(storageMinutesKey, refreshSelect.value);
+                    if (Number.parseInt(refreshSelect.value, 10) <= 0) {
+                        stopAutoRefresh();
+                        return;
+                    }
+                    if (isEnabled()) {
+                        startAutoRefresh();
+                    } else if (statusNode) {
+                        statusNode.textContent = `Auto refresh siap ${refreshSelect.value} menit`;
+                    }
+                });
+            }
+
+            if (toggleButton) {
+                toggleButton.addEventListener("click", () => {
+                    if (isEnabled()) {
+                        stopAutoRefresh();
+                    } else {
+                        startAutoRefresh();
+                    }
+                });
+            }
+
+            tick();
+            window.setInterval(tick, 1000);
+            if (isEnabled() && readMinutes() > 0) {
+                startAutoRefresh();
+            } else if (statusNode && readMinutes() > 0) {
+                statusNode.textContent = `Auto refresh siap ${readMinutes()} menit`;
+            }
+        })();
+    </script>
+</body>
+</html>

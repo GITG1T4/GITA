@@ -1,0 +1,97 @@
+{% extends "base.html" %}
+
+{% block page_title %}Detail Teknisi{% endblock %}
+
+{% block content %}
+<section class="hero-panel">
+    <div class="hero-copy">
+        <div class="eyebrow">Profil Teknisi</div>
+        <h3>{{ nama }}</h3>
+        <p>Status tanggal {{ target_label }}: <strong>{{ current_status }}</strong></p>
+        <form class="date-toolbar" method="get">
+            <label>
+                <span>Tanggal data</span>
+                <input type="date" name="date" value="{{ selected_date_value }}">
+            </label>
+            <button type="submit" class="primary-btn">Cek Status</button>
+            <a href="{{ url_for('teknisi_detail', nama=nama) }}" class="ghost-btn">Reset</a>
+        </form>
+    </div>
+    <div class="hero-visual">
+        <div class="hero-screen compact-screen">
+            <div class="screen-row">
+                <span class="screen-label">Status Hari Ini</span>
+                <strong>{{ current_status }}</strong>
+            </div>
+            <div class="screen-row">
+                <span class="screen-label">NIK</span>
+                <strong>{{ profile.nik or "Belum ada data" }}</strong>
+            </div>
+            <div class="screen-row">
+                <span class="screen-label">STO</span>
+                <strong>{{ profile.sto or "Belum ada data" }}</strong>
+            </div>
+        </div>
+    </div>
+</section>
+
+<section class="card-grid two">
+    <article class="surface-card">
+        <div class="section-heading"><h3>Identitas</h3></div>
+        <dl class="detail-grid">
+            <dt>JOB ID REAL</dt><dd>{{ profile.real_job or "Belum ada data" }}</dd>
+            <dt>JOB ID Tactical</dt><dd>{{ profile.job_tactical or "Belum ada data" }}</dd>
+            <dt>Username Telegram</dt><dd>{% if profile.telegram_username %}@{{ profile.telegram_username }}{% else %}Belum terhubung{% endif %}</dd>
+            <dt>Chat ID</dt><dd>{{ profile.telegram_chat_id or "Belum terhubung" }}</dd>
+        </dl>
+    </article>
+
+    <article class="surface-card">
+        <div class="section-heading"><h3>Absensi Terakhir</h3></div>
+        <dl class="detail-grid">
+            <dt>Waktu Input</dt><dd>{{ latest.timestamp or "Belum ada histori" }}</dd>
+            <dt>Tanggal Absen</dt><dd>{{ latest.tanggal_absen or "Belum ada histori" }}</dd>
+            <dt>Keterangan</dt><dd>{{ latest.keterangan or "Belum ada histori" }}</dd>
+            <dt>Status Absen</dt><dd>{{ latest.status_absen or "Belum ada histori" }}</dd>
+            <dt>Stream</dt><dd>{{ latest.stream or "Belum ada histori" }}</dd>
+            <dt>Freetext</dt><dd>{{ latest.freetext or "Tidak ada catatan" }}</dd>
+            <dt>Evident</dt><dd class="mono">{{ latest.evident or "Belum ada histori" }}</dd>
+        </dl>
+    </article>
+</section>
+
+<section class="surface-card">
+    <div class="section-heading">
+        <h3>Riwayat 7 Entri Terakhir</h3>
+        <a href="{{ url_for('ai_page', date=selected_date_value, q='data ' ~ nama) }}" class="text-link">Buka via AI</a>
+    </div>
+    <div class="table-wrap">
+        <table>
+            <thead>
+                <tr>
+                    <th>Tanggal</th>
+                    <th>Waktu</th>
+                    <th>Keterangan</th>
+                    <th>Status</th>
+                    <th>Stream</th>
+                    <th>Freetext</th>
+                </tr>
+            </thead>
+            <tbody>
+                {% for row in recent_entries %}
+                <tr>
+                    <td>{{ row.tanggal_absen or "Belum ada histori" }}</td>
+                    <td>{{ row.timestamp or "Belum ada histori" }}</td>
+                    <td>{{ row.keterangan or "Belum ada histori" }}</td>
+                    <td>{{ row.status_absen or "Belum ada histori" }}</td>
+                    <td>{{ row.stream or "Belum ada histori" }}</td>
+                    <td>{{ row.freetext or "Tidak ada catatan" }}</td>
+                </tr>
+                {% else %}
+                <tr><td colspan="6">Belum ada histori absensi.</td></tr>
+                {% endfor %}
+            </tbody>
+        </table>
+    </div>
+</section>
+{% endblock %}

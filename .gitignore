@@ -1,0 +1,16 @@
+.env
+.env.*
+!.env.example
+credentials.json
+__pycache__/
+*.pyc
+uploads/
+instance/
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.venv/
+venv/
+build/
+dist/
+*.log

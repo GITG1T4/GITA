@@ -1,0 +1,15 @@
+[Unit]
+Description=Absen Lensa Telegram Bot
+After=network.target
+
+[Service]
+Type=simple
+User=ubuntu
+WorkingDirectory=/opt/absen-lensa
+EnvironmentFile=/opt/absen-lensa/.env
+ExecStart=/opt/absen-lensa/.venv/bin/python /opt/absen-lensa/bot.py
+Restart=always
+RestartSec=5
+
+[Install]
+WantedBy=multi-user.target
