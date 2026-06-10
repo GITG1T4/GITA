@@ -1,0 +1,108 @@
+{% extends "base.html" %}
+
+{% block page_title %}Detail Integrasi{% endblock %}
+
+{% block content %}
+{% set run = detail_overview.run %}
+<section class="hero-panel">
+    <div class="hero-copy">
+        <div class="hero-tags">
+            <span class="tag-chip">{{ run.integration or "INTEGRASI" }}</span>
+            <span class="tag-chip muted">{{ run.command or "RUN" }}</span>
+        </div>
+        <div class="eyebrow">Detail Download Supabase</div>
+        <h3>Data detail KPRO/WFM yang tersimpan di tabel integration_data_rows.</h3>
+        <p>Halaman ini membaca row mentah dari Supabase. Google Sheets tidak dibaca untuk membuka detail run ini.</p>
+        <form class="date-toolbar" method="get">
+            <label>
+                <span>Cari isi row</span>
+                <input type="text" name="q" value="{{ detail_overview.search }}" placeholder="WO, regional, produk, teknisi">
+            </label>
+            <label>
+                <span>Limit</span>
+                <input type="number" name="limit" value="{{ detail_overview.limit }}" min="25" max="500" step="25">
+            </label>
+            <button type="submit" class="primary-btn">Terapkan</button>
+            <a href="{{ url_for('log_monitor_page', integration=run.integration or '', date=selected_date_value) }}" class="ghost-btn">Kembali</a>
+        </form>
+    </div>
+    <div class="hero-visual">
+        <div class="hero-screen compact-screen">
+            <div class="screen-row">
+                <span class="screen-label">Status</span>
+                <strong>{{ run.status or "-" }}</strong>
+            </div>
+            <div class="screen-row">
+                <span class="screen-label">Rows</span>
+                <strong>{{ run.rows_written if run.rows_written is not none else "-" }}/{{ run.rows_read if run.rows_read is not none else "-" }}</strong>
+            </div>
+            <div class="screen-row">
+                <span class="screen-label">Waktu</span>
+                <strong>{{ run.run_time_text or "-" }}</strong>
+            </div>
+        </div>
+    </div>
+</section>
+
+<section class="card-grid four">
+    <article class="surface-card kpi-card">
+        <span class="eyebrow">Run ID</span>
+        <div class="big-number small">{{ run.id }}</div>
+        <p>{{ run.source or "Sumber tidak tercatat" }}</p>
+    </article>
+    <article class="surface-card kpi-card">
+        <span class="eyebrow">Total Row Detail</span>
+        <div class="big-number">{{ detail_overview.total }}</div>
+        <p>Jumlah row yang cocok dengan filter saat ini.</p>
+    </article>
+    <article class="surface-card kpi-card">
+        <span class="eyebrow">Kolom Terbaca</span>
+        <div class="big-number">{{ detail_overview.columns|length }}</div>
+        <p>Kolom dibentuk dari raw_object yang disimpan saat import.</p>
+    </article>
+    <article class="surface-card kpi-card alert-card">
+        <span class="eyebrow">File</span>
+        <div class="big-number small">{{ run.file_name or "-" }}</div>
+        <p>{{ run.detail or "Tidak ada detail tambahan." }}</p>
+    </article>
+</section>
+
+<section class="surface-card">
+    <div class="section-heading">
+        <h3>Rows {{ detail_overview.showing_from }}-{{ detail_overview.showing_to }}</h3>
+        <span class="pill">Page {{ detail_overview.page_number }}</span>
+    </div>
+    <div class="table-wrap integration-table-wrap">
+        <table class="integration-detail-table">
+            <thead>
+                <tr>
+                    <th>#</th>
+                    {% for column in detail_overview.columns %}
+                    <th>{{ column }}</th>
+                    {% endfor %}
+                </tr>
+            </thead>
+            <tbody>
+                {% for row in detail_overview.rows %}
+                <tr>
+                    <td><span class="mono">{{ row.row_number }}</span></td>
+                    {% for cell in row.cells %}
+                    <td>{{ cell or "-" }}</td>
+                    {% endfor %}
+                </tr>
+                {% else %}
+                <tr><td colspan="{{ detail_overview.columns|length + 1 }}">Belum ada detail row untuk run/filter ini.</td></tr>
+                {% endfor %}
+            </tbody>
+        </table>
+    </div>
+    <div class="pagination-row">
+        {% if detail_overview.has_previous %}
+        <a class="ghost-btn slim-btn" href="{{ url_for('integration_detail_page', run_id=run.id, page=detail_overview.previous_page, limit=detail_overview.limit, q=detail_overview.search, date=selected_date_value) }}">Sebelumnya</a>
+        {% endif %}
+        {% if detail_overview.has_next %}
+        <a class="primary-btn slim-btn" href="{{ url_for('integration_detail_page', run_id=run.id, page=detail_overview.next_page, limit=detail_overview.limit, q=detail_overview.search, date=selected_date_value) }}">Berikutnya</a>
+        {% endif %}
+    </div>
+</section>
+{% endblock %}

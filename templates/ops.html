@@ -8,6 +8,7 @@
         <div class="hero-tags">
             <span class="tag-chip">OPS PANEL</span>
             <span class="tag-chip muted">OPERASIONAL HARIAN</span>
+            <span class="tag-chip muted">{{ ops_overview.source or "Supabase" }}</span>
         </div>
         <div class="eyebrow">Request Operasional</div>
         <h3>Monitor request OPS, status approval, dan pola pengeluaran harian dalam satu layar.</h3>
@@ -119,7 +120,7 @@
     <article class="surface-card">
         <div class="section-heading">
             <h3>Quick Insight</h3>
-            <span class="pill">Summary</span>
+            <a href="{{ url_for('approval_page', date=selected_date_value) }}" class="text-link">Buka approval center</a>
         </div>
         <div class="ops-insight-stack">
             <div class="ops-insight-card">
@@ -133,6 +134,10 @@
             <div class="ops-insight-card">
                 <span>Approved</span>
                 <strong>{{ ops_overview.status_counts["APPROVED"] }}</strong>
+            </div>
+            <div class="ops-insight-card">
+                <span>Pending Semua Approval</span>
+                <strong>{{ approval_overview.total_pending }}</strong>
             </div>
         </div>
     </article>
@@ -157,12 +162,19 @@
                     <th>Nominal</th>
                     <th>Approved</th>
                     <th>Approval By</th>
+                    <th>Aksi</th>
                 </tr>
             </thead>
             <tbody>
                 {% for row in ops_overview.latest_requests %}
                 <tr>
-                    <td>{{ row.request_id or "Belum ada data" }}</td>
+                    <td>
+                        {% if row.request_id %}
+                        <a href="{{ url_for('ops_detail_page', request_id=row.request_id, date=selected_date_value) }}" class="text-link">{{ row.request_id }}</a>
+                        {% else %}
+                        Belum ada data
+                        {% endif %}
+                    </td>
                     <td>{{ row.timestamp or "Belum ada data" }}</td>
                     <td>{{ row.nama_teknisi or "Belum ada data" }}</td>
                     <td>{{ row.keperluan or "Belum ada data" }}</td>
@@ -172,9 +184,23 @@
                     <td>{{ "Rp {:,}".format(row.nominal).replace(",", ".") if row.nominal else "Rp 0" }}</td>
                     <td>{{ "Rp {:,}".format(row.approved).replace(",", ".") if row.approved else "Rp 0" }}</td>
                     <td>{{ row.approved_by or "Belum ada data" }}</td>
+                    <td>
+                        <div class="action-row">
+                            <a href="{{ url_for('ops_detail_page', request_id=row.request_id, date=selected_date_value) }}" class="ghost-btn slim-btn">Detail</a>
+                            <a href="{{ url_for('ops_capture_page', request_id=row.request_id, date=selected_date_value) }}" class="ghost-btn slim-btn">Capture</a>
+                            {% if row.status == "PENDING" %}
+                            <form method="post" action="{{ url_for('approval_ops_approve', request_id=row.request_id) }}">
+                                <button type="submit" class="primary-btn slim-btn">Approve</button>
+                            </form>
+                            <form method="post" action="{{ url_for('approval_ops_reject', request_id=row.request_id) }}">
+                                <button type="submit" class="ghost-btn danger-btn slim-btn">Reject</button>
+                            </form>
+                            {% endif %}
+                        </div>
+                    </td>
                 </tr>
                 {% else %}
-                <tr><td colspan="10">Belum ada request OPS pada tanggal ini.</td></tr>
+                <tr><td colspan="11">Belum ada request OPS pada tanggal ini.</td></tr>
                 {% endfor %}
             </tbody>
         </table>

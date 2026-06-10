@@ -1,0 +1,81 @@
+<!doctype html>
+<html lang="id">
+<head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <meta name="robots" content="noindex, nofollow">
+    <title>Login | {{ app_title }}</title>
+    <link rel="stylesheet" href="{{ url_for('static', filename='web.css', v='20260609-login2') }}">
+</head>
+<body class="login-page">
+    <div class="login-grid" aria-hidden="true"></div>
+    <main class="login-shell">
+        <section class="login-brand-panel">
+            <div class="login-brand-mark">SA</div>
+            <div>
+                <div class="eyebrow">Field Operations</div>
+                <h1>SA Palangkaraya</h1>
+                <p>Monitoring teknisi, work order, absensi, dan integrasi operasional dalam satu ruang kerja.</p>
+            </div>
+            <div class="login-status">
+                <span class="login-status-dot"></span>
+                <span>Secure operations portal</span>
+            </div>
+        </section>
+
+        <section class="login-form-panel">
+            <div class="login-form-heading">
+                <div class="eyebrow">Akses Terbatas</div>
+                <h2>Masuk ke Control Center</h2>
+                <p>Gunakan akun web yang diberikan administrator.</p>
+            </div>
+
+            {% if login_error %}
+                <div class="alert danger" role="alert">{{ login_error }}</div>
+            {% endif %}
+
+            <form method="post" class="login-form" autocomplete="on">
+                <input type="hidden" name="next" value="{{ next_url }}">
+                <label>
+                    <span>Username</span>
+                    <input
+                        type="text"
+                        name="username"
+                        autocomplete="username"
+                        autofocus
+                        required
+                        placeholder="Masukkan username"
+                    >
+                </label>
+                <label>
+                    <span>Password</span>
+                    <div class="password-field">
+                        <input
+                            id="loginPassword"
+                            type="password"
+                            name="password"
+                            autocomplete="current-password"
+                            required
+                            placeholder="Masukkan password"
+                        >
+                        <button type="button" id="togglePassword" aria-label="Tampilkan password">Lihat</button>
+                    </div>
+                </label>
+                <button type="submit" class="primary-btn login-submit">Masuk</button>
+            </form>
+
+            <p class="login-footnote">Aktivitas akses dicatat untuk keamanan operasional.</p>
+        </section>
+    </main>
+    <script>
+        const toggle = document.getElementById("togglePassword");
+        const password = document.getElementById("loginPassword");
+        toggle?.addEventListener("click", () => {
+            const reveal = password.type === "password";
+            password.type = reveal ? "text" : "password";
+            toggle.textContent = reveal ? "Tutup" : "Lihat";
+            toggle.setAttribute("aria-label", reveal ? "Sembunyikan password" : "Tampilkan password");
+        });
+    </script>
+</body>
+</html>

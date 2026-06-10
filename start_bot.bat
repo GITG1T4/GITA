@@ -1,4 +1,10 @@
 @echo off
 cd /d "%~dp0"
-python bot.py
+if exist "venv\Scripts\python.exe" (
+  "venv\Scripts\python.exe" bot.py
+) else if exist ".venv\Scripts\python.exe" (
+  ".venv\Scripts\python.exe" bot.py
+) else (
+  python bot.py
+)
 pause

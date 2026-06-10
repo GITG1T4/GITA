@@ -1,0 +1,87 @@
+{% extends "base.html" %}
+
+{% block page_title %}Detail Surat Tugas{% endblock %}
+
+{% block content %}
+<section class="hero-panel">
+    <div class="hero-copy">
+        <div class="hero-tags">
+            <span class="tag-chip">SURAT TUGAS DETAIL</span>
+            <span class="tag-chip muted">{{ surat_tugas_detail.status }}</span>
+            <span class="tag-chip muted">{{ surat_tugas_detail.request_id }}</span>
+        </div>
+        <div class="eyebrow">Penugasan Lapangan</div>
+        <h3>{{ surat_tugas_detail.perihal or "Detail surat tugas" }}</h3>
+        <p>{{ surat_tugas_detail.lokasi or "Lokasi belum tercatat." }}</p>
+        <div class="action-row">
+            <a href="{{ url_for('surat_tugas_page', date=selected_date_value) }}" class="ghost-btn">Kembali</a>
+        </div>
+    </div>
+    <div class="hero-visual">
+        <div class="hero-screen compact-screen">
+            <div class="screen-row"><span class="screen-label">Berangkat</span><strong>{{ surat_tugas_detail.tanggal_berangkat or "-" }}</strong></div>
+            <div class="screen-row"><span class="screen-label">Kembali</span><strong>{{ surat_tugas_detail.tanggal_kembali or "-" }}</strong></div>
+            <div class="screen-row"><span class="screen-label">Tujuan</span><strong>{{ surat_tugas_detail.kota_tujuan or "-" }}</strong></div>
+        </div>
+    </div>
+</section>
+
+<section class="card-grid four">
+    <article class="surface-card kpi-card">
+        <span class="eyebrow">Personel</span>
+        <div class="big-number">{{ surat_tugas_detail.jumlah_teknisi or 0 }}</div>
+        <p>{{ surat_tugas_detail.nama_teknisi or "Belum ada teknisi." }}</p>
+    </article>
+    <article class="surface-card kpi-card">
+        <span class="eyebrow">Tanggal Berangkat</span>
+        <div class="big-number small">{{ surat_tugas_detail.tanggal_berangkat or "-" }}</div>
+        <p>Tanggal mulai penugasan.</p>
+    </article>
+    <article class="surface-card kpi-card">
+        <span class="eyebrow">Tanggal Kembali</span>
+        <div class="big-number small">{{ surat_tugas_detail.tanggal_kembali or "-" }}</div>
+        <p>Tanggal selesai penugasan.</p>
+    </article>
+    <article class="surface-card kpi-card alert-card">
+        <span class="eyebrow">Transport</span>
+        <div class="big-number small">{{ surat_tugas_detail.transportasi or "-" }}</div>
+        <p>{{ surat_tugas_detail.penginapan or "Penginapan belum tercatat." }}</p>
+    </article>
+</section>
+
+<section class="panel-row">
+    <article class="surface-card wide">
+        <div class="section-heading">
+            <h3>Data Surat Tugas</h3>
+            <span class="pill">Supabase</span>
+        </div>
+        <dl class="detail-grid">
+            <dt>Request ID</dt><dd>{{ surat_tugas_detail.request_id }}</dd>
+            <dt>Waktu Input</dt><dd>{{ surat_tugas_detail.timestamp or "-" }}</dd>
+            <dt>Requester</dt><dd>{{ surat_tugas_detail.requester or "-" }}</dd>
+            <dt>Username</dt><dd>{{ surat_tugas_detail.requester_username or "-" }}</dd>
+            <dt>Chat ID</dt><dd>{{ surat_tugas_detail.requester_chat_id or "-" }}</dd>
+            <dt>Teknisi</dt><dd>{{ surat_tugas_detail.nama_teknisi or "-" }}</dd>
+            <dt>NIK</dt><dd>{{ surat_tugas_detail.nik or "-" }}</dd>
+            <dt>Perihal</dt><dd>{{ surat_tugas_detail.perihal or "-" }}</dd>
+            <dt>Lokasi</dt><dd>{{ surat_tugas_detail.lokasi or "-" }}</dd>
+            <dt>Kota Asal</dt><dd>{{ surat_tugas_detail.kota_asal or "-" }}</dd>
+            <dt>Kota Tujuan</dt><dd>{{ surat_tugas_detail.kota_tujuan or "-" }}</dd>
+            <dt>Tanggal Berangkat</dt><dd>{{ surat_tugas_detail.tanggal_berangkat or "-" }}</dd>
+            <dt>Tanggal Kembali</dt><dd>{{ surat_tugas_detail.tanggal_kembali or "-" }}</dd>
+            <dt>RIFO / TA</dt><dd>{{ surat_tugas_detail.rifo_ta or "-" }}</dd>
+            <dt>Penginapan</dt><dd>{{ surat_tugas_detail.penginapan or "-" }}</dd>
+            <dt>Transportasi</dt><dd>{{ surat_tugas_detail.transportasi or "-" }}</dd>
+            <dt>CC</dt><dd>{{ surat_tugas_detail.cc or "-" }}</dd>
+        </dl>
+    </article>
+
+    <article class="surface-card">
+        <div class="section-heading">
+            <h3>Format Bot</h3>
+            <span class="pill">Copy Ready</span>
+        </div>
+        <pre class="prose-output">{{ surat_tugas_detail.formatted_message or "Belum ada format hasil." }}</pre>
+    </article>
+</section>
+{% endblock %}

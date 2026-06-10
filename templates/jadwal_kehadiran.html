@@ -1,0 +1,118 @@
+{% extends "base.html" %}
+
+{% block title %}Jadwal Kehadiran{% endblock %}
+{% block page_title %}Jadwal Kehadiran{% endblock %}
+{% block page_subtitle %}Rekap manual korlap per grup, harian dan bulanan.{% endblock %}
+
+{% block content %}
+<section class="hero-panel">
+    <div>
+        <span class="tag-chip">JADWAL BULANAN</span>
+        <h3>{{ jadwal_overview.month_label }}</h3>
+        <p>Data dibaca dari Supabase dengan fallback {{ jadwal_overview.sheet_name }} dan dikelompokkan per provisioning, B2B, B2C, serta maintenance.</p>
+    </div>
+    <form class="date-filter" method="get" action="{{ url_for('jadwal_kehadiran_page') }}">
+        <label for="month">Bulan</label>
+        <input id="month" type="month" name="month" value="{{ selected_month_value }}">
+        <button type="submit">Tampilkan</button>
+    </form>
+</section>
+
+<section class="kpi-grid">
+    <div class="metric-card">
+        <span class="screen-label">Total Input</span>
+        <strong>{{ jadwal_overview.global_totals.total }}</strong>
+        <p>{{ jadwal_overview.entry_count }} baris unik terbaca</p>
+    </div>
+    <div class="metric-card">
+        <span class="screen-label">Hadir</span>
+        <strong>{{ jadwal_overview.global_totals.hadir }}</strong>
+        <p>{{ jadwal_overview.global_percent }}% dari total status</p>
+    </div>
+    <div class="metric-card">
+        <span class="screen-label">Cuti / Izin</span>
+        <strong>{{ jadwal_overview.global_totals.cuti + jadwal_overview.global_totals.izin }}</strong>
+        <p>Cuti {{ jadwal_overview.global_totals.cuti }} • Izin {{ jadwal_overview.global_totals.izin }}</p>
+    </div>
+    <div class="metric-card">
+        <span class="screen-label">Libur</span>
+        <strong>{{ jadwal_overview.global_totals.libur }}</strong>
+        <p>{{ jadwal_overview.group_count }} grup ditampilkan</p>
+    </div>
+</section>
+
+{% if jadwal_overview.skipped_rows %}
+<section class="surface-card">
+    <p class="muted">Ada {{ jadwal_overview.skipped_rows }} baris yang dilewati karena tanggal, grup, NIK/nama, atau status belum valid.</p>
+</section>
+{% endif %}
+
+{% for group in jadwal_overview.group_sections %}
+<section class="surface-card schedule-section">
+    <div class="section-heading">
+        <div>
+            <span class="eyebrow">{{ group.name }}</span>
+            <h3>Rekap {{ group.name }}</h3>
+        </div>
+        <div class="pill">Kehadiran {{ group.monthly_percent }}%</div>
+    </div>
+
+    <div class="ops-kpi-grid">
+        <div class="ops-kpi">
+            <span>Total Bulanan</span>
+            <strong>{{ group.monthly_totals.total }}</strong>
+        </div>
+        <div class="ops-kpi">
+            <span>Hadir</span>
+            <strong>{{ group.monthly_totals.hadir }}</strong>
+        </div>
+        <div class="ops-kpi">
+            <span>Cuti / Izin</span>
+            <strong>{{ group.monthly_totals.cuti + group.monthly_totals.izin }}</strong>
+        </div>
+        <div class="ops-kpi">
+            <span>Libur</span>
+            <strong>{{ group.monthly_totals.libur }}</strong>
+        </div>
+    </div>
+
+    <div class="table-wrap dense-table">
+        <table>
+            <thead>
+                <tr>
+                    <th>Tanggal</th>
+                    <th>Hari</th>
+                    <th>Total</th>
+                    <th>Hadir</th>
+                    <th>Cuti</th>
+                    <th>Izin</th>
+                    <th>Libur</th>
+                    <th>Lainnya</th>
+                    <th>% Hadir</th>
+                </tr>
+            </thead>
+            <tbody>
+                {% for row in group.daily_rows %}
+                <tr class="{% if row.total == 0 %}is-muted{% endif %}">
+                    <td>{{ row.date }}</td>
+                    <td>{{ row.weekday }}</td>
+                    <td>{{ row.total }}</td>
+                    <td>{{ row.hadir }}</td>
+                    <td>{{ row.cuti }}</td>
+                    <td>{{ row.izin }}</td>
+                    <td>{{ row.libur }}</td>
+                    <td>{{ row.lainnya }}</td>
+                    <td>
+                        <div class="percent-cell">
+                            <span>{{ row.hadir_percent }}%</span>
+                            <i style="width: {{ row.hadir_percent }}%"></i>
+                        </div>
+                    </td>
+                </tr>
+                {% endfor %}
+            </tbody>
+        </table>
+    </div>
+</section>
+{% endfor %}
+{% endblock %}

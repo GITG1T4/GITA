@@ -7,11 +7,22 @@ import io
 import json
 import base64
 import mimetypes
-from datetime import datetime, time as dt_time, timedelta
+import asyncio
+import sys
+import threading
+import hashlib
+import subprocess
+from datetime import date, datetime, time as dt_time, timedelta
 from html import escape, unescape
+from html.parser import HTMLParser
 from pathlib import Path
 from typing import Any
-from zoneinfo import ZoneInfo
+from urllib.parse import quote, urlencode
+try:
+    from zoneinfo import ZoneInfo
+except Exception as exc:  # pragma: no cover - best-effort fallback when zoneinfo is unavailable
+    ZoneInfo = None
+    logging.getLogger(__name__).warning("zoneinfo import failed: %s", exc)
 
 import gspread
 import requests
@@ -19,6 +30,7 @@ from dotenv import load_dotenv
 from google.auth.transport.requests import Request
 from google.oauth2.service_account import Credentials
 from gspread.exceptions import WorksheetNotFound
+from gspread.http_client import HTTPClient
 from gspread.utils import rowcol_to_a1
 from telegram import (
     InlineKeyboardButton,
@@ -45,9 +57,11 @@ except Exception:
     PdfReader = None
 
 try:
-    from PIL import Image, ExifTags, ImageOps, UnidentifiedImageError
+    from PIL import Image, ImageDraw, ImageFont, ExifTags, ImageOps, UnidentifiedImageError
 except Exception:
     Image = None
+    ImageDraw = None
+    ImageFont = None
     ExifTags = None
     ImageOps = None
     UnidentifiedImageError = Exception
@@ -57,30 +71,168 @@ try:
 except Exception:
     pytesseract = None
 
+from bima_client import BimaLoginSession
+from kpro_client import KproEndstateClient, KproLoginSession
+from tactical_client import TacticalLoginSession, TacticalSummaryClient
+
 
 logging.basicConfig(
     format="%(asctime)s - %(name)s - %(levelname)s - %(message)s",
     level=logging.INFO,
 )
+logging.getLogger("httpx").setLevel(logging.WARNING)
+logging.getLogger("httpcore").setLevel(logging.WARNING)
 logger = logging.getLogger(__name__)
 
-load_dotenv()
+load_dotenv(dotenv_path=Path(__file__).with_name(".env"), encoding="utf-8-sig")
+
+try:
+    import postgres_store
+except Exception as exc:
+    postgres_store = None
+    logging.getLogger(__name__).warning("Postgres store tidak aktif: %s", exc)
+
+
+def parse_env_bool(name: str, default: bool = False) -> bool:
+    value = os.getenv(name)
+    if value is None:
+        return default
+    return value.strip().lower() in {"1", "true", "yes", "y", "on"}
+
+
+def parse_env_int(name: str, default: int) -> int:
+    value = os.getenv(name)
+    if not value:
+        return default
+    try:
+        return int(value)
+    except ValueError:
+        return default
+
+
+def parse_env_int_tuple(name: str, default: tuple[int, ...]) -> tuple[int, ...]:
+    value = os.getenv(name)
+    if not value:
+        return default
+
+    parsed: list[int] = []
+    for item in re.split(r"[,|;]+", value):
+        item = item.strip()
+        if not item:
+            continue
+        try:
+            parsed.append(int(item))
+        except ValueError:
+            logger.warning("Nilai %s tidak valid dan dilewati: %s", name, item)
+    return tuple(parsed) or default
+
+
+def parse_env_hour_tuple(name: str, default: tuple[int, ...]) -> tuple[int, ...]:
+    value = os.getenv(name)
+    raw_items = re.split(r"[,|;]+", value) if value else [str(item) for item in default]
+
+    parsed: list[int] = []
+    for item in raw_items:
+        item = str(item).strip()
+        if not item:
+            continue
+        try:
+            hour = int(item)
+        except ValueError:
+            logger.warning("Jam %s tidak valid dan dilewati: %s", name, item)
+            continue
+        if hour == 24:
+            hour = 0
+        if hour < 0 or hour > 23:
+            logger.warning("Jam %s di luar rentang 0-23 dan dilewati: %s", name, item)
+            continue
+        if hour not in parsed:
+            parsed.append(hour)
+
+    return tuple(parsed) or tuple(hour % 24 for hour in default)
 
 
 TOKEN = os.getenv("TELEGRAM_BOT_TOKEN")
-SPREADSHEET_NAME = "SA PALANGKA"
+SPREADSHEET_ID = os.getenv("GOOGLE_SPREADSHEET_ID", "").strip()
+SPREADSHEET_NAME = os.getenv("GOOGLE_SPREADSHEET_NAME", "SA PALANGKA").strip() or "SA PALANGKA"
 WORKSHEET_NAME = "FORM ABSEN"
 DATA_WORKSHEET_NAME = "DATA"
 REKAP_WORKSHEET_NAME = "REKAP"
 LOG_WORKSHEET_NAME = "LOG"
 SBB_WORKSHEET_NAME = "OPS"
 LEGACY_SBB_WORKSHEET_NAME = "SBB"
+SURAT_TUGAS_WORKSHEET_NAME = "SURAT_TUGAS"
+JADWAL_KEHADIRAN_WORKSHEET_NAME = "JADWAL_KEHADIRAN"
 OPS_REQUEST_PREFIX = "OPS"
+SURAT_TUGAS_REQUEST_PREFIX = "ST"
+BOT_ROOT = Path(__file__).resolve().parent
 UPLOAD_DIR = Path("uploads")
+RESTART_SERVICES_SCRIPT = BOT_ROOT / "scripts" / "restart_services.ps1"
+RESTART_SERVICES_LINUX_SCRIPT = BOT_ROOT / "scripts" / "restart_services.sh"
+RESTART_BACKEND = os.getenv("RESTART_BACKEND", "auto").strip().lower()
 CREDENTIALS_FILE = os.getenv("GOOGLE_SERVICE_ACCOUNT_FILE", "credentials.json")
-SHEET_RETRY_COUNT = 3
-SHEET_RETRY_DELAY_SECONDS = 2
-CACHE_TTL_SECONDS = 45
+GOOGLE_API_CONNECT_TIMEOUT_SECONDS = min(30, max(3, parse_env_int("GOOGLE_API_CONNECT_TIMEOUT_SECONDS", 10)))
+GOOGLE_API_READ_TIMEOUT_SECONDS = min(120, max(10, parse_env_int("GOOGLE_API_READ_TIMEOUT_SECONDS", 45)))
+SHEET_RETRY_COUNT = max(1, parse_env_int("SHEET_RETRY_COUNT", 1))
+SHEET_RETRY_DELAY_SECONDS = max(0, parse_env_int("SHEET_RETRY_DELAY_SECONDS", 2))
+GSHEET_SYNC_RETRY_COUNT = max(1, parse_env_int("GSHEET_SYNC_RETRY_COUNT", 2))
+GSHEET_SYNC_RETRY_DELAY_SECONDS = max(0, parse_env_int("GSHEET_SYNC_RETRY_DELAY_SECONDS", 8))
+GSHEET_WRITE_RETRY_COUNT = max(1, parse_env_int("GSHEET_WRITE_RETRY_COUNT", 5))
+GSHEET_WRITE_RETRY_BASE_DELAY_SECONDS = max(10, parse_env_int("GSHEET_WRITE_RETRY_BASE_DELAY_SECONDS", 65))
+GSHEET_WRITE_MIN_INTERVAL_SECONDS = max(0, parse_env_int("GSHEET_WRITE_MIN_INTERVAL_SECONDS", 2))
+LOG_SHEET_RETRY_COUNT = max(1, parse_env_int("LOG_SHEET_RETRY_COUNT", 1))
+LOG_SHEET_CIRCUIT_BREAK_SECONDS = max(15, parse_env_int("LOG_SHEET_CIRCUIT_BREAK_SECONDS", 90))
+LOG_HEADER_CHECK_TTL_SECONDS = max(60, parse_env_int("LOG_HEADER_CHECK_TTL_SECONDS", 3600))
+DATA_CONTACT_SYNC_ENABLED = parse_env_bool("DATA_CONTACT_SYNC_ENABLED", True)
+BOT_USAGE_LOG_HITS_ENABLED = parse_env_bool("BOT_USAGE_LOG_HITS_ENABLED", False)
+LOG_SHEET_WRITE_ENABLED = parse_env_bool("LOG_SHEET_WRITE_ENABLED", True)
+DATA_CONTACT_SYNC_TTL_SECONDS = max(60, parse_env_int("DATA_CONTACT_SYNC_TTL_SECONDS", 21600))
+DATA_MASTER_CACHE_FILE = Path(os.getenv("DATA_MASTER_CACHE_FILE", "cache/data_master_records.json"))
+DATA_MASTER_CACHE_TTL_SECONDS = max(300, parse_env_int("DATA_MASTER_CACHE_TTL_SECONDS", 21600))
+FORM_ABSEN_CACHE_FILE = Path(os.getenv("FORM_ABSEN_CACHE_FILE", "cache/form_absen_values.json"))
+FORM_ABSEN_CACHE_MAX_ROWS = max(1000, parse_env_int("FORM_ABSEN_CACHE_MAX_ROWS", 10000))
+FORM_ABSEN_LIVE_READ_ENABLED = parse_env_bool("FORM_ABSEN_LIVE_READ_ENABLED", True)
+FORM_ABSEN_GSHEET_WRITE_ENABLED = parse_env_bool("FORM_ABSEN_GSHEET_WRITE_ENABLED", True)
+ALLOW_UNLINKED_ISI_MANUAL_SELECTION = parse_env_bool("ALLOW_UNLINKED_ISI_MANUAL_SELECTION", True)
+CACHE_TTL_SECONDS = max(30, parse_env_int("CACHE_TTL_SECONDS", 120))
+SHEET_CIRCUIT_BREAK_SECONDS = max(15, parse_env_int("SHEET_CIRCUIT_BREAK_SECONDS", 90))
+SHEET_STALE_CACHE_TTL_SECONDS = max(CACHE_TTL_SECONDS, parse_env_int("SHEET_STALE_CACHE_TTL_SECONDS", 900))
+GSHEET_READ_FALLBACK_ENABLED = parse_env_bool("GSHEET_READ_FALLBACK_ENABLED", True)
+GSHEET_WRITE_BACKUP_ENABLED = parse_env_bool("GSHEET_WRITE_BACKUP_ENABLED", False)
+GSHEET_SYNC_NON_BLOCKING = parse_env_bool("GSHEET_SYNC_NON_BLOCKING", True)
+OPS_GSHEET_WRITE_BACKUP_ENABLED = parse_env_bool("OPS_GSHEET_WRITE_BACKUP_ENABLED", False)
+SURAT_TUGAS_GSHEET_WRITE_BACKUP_ENABLED = parse_env_bool("SURAT_TUGAS_GSHEET_WRITE_BACKUP_ENABLED", False)
+INTEGRATION_DB_WRITE_ENABLED = parse_env_bool("INTEGRATION_DB_WRITE_ENABLED", True)
+INTEGRATION_DB_ROW_LIMIT = max(0, parse_env_int("INTEGRATION_DB_ROW_LIMIT", 50000))
+INTEGRATION_DB_REPLACE_LATEST_ENABLED = parse_env_bool("INTEGRATION_DB_REPLACE_LATEST_ENABLED", True)
+INTEGRATION_DB_REPLACE_LATEST_INTEGRATIONS = tuple(
+    item.strip().upper()
+    for item in os.getenv("INTEGRATION_DB_REPLACE_LATEST_INTEGRATIONS", "KPRO,WFM,BIMA").split(",")
+    if item.strip()
+)
+INTEGRATION_DATA_CLEANUP_ENABLED = parse_env_bool("INTEGRATION_DATA_CLEANUP_ENABLED", True)
+INTEGRATION_DATA_RETENTION_DAYS = max(0, parse_env_int("INTEGRATION_DATA_RETENTION_DAYS", 2))
+INTEGRATION_DATA_KEEP_LATEST_RUNS = max(0, parse_env_int("INTEGRATION_DATA_KEEP_LATEST_RUNS", 2))
+INTEGRATION_DATA_CLEANUP_HOUR = min(23, max(0, parse_env_int("INTEGRATION_DATA_CLEANUP_HOUR", 3)))
+INTEGRATION_DATA_CLEANUP_INTEGRATIONS = tuple(
+    item.strip().upper()
+    for item in os.getenv("INTEGRATION_DATA_CLEANUP_INTEGRATIONS", "KPRO,WFM,BIMA").split(",")
+    if item.strip()
+)
+LOCAL_DOWNLOAD_CLEANUP_ENABLED = parse_env_bool("LOCAL_DOWNLOAD_CLEANUP_ENABLED", True)
+LOCAL_DOWNLOAD_RETENTION_DAYS = max(0, parse_env_int("LOCAL_DOWNLOAD_RETENTION_DAYS", 1))
+LOCAL_DOWNLOAD_CLEANUP_HOUR = min(23, max(0, parse_env_int("LOCAL_DOWNLOAD_CLEANUP_HOUR", 3)))
+LOCAL_DOWNLOAD_CLEANUP_DIRS = tuple(
+    item.strip()
+    for item in os.getenv(
+        "LOCAL_DOWNLOAD_CLEANUP_DIRS",
+        "downloads/kpro,downloads/wfm,downloads/wfm_login,downloads/kpro_reports",
+    ).split(",")
+    if item.strip()
+)
+DB_READ_CIRCUIT_BREAK_SECONDS = max(15, parse_env_int("DB_READ_CIRCUIT_BREAK_SECONDS", 60))
+DB_WRITE_CIRCUIT_BREAK_SECONDS = max(15, parse_env_int("DB_WRITE_CIRCUIT_BREAK_SECONDS", 60))
+DATA_MASTER_MEMORY_TTL_SECONDS = max(30, parse_env_int("DATA_MASTER_MEMORY_TTL_SECONDS", 300))
 LATE_CUTOFF_HOUR = 7
 GROUP_CHAT_ID = os.getenv("TELEGRAM_GROUP_CHAT_ID")
 OWNER_CHAT_ID = os.getenv("TELEGRAM_OWNER_CHAT_ID")
@@ -127,11 +279,222 @@ OPS_AI_METADATA_MARKERS = {
 OPS_OCR_EXACT_TOLERANCE = 5
 OPS_OCR_REVIEW_TOLERANCE = 25
 LOCAL_TIMEZONE = ZoneInfo("Asia/Jakarta")
-REMINDER_HOURS = (23, 0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11)
-PERSONAL_REMINDER_HOURS = REMINDER_HOURS
-REKAP_SYNC_HOURS = REMINDER_HOURS + (14,)
+REMINDER_HOURS = parse_env_hour_tuple("ABSEN_REMINDER_HOURS", (0, 4, 6, 8))
+PERSONAL_REMINDER_HOURS = parse_env_hour_tuple("ABSEN_PERSONAL_REMINDER_HOURS", REMINDER_HOURS)
+REKAP_SYNC_HOURS = parse_env_hour_tuple("REKAP_SYNC_HOURS", REMINDER_HOURS + (14,))
+APPROVAL_REMINDER_HOURS = (0, 4, 8, 12, 16, 20)
 REPORT_SEPARATOR = "=" * 28
+OPS_DETAIL_SEPARATOR = "=" * 39
 REPORT_GROUP_ORDER = ["PROVISIONING", "B2C", "B2B", "MYREP", "MAINTENANCE", "WILSUS"]
+DB_READ_DISABLED_UNTIL = 0.0
+DB_WRITE_DISABLED_UNTIL = 0.0
+DATA_MASTER_MEMORY_RECORDS: list[dict[str, Any]] = []
+DATA_MASTER_MEMORY_UPDATED = 0.0
+
+
+def db_read_available() -> bool:
+    return bool(
+        postgres_store is not None
+        and postgres_store.is_read_enabled()
+        and time.monotonic() >= DB_READ_DISABLED_UNTIL
+    )
+
+
+def db_write_available() -> bool:
+    return bool(
+        postgres_store is not None
+        and postgres_store.is_write_enabled()
+        and time.monotonic() >= DB_WRITE_DISABLED_UNTIL
+    )
+
+
+def mark_db_read_error(exc: Exception, label: str = "Supabase read") -> None:
+    global DB_READ_DISABLED_UNTIL
+    DB_READ_DISABLED_UNTIL = max(
+        DB_READ_DISABLED_UNTIL,
+        time.monotonic() + DB_READ_CIRCUIT_BREAK_SECONDS,
+    )
+    logger.warning("%s gagal; DB read cooldown %ss", label, DB_READ_CIRCUIT_BREAK_SECONDS, exc_info=exc)
+
+
+def mark_db_write_error(exc: Exception, label: str = "Supabase write") -> None:
+    global DB_WRITE_DISABLED_UNTIL
+    DB_WRITE_DISABLED_UNTIL = max(
+        DB_WRITE_DISABLED_UNTIL,
+        time.monotonic() + DB_WRITE_CIRCUIT_BREAK_SECONDS,
+    )
+    logger.warning("%s gagal; DB write cooldown %ss", label, DB_WRITE_CIRCUIT_BREAK_SECONDS, exc_info=exc)
+
+
+WFM_AUTO_DOWNLOAD_ENABLED = parse_env_bool("WFM_AUTO_DOWNLOAD_ENABLED", True)
+WFM_AUTO_DOWNLOAD_MINUTE = parse_env_int("WFM_AUTO_DOWNLOAD_MINUTE", 5)
+WFM_AUTO_DOWNLOAD_HOURS = parse_env_hour_tuple(
+    "WFM_AUTO_DOWNLOAD_HOURS",
+    (6, 8, 10, 12, 14, 16, 18, 20, 22),
+)
+WFM_AUTO_DOWNLOAD_TARGET_CHAT_IDS = tuple(
+    chat_id.strip()
+    for chat_id in os.getenv("WFM_AUTO_DOWNLOAD_TARGET_CHAT_IDS", "").split(",")
+    if chat_id.strip()
+)
+WFM_WORKORDER_URL = os.getenv(
+    "WFM_WORKORDER_URL",
+    "https://wfm.telkom.co.id/jw/web/userview/new_wfm/v/_/workorderlist",
+)
+WFM_LOGIN_URL = os.getenv("WFM_LOGIN_URL", "https://insera-sso.telkom.co.id/jw/web/login")
+WFM_OSS_WELCOME_URL = os.getenv(
+    "WFM_OSS_WELCOME_URL",
+    "https://oss-incident.telkom.co.id/jw/web/userview/ticketIncidentService/ticketIncidentService/_/welcome",
+)
+WFM_WELCOME_URL = os.getenv("WFM_WELCOME_URL", "https://wfm.telkom.co.id/jw/web/userview/new_wfm/v/_/welcome")
+WFM_USERNAME = os.getenv("WFM_USERNAME", "")
+WFM_PASSWORD = os.getenv("WFM_PASSWORD", "")
+WFM_DATE_START = os.getenv("WFM_DATE_START", "")
+WFM_DATE_END = os.getenv("WFM_DATE_END", "")
+WFM_REGION_SITE = os.getenv("WFM_REGION_SITE", "PLK,PYM,KKN,KRI,KSO")
+WFM_USER_DATA_DIR = Path(os.getenv("WFM_USER_DATA_DIR", ".wfm-browser"))
+WFM_BROWSER = os.getenv("WFM_BROWSER", "edge")
+WFM_HEADLESS = parse_env_bool("WFM_HEADLESS", False)
+WFM_LOGIN_HEADLESS = parse_env_bool("WFM_LOGIN_HEADLESS", False)
+WFM_PAGE_TIMEOUT_SECONDS = parse_env_int("WFM_PAGE_TIMEOUT_SECONDS", 120)
+WFM_LOGIN_SCREENSHOT_DIR = Path(os.getenv("WFM_LOGIN_SCREENSHOT_DIR", "downloads/wfm_login"))
+WFM_SYNC_TO_GSHEET = parse_env_bool("WFM_SYNC_TO_GSHEET", True)
+WFM_GSHEET_ID = os.getenv("WFM_GSHEET_ID", "1ut7CkTnKN7gNe3oQv8nRlGFZG1mqFSLjgcEtMcZcM90")
+WFM_GSHEET_WORKSHEET = os.getenv("WFM_GSHEET_WORKSHEET", "DOWNLOAD BIMA")
+WFM_GSHEET_CHUNK_SIZE = parse_env_int("WFM_GSHEET_CHUNK_SIZE", 1000)
+TACTICAL_LOGIN_URL = os.getenv("TACTICAL_LOGIN_URL", "https://tacticalpro.co.id/auth/login")
+TACTICAL_OTP_URL = os.getenv("TACTICAL_OTP_URL", "https://tacticalpro.co.id/auth/otp")
+TACTICAL_SUMMARY_URL = os.getenv("TACTICAL_SUMMARY_URL", "https://tacticalpro.co.id/lensa/summary3")
+TACTICAL_USERNAME = os.getenv("TACTICAL_USERNAME", "")
+TACTICAL_PASSWORD = os.getenv("TACTICAL_PASSWORD", "")
+TACTICAL_BROWSER = os.getenv("TACTICAL_BROWSER", "chromium")
+TACTICAL_HEADLESS = parse_env_bool("TACTICAL_HEADLESS", True)
+TACTICAL_PAGE_TIMEOUT_SECONDS = parse_env_int("TACTICAL_PAGE_TIMEOUT_SECONDS", 120)
+TACTICAL_STORAGE_STATE_PATH = Path(os.getenv("TACTICAL_STORAGE_STATE", "sessions/tactical_storage_state.json"))
+TACTICAL_SCREENSHOT_DIR = Path(os.getenv("TACTICAL_SCREENSHOT_DIR", "downloads/tactical"))
+TACTICAL_DEFAULT_UNIT = os.getenv("TACTICAL_DEFAULT_UNIT", "B2C")
+TACTICAL_DEFAULT_CRAFT = os.getenv("TACTICAL_DEFAULT_CRAFT", "TEKNISI_PROVISIONING")
+TACTICAL_ASSURANCE_UNIT = os.getenv("TACTICAL_ASSURANCE_UNIT", "B2C")
+TACTICAL_ASSURANCE_CRAFT = os.getenv("TACTICAL_ASSURANCE_CRAFT", "TEKNISI_ASSURANCE,TEKNISI_B2C")
+TACTICAL_AUTO_SUMMARY_ENABLED = parse_env_bool("TACTICAL_AUTO_SUMMARY_ENABLED", True)
+TACTICAL_AUTO_SUMMARY_HOURS = parse_env_int_tuple(
+    "TACTICAL_AUTO_SUMMARY_HOURS",
+    (4, 5, 6, 7, 8, 9, 10),
+)
+TACTICAL_AUTO_SUMMARY_TARGET_CHAT_IDS = tuple(
+    chat_id.strip()
+    for chat_id in os.getenv("TACTICAL_AUTO_SUMMARY_TARGET_CHAT_IDS", "-1003652585127").split(",")
+    if chat_id.strip()
+)
+KPRO_LOGIN_URL = os.getenv("KPRO_LOGIN_URL", "https://kpro.telkom.co.id/kpro/public/login")
+KPRO_OTP_URL = os.getenv(
+    "KPRO_OTP_URL",
+    "https://kpro.telkom.co.id/kpro/public/otp/u/czoxNToiMTkxMTkxX0FMUkFTWUlEIjs=",
+)
+KPRO_ENDSTATE_URL = os.getenv("KPRO_ENDSTATE_URL", "https://kpro.telkom.co.id/kpro/newteknisi/fulendstate")
+KPRO_USERNAME = os.getenv("KPRO_USERNAME", "")
+KPRO_PASSWORD = os.getenv("KPRO_PASSWORD", "")
+KPRO_BROWSER = os.getenv("KPRO_BROWSER", "edge")
+KPRO_HEADLESS = parse_env_bool("KPRO_HEADLESS", False)
+KPRO_PAGE_TIMEOUT_SECONDS = parse_env_int("KPRO_PAGE_TIMEOUT_SECONDS", 120)
+KPRO_STORAGE_STATE_PATH = Path(os.getenv("KPRO_STORAGE_STATE", "sessions/kpro_storage_state.json"))
+KPRO_SCREENSHOT_DIR = Path(os.getenv("KPRO_SCREENSHOT_DIR", "downloads/kpro"))
+KPRO_DEFAULT_REGIONAL = os.getenv("KPRO_DEFAULT_REGIONAL", "REGIONAL 6")
+KPRO_DEFAULT_WITEL = os.getenv("KPRO_DEFAULT_WITEL", "PALANGKARAYA")
+KPRO_DEFAULT_MODE = os.getenv("KPRO_DEFAULT_MODE", "DATEL")
+KPRO_DEFAULT_DATE_START = os.getenv("KPRO_DEFAULT_DATE_START", "2026-01-01")
+KPRO_DEFAULT_DATE_END = os.getenv("KPRO_DEFAULT_DATE_END", "2027-01-01")
+KPRO_DEFAULT_TRANSAKSI = os.getenv("KPRO_DEFAULT_TRANSAKSI", "ALL")
+KPRO_DEFAULT_PRODUCT = os.getenv("KPRO_DEFAULT_PRODUCT", "ALL")
+KPRO_SYNC_TO_GSHEET = parse_env_bool("KPRO_SYNC_TO_GSHEET", True)
+KPRO_GSHEET_ID = os.getenv("KPRO_GSHEET_ID", "1ut7CkTnKN7gNe3oQv8nRlGFZG1mqFSLjgcEtMcZcM90")
+KPRO_GSHEET_WORKSHEET = os.getenv("KPRO_GSHEET_WORKSHEET", "DOWNLOAD KPRO")
+KPRO_COPY_ENDSTATED_SYNC_ENABLED = parse_env_bool("KPRO_COPY_ENDSTATED_SYNC_ENABLED", True)
+KPRO_COPY_ENDSTATED_GSHEET_ID = os.getenv(
+    "KPRO_COPY_ENDSTATED_GSHEET_ID",
+    "1lDPqbegXv2nMG5ksjFrp-crxne1sEqe7YBa5YzZILoo",
+)
+KPRO_COPY_ENDSTATED_WORKSHEET = os.getenv("KPRO_COPY_ENDSTATED_WORKSHEET", "COPY ENDSTATED")
+KPRO_ENDSTATED_BRANCH_DB_SYNC_ENABLED = parse_env_bool("KPRO_ENDSTATED_BRANCH_DB_SYNC_ENABLED", True)
+KPRO_ENDSTATED_BRANCH_WORKSHEET = os.getenv("KPRO_ENDSTATED_BRANCH_WORKSHEET", "ENDSTATED_BRANCH")
+KPRO_COPY_ENDSTATED2_WORKSHEET = os.getenv("KPRO_COPY_ENDSTATED2_WORKSHEET", "COPY ENDSTATED2")
+KPRO_ENDSTATED_BRANCH_DB_SYNC_DELAY_SECONDS = max(0, parse_env_int("KPRO_ENDSTATED_BRANCH_DB_SYNC_DELAY_SECONDS", 10))
+KPRO_ENDSTATED_BRANCH_DB_PERIODIC_SYNC_ENABLED = parse_env_bool(
+    "KPRO_ENDSTATED_BRANCH_DB_PERIODIC_SYNC_ENABLED",
+    True,
+)
+KPRO_ENDSTATED_BRANCH_DB_SYNC_INTERVAL_MINUTES = max(
+    5,
+    parse_env_int("KPRO_ENDSTATED_BRANCH_DB_SYNC_INTERVAL_MINUTES", 15),
+)
+KPRO_ENDSTATED_BRANCH_DB_SYNC_FIRST_SECONDS = max(
+    30,
+    parse_env_int("KPRO_ENDSTATED_BRANCH_DB_SYNC_FIRST_SECONDS", 180),
+)
+KPRO_GSHEET_CHUNK_SIZE = parse_env_int("KPRO_GSHEET_CHUNK_SIZE", 1000)
+KPRO_AUTO_UPDATE_ENABLED = parse_env_bool("KPRO_AUTO_UPDATE_ENABLED", True)
+KPRO_AUTO_UPDATE_HOURS = parse_env_hour_tuple(
+    "KPRO_AUTO_UPDATE_HOURS",
+    (6, 8, 10, 12, 14, 16, 18, 20, 22),
+)
+KPRO_AUTO_UPDATE_MINUTE = parse_env_int("KPRO_AUTO_UPDATE_MINUTE", 15)
+KPRO_AUTO_UPDATE_TARGET_CHAT_IDS = tuple(
+    chat_id.strip()
+    for chat_id in os.getenv("KPRO_AUTO_UPDATE_TARGET_CHAT_IDS", "").split(",")
+    if chat_id.strip()
+)
+KPRO_REPORT_CAPTURE_ENABLED = parse_env_bool("KPRO_REPORT_CAPTURE_ENABLED", True)
+KPRO_REPORT_CAPTURE_WATCH_ENABLED = parse_env_bool(
+    "KPRO_REPORT_CAPTURE_WATCH_ENABLED",
+    False,
+)
+KPRO_REPORT_CAPTURE_GSHEET_ID = os.getenv(
+    "KPRO_REPORT_CAPTURE_GSHEET_ID",
+    KPRO_COPY_ENDSTATED_GSHEET_ID,
+).strip()
+KPRO_REPORT_CAPTURE_TARGET_CHAT_IDS = tuple(
+    chat_id.strip()
+    for chat_id in os.getenv("KPRO_REPORT_CAPTURE_TARGET_CHAT_IDS", "-1003936924358").split(",")
+    if chat_id.strip()
+)
+KPRO_REPORT_CAPTURE_MESSAGE_THREAD_ID = parse_env_int("KPRO_REPORT_CAPTURE_MESSAGE_THREAD_ID", 0)
+KPRO_REPORT_CAPTURE_DASHBOARD_SHEET = os.getenv("KPRO_REPORT_CAPTURE_DASHBOARD_SHEET", "DASHBOARD REPORT")
+KPRO_REPORT_CAPTURE_DASHBOARD_RANGE = os.getenv("KPRO_REPORT_CAPTURE_DASHBOARD_RANGE", "M9:AC45")
+KPRO_REPORT_CAPTURE_TEXT_SHEET = os.getenv("KPRO_REPORT_CAPTURE_TEXT_SHEET", "DASHBOARD REPORT")
+KPRO_REPORT_CAPTURE_TEXT_RANGE = os.getenv("KPRO_REPORT_CAPTURE_TEXT_RANGE", "AE12:AE49")
+KPRO_REPORT_CAPTURE_DAILY_SHEET = os.getenv("KPRO_REPORT_CAPTURE_DAILY_SHEET", "DAILY PS/RE")
+KPRO_REPORT_CAPTURE_DAILY_RANGE_1 = os.getenv("KPRO_REPORT_CAPTURE_DAILY_RANGE_1", "B1:G18")
+KPRO_REPORT_CAPTURE_DAILY_RANGE_2 = os.getenv("KPRO_REPORT_CAPTURE_DAILY_RANGE_2", "K3:S20")
+KPRO_REPORT_CAPTURE_WATCH_RANGES = tuple(
+    item.strip()
+    for item in os.getenv(
+        "KPRO_REPORT_CAPTURE_WATCH_RANGES",
+        f"{KPRO_REPORT_CAPTURE_DAILY_SHEET}!{KPRO_REPORT_CAPTURE_DAILY_RANGE_1},"
+        f"{KPRO_REPORT_CAPTURE_DAILY_SHEET}!{KPRO_REPORT_CAPTURE_DAILY_RANGE_2},"
+        f"{KPRO_REPORT_CAPTURE_TEXT_SHEET}!{KPRO_REPORT_CAPTURE_TEXT_RANGE}",
+    ).split(",")
+    if item.strip()
+)
+KPRO_REPORT_CAPTURE_INTERVAL_SECONDS = max(60, parse_env_int("KPRO_REPORT_CAPTURE_INTERVAL_SECONDS", 300))
+KPRO_REPORT_CAPTURE_FIRST_SECONDS = max(30, parse_env_int("KPRO_REPORT_CAPTURE_FIRST_SECONDS", 180))
+KPRO_REPORT_CAPTURE_STATE_FILE = Path(os.getenv("KPRO_REPORT_CAPTURE_STATE_FILE", "cache/kpro_report_capture_state.json"))
+KPRO_REPORT_CAPTURE_OUTPUT_DIR = Path(os.getenv("KPRO_REPORT_CAPTURE_OUTPUT_DIR", "downloads/kpro_reports"))
+KPRO_REPORT_CAPTURE_USE_PDF_EXPORT = parse_env_bool("KPRO_REPORT_CAPTURE_USE_PDF_EXPORT", True)
+KPRO_REPORT_CAPTURE_AUTO_CROP_ENABLED = parse_env_bool("KPRO_REPORT_CAPTURE_AUTO_CROP_ENABLED", True)
+KPRO_REPORT_CAPTURE_CROP_MARGIN_PX = max(0, parse_env_int("KPRO_REPORT_CAPTURE_CROP_MARGIN_PX", 8))
+KPRO_REPORT_CAPTURE_CROP_WHITE_THRESHOLD = min(
+    255,
+    max(180, parse_env_int("KPRO_REPORT_CAPTURE_CROP_WHITE_THRESHOLD", 248)),
+)
+SESSION_WATCHDOG_ENABLED = parse_env_bool("SESSION_WATCHDOG_ENABLED", True)
+SESSION_WATCHDOG_INTERVAL_MINUTES = parse_env_int("SESSION_WATCHDOG_INTERVAL_MINUTES", 30)
+SESSION_WATCHDOG_NOTIFY_RECOVERY = parse_env_bool("SESSION_WATCHDOG_NOTIFY_RECOVERY", True)
+SESSION_WATCHDOG_TARGET_CHAT_IDS = tuple(
+    chat_id.strip()
+    for chat_id in os.getenv("SESSION_WATCHDOG_TARGET_CHAT_IDS", "").split(",")
+    if chat_id.strip()
+)
+JADWAL_GROUP_ORDER = ["PROVISIONING", "B2C", "B2B", "MAINTENANCE"]
 STATUS_REPORT_ORDER = ["HADIR", "SAKIT", "IZIN", "CUTI", "LIBUR"]
 EXCLUDED_TEKNISI_NAMES = {
     "SAMEDRY",
@@ -154,6 +517,26 @@ LOG_HEADERS = [
     "CHAT TYPE",
     "CHAT TITLE",
     "THREAD ID",
+]
+LOG_HEADERS_CACHE: list[str] = list(LOG_HEADERS)
+LOG_HEADERS_LAST_CHECK_AT = time.monotonic()
+LOG_SHEET_DISABLED_UNTIL = 0.0
+SHEET_DISABLED_UNTIL: dict[str, float] = {}
+DATA_CONTACT_SYNC_CACHE: dict[str, float] = {}
+FORM_ABSEN_DEFAULT_HEADERS = [
+    "Timestamp",
+    "NAMA TEKNISI",
+    "KETERANGAN",
+    "EVIDENT LENSA",
+    "STREAM",
+    "NIK",
+    "TANGGAL ABSEN",
+    "JOB ID REAL",
+    "STO",
+    "STATUS ABSEN",
+    "FREETEXT",
+    "TELEGRAM USER",
+    "CHAT ID",
 ]
 SBB_HEADERS = [
     "REQUEST ID",
@@ -194,6 +577,40 @@ SBB_HEADERS = [
     "COMPLETED AT",
     "CATATAN OWNER",
 ]
+SURAT_TUGAS_HEADERS = [
+    "REQUEST ID",
+    "TIMESTAMP",
+    "TANGGAL INPUT",
+    "NAMA TEKNISI",
+    "NIK",
+    "JUMLAH TEKNISI",
+    "PERIHAL PEKERJAAN",
+    "DI LOKASI",
+    "KOTA ASAL",
+    "KOTA TUJUAN",
+    "TANGGAL MULAI",
+    "TANGGAL SELESAI",
+    "RIFO /TA",
+    "PENGINAPAN",
+    "TRANSPORTASI",
+    "CC",
+    "REQUESTER USERNAME",
+    "REQUESTER CHAT ID",
+    "REQUESTER FULL NAME",
+    "FORMAT HASIL",
+]
+JADWAL_KEHADIRAN_HEADERS = [
+    "TIMESTAMP INPUT",
+    "BULAN",
+    "TANGGAL",
+    "GROUP",
+    "NAMA TEKNISI",
+    "NIK",
+    "STATUS",
+    "CATATAN",
+    "INPUT BY",
+    "INPUT CHAT ID",
+]
 AI_PROVIDER = os.getenv("AI_PROVIDER", "auto").strip().lower() or "auto"
 OPENAI_API_KEY = os.getenv("OPENAI_API_KEY", "").strip()
 OPENAI_MODEL = os.getenv("OPENAI_MODEL", "gpt-4.1-mini").strip() or "gpt-4.1-mini"
@@ -207,6 +624,7 @@ OLLAMA_TIMEOUT_SECONDS = int(os.getenv("OLLAMA_TIMEOUT_SECONDS", "120") or "120"
 AI_PREVIOUS_RESPONSE_IDS: dict[str, str] = {}
 AI_MESSAGE_HISTORY: dict[str, list[dict[str, str]]] = {}
 LAST_AI_ERROR = ""
+WEB_PUBLIC_BASE_URL = os.getenv("WEB_PUBLIC_BASE_URL", "").rstrip("/")
 
 STATE_TEKNISI = 0
 STATE_KETERANGAN = 1
@@ -238,6 +656,28 @@ STATE_SBB_KEPERLUAN_DETAIL = 38
 STATE_SBB_PLAT_EVIDENT = 39
 STATE_SBB_COMPLETE_ODO_EVIDENT = 40
 STATE_SBB_OWNER_BROADCAST = 41
+STATE_SBB_PLAT_REVIEW = 42
+STATE_SBB_ODO_REVIEW = 43
+STATE_ST_PRIMARY_NAME = 50
+STATE_ST_NAME_MODE = 51
+STATE_ST_EXTRA_NAME = 52
+STATE_ST_PERIHAL = 53
+STATE_ST_LOKASI = 54
+STATE_ST_KOTA_ASAL = 55
+STATE_ST_KOTA_TUJUAN = 56
+STATE_ST_TANGGAL_MULAI = 57
+STATE_ST_TANGGAL_SELESAI = 58
+STATE_ST_RIFO_TA = 59
+STATE_ST_PENGINAPAN = 60
+STATE_ST_TRANSPORTASI = 61
+STATE_ST_CC = 62
+STATE_ST_CONFIRM = 63
+STATE_TACTICAL_CAPTCHA = 70
+STATE_TACTICAL_OTP = 71
+STATE_BIMA_OTP = 72
+STATE_KPRO_CAPTCHA = 73
+STATE_KPRO_OTP = 74
+STATE_WO_UPDATE_NOTE = 80
 
 TEKNISI_OPTIONS = [
     "ABDA SABIKUL HASAN MAULANA",
@@ -348,6 +788,8 @@ STREAM_OPTIONS = [
 ]
 SBB_KEPERLUAN_OPTIONS = ["BBM", "MATERIAL", "KONSUMSI", "TOL/PARKIR", "LAINNYA"]
 SBB_JENIS_OPTIONS = ["R2", "R4"]
+SBB_EVIDENT_REVIEW_OPTIONS = ["INPUT ULANG FOTO", "YAKIN FOTO INI REAL"]
+SBB_WEB_UPLOAD_CONTINUE_OPTION = "SUDAH UPLOAD VIA WEB"
 SBB_METODE_OPTIONS = [
     "MANDIRI",
     "BCA",
@@ -362,6 +804,8 @@ SBB_METODE_OPTIONS = [
     "SHOPEEPAY",
     "LINKAJA",
 ]
+SURAT_TUGAS_NAME_MODE_OPTIONS = ["HANYA SAYA", "TAMBAH TEKNISI LAIN"]
+SURAT_TUGAS_RIFO_OPTIONS = ["RIFO", "TA"]
 
 KATA_BIJAK = [
     "🔥 Perjuangan yang konsisten hari ini membangun hasil besar di kemudian hari.",
@@ -507,6 +951,19 @@ google_credentials: Credentials | None = None
 google_client: gspread.Client | None = None
 google_spreadsheet: gspread.Spreadsheet | None = None
 worksheet_cache_map: dict[str, gspread.Worksheet] = {}
+external_worksheet_cache_map: dict[tuple[str, str], gspread.Worksheet] = {}
+TELEGRAM_CHAT_ID_ALIASES = (
+    "telegram chat id",
+    "chat id telegram",
+    "telegram id",
+    "chat id",
+)
+
+
+class TimeoutGoogleHTTPClient(HTTPClient):
+    def __init__(self, auth: Credentials, session: requests.Session | None = None) -> None:
+        super().__init__(auth, session)
+        self.timeout = (GOOGLE_API_CONNECT_TIMEOUT_SECONDS, GOOGLE_API_READ_TIMEOUT_SECONDS)
 
 
 def get_google_client(force_refresh: bool = False) -> gspread.Client:
@@ -514,7 +971,10 @@ def get_google_client(force_refresh: bool = False) -> gspread.Client:
     if force_refresh:
         google_client = None
     if google_client is None:
-        google_client = gspread.authorize(get_google_credentials())
+        google_client = gspread.authorize(
+            get_google_credentials(),
+            http_client=TimeoutGoogleHTTPClient,
+        )
     return google_client
 
 
@@ -524,7 +984,11 @@ def get_google_spreadsheet(force_refresh: bool = False) -> gspread.Spreadsheet:
         google_spreadsheet = None
         worksheet_cache_map = {}
     if google_spreadsheet is None:
-        google_spreadsheet = get_google_client(force_refresh=force_refresh).open(SPREADSHEET_NAME)
+        client = get_google_client(force_refresh=force_refresh)
+        if SPREADSHEET_ID:
+            google_spreadsheet = client.open_by_key(SPREADSHEET_ID)
+        else:
+            google_spreadsheet = client.open(SPREADSHEET_NAME)
     return google_spreadsheet
 
 
@@ -594,12 +1058,54 @@ def get_sbb_sheet() -> gspread.Worksheet:
     )
 
 
-sheet = get_sheet()
-data_sheet = get_data_sheet()
-rekap_sheet = get_rekap_sheet()
-log_sheet = get_log_sheet()
-sbb_sheet = get_sbb_sheet()
+def get_surat_tugas_sheet() -> gspread.Worksheet:
+    return get_google_worksheet(
+        SURAT_TUGAS_WORKSHEET_NAME,
+        create_if_missing=True,
+        create_rows=2000,
+        create_cols=24,
+    )
+
+
+def get_jadwal_kehadiran_sheet() -> gspread.Worksheet:
+    return get_google_worksheet(
+        JADWAL_KEHADIRAN_WORKSHEET_NAME,
+        create_if_missing=True,
+        create_rows=4000,
+        create_cols=16,
+    )
+
+
+class LazyWorksheet:
+    def __init__(self, loader: Any) -> None:
+        self.loader = loader
+        self._worksheet: gspread.Worksheet | None = None
+
+    def get(self) -> gspread.Worksheet:
+        if self._worksheet is None:
+            self._worksheet = self.loader()
+        return self._worksheet
+
+    def set(self, worksheet: gspread.Worksheet) -> None:
+        self._worksheet = worksheet
+
+    def __getattr__(self, name: str) -> Any:
+        return getattr(self.get(), name)
+
+
+sheet = LazyWorksheet(get_sheet)
+data_sheet = LazyWorksheet(get_data_sheet)
+rekap_sheet = LazyWorksheet(get_rekap_sheet)
+log_sheet = LazyWorksheet(get_log_sheet)
+sbb_sheet = LazyWorksheet(get_sbb_sheet)
+surat_tugas_sheet = LazyWorksheet(get_surat_tugas_sheet)
+jadwal_kehadiran_sheet = LazyWorksheet(get_jadwal_kehadiran_sheet)
 sheet_cache: dict[tuple[str, str], tuple[float, Any]] = {}
+GSHEET_WRITE_LOCK = threading.Lock()
+GSHEET_OPERATION_LOCK = threading.RLock()
+GSHEET_LAST_WRITE_AT = 0.0
+READ_CACHEABLE_SHEET_METHODS = {"get_all_records", "get_all_values", "row_values", "col_values", "get"}
+WRITE_SHEET_METHODS = {"insert_row", "update_cell", "append_row", "append_rows", "batch_update", "update"}
 
 
 def refresh_sheet() -> gspread.Worksheet:
@@ -639,6 +1145,30 @@ def refresh_sbb_sheet() -> gspread.Worksheet:
     return sbb_sheet
 
 
+def refresh_surat_tugas_sheet() -> gspread.Worksheet:
+    global surat_tugas_sheet
+    surat_tugas_sheet = get_google_worksheet(
+        SURAT_TUGAS_WORKSHEET_NAME,
+        force_refresh=True,
+        create_if_missing=True,
+        create_rows=2000,
+        create_cols=24,
+    )
+    return surat_tugas_sheet
+
+
+def refresh_jadwal_kehadiran_sheet() -> gspread.Worksheet:
+    global jadwal_kehadiran_sheet
+    jadwal_kehadiran_sheet = get_google_worksheet(
+        JADWAL_KEHADIRAN_WORKSHEET_NAME,
+        force_refresh=True,
+        create_if_missing=True,
+        create_rows=4000,
+        create_cols=16,
+    )
+    return jadwal_kehadiran_sheet
+
+
 def build_cache_key(namespace: str, method_name: str, args: tuple[Any, ...], kwargs: dict[str, Any]) -> tuple[str, str]:
     return (
         namespace,
@@ -646,15 +1176,25 @@ def build_cache_key(namespace: str, method_name: str, args: tuple[Any, ...], kwa
     )
 
 
-def get_cached_value(namespace: str, method_name: str, args: tuple[Any, ...], kwargs: dict[str, Any]) -> Any | None:
+def get_cached_value(
+    namespace: str,
+    method_name: str,
+    args: tuple[Any, ...],
+    kwargs: dict[str, Any],
+    *,
+    ttl_seconds: int | None = None,
+) -> Any | None:
     cache_key = build_cache_key(namespace, method_name, args, kwargs)
     cached = sheet_cache.get(cache_key)
     if not cached:
         return None
 
     cached_at, value = cached
-    if time.time() - cached_at > CACHE_TTL_SECONDS:
-        sheet_cache.pop(cache_key, None)
+    ttl = CACHE_TTL_SECONDS if ttl_seconds is None else ttl_seconds
+    cache_age = time.time() - cached_at
+    if cache_age > ttl:
+        if cache_age > SHEET_STALE_CACHE_TTL_SECONDS:
+            sheet_cache.pop(cache_key, None)
         return None
 
     return value
@@ -670,11 +1210,13 @@ def get_derived_cached_value(
     method_name: str,
     args: tuple[Any, ...],
     kwargs: dict[str, Any],
+    *,
+    ttl_seconds: int | None = None,
 ) -> tuple[bool, Any]:
     if kwargs:
         return False, None
 
-    all_values = get_cached_value(namespace, "get_all_values", (), {})
+    all_values = get_cached_value(namespace, "get_all_values", (), {}, ttl_seconds=ttl_seconds)
     if all_values is None:
         return False, None
 
@@ -710,178 +1252,343 @@ def invalidate_cache(*namespaces: str) -> None:
         sheet_cache.pop(key, None)
 
 
-def sheet_call(method_name: str, *args: Any, **kwargs: Any) -> Any:
+def is_transient_google_sheet_error(exc: Exception) -> bool:
+    status_code = getattr(getattr(exc, "response", None), "status_code", None)
+    if status_code in {429, 500, 502, 503, 504}:
+        return True
+    text = str(exc).lower()
+    transient_markers = (
+        "service is currently unavailable",
+        "temporarily unavailable",
+        "internal error",
+        "backend error",
+        "rate limit",
+        "quota",
+        "timeout",
+        "timed out",
+        "connection reset",
+    )
+    return any(marker in text for marker in transient_markers)
+
+
+def is_google_sheet_quota_error(exc: Exception) -> bool:
+    status_code = getattr(getattr(exc, "response", None), "status_code", None)
+    text = str(exc).lower()
+    return status_code == 429 or "quota exceeded" in text or "write requests per minute" in text
+
+
+def get_google_retry_after_seconds(exc: Exception) -> int | None:
+    headers = getattr(getattr(exc, "response", None), "headers", None) or {}
+    retry_after = headers.get("Retry-After") if hasattr(headers, "get") else None
+    if not retry_after:
+        return None
+    try:
+        return max(0, int(float(str(retry_after).strip())))
+    except ValueError:
+        return None
+
+
+def wait_for_gsheet_write_slot() -> None:
+    global GSHEET_LAST_WRITE_AT
+    if GSHEET_WRITE_MIN_INTERVAL_SECONDS <= 0:
+        return
+
+    with GSHEET_WRITE_LOCK:
+        elapsed = time.monotonic() - GSHEET_LAST_WRITE_AT
+        remaining = GSHEET_WRITE_MIN_INTERVAL_SECONDS - elapsed
+        if remaining > 0:
+            time.sleep(remaining)
+        GSHEET_LAST_WRITE_AT = time.monotonic()
+
+
+def run_gsheet_write(stage: str, operation: Any) -> Any:
     last_error: Exception | None = None
-    cacheable_methods = {"get_all_values", "row_values", "col_values", "get"}
-    if method_name in cacheable_methods:
-        has_derived, derived_value = get_derived_cached_value("form", method_name, args, kwargs)
+    for attempt in range(1, GSHEET_WRITE_RETRY_COUNT + 1):
+        wait_for_gsheet_write_slot()
+        try:
+            return operation()
+        except Exception as exc:
+            last_error = exc
+            if not is_transient_google_sheet_error(exc):
+                raise
+
+            if is_google_sheet_quota_error(exc):
+                retry_after = get_google_retry_after_seconds(exc)
+                wait_seconds = retry_after or (GSHEET_WRITE_RETRY_BASE_DELAY_SECONDS * attempt)
+                logger.warning(
+                    "%s terkena quota Google Sheets 429, tunggu %s detik sebelum retry %s/%s",
+                    stage,
+                    wait_seconds,
+                    attempt,
+                    GSHEET_WRITE_RETRY_COUNT,
+                    exc_info=exc,
+                )
+            else:
+                wait_seconds = min(GSHEET_WRITE_RETRY_BASE_DELAY_SECONDS, 10 * attempt)
+                logger.warning(
+                    "%s gagal karena error transient Google Sheets, tunggu %s detik sebelum retry %s/%s",
+                    stage,
+                    wait_seconds,
+                    attempt,
+                    GSHEET_WRITE_RETRY_COUNT,
+                    exc_info=exc,
+                )
+
+            if attempt < GSHEET_WRITE_RETRY_COUNT:
+                time.sleep(wait_seconds)
+
+    raise last_error if last_error else RuntimeError(f"{stage}: Google Sheet write gagal tanpa detail.")
+
+
+def open_log_sheet_circuit(exc: Exception) -> None:
+    global LOG_SHEET_DISABLED_UNTIL
+    if not is_transient_google_sheet_error(exc):
+        return
+    LOG_SHEET_DISABLED_UNTIL = max(
+        LOG_SHEET_DISABLED_UNTIL,
+        time.monotonic() + LOG_SHEET_CIRCUIT_BREAK_SECONDS,
+    )
+
+
+def get_sheet_cooldown_remaining(namespace: str) -> float:
+    if namespace == "log":
+        return max(0.0, LOG_SHEET_DISABLED_UNTIL - time.monotonic())
+    return max(0.0, SHEET_DISABLED_UNTIL.get(namespace, 0.0) - time.monotonic())
+
+
+def open_sheet_circuit(namespace: str, exc: Exception) -> None:
+    if not is_transient_google_sheet_error(exc):
+        return
+
+    if namespace == "log":
+        open_log_sheet_circuit(exc)
+        return
+
+    circuit_until = time.monotonic() + SHEET_CIRCUIT_BREAK_SECONDS
+    SHEET_DISABLED_UNTIL[namespace] = max(
+        SHEET_DISABLED_UNTIL.get(namespace, 0.0),
+        circuit_until,
+    )
+
+
+def get_stale_cached_sheet_value(
+    namespace: str,
+    method_name: str,
+    args: tuple[Any, ...],
+    kwargs: dict[str, Any],
+) -> tuple[bool, Any]:
+    if method_name not in READ_CACHEABLE_SHEET_METHODS:
+        return False, None
+
+    has_derived, derived_value = get_derived_cached_value(
+        namespace,
+        method_name,
+        args,
+        kwargs,
+        ttl_seconds=SHEET_STALE_CACHE_TTL_SECONDS,
+    )
+    if has_derived:
+        return True, derived_value
+
+    cached_value = get_cached_value(
+        namespace,
+        method_name,
+        args,
+        kwargs,
+        ttl_seconds=SHEET_STALE_CACHE_TTL_SECONDS,
+    )
+    if cached_value is not None:
+        return True, cached_value
+
+    return False, None
+
+
+def cached_sheet_call(
+    namespace: str,
+    method_name: str,
+    worksheet_getter: Any,
+    worksheet_refresher: Any,
+    *args: Any,
+    retry_count: int | None = None,
+    retry_delay: int | None = None,
+    **kwargs: Any,
+) -> Any:
+    retry_count = retry_count or SHEET_RETRY_COUNT
+    retry_delay = SHEET_RETRY_DELAY_SECONDS if retry_delay is None else retry_delay
+
+    if method_name in READ_CACHEABLE_SHEET_METHODS:
+        has_derived, derived_value = get_derived_cached_value(namespace, method_name, args, kwargs)
         if has_derived:
             return derived_value
-        cached_value = get_cached_value("form", method_name, args, kwargs)
+
+        cached_value = get_cached_value(namespace, method_name, args, kwargs)
         if cached_value is not None:
             return cached_value
 
-    for attempt in range(1, SHEET_RETRY_COUNT + 1):
+    cooldown_remaining = get_sheet_cooldown_remaining(namespace)
+    if cooldown_remaining > 0:
+        has_stale, stale_value = get_stale_cached_sheet_value(namespace, method_name, args, kwargs)
+        if has_stale:
+            logger.info(
+                "%s sheet memakai stale cache untuk %s saat cooldown %s detik",
+                namespace.upper(),
+                method_name,
+                int(cooldown_remaining),
+            )
+            return stale_value
+
+        raise RuntimeError(
+            f"{namespace.upper()} sheet sedang cooldown {int(cooldown_remaining)} detik karena Google Sheets sempat error."
+        )
+
+    last_error: Exception | None = None
+    for attempt in range(1, retry_count + 1):
         try:
-            worksheet = refresh_sheet() if attempt > 1 else sheet
-            method = getattr(worksheet, method_name)
-            result = method(*args, **kwargs)
-            if method_name in cacheable_methods:
-                set_cached_value("form", method_name, args, kwargs, result)
-            if method_name in {"insert_row", "update_cell", "append_row", "append_rows", "batch_update"}:
-                invalidate_cache("form")
+            with GSHEET_OPERATION_LOCK:
+                worksheet = worksheet_refresher() if attempt > 1 else worksheet_getter()
+                actual_worksheet = worksheet.get() if isinstance(worksheet, LazyWorksheet) else worksheet
+                if method_name == "row_values" and len(args) == 1 and not kwargs:
+                    row_number = parse_positive_integer(str(args[0]))
+                    if row_number is None or row_number <= 0:
+                        result = []
+                    else:
+                        max_col = max(1, min(getattr(actual_worksheet, "col_count", 50) or 50, 200))
+                        range_name = f"A{row_number}:{rowcol_to_a1(row_number, max_col)}"
+                        values = actual_worksheet.get(range_name)
+                        result = list(values[0]) if values else []
+                else:
+                    method = getattr(actual_worksheet, method_name)
+                    result = method(*args, **kwargs)
+
+                if method_name in READ_CACHEABLE_SHEET_METHODS:
+                    set_cached_value(namespace, method_name, args, kwargs, result)
+                if method_name in WRITE_SHEET_METHODS:
+                    invalidate_cache(namespace)
+
             return result
         except Exception as exc:
             last_error = exc
             logger.warning(
-                "Sheet call failed: %s attempt %s/%s",
+                "%s sheet call failed: %s attempt %s/%s",
+                namespace.upper(),
                 method_name,
                 attempt,
-                SHEET_RETRY_COUNT,
+                retry_count,
                 exc_info=exc,
             )
-            if attempt < SHEET_RETRY_COUNT:
-                time.sleep(SHEET_RETRY_DELAY_SECONDS)
-    raise last_error if last_error else RuntimeError("Unknown sheet error")
+
+            if is_transient_google_sheet_error(exc):
+                open_sheet_circuit(namespace, exc)
+                has_stale, stale_value = get_stale_cached_sheet_value(namespace, method_name, args, kwargs)
+                if has_stale:
+                    logger.info(
+                        "%s sheet memakai stale cache untuk %s setelah error transient",
+                        namespace.upper(),
+                        method_name,
+                    )
+                    return stale_value
+
+            if attempt < retry_count:
+                time.sleep(retry_delay)
+
+    if last_error is not None:
+        open_sheet_circuit(namespace, last_error)
+    raise last_error if last_error else RuntimeError(f"Unknown {namespace} sheet error")
+
+
+def sheet_call(method_name: str, *args: Any, **kwargs: Any) -> Any:
+    return cached_sheet_call("form", method_name, lambda: sheet, refresh_sheet, *args, **kwargs)
 
 
 def data_sheet_call(method_name: str, *args: Any, **kwargs: Any) -> Any:
-    last_error: Exception | None = None
-    cacheable_methods = {"get_all_records", "get_all_values", "row_values", "col_values", "get"}
-    if method_name in cacheable_methods:
-        has_derived, derived_value = get_derived_cached_value("data", method_name, args, kwargs)
-        if has_derived:
-            return derived_value
-        cached_value = get_cached_value("data", method_name, args, kwargs)
-        if cached_value is not None:
-            return cached_value
-
-    for attempt in range(1, SHEET_RETRY_COUNT + 1):
-        try:
-            worksheet = refresh_data_sheet() if attempt > 1 else data_sheet
-            method = getattr(worksheet, method_name)
-            result = method(*args, **kwargs)
-            if method_name in cacheable_methods:
-                set_cached_value("data", method_name, args, kwargs, result)
-            if method_name in {"insert_row", "update_cell", "append_row", "append_rows", "batch_update"}:
-                invalidate_cache("data")
-            return result
-        except Exception as exc:
-            last_error = exc
-            logger.warning(
-                "Data sheet call failed: %s attempt %s/%s",
-                method_name,
-                attempt,
-                SHEET_RETRY_COUNT,
-                exc_info=exc,
-            )
-            if attempt < SHEET_RETRY_COUNT:
-                time.sleep(SHEET_RETRY_DELAY_SECONDS)
-    raise last_error if last_error else RuntimeError("Unknown data sheet error")
+    return cached_sheet_call("data", method_name, lambda: data_sheet, refresh_data_sheet, *args, **kwargs)
 
 
 def rekap_sheet_call(method_name: str, *args: Any, **kwargs: Any) -> Any:
-    last_error: Exception | None = None
-    cacheable_methods = {"get_all_values", "row_values", "col_values", "get"}
-    if method_name in cacheable_methods:
-        has_derived, derived_value = get_derived_cached_value("rekap", method_name, args, kwargs)
-        if has_derived:
-            return derived_value
-        cached_value = get_cached_value("rekap", method_name, args, kwargs)
-        if cached_value is not None:
-            return cached_value
-
-    for attempt in range(1, SHEET_RETRY_COUNT + 1):
-        try:
-            worksheet = refresh_rekap_sheet() if attempt > 1 else rekap_sheet
-            method = getattr(worksheet, method_name)
-            result = method(*args, **kwargs)
-            if method_name in cacheable_methods:
-                set_cached_value("rekap", method_name, args, kwargs, result)
-            if method_name in {"insert_row", "update_cell", "append_row", "append_rows", "batch_update"}:
-                invalidate_cache("rekap")
-            return result
-        except Exception as exc:
-            last_error = exc
-            logger.warning(
-                "Rekap sheet call failed: %s attempt %s/%s",
-                method_name,
-                attempt,
-                SHEET_RETRY_COUNT,
-                exc_info=exc,
-            )
-            if attempt < SHEET_RETRY_COUNT:
-                time.sleep(SHEET_RETRY_DELAY_SECONDS)
-    raise last_error if last_error else RuntimeError("Unknown rekap sheet error")
+    return cached_sheet_call("rekap", method_name, lambda: rekap_sheet, refresh_rekap_sheet, *args, **kwargs)
 
 
 def log_sheet_call(method_name: str, *args: Any, **kwargs: Any) -> Any:
-    last_error: Exception | None = None
-    cacheable_methods = {"get_all_values", "row_values", "col_values", "get"}
-    if method_name in cacheable_methods:
-        has_derived, derived_value = get_derived_cached_value("log", method_name, args, kwargs)
-        if has_derived:
-            return derived_value
-        cached_value = get_cached_value("log", method_name, args, kwargs)
-        if cached_value is not None:
-            return cached_value
-    for attempt in range(1, SHEET_RETRY_COUNT + 1):
-        try:
-            worksheet = refresh_log_sheet() if attempt > 1 else log_sheet
-            method = getattr(worksheet, method_name)
-            result = method(*args, **kwargs)
-            if method_name in cacheable_methods:
-                set_cached_value("log", method_name, args, kwargs, result)
-            if method_name in {"insert_row", "update_cell", "append_row", "append_rows", "batch_update"}:
-                invalidate_cache("log")
-            return result
-        except Exception as exc:
-            last_error = exc
-            logger.warning(
-                "Log sheet call failed: %s attempt %s/%s",
-                method_name,
-                attempt,
-                SHEET_RETRY_COUNT,
-                exc_info=exc,
-            )
-            if attempt < SHEET_RETRY_COUNT:
-                time.sleep(SHEET_RETRY_DELAY_SECONDS)
-    raise last_error if last_error else RuntimeError("Unknown log sheet error")
+    return cached_sheet_call(
+        "log",
+        method_name,
+        lambda: log_sheet,
+        refresh_log_sheet,
+        *args,
+        retry_count=LOG_SHEET_RETRY_COUNT,
+        **kwargs,
+    )
+
+async def async_cached_sheet_call(
+    namespace: str,
+    method_name: str,
+    worksheet_getter: Any,
+    worksheet_refresher: Any,
+    *args: Any,
+    retry_count: int | None = None,
+    retry_delay: int | None = None,
+    **kwargs: Any,
+) -> Any:
+    loop = asyncio.get_running_loop()
+    return await loop.run_in_executor(
+        None,
+        lambda: cached_sheet_call(
+            namespace,
+            method_name,
+            worksheet_getter,
+            worksheet_refresher,
+            *args,
+            retry_count=retry_count,
+            retry_delay=retry_delay,
+            **kwargs,
+        ),
+    )
+
+async def async_sheet_call(method_name: str, *args: Any, **kwargs: Any) -> Any:
+    return await async_cached_sheet_call("form", method_name, lambda: sheet, refresh_sheet, *args, **kwargs)
+
+async def async_data_sheet_call(method_name: str, *args: Any, **kwargs: Any) -> Any:
+    return await async_cached_sheet_call("data", method_name, lambda: data_sheet, refresh_data_sheet, *args, **kwargs)
+
+async def async_rekap_sheet_call(method_name: str, *args: Any, **kwargs: Any) -> Any:
+    return await async_cached_sheet_call("rekap", method_name, lambda: rekap_sheet, refresh_rekap_sheet, *args, **kwargs)
+
+async def async_log_sheet_call(method_name: str, *args: Any, **kwargs: Any) -> Any:
+    return await async_cached_sheet_call(
+        "log",
+        method_name,
+        lambda: log_sheet,
+        refresh_log_sheet,
+        *args,
+        retry_count=LOG_SHEET_RETRY_COUNT,
+        **kwargs,
+    )
 
 
 def sbb_sheet_call(method_name: str, *args: Any, **kwargs: Any) -> Any:
-    last_error: Exception | None = None
-    cacheable_methods = {"get_all_values", "row_values", "col_values", "get"}
-    if method_name in cacheable_methods:
-        has_derived, derived_value = get_derived_cached_value("sbb", method_name, args, kwargs)
-        if has_derived:
-            return derived_value
-        cached_value = get_cached_value("sbb", method_name, args, kwargs)
-        if cached_value is not None:
-            return cached_value
+    return cached_sheet_call("sbb", method_name, lambda: sbb_sheet, refresh_sbb_sheet, *args, **kwargs)
 
-    for attempt in range(1, SHEET_RETRY_COUNT + 1):
-        try:
-            worksheet = refresh_sbb_sheet() if attempt > 1 else sbb_sheet
-            method = getattr(worksheet, method_name)
-            result = method(*args, **kwargs)
-            if method_name in cacheable_methods:
-                set_cached_value("sbb", method_name, args, kwargs, result)
-            if method_name in {"insert_row", "update_cell", "append_row", "append_rows", "batch_update"}:
-                invalidate_cache("sbb")
-            return result
-        except Exception as exc:
-            last_error = exc
-            logger.warning(
-                "SBB sheet call failed: %s attempt %s/%s",
-                method_name,
-                attempt,
-                SHEET_RETRY_COUNT,
-                exc_info=exc,
-            )
-            if attempt < SHEET_RETRY_COUNT:
-                time.sleep(SHEET_RETRY_DELAY_SECONDS)
-    raise last_error if last_error else RuntimeError("Unknown SBB sheet error")
+
+def surat_tugas_sheet_call(method_name: str, *args: Any, **kwargs: Any) -> Any:
+    return cached_sheet_call(
+        "surat_tugas",
+        method_name,
+        lambda: surat_tugas_sheet,
+        refresh_surat_tugas_sheet,
+        *args,
+        **kwargs,
+    )
+
+
+def jadwal_kehadiran_sheet_call(method_name: str, *args: Any, **kwargs: Any) -> Any:
+    return cached_sheet_call(
+        "jadwal",
+        method_name,
+        lambda: jadwal_kehadiran_sheet,
+        refresh_jadwal_kehadiran_sheet,
+        *args,
+        **kwargs,
+    )
 
 
 def normalize_text(value: str) -> str:
@@ -911,6 +1618,380 @@ def build_teknisi_display_name(nama: str, occurrence: int) -> str:
     return normalize_text(nama)
 
 
+STATIC_TEKNISI_REAL_JOB_GROUPS: dict[str, list[str]] = {
+    "ASSURANCE [SEKTOR]": [
+        "ABDA SABIKUL HASAN MAULANA",
+        "NUGROHO ATMOJO",
+        "HENDRA KURNIANTO NEDI ARDI",
+        "MUHAMMAD HARMOKO",
+        "AGUS IRFAN",
+        "HENDRIK IRAWAN",
+        "WAHYU RENO BASUKI",
+        "KURNIAWAN NOVIANTO",
+        "IBNU NOORHIDAYAT",
+        "HAIRANI",
+        "MUHAMMAD AYUB",
+        "BUDIMAN SUJAT NIVAN",
+        "ARIS WINATAE",
+        "ARIF",
+        "ADITYA",
+        "IRVAN WAHYU DINATA",
+        "MUHAMMAD LUTFIE",
+        "SYAIFUL YUSUF",
+        "AHMAD DJALALUDIN AKBAR",
+        "NOPRIYANTO",
+        "RIDWAN SYANDY",
+        "AHMAD RIJANI",
+    ],
+    "BGES CCAN": [
+        "FADILLAH",
+        "MUHASIM",
+        "SYAHRANI",
+        "ADJIE BUDIMAN NOOR",
+        "DIDIK HENDRA LESMANA",
+        "WAHYU PRATAMA",
+    ],
+    "BGES SPBU": ["AGUS KURNIAWAN", "ANDI PRATAMA"],
+    "HSA": ["MOHAMAD NOOR"],
+    "KORLAP": ["AMIE", "ALRASYID SIDIK HELWANSYAH"],
+    "MTEL": ["IMAM SAFII", "SUHARYANTO"],
+    "WIFI ID": ["MUHAMAD MUKHLIS", "HANGGA REKSA PUTRA PRADANA"],
+    "MT MYREP": [
+        "AMIN SAIFULLOH",
+        "MUHAMAD AHRANI",
+        "DODY FITRIANOOR",
+        "MUHAMAD RIZKI",
+        "NOOR WANDY",
+        "AHMAD NUR HUDA",
+    ],
+    "MAINTENANCE": [
+        "NUR RAHMANI",
+        "ARDIWAN MAHENDRA",
+        "ANDRY LASMANA S",
+        "SLAMET MUGIANTO",
+        "YOYON SETIAWAN",
+        "ARIF RAHMAN HAKIM",
+        "MANG HAIRANI",
+        "MUHAMMAD YASIR",
+        "SATRIADI",
+        "RANGGEANTO",
+    ],
+    "NODE B": [
+        "KIFLI",
+        "DADANG PERMANA",
+        "DARMAWAN HERIZAL",
+        "RADITHA",
+        "M. YUSUF ERLANGGAN",
+        "ARDIANSYAH",
+        "SLAMET RIYADI",
+        "RYAN",
+    ],
+    "PROVISIONING": [
+        "SUYADI",
+        "BOBI PRATAMA",
+        "PERI WAHYUGI",
+        "CRISTIAN DILLAH NAPASHA",
+        "RIPANI",
+        "MUHAMMAD DZIKRI",
+        "MUHAMMAD FAJAR HIKMAWAN",
+        "DENI ANDREAS",
+        "AHMAD FAHMI",
+        "GAGAS SATRIA WIBOWO",
+        "SIGIT PRASETYA",
+        "IRWAN MAULANA",
+        "MUHAMMAD LATIF",
+        "RUDIANSYAH",
+        "DONI MARTIN",
+        "WISNU DARMAJI",
+        "JEFPRI INDRA LESMANA",
+        "SONI DEWANTARA",
+        "GATOT SUKOYONO",
+        "MUHAMMAD YUSUF ABRIANSAH",
+        "PANJI SAPUTRA",
+        "NORDIN HABIBI",
+    ],
+    "MO": ["SISWANTO"],
+    "OSA": ["ANDRI ANGGARA"],
+    "RESIGN": ["MUHAMMAD TARMIZI"],
+    "WILSUS": ["RIAN SARWANDI", "RIAN FIRMANTO", "AHMAD SYAZALLI", "SLAMET RIANTO"],
+}
+
+
+STATIC_TEKNISI_NAME_ALIASES = {
+    "MUHAMAD LUTHFIE": "MUHAMMAD LUTFIE",
+    "SYAIFULLAH YUSUF": "SYAIFUL YUSUF",
+    "CHRISTIAN DILLAH NAPASHA": "CRISTIAN DILLAH NAPASHA",
+    "MUHAMMAD FAJAR": "MUHAMMAD FAJAR HIKMAWAN",
+    "GAGAS SATRIO WIBOWO": "GAGAS SATRIA WIBOWO",
+    "RADITHA WIDIARNO": "RADITHA",
+    "MUHAMMAD YUSUF ERLANGGA": "M. YUSUF ERLANGGAN",
+    "FEBRI HARIYANTO": "RYAN",
+}
+
+
+REAL_JOB_LABEL_ALIASES = {
+    "TEKNISI_B2C": "ASSURANCE [SEKTOR]",
+    "TEKNISI_ASSURANCE": "ASSURANCE [SEKTOR]",
+    "ASSURANCE B2C": "ASSURANCE [SEKTOR]",
+    "TEKNISI_PROVISIONING": "PROVISIONING",
+    "TEKNISI_PROV": "PROVISIONING",
+    "TEKNISI_TSEL": "NODE B",
+    "TEKNISI_NODE B": "NODE B",
+    "TEKNISI_NODEB": "NODE B",
+    "TEKNISI_SPBU": "BGES SPBU",
+    "TEKNISI_MITRATEL": "MTEL",
+    "TEKNISI_MTEL": "MTEL",
+    "TEKNISI_PROV_MYREPUBLIC": "MT MYREP",
+    "TEKNISI_MYREP": "MT MYREP",
+    "TEKNISI_WIFI": "WIFI ID",
+    "TEKNISI_WILSUS": "WILSUS",
+    "TEKNISI_MAINTENANCE": "MAINTENANCE",
+    "TEKNISI_FTM": "BGES CCAN",
+}
+
+
+def normalize_real_job_label(real_job: str) -> str:
+    normalized = normalize_text(real_job).upper()
+    return REAL_JOB_LABEL_ALIASES.get(normalized, normalized)
+
+
+def build_static_teknisi_records() -> list[dict[str, str]]:
+    records: list[dict[str, str]] = []
+    seen: set[str] = set()
+    for real_job, names in STATIC_TEKNISI_REAL_JOB_GROUPS.items():
+        for name in names:
+            normalized_name = normalize_name_key(name)
+            if normalized_name in seen:
+                continue
+            seen.add(normalized_name)
+            records.append(
+                {
+                    "nama teknisi": name,
+                    "job id real": real_job,
+                    "real job": real_job,
+                }
+            )
+    for name in TEKNISI_OPTIONS:
+        normalized_name = normalize_name_key(name)
+        if normalized_name in seen:
+            continue
+        seen.add(normalized_name)
+        records.append({"nama teknisi": name, "job id real": "", "real job": ""})
+    return records
+
+
+def db_technicians_to_master_records(technicians: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    records: list[dict[str, Any]] = []
+    for technician in technicians:
+        full_name = normalize_text(technician.get("full_name", ""))
+        if not full_name:
+            continue
+        raw = technician.get("raw") if isinstance(technician.get("raw"), dict) else {}
+        record = dict(raw)
+        telegram_chat_id = str(
+            technician.get("telegram_chat_id")
+            or technician.get("chat_id")
+            or technician.get("telegram_user_id")
+            or ""
+        ).strip()
+        record.update(
+            {
+                "nama teknisi": full_name,
+                "nik": str(technician.get("nik") or "").strip(),
+                "real job": str(technician.get("job_id_real") or "").strip(),
+                "job id real": str(technician.get("job_id_real") or "").strip(),
+                "job tactical": str(technician.get("job_tactical") or "").strip(),
+                "stream": str(technician.get("stream") or "").strip(),
+                "sto": str(technician.get("sto") or "").strip(),
+                "service area": str(technician.get("service_area") or "").strip(),
+                "mitra": str(technician.get("mitra") or "").strip(),
+                "telegram username": str(technician.get("telegram_username") or "").strip().lstrip("@"),
+                "telegram user id": telegram_chat_id,
+                "chat id": telegram_chat_id,
+            }
+        )
+        records.append(record)
+    return records
+
+
+def load_data_master_records_cache(max_age_seconds: int | None = None) -> list[dict[str, Any]]:
+    try:
+        if not DATA_MASTER_CACHE_FILE.exists():
+            return []
+        payload = json.loads(DATA_MASTER_CACHE_FILE.read_text(encoding="utf-8"))
+        if max_age_seconds is not None and isinstance(payload, dict):
+            updated_at = str(payload.get("updated_at", "")).strip()
+            if updated_at:
+                try:
+                    cache_age = datetime.now(LOCAL_TIMEZONE) - datetime.fromisoformat(updated_at)
+                    if cache_age.total_seconds() > max_age_seconds:
+                        return []
+                except Exception:
+                    return []
+        records = payload.get("records") if isinstance(payload, dict) else None
+        if isinstance(records, list):
+            return [record for record in records if isinstance(record, dict)]
+    except Exception:
+        logger.warning("Cache DATA master lokal belum bisa dibaca", exc_info=True)
+    return []
+
+
+def save_data_master_records_cache(records: list[dict[str, Any]]) -> None:
+    try:
+        DATA_MASTER_CACHE_FILE.parent.mkdir(parents=True, exist_ok=True)
+        payload = {
+            "updated_at": datetime.now(LOCAL_TIMEZONE).isoformat(),
+            "records": records,
+        }
+        DATA_MASTER_CACHE_FILE.write_text(json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8")
+    except Exception:
+        logger.warning("Cache DATA master lokal belum bisa disimpan", exc_info=True)
+
+
+def load_data_master_records_memory() -> list[dict[str, Any]]:
+    if not DATA_MASTER_MEMORY_RECORDS:
+        return []
+    if time.monotonic() - DATA_MASTER_MEMORY_UPDATED > DATA_MASTER_MEMORY_TTL_SECONDS:
+        return []
+    return [dict(record) for record in DATA_MASTER_MEMORY_RECORDS]
+
+
+def save_data_master_records_memory(records: list[dict[str, Any]]) -> None:
+    global DATA_MASTER_MEMORY_RECORDS, DATA_MASTER_MEMORY_UPDATED
+    DATA_MASTER_MEMORY_RECORDS = [dict(record) for record in records if isinstance(record, dict)]
+    DATA_MASTER_MEMORY_UPDATED = time.monotonic()
+
+
+def update_data_master_contact_cache(nama_teknisi: str, username: str, chat_id: str) -> bool:
+    normalized_target = normalize_name_key(nama_teknisi)
+    if not normalized_target or (not username and not chat_id):
+        return False
+
+    records = load_data_master_records_cache()
+    if not records:
+        return False
+
+    updated = False
+    normalized_username = username.strip().lstrip("@")
+    normalized_chat_id = chat_id.strip()
+    for record in records:
+        candidate_names = {
+            normalize_name_key(find_record_value(record, "nama teknisi", "nama", "teknisi")),
+            normalize_name_key(str(record.get("_display_nama", ""))),
+        }
+        alias_target = STATIC_TEKNISI_NAME_ALIASES.get(normalized_target)
+        if alias_target:
+            candidate_names.add(normalize_name_key(alias_target))
+        if normalized_target not in candidate_names:
+            continue
+
+        if normalized_username:
+            record["telegram username"] = normalized_username
+            record["username"] = normalized_username
+        if normalized_chat_id:
+            record["chat id"] = normalized_chat_id
+            record["telegram user id"] = normalized_chat_id
+        updated = True
+        break
+
+    if updated:
+        save_data_master_records_cache(records)
+    return updated
+
+
+def sync_teknisi_contact_after_isi(nama_teknisi: str, username: str, chat_id: str) -> None:
+    if not nama_teknisi or (not username and not chat_id):
+        return
+
+    try:
+        update_data_master_contact_cache(nama_teknisi, username, chat_id)
+    except Exception:
+        logger.warning("Gagal update kontak Telegram di cache DATA lokal", exc_info=True)
+
+    if db_write_available():
+        try:
+            postgres_store.update_technician_contact(nama_teknisi, username=username, chat_id=chat_id)
+        except Exception as exc:
+            mark_db_write_error(exc, "Kontak teknisi Supabase")
+            logger.warning("Gagal update kontak Telegram di Postgres", exc_info=True)
+
+    if DATA_CONTACT_SYNC_ENABLED:
+        try:
+            update_data_telegram_contact_for_teknisi(nama_teknisi, username, chat_id)
+        except Exception:
+            logger.warning("Gagal update kontak Telegram ke Google DATA; cache lokal/DB tetap dipakai", exc_info=True)
+
+
+def load_form_absen_values_cache() -> list[list[str]]:
+    try:
+        if not FORM_ABSEN_CACHE_FILE.exists():
+            return []
+        payload = json.loads(FORM_ABSEN_CACHE_FILE.read_text(encoding="utf-8"))
+        rows = payload.get("rows") if isinstance(payload, dict) else None
+        if isinstance(rows, list):
+            return [
+                [str(cell) for cell in row]
+                for row in rows
+                if isinstance(row, list)
+            ]
+    except Exception:
+        logger.warning("Cache FORM ABSEN lokal belum bisa dibaca", exc_info=True)
+    return []
+
+
+def save_form_absen_values_cache(rows: list[list[Any]]) -> None:
+    try:
+        normalized_rows = [[str(cell) for cell in row] for row in rows if isinstance(row, list)]
+        if not normalized_rows:
+            return
+        existing_rows = load_form_absen_values_cache()
+        if len(normalized_rows) <= 1 and len(existing_rows) > 1:
+            logger.warning(
+                "Cache FORM ABSEN tidak ditimpa karena data baru hanya header, existing rows=%s",
+                len(existing_rows),
+            )
+            return
+        header = normalized_rows[:1]
+        body = normalized_rows[1:]
+        if len(body) > FORM_ABSEN_CACHE_MAX_ROWS:
+            body = body[-FORM_ABSEN_CACHE_MAX_ROWS:]
+        FORM_ABSEN_CACHE_FILE.parent.mkdir(parents=True, exist_ok=True)
+        payload = {
+            "updated_at": datetime.now(LOCAL_TIMEZONE).isoformat(),
+            "rows": header + body,
+        }
+        FORM_ABSEN_CACHE_FILE.write_text(json.dumps(payload, ensure_ascii=False), encoding="utf-8")
+    except Exception:
+        logger.warning("Cache FORM ABSEN lokal belum bisa disimpan", exc_info=True)
+
+
+def append_form_absen_values_cache(headers: list[str], row: list[Any]) -> None:
+    if not headers or not row:
+        return
+    cached_rows = load_form_absen_values_cache()
+    if not cached_rows:
+        cached_rows = [[str(cell) for cell in headers]]
+    cached_rows.append([str(cell) for cell in row])
+    save_form_absen_values_cache(cached_rows)
+
+
+def get_form_absen_values_for_report() -> tuple[list[str], list[list[str]]]:
+    if FORM_ABSEN_LIVE_READ_ENABLED:
+        try:
+            rows = sheet_call("get_all_values")
+            if rows:
+                normalized_rows = [[str(cell) for cell in row] for row in rows]
+                save_form_absen_values_cache(normalized_rows)
+                return normalized_rows[0], normalized_rows
+        except Exception as exc:
+            logger.warning("Gagal membaca FORM ABSEN live, pakai cache lokal bila ada", exc_info=exc)
+
+    cached_rows = load_form_absen_values_cache()
+    if cached_rows:
+        return cached_rows[0], cached_rows
+    raise RuntimeError("FORM ABSEN belum bisa dibaca dan cache lokal belum tersedia.")
+
+
 def prepare_teknisi_records(records: list[dict[str, Any]]) -> list[dict[str, Any]]:
     processed: list[dict[str, Any]] = []
     name_counts: dict[str, int] = {}
@@ -936,18 +2017,48 @@ def prepare_teknisi_records(records: list[dict[str, Any]]) -> list[dict[str, Any
 
 
 def get_teknisi_master_records() -> list[dict[str, Any]]:
+    memory_records = load_data_master_records_memory()
+    if memory_records:
+        return prepare_teknisi_records(memory_records)
+
+    if db_read_available():
+        try:
+            db_records = db_technicians_to_master_records(postgres_store.fetch_technicians())
+            if db_records:
+                save_data_master_records_memory(db_records)
+                save_data_master_records_cache(db_records)
+                return prepare_teknisi_records(db_records)
+        except Exception as exc:
+            mark_db_read_error(exc, "Master teknisi Supabase")
+            logger.warning("Gagal membaca master teknisi dari Supabase, fallback ke cache/Sheets", exc_info=exc)
+
+    cached_records = load_data_master_records_cache(DATA_MASTER_CACHE_TTL_SECONDS)
+    if cached_records:
+        save_data_master_records_memory(cached_records)
+        return prepare_teknisi_records(cached_records)
+
+    if not GSHEET_READ_FALLBACK_ENABLED:
+        return prepare_teknisi_records(build_static_teknisi_records())
+
     try:
         records = data_sheet_call("get_all_records")
     except Exception as exc:
-        logger.warning("Gagal membaca sheet DATA, pakai daftar lokal", exc_info=exc)
-        fallback_records = [{"nama teknisi": nama} for nama in list(dict.fromkeys(TEKNISI_OPTIONS))]
-        return prepare_teknisi_records(fallback_records)
+        logger.warning("Gagal membaca sheet DATA, pakai cache master lokal/static", exc_info=exc)
+        cached_records = load_data_master_records_cache()
+        if cached_records:
+            return prepare_teknisi_records(cached_records)
+        return prepare_teknisi_records(build_static_teknisi_records())
 
     teknisi_records = prepare_teknisi_records(records)
     if not teknisi_records:
-        fallback_records = [{"nama teknisi": nama} for nama in list(dict.fromkeys(TEKNISI_OPTIONS))]
-        return prepare_teknisi_records(fallback_records)
+        cached_records = load_data_master_records_cache()
+        if cached_records:
+            save_data_master_records_memory(cached_records)
+            return prepare_teknisi_records(cached_records)
+        return prepare_teknisi_records(build_static_teknisi_records())
 
+    save_data_master_records_memory(records)
+    save_data_master_records_cache(records)
     return teknisi_records
 
 
@@ -963,25 +2074,45 @@ def get_teknisi_options(
     if not available_only:
         return cleaned
 
-    headers = sheet_call("row_values", 1)
     target = target_date or get_target_absen_date()
+    if db_read_available():
+        try:
+            attendance_rows = postgres_store.fetch_attendance_for_date(target)
+            hadir_keys = {
+                postgres_store.normalize_name(row.get("full_name") or row.get("normalized_name") or "")
+                for row in attendance_rows
+            }
+            return [nama for nama in cleaned if postgres_store.normalize_name(nama) not in hadir_keys]
+        except Exception as exc:
+            mark_db_read_error(exc, "Filter teknisi tersedia Supabase")
+            logger.warning("Gagal filter teknisi tersedia dari Supabase, fallback cache/Sheets", exc_info=exc)
+
+    if not GSHEET_READ_FALLBACK_ENABLED:
+        return cleaned
+
+    headers = sheet_call("row_values", 1)
     hadir_hari_ini = get_absen_today_map(headers, target.strftime("%d/%m/%Y"))
     return [nama for nama in cleaned if nama not in hadir_hari_ini]
 
 
 def get_teknisi_profile(nama_teknisi: str) -> dict[str, str]:
+    target_keys = {normalize_name_key(nama_teknisi)}
+    alias_target = STATIC_TEKNISI_NAME_ALIASES.get(normalize_text(nama_teknisi).upper())
+    if alias_target:
+        target_keys.add(normalize_name_key(alias_target))
     for record in get_teknisi_master_records():
         nama = find_record_value(record, "nama teknisi", "nama", "teknisi")
         display_name = str(record.get("_display_nama", "")).strip()
-        if nama == nama_teknisi or display_name == nama_teknisi:
+        if normalize_name_key(nama) in target_keys or normalize_name_key(display_name) in target_keys:
+            raw_real_job = find_record_value(
+                record,
+                "real job",
+                "real_job",
+                "job id real",
+            )
             return {
                 "nik": find_record_value(record, "nik"),
-                "real_job": find_record_value(
-                    record,
-                    "real job",
-                    "real_job",
-                    "job id real",
-                ),
+                "real_job": normalize_real_job_label(raw_real_job),
                 "job_tactical": find_record_value(
                     record,
                     "job tactical",
@@ -1001,11 +2132,7 @@ def get_teknisi_profile(nama_teknisi: str) -> dict[str, str]:
                 ).lstrip("@"),
                 "telegram_chat_id": find_record_value(
                     record,
-                    "telegram chat id",
-                    "chat id telegram",
-                    "telegram id",
-                    "chat id",
-                    "user id",
+                    *TELEGRAM_CHAT_ID_ALIASES,
                 ),
             }
     return {
@@ -1059,10 +2186,7 @@ def get_ops_approver_contacts() -> list[dict[str, str]]:
         chat_id = normalize_text(
             find_record_value(
                 record,
-                "telegram chat id",
-                "chat id telegram",
-                "telegram id",
-                "chat id",
+                *TELEGRAM_CHAT_ID_ALIASES,
             )
         )
         if not chat_id or chat_id in seen_chat_ids:
@@ -1095,6 +2219,8 @@ def get_ops_approver_contacts() -> list[dict[str, str]]:
 def is_ops_approver_user(update: Update) -> bool:
     if update.effective_user is None:
         return False
+    if is_owner_user(update):
+        return True
 
     current_chat_id = str(update.effective_user.id).strip()
     current_username = normalize_text(update.effective_user.username or "").lstrip("@").lower()
@@ -1145,7 +2271,7 @@ def get_data_contact_columns(headers: list[str]) -> tuple[int | None, int | None
             nama_column = index
         elif header_matches(header, "telegram username", "username telegram", "telegram user", "username"):
             username_column = index
-        elif header_matches(header, "telegram chat id", "chat id telegram", "telegram id", "chat id", "user id"):
+        elif header_matches(header, *TELEGRAM_CHAT_ID_ALIASES):
             chat_id_column = index
     return nama_column, username_column, chat_id_column
 
@@ -1276,15 +2402,23 @@ def update_data_telegram_contact_for_teknisi(nama_teknisi: str, username: str, c
 def update_data_telegram_contact_by_chat_id(chat_id: str, username: str) -> None:
     normalized_chat_id = chat_id.strip()
     normalized_username = username.strip().lstrip("@")
-    if not normalized_chat_id:
+    if not normalized_chat_id or not DATA_CONTACT_SYNC_ENABLED:
+        return
+
+    cache_key = f"{normalized_chat_id}|{normalized_username}"
+    now = time.monotonic()
+    last_attempt = DATA_CONTACT_SYNC_CACHE.get(cache_key, 0.0)
+    if now - last_attempt < DATA_CONTACT_SYNC_TTL_SECONDS:
         return
 
     headers = data_sheet_call("row_values", 1)
     _, username_column, chat_id_column = get_data_contact_columns(headers)
     if chat_id_column is None:
+        DATA_CONTACT_SYNC_CACHE[cache_key] = now
         return
 
     all_rows = data_sheet_call("get_all_values")
+    DATA_CONTACT_SYNC_CACHE[cache_key] = now
     for row_index, row in enumerate(all_rows[1:], start=2):
         existing_chat_id = row[chat_id_column - 1].strip() if len(row) >= chat_id_column else ""
         if existing_chat_id != normalized_chat_id:
@@ -1303,6 +2437,9 @@ def update_data_telegram_contact_by_chat_id(chat_id: str, username: str) -> None
 
 
 def sync_data_contacts_from_log() -> None:
+    if not DATA_CONTACT_SYNC_ENABLED or not GSHEET_READ_FALLBACK_ENABLED:
+        return
+
     try:
         log_headers = log_sheet_call("row_values", 1)
         command_column, detail_column, username_column, chat_id_column = get_log_contact_columns(log_headers)
@@ -1367,7 +2504,22 @@ def build_pending_approval_key(nik: str, chat_id: str) -> str:
     return ""
 
 
-def get_pending_approval_entries() -> list[dict[str, str]]:
+def build_pending_approval_entry_from_db_row(row: dict[str, Any]) -> dict[str, str]:
+    requested_at = row.get("requested_at")
+    timestamp = requested_at.strftime("%d/%m/%Y %H:%M:%S") if hasattr(requested_at, "strftime") else ""
+    return {
+        "key": normalize_text(str(row.get("approval_key") or build_pending_approval_key(row.get("nik", ""), row.get("telegram_chat_id", "")))),
+        "nik": normalize_text(str(row.get("nik") or "")),
+        "sto": normalize_text(str(row.get("sto") or "")),
+        "service_area": normalize_text(str(row.get("service_area") or "")),
+        "timestamp": timestamp,
+        "full_name": normalize_text(str(row.get("full_name") or "")),
+        "username": normalize_text(str(row.get("telegram_username") or "")).lstrip("@"),
+        "chat_id": normalize_text(str(row.get("telegram_chat_id") or "")),
+    }
+
+
+def get_pending_approval_entries_from_log() -> list[dict[str, str]]:
     headers = ensure_log_sheet_headers()
     all_rows = log_sheet_call("get_all_values")
 
@@ -1427,6 +2579,20 @@ def get_pending_approval_entries() -> list[dict[str, str]]:
     return entries
 
 
+def get_pending_approval_entries() -> list[dict[str, str]]:
+    if db_read_available():
+        try:
+            db_rows = postgres_store.fetch_pending_account_approvals(limit=300)
+            return [build_pending_approval_entry_from_db_row(row) for row in db_rows]
+        except Exception as exc:
+            mark_db_read_error(exc, "Pending approval akun Supabase")
+            logger.warning("Gagal membaca pending approval akun dari Supabase, fallback LOG bila aktif", exc_info=exc)
+
+    if not GSHEET_READ_FALLBACK_ENABLED:
+        return []
+    return get_pending_approval_entries_from_log()
+
+
 def find_pending_approval_entry(identifier: str) -> dict[str, str] | None:
     lookup = normalize_text(identifier)
     lookup_nik = normalize_nik_key(identifier)
@@ -1436,6 +2602,66 @@ def find_pending_approval_entry(identifier: str) -> dict[str, str] | None:
         if lookup and entry.get("chat_id", "").strip() == lookup:
             return entry
     return None
+
+
+def get_pending_ops_approval_entries(limit: int | None = None) -> list[dict[str, Any]]:
+    headers, all_rows = get_sbb_headers_and_rows()
+    status_column = find_form_column_index(headers, "status")
+    timestamp_column = find_form_column_index(headers, "timestamp", "waktu", "datetime")
+    if status_column is None:
+        return []
+
+    fallback_timestamp = datetime.min.replace(tzinfo=LOCAL_TIMEZONE)
+    entries: list[dict[str, Any]] = []
+    for row_index, row in enumerate(all_rows[1:], start=2):
+        status = row[status_column - 1].strip().upper() if len(row) >= status_column else ""
+        if status not in {"", "PENDING"}:
+            continue
+        entry: dict[str, Any] = {"row_index": row_index}
+        for index, header in enumerate(headers, start=1):
+            entry[header.strip().lower()] = row[index - 1].strip() if len(row) >= index else ""
+        timestamp_value = row[timestamp_column - 1].strip() if timestamp_column is not None and len(row) >= timestamp_column else ""
+        entry["_parsed_timestamp"] = parse_sheet_timestamp(timestamp_value) or fallback_timestamp
+        entries.append(entry)
+
+    entries.sort(key=lambda item: item.get("_parsed_timestamp") or fallback_timestamp, reverse=True)
+    if limit is not None:
+        return entries[:limit]
+    return entries
+
+
+def build_owner_pending_approval_reminder_message() -> str:
+    pending_accounts = get_pending_approval_entries()
+    pending_ops = get_pending_ops_approval_entries(limit=8)
+    if not pending_accounts and not pending_ops:
+        return ""
+
+    sections: list[str] = [
+        f"👤 Pending akun: {len(pending_accounts)}",
+        f"🧾 Pending OPS: {len(get_pending_ops_approval_entries())}",
+    ]
+
+    if pending_accounts:
+        account_lines = []
+        for entry in pending_accounts[:5]:
+            account_lines.append(
+                f"• NIK {entry.get('nik', '-')} | {format_display_value(entry.get('full_name'), 'Tanpa nama')} | "
+                f"{format_display_value(entry.get('sto'), 'Tanpa STO')}"
+            )
+        sections.append(report_section("AKUN MENUNGGU APPROVAL", "\n".join(account_lines)))
+
+    if pending_ops:
+        ops_lines = []
+        for entry in pending_ops:
+            ops_lines.append(
+                f"• {format_display_value(entry.get('request id'), 'Tanpa ID')} | "
+                f"{format_display_value(entry.get('nama teknisi'), 'Tanpa nama')} | "
+                f"{format_rupiah(entry.get('nominal', '0'))}"
+            )
+        sections.append(report_section("OPS MENUNGGU APPROVAL", "\n".join(ops_lines)))
+
+    sections.append("Buka web approval atau proses dari bot agar antrean tidak menumpuk.")
+    return f"{report_title('⏰ REMINDER APPROVAL OWNER')}\n\n" + "\n\n".join(sections)
 
 
 def build_pending_approval_list_message(entries: list[dict[str, str]]) -> str:
@@ -1474,7 +2700,13 @@ def build_pending_approval_list_message(entries: list[dict[str, str]]) -> str:
 def build_teknisi_telegram_contact_map() -> dict[str, dict[str, str]]:
     contacts: dict[str, dict[str, str]] = {}
 
-    for record in get_teknisi_master_records():
+    try:
+        master_records = get_teknisi_master_records()
+    except Exception as exc:
+        logger.warning("Gagal membaca DATA untuk peta kontak Telegram", exc_info=exc)
+        master_records = []
+
+    for record in master_records:
         display_name = str(record.get("_display_nama", "")).strip()
         raw_name = find_record_value(record, "nama teknisi", "nama", "teknisi")
         username = find_record_value(
@@ -1484,14 +2716,7 @@ def build_teknisi_telegram_contact_map() -> dict[str, dict[str, str]]:
             "telegram user",
             "username",
         ).lstrip("@")
-        chat_id = find_record_value(
-            record,
-            "telegram chat id",
-            "chat id telegram",
-            "telegram id",
-            "chat id",
-            "user id",
-        )
+        chat_id = find_record_value(record, *TELEGRAM_CHAT_ID_ALIASES)
         if username or chat_id:
             contact = {"username": username, "chat_id": chat_id}
             if raw_name:
@@ -1499,28 +2724,37 @@ def build_teknisi_telegram_contact_map() -> dict[str, dict[str, str]]:
             if display_name:
                 contacts[display_name] = contact
 
-    form_headers = sheet_call("row_values", 1)
-    nama_column = get_nama_teknisi_column_index(form_headers)
-    username_column, chat_id_column = get_telegram_columns_from_form(form_headers)
-    if nama_column is not None and (username_column is not None or chat_id_column is not None):
-        all_form_rows = sheet_call("get_all_values")
-        for row in reversed(all_form_rows[1:]):
-            existing_nama = row[nama_column - 1].strip() if len(row) >= nama_column else ""
-            if not existing_nama or existing_nama in contacts:
-                continue
+    if db_read_available():
+        return contacts
 
-            username = (
-                row[username_column - 1].strip().lstrip("@")
-                if username_column is not None and len(row) >= username_column
-                else ""
-            )
-            chat_id = (
-                row[chat_id_column - 1].strip()
-                if chat_id_column is not None and len(row) >= chat_id_column
-                else ""
-            )
-            if username or chat_id:
-                contacts[existing_nama] = {"username": username, "chat_id": chat_id}
+    if not GSHEET_READ_FALLBACK_ENABLED:
+        return contacts
+
+    try:
+        form_headers = sheet_call("row_values", 1)
+        nama_column = get_nama_teknisi_column_index(form_headers)
+        username_column, chat_id_column = get_telegram_columns_from_form(form_headers)
+        if nama_column is not None and (username_column is not None or chat_id_column is not None):
+            all_form_rows = sheet_call("get_all_values")
+            for row in reversed(all_form_rows[1:]):
+                existing_nama = row[nama_column - 1].strip() if len(row) >= nama_column else ""
+                if not existing_nama or existing_nama in contacts:
+                    continue
+
+                username = (
+                    row[username_column - 1].strip().lstrip("@")
+                    if username_column is not None and len(row) >= username_column
+                    else ""
+                )
+                chat_id = (
+                    row[chat_id_column - 1].strip()
+                    if chat_id_column is not None and len(row) >= chat_id_column
+                    else ""
+                )
+                if username or chat_id:
+                    contacts[existing_nama] = {"username": username, "chat_id": chat_id}
+    except Exception as exc:
+        logger.warning("Gagal membaca fallback kontak Telegram dari FORM ABSEN", exc_info=exc)
 
     try:
         log_headers = log_sheet_call("row_values", 1)
@@ -1537,8 +2771,8 @@ def build_teknisi_telegram_contact_map() -> dict[str, dict[str, str]]:
                 if command != "/isi" or "|" not in detail:
                     continue
 
-                teknisi_name = detail.split("|", 1)[0].strip()
-                if not teknisi_name or teknisi_name in contacts:
+                existing_nama = detail.split("|", 1)[0].strip()
+                if not existing_nama or existing_nama in contacts:
                     continue
 
                 username = (
@@ -1552,7 +2786,7 @@ def build_teknisi_telegram_contact_map() -> dict[str, dict[str, str]]:
                     else ""
                 )
                 if username or chat_id:
-                    contacts[teknisi_name] = {"username": username, "chat_id": chat_id}
+                    contacts[existing_nama] = {"username": username, "chat_id": chat_id}
     except Exception as exc:
         logger.warning("Gagal membaca fallback kontak Telegram dari sheet LOG", exc_info=exc)
 
@@ -1568,19 +2802,53 @@ def get_teknisi_telegram_contact(
     return contact_map.get(nama_teknisi, {"username": "", "chat_id": ""})
 
 
+async def build_teknisi_telegram_contact_map_async() -> dict[str, dict[str, str]]:
+    return await asyncio.to_thread(build_teknisi_telegram_contact_map)
+
+
+async def get_teknisi_telegram_contact_async(
+    nama_teknisi: str,
+    contact_map: dict[str, dict[str, str]] | None = None,
+) -> dict[str, str]:
+    if contact_map is None:
+        contact_map = await build_teknisi_telegram_contact_map_async()
+    return contact_map.get(nama_teknisi, {"username": "", "chat_id": ""})
+
+
 def find_teknisi_by_telegram_identity(chat_id: str = "", username: str = "") -> list[str]:
     normalized_chat_id = str(chat_id).strip()
     normalized_username = str(username).strip().lstrip("@").lower()
     matches: list[str] = []
+
+    if db_read_available():
+        try:
+            db_matches = postgres_store.get_technician_by_telegram_identity(
+                chat_id=normalized_chat_id,
+                username=normalized_username,
+            )
+            names = [normalize_text(row.get("full_name", "")) for row in db_matches if row.get("full_name")]
+            if names:
+                return list(dict.fromkeys(names))
+        except Exception as exc:
+            mark_db_read_error(exc, "Telegram identity Supabase")
+            logger.warning("Gagal cocokkan Telegram identity dari Supabase, fallback master/cache", exc_info=exc)
 
     for record in get_teknisi_master_records():
         nama = str(record.get("_display_nama") or find_record_value(record, "nama teknisi", "nama", "teknisi")).strip()
         if not nama:
             continue
 
-        profile = get_teknisi_profile(nama)
-        profile_chat_id = str(profile.get("telegram_chat_id", "")).strip()
-        profile_username = str(profile.get("telegram_username", "")).strip().lstrip("@").lower()
+        profile_chat_id = find_record_value(
+            record,
+            *TELEGRAM_CHAT_ID_ALIASES,
+        ).strip()
+        profile_username = find_record_value(
+            record,
+            "telegram username",
+            "username telegram",
+            "telegram user",
+            "username",
+        ).strip().lstrip("@").lower()
 
         if normalized_chat_id and profile_chat_id == normalized_chat_id:
             matches.append(nama)
@@ -1588,7 +2856,278 @@ def find_teknisi_by_telegram_identity(chat_id: str = "", username: str = "") -> 
         if normalized_username and profile_username and profile_username == normalized_username:
             matches.append(nama)
 
+    if matches:
+        return list(dict.fromkeys(matches))
+
+    try:
+        contact_map = build_teknisi_telegram_contact_map()
+    except Exception as exc:
+        logger.warning("Gagal membaca fallback identitas Telegram dari FORM/LOG", exc_info=exc)
+        return []
+
+    for nama, contact in contact_map.items():
+        profile_chat_id = str(contact.get("chat_id", "")).strip()
+        profile_username = str(contact.get("username", "")).strip().lstrip("@").lower()
+        if normalized_chat_id and profile_chat_id == normalized_chat_id:
+            matches.append(nama)
+            continue
+        if normalized_username and profile_username and profile_username == normalized_username:
+            matches.append(nama)
+
     return list(dict.fromkeys(matches))
+
+
+async def find_teknisi_by_telegram_identity_async(chat_id: str = "", username: str = "") -> list[str]:
+    normalized_chat_id = str(chat_id).strip()
+    normalized_username = str(username).strip().lstrip("@").lower()
+    matches: list[str] = []
+
+    if db_read_available():
+        try:
+            db_matches = await asyncio.to_thread(
+                postgres_store.get_technician_by_telegram_identity,
+                normalized_chat_id,
+                normalized_username,
+            )
+            names = [normalize_text(row.get("full_name", "")) for row in db_matches if row.get("full_name")]
+            if names:
+                return list(dict.fromkeys(names))
+        except Exception as exc:
+            mark_db_read_error(exc, "Telegram identity Supabase async")
+            logger.warning("Gagal cocokkan Telegram identity dari Supabase async, fallback master/cache", exc_info=exc)
+
+    records = await get_teknisi_master_records_async()
+    for record in records:
+        nama = str(
+            record.get("_display_nama")
+            or find_record_value(record, "nama teknisi", "nama", "teknisi")
+        ).strip()
+        if not nama:
+            continue
+
+        profile_chat_id = find_record_value(
+            record,
+            *TELEGRAM_CHAT_ID_ALIASES,
+        ).strip()
+        profile_username = find_record_value(
+            record,
+            "telegram username",
+            "username telegram",
+            "telegram user",
+            "username",
+        ).strip().lstrip("@").lower()
+
+        if normalized_chat_id and profile_chat_id == normalized_chat_id:
+            matches.append(nama)
+            continue
+        if normalized_username and profile_username and profile_username == normalized_username:
+            matches.append(nama)
+
+    if matches:
+        return list(dict.fromkeys(matches))
+
+    try:
+        contact_map = await build_teknisi_telegram_contact_map_async()
+    except Exception as exc:
+        logger.warning("Gagal membaca fallback identitas Telegram dari FORM/LOG", exc_info=exc)
+        return []
+
+    for nama, contact in contact_map.items():
+        profile_chat_id = str(contact.get("chat_id", "")).strip()
+        profile_username = str(contact.get("username", "")).strip().lstrip("@").lower()
+        if normalized_chat_id and profile_chat_id == normalized_chat_id:
+            matches.append(nama)
+            continue
+        if normalized_username and profile_username and profile_username == normalized_username:
+            matches.append(nama)
+
+    return list(dict.fromkeys(matches))
+
+
+async def get_teknisi_profile_async(nama_teknisi: str) -> dict[str, str]:
+    target_keys = {normalize_name_key(nama_teknisi)}
+    alias_target = STATIC_TEKNISI_NAME_ALIASES.get(normalize_text(nama_teknisi).upper())
+    if alias_target:
+        target_keys.add(normalize_name_key(alias_target))
+    for record in await get_teknisi_master_records_async():
+        nama = find_record_value(record, "nama teknisi", "nama", "teknisi")
+        display_name = str(record.get("_display_nama", "")).strip()
+        if normalize_name_key(nama) in target_keys or normalize_name_key(display_name) in target_keys:
+            raw_real_job = find_record_value(
+                record,
+                "real job",
+                "real_job",
+                "job id real",
+            )
+            return {
+                "nik": find_record_value(record, "nik"),
+                "real_job": normalize_real_job_label(raw_real_job),
+                "job_tactical": find_record_value(
+                    record,
+                    "job tactical",
+                    "job_tactical",
+                    "job id tactical",
+                ),
+                "sto": find_record_value(record, "sto"),
+                "service_area": find_record_value(record, "service area", "sub area", "area"),
+                "mitra": find_record_value(record, "mitra"),
+                "stream_default": find_record_value(record, "stream"),
+                "telegram_username": find_record_value(
+                    record,
+                    "telegram username",
+                    "username telegram",
+                    "telegram user",
+                    "username",
+                ).lstrip("@"),
+                "telegram_chat_id": find_record_value(
+                    record,
+                    *TELEGRAM_CHAT_ID_ALIASES,
+                ),
+            }
+    return {
+        "nik": "",
+        "real_job": "",
+        "job_tactical": "",
+        "sto": "",
+        "stream_default": "",
+        "telegram_username": "",
+        "telegram_chat_id": "",
+    }
+
+
+async def get_latest_absen_for_teknisi_async(nama_teknisi: str) -> dict[str, str]:
+    if db_read_available():
+        try:
+            rows = await asyncio.to_thread(postgres_store.fetch_recent_attendance_for_name, nama_teknisi, 1)
+            if rows:
+                row = rows[0]
+                return {
+                    "nama_teknisi": nama_teknisi,
+                    "tanggal_absen": str(row.get("attendance_date_text") or ""),
+                    "timestamp": str(row.get("input_time_text") or ""),
+                    "status_absen": str(row.get("status_absen") or ""),
+                    "keterangan": str(row.get("keterangan") or ""),
+                    "stream": str(row.get("stream") or ""),
+                }
+        except Exception as exc:
+            mark_db_read_error(exc, "Absen terakhir Supabase async")
+            logger.warning("Gagal membaca absen terakhir dari Supabase async, fallback FORM/cache", exc_info=exc)
+
+    if not GSHEET_READ_FALLBACK_ENABLED:
+        return {
+            "nama_teknisi": nama_teknisi,
+            "tanggal_absen": "",
+            "timestamp": "",
+            "status_absen": "",
+            "keterangan": "",
+            "stream": "",
+        }
+
+    headers = await async_sheet_call("row_values", 1)
+    nama_column = get_nama_teknisi_column_index(headers)
+    tanggal_column = get_tanggal_absen_column_index(headers)
+    timestamp_column = get_timestamp_column_index(headers)
+    status_column = get_status_absen_column_index(headers)
+    keterangan_column = get_keterangan_column_index(headers)
+    stream_column = get_stream_column_index(headers)
+    if nama_column is None or tanggal_column is None or timestamp_column is None:
+        return {
+            "nama_teknisi": nama_teknisi,
+            "tanggal_absen": "",
+            "timestamp": "",
+            "status_absen": "",
+            "keterangan": "",
+            "stream": "",
+        }
+
+    all_rows = await async_sheet_call("get_all_values")
+    latest_row: dict[str, str] = {
+        "nama_teknisi": nama_teknisi,
+        "tanggal_absen": "",
+        "timestamp": "",
+        "status_absen": "",
+        "keterangan": "",
+        "stream": "",
+    }
+    latest_timestamp = None
+    for row in all_rows[1:]:
+        existing_nama = row[nama_column - 1].strip() if len(row) >= nama_column else ""
+        if existing_nama != nama_teknisi:
+            continue
+        existing_timestamp_value = row[timestamp_column - 1].strip() if len(row) >= timestamp_column else ""
+        parsed_timestamp = parse_sheet_timestamp(existing_timestamp_value)
+        if parsed_timestamp is None:
+            continue
+        if latest_timestamp is None or parsed_timestamp > latest_timestamp:
+            latest_timestamp = parsed_timestamp
+            latest_row = {
+                "nama_teknisi": existing_nama,
+                "tanggal_absen": row[tanggal_column - 1].strip() if len(row) >= tanggal_column else "",
+                "timestamp": existing_timestamp_value,
+                "status_absen": row[status_column - 1].strip() if status_column is not None and len(row) >= status_column else "",
+                "keterangan": row[keterangan_column - 1].strip() if keterangan_column is not None and len(row) >= keterangan_column else "",
+                "stream": row[stream_column - 1].strip() if stream_column is not None and len(row) >= stream_column else "",
+            }
+    return latest_row
+
+
+async def get_auto_stream_for_teknisi_async(nama_teknisi: str) -> str:
+    profile = await get_teknisi_profile_async(nama_teknisi)
+    profile_stream = normalize_text(profile.get("stream_default", ""))
+    if profile_stream:
+        return profile_stream
+
+    inferred = infer_stream_from_real_job(profile.get("real_job", ""))
+    if inferred:
+        return inferred
+    profile_real_job = profile.get("real_job", "").strip()
+    if profile_real_job:
+        return profile_real_job
+
+    try:
+        latest_absen = await get_latest_absen_for_teknisi_async(nama_teknisi)
+        latest_stream = normalize_text(latest_absen.get("stream", ""))
+        if latest_stream:
+            return latest_stream
+    except Exception:
+        logger.warning(
+            "Gagal membaca absen terakhir untuk stream otomatis; pakai master/fallback",
+            exc_info=True,
+        )
+
+    return ""
+
+
+async def initialize_form_data_for_teknisi_async(
+    context: ContextTypes.DEFAULT_TYPE,
+    nama_teknisi: str,
+) -> dict[str, str]:
+    form_data = context.user_data.setdefault("form_data", {})
+    form_data.clear()
+    form_data["nama_teknisi"] = nama_teknisi
+    form_data["stream"] = await get_auto_stream_for_teknisi_async(nama_teknisi)
+    return form_data
+
+
+async def resolve_teknisi_for_absen_async(
+    chat_id: str = "",
+    username: str = "",
+    available_today: list[str] | set[str] | None = None,
+) -> dict[str, Any]:
+    matched_names = await find_teknisi_by_telegram_identity_async(chat_id=chat_id, username=username)
+    if not matched_names:
+        return {"status": "unlinked", "nama_teknisi": "", "options": []}
+
+    available_names = set(available_today) if available_today is not None else set(await get_available_teknisi_options_for_today_async())
+    available_matches = [nama for nama in matched_names if nama in available_names]
+
+    if len(available_matches) == 1:
+        return {"status": "resolved", "nama_teknisi": available_matches[0], "options": available_matches}
+    if len(available_matches) > 1:
+        return {"status": "ambiguous", "nama_teknisi": "", "options": available_matches}
+    if len(matched_names) == 1:
+        return {"status": "already_absen", "nama_teknisi": matched_names[0], "options": matched_names}
+    return {"status": "ambiguous_absent", "nama_teknisi": "", "options": matched_names}
 
 
 def infer_stream_from_real_job(real_job: str) -> str:
@@ -1612,16 +3151,25 @@ def get_auto_stream_for_teknisi(nama_teknisi: str) -> str:
     if profile_stream:
         return profile_stream
 
-    latest_absen = get_latest_absen_for_teknisi(nama_teknisi)
-    latest_stream = normalize_text(latest_absen.get("stream", ""))
-    if latest_stream:
-        return latest_stream
-
     inferred = infer_stream_from_real_job(profile.get("real_job", ""))
     if inferred:
         return inferred
+    profile_real_job = profile.get("real_job", "").strip()
+    if profile_real_job:
+        return profile_real_job
 
-    return profile.get("real_job", "").strip()
+    try:
+        latest_absen = get_latest_absen_for_teknisi(nama_teknisi)
+        latest_stream = normalize_text(latest_absen.get("stream", ""))
+        if latest_stream:
+            return latest_stream
+    except Exception:
+        logger.warning(
+            "Gagal membaca absen terakhir untuk stream otomatis; pakai master/fallback",
+            exc_info=True,
+        )
+
+    return ""
 
 
 def initialize_form_data_for_teknisi(
@@ -1642,6 +3190,15 @@ def get_current_isi_teknisi_options(context: ContextTypes.DEFAULT_TYPE) -> list[
     return get_available_teknisi_options_for_today()
 
 
+async def get_current_isi_teknisi_options_async(
+    context: ContextTypes.DEFAULT_TYPE,
+) -> list[str]:
+    scoped_options = context.user_data.get("isi_candidate_options")
+    if scoped_options:
+        return list(scoped_options)
+    return await get_available_teknisi_options_for_today_async()
+
+
 def get_unique_master_field_options(*aliases: str) -> list[str]:
     values: list[str] = []
     for record in get_teknisi_master_records():
@@ -1655,18 +3212,30 @@ def get_pending_sto_options() -> list[str]:
     return get_unique_master_field_options("sto")
 
 
+async def get_pending_sto_options_async() -> list[str]:
+    return await asyncio.to_thread(get_pending_sto_options)
+
+
 def get_pending_service_area_options() -> list[str]:
     options = get_unique_master_field_options("service area", "sub area", "area")
     return options
 
 
-def resolve_teknisi_for_absen(chat_id: str = "", username: str = "") -> dict[str, Any]:
+async def get_pending_service_area_options_async() -> list[str]:
+    return await asyncio.to_thread(get_pending_service_area_options)
+
+
+def resolve_teknisi_for_absen(
+    chat_id: str = "",
+    username: str = "",
+    available_today: list[str] | set[str] | None = None,
+) -> dict[str, Any]:
     matched_names = find_teknisi_by_telegram_identity(chat_id=chat_id, username=username)
     if not matched_names:
         return {"status": "unlinked", "nama_teknisi": "", "options": []}
 
-    available_today = set(get_available_teknisi_options_for_today())
-    available_matches = [nama for nama in matched_names if nama in available_today]
+    available_names = set(available_today) if available_today is not None else set(get_available_teknisi_options_for_today())
+    available_matches = [nama for nama in matched_names if nama in available_names]
 
     if len(available_matches) == 1:
         return {"status": "resolved", "nama_teknisi": available_matches[0], "options": available_matches}
@@ -1691,6 +3260,23 @@ async def submit_pending_approval_request(
         f"STO: {pending_data.get('sto', '-') or '-'} | "
         f"SERVICE AREA: {pending_data.get('service_area', '-') or '-'}"
     )
+    pending_payload = {
+        "nik": pending_data.get("nik", ""),
+        "sto": pending_data.get("sto", ""),
+        "service_area": pending_data.get("service_area", ""),
+        "telegram_username": update.effective_user.username or "",
+        "telegram_chat_id": str(update.effective_user.id),
+        "full_name": update.effective_user.full_name or "",
+        "status": "PENDING",
+        "requested_at": datetime.now(LOCAL_TIMEZONE).strftime("%d/%m/%Y %H:%M:%S"),
+    }
+    if db_write_available():
+        try:
+            await asyncio.to_thread(postgres_store.upsert_pending_account_approval, pending_payload)
+        except Exception as exc:
+            mark_db_write_error(exc, "Pending approval akun Supabase")
+            logger.warning("Gagal menyimpan pending approval akun ke Supabase", exc_info=exc)
+
     await log_bot_usage(
         update,
         "/isi",
@@ -1759,6 +3345,7 @@ def find_rekap_layout() -> dict[str, Any]:
 
     return {
         "values": values,
+        "original_values": [list(row) for row in values],
         "header_row": header_row,
         "nik_col": nik_col,
         "nama_col": nama_col,
@@ -1821,6 +3408,13 @@ def get_layout_cell_value(layout: dict[str, Any], row_index: int, col_index: int
     return str(values[row_index - 1][col_index - 1]).strip()
 
 
+def get_original_layout_cell_value(layout: dict[str, Any], row_index: int, col_index: int) -> str:
+    values = layout.get("original_values") or layout["values"]
+    if len(values) < row_index or len(values[row_index - 1]) < col_index:
+        return ""
+    return str(values[row_index - 1][col_index - 1]).strip()
+
+
 def set_layout_cell_value(layout: dict[str, Any], row_index: int, col_index: int, value: Any) -> None:
     values = layout["values"]
     while len(values) < row_index:
@@ -1844,15 +3438,15 @@ def batch_update_rekap_cells(layout: dict[str, Any], updates: list[tuple[int, in
         if key in seen:
             continue
         seen.add(key)
-        current_value = get_layout_cell_value(layout, row_index, col_index)
+        current_value = get_original_layout_cell_value(layout, row_index, col_index)
         new_value = str(value)
-        force_day_write = col_index in day_col_set
-        if current_value != new_value or force_day_write:
+        value_changed = current_value != new_value
+        if value_changed:
             set_layout_cell_value(layout, row_index, col_index, new_value)
             a1 = rowcol_to_a1(row_index, col_index)
             filtered_updates.append({"range": a1, "values": [[new_value]]})
 
-        if sheet_id is not None and col_index in day_col_set and new_value.upper() == "A":
+        if sheet_id is not None and value_changed and col_index in day_col_set and new_value.upper() == "A":
             format_requests.append(
                 {
                     "repeatCell": {
@@ -2050,8 +3644,43 @@ def build_form_status_lookup(target_date: datetime) -> tuple[dict[str, str], dic
     return by_name, by_nik
 
 
+def persist_rekap_snapshot_to_db(target_date: datetime | None = None, source: str = "sync_rekap") -> bool:
+    if not db_write_available():
+        return False
+
+    target = target_date or get_target_absen_date()
+    stats = build_absen_stats(target)
+    payload = {
+        "rekap_date": target.strftime("%d/%m/%Y"),
+        "tanggal_absen": stats["tanggal_absen"],
+        "total_count": stats["total_count"],
+        "hadir_count": stats["hadir_count"],
+        "belum_count": stats["belum_count"],
+        "tepat_waktu_count": stats["tepat_waktu_count"],
+        "telat_count": stats["telat_count"],
+        "persen_hadir": stats["persen_hadir"],
+        "persen_belum": stats["persen_belum"],
+        "job_real_stats": stats.get("job_real_stats", []),
+        "group_status_report": build_group_status_report(target),
+        "source": source,
+    }
+    try:
+        postgres_store.upsert_rekap_daily_snapshot(payload)
+        return True
+    except Exception as exc:
+        mark_db_write_error(exc, "Snapshot REKAP Supabase")
+        logger.warning("Gagal menyimpan snapshot REKAP ke Supabase", exc_info=exc)
+        return False
+
+
 def sync_absent_to_rekap(target_date: datetime | None = None) -> None:
     target = target_date or get_target_absen_date()
+    persist_rekap_snapshot_to_db(target, "sync_absent_to_rekap")
+
+    if not GSHEET_WRITE_BACKUP_ENABLED:
+        logger.info("Sync REKAP ke Google Sheets dilewati karena GSHEET_WRITE_BACKUP_ENABLED=false")
+        return
+
     deadline = target.replace(hour=LATE_CUTOFF_HOUR, minute=0, second=0, microsecond=0)
     now = datetime.now(LOCAL_TIMEZONE)
     layout = find_rekap_layout()
@@ -2098,6 +3727,19 @@ def sync_absent_to_rekap(target_date: datetime | None = None) -> None:
     batch_update_rekap_cells(layout, updates)
 
 
+def safe_sync_absent_to_rekap(target_date: datetime | None = None, caller: str = "") -> bool:
+    try:
+        sync_absent_to_rekap(target_date)
+        return True
+    except Exception as exc:
+        logger.warning(
+            "Sync REKAP dilewati agar %s tetap berjalan",
+            caller or "fitur bot",
+            exc_info=exc,
+        )
+        return False
+
+
 def build_job_real_groups() -> dict[str, list[str]]:
     groups: dict[str, list[str]] = {}
     for record in get_teknisi_master_records():
@@ -2108,6 +3750,7 @@ def build_job_real_groups() -> dict[str, list[str]]:
             "real job",
             "real_job",
         ) or "TIDAK DIKETAHUI"
+        job_id_real = normalize_real_job_label(job_id_real)
         if nama:
             groups.setdefault(job_id_real, []).append(nama)
     return groups
@@ -2142,7 +3785,7 @@ def build_job_real_attendance_stats(
 
 
 def map_real_job_to_report_group(real_job: str) -> str:
-    normalized = normalize_text(real_job).upper()
+    normalized = normalize_real_job_label(real_job)
     if normalized == "RESIGN":
         return ""
     if normalized == "ASSURANCE [SEKTOR]":
@@ -2168,6 +3811,70 @@ def split_sto_labels(sto_value: str) -> list[str]:
 def build_group_status_report(target_date: datetime | None = None) -> str:
     target = target_date or get_target_absen_date()
     tanggal_absen = target.strftime("%d/%m/%Y")
+    if db_read_available():
+        try:
+            technicians = postgres_store.fetch_technicians()
+            attendance_rows = postgres_store.fetch_attendance_for_date(target)
+            profiles_by_name: dict[str, dict[str, Any]] = {
+                normalize_name_key(item.get("full_name", "")): item
+                for item in technicians
+                if item.get("full_name")
+            }
+            rows_by_name: dict[str, dict[str, Any]] = {
+                normalize_name_key(row.get("full_name", "")): row
+                for row in attendance_rows
+                if row.get("full_name")
+            }
+            grouped_counts: dict[str, dict[str, Any]] = {
+                group: {
+                    "total_master": 0,
+                    "status_counts": {status: 0 for status in STATUS_REPORT_ORDER},
+                    "sto_counts": {status: {} for status in STATUS_REPORT_ORDER},
+                }
+                for group in REPORT_GROUP_ORDER
+            }
+
+            for name_key, technician in profiles_by_name.items():
+                group_name = map_real_job_to_report_group(str(technician.get("job_id_real") or ""))
+                if not group_name:
+                    continue
+                profile = technician
+                grouped_counts[group_name]["total_master"] += 1
+                row = rows_by_name.get(name_key)
+                if not row:
+                    status_code = "BELUM"
+                else:
+                    status_code = get_rekap_status_code(str(row.get("keterangan") or ""), str(row.get("status_absen") or ""))
+                    if not status_code:
+                        status_code = "HADIR"
+                if status_code not in grouped_counts[group_name]["status_counts"]:
+                    grouped_counts[group_name]["status_counts"][status_code] = 0
+                    grouped_counts[group_name]["sto_counts"][status_code] = {}
+                grouped_counts[group_name]["status_counts"][status_code] += 1
+                sto_label = normalize_text(profile.get("sto") or "") or "-"
+                sto_bucket = grouped_counts[group_name]["sto_counts"][status_code]
+                sto_bucket[sto_label] = sto_bucket.get(sto_label, 0) + 1
+
+            sections = []
+            for group_name in REPORT_GROUP_ORDER:
+                group_payload = grouped_counts.get(group_name, {})
+                total_master = group_payload.get("total_master", 0)
+                if not total_master:
+                    continue
+                lines = [f"Total teknisi: {total_master}"]
+                for status in STATUS_REPORT_ORDER:
+                    count = group_payload["status_counts"].get(status, 0)
+                    if count:
+                        lines.append(f"- {status}: {count}")
+                sections.append(report_section(group_name, "\n".join(lines)))
+            return "\n\n".join(sections) if sections else "- Tidak ada data grup."
+        except Exception as exc:
+            mark_db_read_error(exc, "Status grup Supabase")
+            logger.warning("Gagal build status per grup dari Supabase, fallback FORM/cache", exc_info=exc)
+
+    if not GSHEET_READ_FALLBACK_ENABLED or not FORM_ABSEN_LIVE_READ_ENABLED:
+        return "- Data grup belum tersedia."
+
     headers = sheet_call("row_values", 1)
     nama_column = get_nama_teknisi_column_index(headers)
     tanggal_column = get_tanggal_absen_column_index(headers)
@@ -2316,6 +4023,1564 @@ def report_section(title: str, body: str) -> str:
     return f"{REPORT_SEPARATOR}\n{report_title(title)}\n{body}"
 
 
+def get_wfm_download_dir() -> Path:
+    target_dir = UPLOAD_DIR / "wfm"
+    target_dir.mkdir(parents=True, exist_ok=True)
+    return target_dir
+
+
+def build_wfm_target_chat_ids() -> tuple[str, ...]:
+    if WFM_AUTO_DOWNLOAD_TARGET_CHAT_IDS:
+        return WFM_AUTO_DOWNLOAD_TARGET_CHAT_IDS
+    owner_chat_id = normalize_text(str(OWNER_CHAT_ID or ""))
+    return (owner_chat_id,) if owner_chat_id else ()
+
+
+def build_owner_chat_ids() -> tuple[str, ...]:
+    owner_ids: list[str] = []
+    owner_chat_id = normalize_text(str(OWNER_CHAT_ID or ""))
+    if owner_chat_id:
+        owner_ids.append(owner_chat_id)
+    for chat_id in WFM_AUTO_DOWNLOAD_TARGET_CHAT_IDS:
+        normalized_chat_id = normalize_text(str(chat_id))
+        if normalized_chat_id and normalized_chat_id not in owner_ids:
+            owner_ids.append(normalized_chat_id)
+    return tuple(owner_ids)
+
+
+def get_primary_owner_chat_id() -> str:
+    owner_ids = build_owner_chat_ids()
+    return owner_ids[0] if owner_ids else ""
+
+
+def build_kpro_target_chat_ids() -> tuple[str, ...]:
+    if KPRO_AUTO_UPDATE_TARGET_CHAT_IDS:
+        return KPRO_AUTO_UPDATE_TARGET_CHAT_IDS
+    owner_chat_id = normalize_text(str(OWNER_CHAT_ID or ""))
+    return (owner_chat_id,) if owner_chat_id else ()
+
+
+def build_session_watchdog_target_chat_ids() -> tuple[str, ...]:
+    if SESSION_WATCHDOG_TARGET_CHAT_IDS:
+        return SESSION_WATCHDOG_TARGET_CHAT_IDS
+    return build_owner_chat_ids()
+
+
+def normalize_wfm_sheet_cell(value: Any) -> Any:
+    if value is None:
+        return ""
+    if isinstance(value, datetime):
+        return value.strftime("%Y-%m-%d %H:%M:%S")
+    if isinstance(value, date):
+        return value.strftime("%Y-%m-%d")
+    if isinstance(value, str):
+        return value.strip()
+    return value
+
+
+def is_empty_wfm_row(row: list[Any]) -> bool:
+    return all(normalize_text(str(value)) == "" for value in row)
+
+
+class SimpleHTMLTableParser(HTMLParser):
+    def __init__(self) -> None:
+        super().__init__(convert_charrefs=True)
+        self.rows: list[list[str]] = []
+        self._current_row: list[str] | None = None
+        self._current_cell: list[str] | None = None
+
+    def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
+        tag = tag.lower()
+        if tag == "tr":
+            self._current_row = []
+        elif tag in {"td", "th"} and self._current_row is not None:
+            self._current_cell = []
+
+    def handle_data(self, data: str) -> None:
+        if self._current_cell is not None:
+            self._current_cell.append(data)
+
+    def handle_endtag(self, tag: str) -> None:
+        tag = tag.lower()
+        if tag in {"td", "th"} and self._current_cell is not None:
+            text = " ".join("".join(self._current_cell).split())
+            if self._current_row is not None:
+                self._current_row.append(normalize_wfm_sheet_cell(unescape(text)))
+            self._current_cell = None
+        elif tag == "tr" and self._current_row is not None:
+            if not is_empty_wfm_row(self._current_row):
+                self.rows.append(self._current_row)
+            self._current_row = None
+            self._current_cell = None
+
+
+def normalize_table_rows(rows: list[list[Any]]) -> list[list[Any]]:
+    while rows and is_empty_wfm_row(rows[0]):
+        rows.pop(0)
+    while rows and is_empty_wfm_row(rows[-1]):
+        rows.pop()
+
+    if not rows:
+        return []
+
+    max_cols = max(len(row) for row in rows)
+    return [list(row) + [""] * (max_cols - len(row)) for row in rows]
+
+
+def looks_like_html_table(file_path: Path) -> bool:
+    try:
+        with file_path.open("rb") as handle:
+            prefix = handle.read(2048).lstrip().lower()
+    except Exception:
+        return False
+    return prefix.startswith((b"<html", b"<!doctype", b"<table", b"<style")) or b"<table" in prefix
+
+
+def load_html_table_values(file_path: Path) -> list[list[Any]]:
+    raw = file_path.read_bytes()
+    text = raw.decode("utf-8-sig", errors="replace")
+    parser = SimpleHTMLTableParser()
+    parser.feed(text)
+    parser.close()
+    return normalize_table_rows(parser.rows)
+
+
+def load_wfm_xlsx_values(file_path: Path) -> list[list[Any]]:
+    if looks_like_html_table(file_path):
+        values = load_html_table_values(file_path)
+        if values:
+            return values
+
+    try:
+        from openpyxl import load_workbook
+    except Exception as exc:
+        raise RuntimeError(
+            "Library openpyxl belum tersedia. Jalankan: pip install openpyxl"
+        ) from exc
+
+    workbook = load_workbook(file_path, read_only=True, data_only=True)
+    try:
+        worksheet = workbook.active
+        rows: list[list[Any]] = []
+        for raw_row in worksheet.iter_rows(values_only=True):
+            row = [normalize_wfm_sheet_cell(value) for value in raw_row]
+            rows.append(row)
+        return normalize_table_rows(rows)
+    finally:
+        workbook.close()
+
+
+def persist_integration_values_to_db(
+    *,
+    integration: str,
+    command: str,
+    values: list[list[Any]] | None = None,
+    file_path: Path | None = None,
+    screenshot_path: Path | None = None,
+    filters: dict[str, Any] | None = None,
+    source: str = "bot",
+    status: str = "SUCCESS",
+    detail: str = "",
+    sync_targets: list[str] | None = None,
+) -> dict[str, Any]:
+    if not INTEGRATION_DB_WRITE_ENABLED or not db_write_available():
+        return {"enabled": False}
+
+    rows = values or []
+    file_name = file_path.name if file_path else ""
+    artifact_path = str(file_path.resolve()) if file_path else ""
+    screenshot_text = str(screenshot_path.resolve()) if screenshot_path else ""
+    run_key_source = artifact_path or screenshot_text or f"{integration}:{command}:{datetime.now(LOCAL_TIMEZONE).isoformat()}"
+    run_key = f"{integration}:{run_key_source}"
+    payload = {
+        "run_key": run_key[:500],
+        "integration": integration,
+        "command": command,
+        "status": status,
+        "detail": detail,
+        "file_name": file_name,
+        "file_path": artifact_path,
+        "artifact_path": artifact_path,
+        "screenshot_path": screenshot_text,
+        "rows_read": max(len(rows) - 1, 0) if rows else 0,
+        "rows_written": 0,
+        "source": source,
+        "filters": filters or {},
+        "sync_targets": list(sync_targets or []),
+    }
+    run_id = None
+    try:
+        run_id = postgres_store.insert_integration_run(payload)
+        if (
+            run_id
+            and INTEGRATION_DB_REPLACE_LATEST_ENABLED
+            and str(integration or "").strip().upper() in INTEGRATION_DB_REPLACE_LATEST_INTEGRATIONS
+        ):
+            postgres_store.clear_previous_integration_runs(integration, keep_run_id=run_id)
+        written = 0
+        if run_id and rows:
+            row_limit = INTEGRATION_DB_ROW_LIMIT or None
+            written = postgres_store.replace_integration_data_rows(
+                run_id,
+                integration,
+                rows,
+                source=source,
+                max_rows=row_limit,
+            )
+            postgres_store.insert_integration_run({**payload, "rows_written": written})
+            if str(integration or "").strip().upper() in {"KPRO", "WFM", "BIMA"}:
+                try:
+                    postgres_store.sync_work_orders_from_sources()
+                except Exception as sync_exc:
+                    logger.warning("Gagal refresh work_orders setelah %s", integration, exc_info=sync_exc)
+        return {"enabled": True, "run_id": run_id, "rows_written": written}
+    except Exception as exc:
+        mark_db_write_error(exc, f"{integration} Supabase")
+        try:
+            postgres_store.insert_integration_run(
+                {**payload, "status": "ERROR", "detail": str(exc)[:500], "rows_written": 0}
+            )
+        except Exception:
+            logger.debug("Gagal menandai run %s sebagai ERROR", integration, exc_info=True)
+        logger.warning("Gagal menyimpan hasil %s ke Supabase", integration, exc_info=exc)
+        return {"enabled": True, "error": str(exc)}
+
+
+async def persist_integration_values_to_db_async(**kwargs: Any) -> dict[str, Any]:
+    return await asyncio.to_thread(persist_integration_values_to_db, **kwargs)
+
+
+def _path_inside_workspace(path: Path) -> bool:
+    try:
+        path.resolve().relative_to(BOT_ROOT.resolve())
+        return True
+    except ValueError:
+        return False
+
+
+def cleanup_local_download_files(
+    *,
+    retention_days: int = LOCAL_DOWNLOAD_RETENTION_DAYS,
+    directories: tuple[str, ...] = LOCAL_DOWNLOAD_CLEANUP_DIRS,
+) -> dict[str, Any]:
+    cutoff_ts = time.time() - (max(0, int(retention_days)) * 86400)
+    result: dict[str, Any] = {"enabled": True, "deleted": 0, "bytes_deleted": 0, "folders": {}}
+    for relative_dir in directories:
+        target_dir = (BOT_ROOT / relative_dir).resolve()
+        folder_result = {"deleted": 0, "bytes_deleted": 0, "status": "ok"}
+        if not _path_inside_workspace(target_dir):
+            folder_result["status"] = "skipped_outside_workspace"
+            result["folders"][relative_dir] = folder_result
+            continue
+        if not target_dir.exists():
+            folder_result["status"] = "missing"
+            result["folders"][relative_dir] = folder_result
+            continue
+        for file_path in target_dir.rglob("*"):
+            if not file_path.is_file():
+                continue
+            if retention_days > 0 and file_path.stat().st_mtime >= cutoff_ts:
+                continue
+            try:
+                file_size = file_path.stat().st_size
+                file_path.unlink()
+                folder_result["deleted"] += 1
+                folder_result["bytes_deleted"] += file_size
+                result["deleted"] += 1
+                result["bytes_deleted"] += file_size
+            except Exception as exc:
+                folder_result["status"] = f"partial_error: {exc}"
+                logger.warning("Gagal menghapus file download %s", file_path, exc_info=exc)
+        result["folders"][relative_dir] = folder_result
+    return result
+
+
+def cleanup_integration_data_storage() -> dict[str, Any]:
+    if not db_write_available():
+        return {"enabled": False, "rows_deleted": 0, "runs_deleted": 0}
+    try:
+        return postgres_store.cleanup_integration_data_rows(
+            retention_days=INTEGRATION_DATA_RETENTION_DAYS,
+            keep_latest_runs=INTEGRATION_DATA_KEEP_LATEST_RUNS,
+            integrations=INTEGRATION_DATA_CLEANUP_INTEGRATIONS,
+        )
+    except Exception as exc:
+        mark_db_write_error(exc, "Integration cleanup Supabase")
+        return {"enabled": True, "error": str(exc), "rows_deleted": 0, "runs_deleted": 0}
+
+
+def run_storage_cleanup() -> dict[str, Any]:
+    local_result = {"enabled": False, "deleted": 0, "bytes_deleted": 0}
+    db_result = {"enabled": False, "rows_deleted": 0, "runs_deleted": 0}
+    if LOCAL_DOWNLOAD_CLEANUP_ENABLED:
+        local_result = cleanup_local_download_files()
+    if INTEGRATION_DATA_CLEANUP_ENABLED:
+        db_result = cleanup_integration_data_storage()
+    return {"local": local_result, "database": db_result}
+
+
+async def storage_cleanup_job(context: ContextTypes.DEFAULT_TYPE) -> None:
+    result = await asyncio.to_thread(run_storage_cleanup)
+    logger.info("Storage cleanup selesai: %s", result)
+    await log_bot_usage(
+        None,
+        "STORAGE_CLEANUP",
+        status="SUCCESS" if not result.get("database", {}).get("error") else "WARNING",
+        detail=json.dumps(result, ensure_ascii=False)[:500],
+        bot=context.bot,
+    )
+
+
+async def cleanup_storage_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    if update.message is None:
+        return
+    if not is_owner_user(update):
+        await update.message.reply_text("⛔ Menu ini khusus owner.")
+        return
+    await log_bot_usage(update, "/cleanupstorage", bot=context.bot)
+    result = await asyncio.to_thread(run_storage_cleanup)
+    local_result = result.get("local", {})
+    db_result = result.get("database", {})
+    lines = [
+        "🧹 Cleanup storage selesai.",
+        f"File lokal dihapus: {local_result.get('deleted', 0)}",
+        f"Ukuran lokal dibersihkan: {int(local_result.get('bytes_deleted') or 0) / (1024 * 1024):.2f} MB",
+        f"Rows detail integrasi dihapus: {db_result.get('rows_deleted', 0)}",
+        f"Run integrasi lama dihapus: {db_result.get('runs_deleted', 0)}",
+    ]
+    if db_result.get("error"):
+        lines.append(f"Supabase belum bisa cleanup: {str(db_result['error'])[:300]}")
+    await update.message.reply_text("\n".join(lines))
+
+
+def launch_restart_script(mode: str, delay_seconds: int = 5) -> None:
+    use_windows = os.name == "nt" and RESTART_BACKEND in {"auto", "windows", "powershell"}
+    if use_windows:
+        if not RESTART_SERVICES_SCRIPT.exists():
+            raise FileNotFoundError(f"Script restart tidak ditemukan: {RESTART_SERVICES_SCRIPT}")
+        subprocess.Popen(
+            [
+                "powershell.exe",
+                "-NoProfile",
+                "-ExecutionPolicy",
+                "Bypass",
+                "-File",
+                str(RESTART_SERVICES_SCRIPT),
+                "-Mode",
+                mode,
+                "-ProjectDir",
+                str(BOT_ROOT),
+                "-DelaySeconds",
+                str(max(1, delay_seconds)),
+            ],
+            cwd=str(BOT_ROOT),
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            creationflags=subprocess.CREATE_NO_WINDOW,
+            close_fds=True,
+        )
+        return
+
+    if os.name != "nt" and RESTART_BACKEND in {"auto", "linux", "systemd"}:
+        if not RESTART_SERVICES_LINUX_SCRIPT.exists():
+            raise FileNotFoundError(
+                f"Script restart Linux tidak ditemukan: {RESTART_SERVICES_LINUX_SCRIPT}"
+            )
+        subprocess.Popen(
+            [
+                "/bin/bash",
+                str(RESTART_SERVICES_LINUX_SCRIPT),
+                mode,
+                str(max(1, delay_seconds)),
+            ],
+            cwd=str(BOT_ROOT),
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            start_new_session=True,
+            close_fds=True,
+        )
+        return
+
+    raise RuntimeError(f"Backend restart tidak didukung: {RESTART_BACKEND or 'kosong'}")
+
+
+async def restart_service_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    if update.message is None:
+        return
+    if not is_owner_user(update):
+        await update.message.reply_text("⛔ Menu ini khusus owner.")
+        return
+
+    command = (update.message.text or "").split()[0].lower().lstrip("/")
+    mode_by_command = {
+        "restartbot": "bot",
+        "restartweb": "web",
+        "restartotp": "otp",
+        "restartall": "all",
+    }
+    mode = mode_by_command.get(command, "bot")
+    label = {
+        "bot": "bot",
+        "web": "web dashboard",
+        "otp": "OTP relay HCM",
+        "all": "bot, web dashboard, dan OTP relay HCM",
+    }[mode]
+
+    await log_bot_usage(update, f"/{command}", bot=context.bot)
+    await update.message.reply_text(
+        f"♻️ Restart {label} dijadwalkan.\n"
+        "Proses akan dimatikan dan dinyalakan ulang beberapa detik lagi."
+    )
+    logger.warning("Restart command requested by owner: mode=%s", mode)
+    launch_restart_script(mode, delay_seconds=5)
+
+
+async def run_gsheet_sync_with_retry(
+    label: str,
+    sync_func: Any,
+    *args: Any,
+) -> tuple[dict[str, Any] | None, str | None]:
+    last_error: Exception | None = None
+    for attempt in range(1, GSHEET_SYNC_RETRY_COUNT + 1):
+        try:
+            result = await asyncio.to_thread(sync_func, *args)
+            return result, None
+        except Exception as exc:
+            last_error = exc
+            logger.warning(
+                "Gagal sinkron %s ke Google Sheet attempt %s/%s",
+                label,
+                attempt,
+                GSHEET_SYNC_RETRY_COUNT,
+                exc_info=exc,
+            )
+            if attempt < GSHEET_SYNC_RETRY_COUNT:
+                await asyncio.sleep(GSHEET_SYNC_RETRY_DELAY_SECONDS)
+
+    return None, str(last_error) if last_error else "Sync Google Sheet gagal tanpa detail."
+
+
+def get_wfm_gsheet_worksheet(
+    *,
+    create_rows: int = 2000,
+    create_cols: int = 40,
+) -> gspread.Worksheet:
+    if not WFM_GSHEET_ID:
+        raise RuntimeError("WFM_GSHEET_ID belum diisi.")
+
+    cache_key = (WFM_GSHEET_ID, WFM_GSHEET_WORKSHEET)
+    cached = external_worksheet_cache_map.get(cache_key)
+    if cached is not None:
+        return cached
+
+    spreadsheet = get_google_client().open_by_key(WFM_GSHEET_ID)
+    try:
+        worksheet = spreadsheet.worksheet(WFM_GSHEET_WORKSHEET)
+    except WorksheetNotFound:
+        worksheet = spreadsheet.add_worksheet(
+            title=WFM_GSHEET_WORKSHEET,
+            rows=max(create_rows, 100),
+            cols=max(create_cols, 10),
+        )
+    external_worksheet_cache_map[cache_key] = worksheet
+    return worksheet
+
+
+def sync_wfm_download_to_gsheet(file_path: Path) -> dict[str, Any]:
+    if not WFM_SYNC_TO_GSHEET:
+        return {"enabled": False}
+
+    stage = "membaca file WFM"
+    try:
+        values = load_wfm_xlsx_values(file_path)
+        if not values:
+            raise RuntimeError("File WFM kosong, tidak ada data yang bisa dikirim ke Google Sheet.")
+
+        max_cols = max(len(row) for row in values)
+        stage = "membuka worksheet WFM"
+        worksheet = get_wfm_gsheet_worksheet(
+            create_rows=len(values) + 10,
+            create_cols=max_cols + 2,
+        )
+        target_rows = max(len(values) + 10, 100)
+        target_cols = max(max_cols, 10)
+        if worksheet.row_count < target_rows or worksheet.col_count < target_cols:
+            stage = "resize worksheet WFM"
+            run_gsheet_write(
+                stage,
+                lambda: worksheet.resize(
+                    rows=max(target_rows, worksheet.row_count),
+                    cols=max(target_cols, worksheet.col_count),
+                ),
+            )
+        chunk_size = max(WFM_GSHEET_CHUNK_SIZE, 500)
+        for start_index in range(0, len(values), chunk_size):
+            chunk = values[start_index:start_index + chunk_size]
+            start_row = start_index + 1
+            end_row = start_row + len(chunk) - 1
+            range_name = f"A{start_row}:{rowcol_to_a1(end_row, max_cols)}"
+            stage = f"upload WFM baris {start_row}-{end_row}"
+            run_gsheet_write(
+                stage,
+                lambda chunk=chunk, range_name=range_name: worksheet.update(
+                    values=chunk,
+                    range_name=range_name,
+                    value_input_option="USER_ENTERED",
+                ),
+            )
+        cleanup_ranges: list[str] = []
+        if worksheet.row_count > len(values):
+            cleanup_ranges.append(f"A{len(values) + 1}:{rowcol_to_a1(worksheet.row_count, worksheet.col_count)}")
+        if worksheet.col_count > max_cols:
+            cleanup_ranges.append(f"{rowcol_to_a1(1, max_cols + 1)}:{rowcol_to_a1(len(values), worksheet.col_count)}")
+        if cleanup_ranges:
+            stage = "bersihkan sisa data lama WFM"
+            run_gsheet_write(stage, lambda cleanup_ranges=cleanup_ranges: worksheet.batch_clear(cleanup_ranges))
+    except Exception as exc:
+        raise RuntimeError(f"{stage}: {exc}") from exc
+
+    return {
+        "enabled": True,
+        "worksheet": WFM_GSHEET_WORKSHEET,
+        "total_rows": len(values),
+        "data_rows": max(len(values) - 1, 0),
+        "columns": max_cols,
+    }
+
+
+async def sync_wfm_download_to_gsheet_async(file_path: Path) -> tuple[dict[str, Any] | None, str | None]:
+    db_result: dict[str, Any] | None = None
+    try:
+        values = await asyncio.to_thread(load_wfm_xlsx_values, file_path)
+        db_result = await persist_integration_values_to_db_async(
+            integration="WFM",
+            command="DOWNLOAD_WFM",
+            values=values,
+            file_path=file_path,
+            filters={
+                "date_start": WFM_DATE_START,
+                "date_end": WFM_DATE_END,
+                "region_site": WFM_REGION_SITE,
+            },
+            source="wfm_download",
+        )
+    except Exception as exc:
+        logger.warning("Gagal menyimpan hasil WFM ke Supabase sebelum sync GSheet", exc_info=exc)
+        db_result = {"enabled": True, "error": str(exc)}
+
+    if not WFM_SYNC_TO_GSHEET:
+        return {"enabled": False, "db_result": db_result}, None
+    sync_result, sync_error = await run_gsheet_sync_with_retry("WFM", sync_wfm_download_to_gsheet, file_path)
+    if sync_result:
+        sync_result["db_result"] = db_result
+    elif db_result:
+        sync_result = {"db_result": db_result}
+    return sync_result, sync_error
+
+
+def build_wfm_gsheet_caption_line(sync_result: dict[str, Any] | None, sync_error: str | None) -> str:
+    lines: list[str] = []
+    db_result = sync_result.get("db_result") if sync_result else None
+    if isinstance(db_result, dict):
+        if db_result.get("rows_written"):
+            lines.append(f"Supabase: tersimpan {db_result['rows_written']} data")
+        elif db_result.get("error"):
+            lines.append(f"Supabase: gagal simpan ({str(db_result['error'])[:120]})")
+        elif db_result.get("enabled") is False:
+            lines.append("Supabase: nonaktif")
+    if sync_result and sync_result.get("enabled") is False:
+        lines.append("Google Sheet backup: sync nonaktif")
+    elif sync_result and sync_result.get("worksheet"):
+        lines.append(
+            f"Google Sheet backup: {sync_result['worksheet']} "
+            f"({sync_result['data_rows']} data, {sync_result['columns']} kolom)"
+        )
+    elif sync_error:
+        lines.append(f"Google Sheet backup: gagal sync ({sync_error[:120]})")
+    return "\n".join(lines)
+
+
+def normalize_kpro_sheet_values(values: list[list[Any]] | None) -> list[list[Any]]:
+    rows: list[list[Any]] = []
+    for raw_row in values or []:
+        row = [normalize_wfm_sheet_cell(value) for value in raw_row]
+        if not is_empty_wfm_row(row):
+            rows.append(row)
+
+    if not rows:
+        return []
+
+    max_cols = max(len(row) for row in rows)
+    return [list(row) + [""] * (max_cols - len(row)) for row in rows]
+
+
+def get_kpro_gsheet_worksheet(
+    *,
+    spreadsheet_id: str | None = None,
+    worksheet_name: str | None = None,
+    create_rows: int = 2000,
+    create_cols: int = 40,
+) -> gspread.Worksheet:
+    target_spreadsheet_id = (spreadsheet_id or KPRO_GSHEET_ID or "").strip()
+    target_worksheet_name = (worksheet_name or KPRO_GSHEET_WORKSHEET or "").strip()
+    if not target_spreadsheet_id:
+        raise RuntimeError("KPRO_GSHEET_ID belum diisi.")
+    if not target_worksheet_name:
+        raise RuntimeError("Nama worksheet KPRO belum diisi.")
+
+    cache_key = (target_spreadsheet_id, target_worksheet_name)
+    cached = external_worksheet_cache_map.get(cache_key)
+    if cached is not None:
+        return cached
+
+    spreadsheet = get_google_client().open_by_key(target_spreadsheet_id)
+    try:
+        worksheet = spreadsheet.worksheet(target_worksheet_name)
+    except WorksheetNotFound:
+        worksheet = spreadsheet.add_worksheet(
+            title=target_worksheet_name,
+            rows=max(create_rows, 100),
+            cols=max(create_cols, 10),
+        )
+    external_worksheet_cache_map[cache_key] = worksheet
+    return worksheet
+
+
+def build_kpro_gsheet_targets() -> list[dict[str, str]]:
+    targets: list[dict[str, str]] = []
+    seen: set[tuple[str, str]] = set()
+
+    def add_target(spreadsheet_id: str | None, worksheet_name: str | None) -> None:
+        target_spreadsheet_id = (spreadsheet_id or "").strip()
+        target_worksheet_name = (worksheet_name or "").strip()
+        if not target_spreadsheet_id or not target_worksheet_name:
+            return
+        cache_key = (target_spreadsheet_id, target_worksheet_name)
+        if cache_key in seen:
+            return
+        seen.add(cache_key)
+        targets.append(
+            {
+                "spreadsheet_id": target_spreadsheet_id,
+                "worksheet": target_worksheet_name,
+            }
+        )
+
+    add_target(KPRO_GSHEET_ID, KPRO_GSHEET_WORKSHEET)
+    if KPRO_COPY_ENDSTATED_SYNC_ENABLED:
+        add_target(KPRO_COPY_ENDSTATED_GSHEET_ID, KPRO_COPY_ENDSTATED_WORKSHEET)
+    return targets
+
+
+def sync_kpro_values_to_gsheet(values: list[list[Any]] | None) -> dict[str, Any]:
+    if not KPRO_SYNC_TO_GSHEET:
+        return {"enabled": False}
+
+    stage = "menyiapkan data KPRO"
+    try:
+        rows = normalize_kpro_sheet_values(values)
+        if not rows:
+            raise RuntimeError("Tabel KPRO kosong, tidak ada data yang bisa dikirim ke Google Sheet.")
+
+        max_cols = max(len(row) for row in rows)
+        targets = build_kpro_gsheet_targets()
+        if not targets:
+            raise RuntimeError("Target Google Sheet KPRO belum diisi.")
+
+        target_rows = max(len(rows) + 10, 100)
+        target_cols = max(max_cols, 10)
+        chunk_size = max(KPRO_GSHEET_CHUNK_SIZE, 500)
+        synced_worksheets: list[str] = []
+        failed_worksheets: list[str] = []
+
+        for target in targets:
+            worksheet_name = target["worksheet"]
+            try:
+                stage = f"membuka worksheet KPRO {worksheet_name}"
+                worksheet = get_kpro_gsheet_worksheet(
+                    spreadsheet_id=target["spreadsheet_id"],
+                    worksheet_name=worksheet_name,
+                    create_rows=len(rows) + 10,
+                    create_cols=max_cols + 2,
+                )
+                if worksheet.row_count < target_rows or worksheet.col_count < target_cols:
+                    stage = f"resize worksheet KPRO {worksheet_name}"
+                    run_gsheet_write(
+                        stage,
+                        lambda worksheet=worksheet: worksheet.resize(
+                            rows=max(target_rows, worksheet.row_count),
+                            cols=max(target_cols, worksheet.col_count),
+                        ),
+                    )
+                for start_index in range(0, len(rows), chunk_size):
+                    chunk = rows[start_index:start_index + chunk_size]
+                    start_row = start_index + 1
+                    end_row = start_row + len(chunk) - 1
+                    range_name = f"A{start_row}:{rowcol_to_a1(end_row, max_cols)}"
+                    stage = f"upload KPRO {worksheet_name} baris {start_row}-{end_row}"
+                    run_gsheet_write(
+                        stage,
+                        lambda chunk=chunk, range_name=range_name, worksheet=worksheet: worksheet.update(
+                            values=chunk,
+                            range_name=range_name,
+                            value_input_option="USER_ENTERED",
+                        ),
+                    )
+                cleanup_ranges: list[str] = []
+                if worksheet.row_count > len(rows):
+                    cleanup_ranges.append(f"A{len(rows) + 1}:{rowcol_to_a1(worksheet.row_count, worksheet.col_count)}")
+                if worksheet.col_count > max_cols:
+                    cleanup_ranges.append(f"{rowcol_to_a1(1, max_cols + 1)}:{rowcol_to_a1(len(rows), worksheet.col_count)}")
+                if cleanup_ranges:
+                    stage = f"bersihkan sisa data lama KPRO {worksheet_name}"
+                    run_gsheet_write(stage, lambda cleanup_ranges=cleanup_ranges, worksheet=worksheet: worksheet.batch_clear(cleanup_ranges))
+                synced_worksheets.append(worksheet_name)
+            except Exception as target_exc:
+                failed_worksheets.append(f"{worksheet_name}: {target_exc}")
+                logger.warning("Sync KPRO target %s gagal: %s", worksheet_name, target_exc)
+
+        if not synced_worksheets:
+            raise RuntimeError("; ".join(failed_worksheets) or "Semua target Google Sheet KPRO gagal sync.")
+    except Exception as exc:
+        raise RuntimeError(f"{stage}: {exc}") from exc
+
+    return {
+        "enabled": True,
+        "worksheet": ", ".join(synced_worksheets),
+        "worksheets": synced_worksheets,
+        "failed_worksheets": failed_worksheets,
+        "total_rows": len(rows),
+        "data_rows": max(len(rows) - 1, 0),
+        "columns": max_cols,
+    }
+
+
+def enrich_endstated_branch_with_copy_endstated2(values: list[list[Any]]) -> list[list[Any]]:
+    if not values:
+        return values
+
+    source_sheet_name = (KPRO_COPY_ENDSTATED2_WORKSHEET or "").strip()
+    spreadsheet_id = (KPRO_COPY_ENDSTATED_GSHEET_ID or "").strip()
+    if not source_sheet_name or not spreadsheet_id:
+        return values
+
+    try:
+        source_values = get_external_google_worksheet(spreadsheet_id, source_sheet_name).get_all_values()
+    except Exception:
+        logger.warning("Gagal membaca %s untuk enrichment teknisi KPRO", source_sheet_name, exc_info=True)
+        return values
+    if not source_values:
+        return values
+
+    def _index_map(headers: list[str]) -> dict[str, int]:
+        return {str(header or "").strip().upper(): index for index, header in enumerate(headers)}
+
+    source_headers = [str(cell or "").strip() for cell in source_values[0]]
+    source_index = _index_map(source_headers)
+    wonum_idx = source_index.get("WONUM")
+    nik_idx = source_index.get("CHIEF_CODE")
+    name_idx = source_index.get("CHIEF_NAME")
+    if wonum_idx is None or nik_idx is None or name_idx is None:
+        return values
+
+    technician_by_wonum: dict[str, tuple[str, str]] = {}
+    for row in source_values[1:]:
+        wonum = str(row[wonum_idx] if wonum_idx < len(row) else "").strip()
+        if not wonum:
+            continue
+        nik = str(row[nik_idx] if nik_idx < len(row) else "").strip()
+        name = str(row[name_idx] if name_idx < len(row) else "").strip()
+        if nik or name:
+            technician_by_wonum[wonum] = (nik, name)
+    if not technician_by_wonum:
+        return values
+
+    target_headers = [str(cell or "").strip() for cell in values[0]]
+    target_index = _index_map(target_headers)
+    target_wonum_idx = target_index.get("WONUM")
+    if target_wonum_idx is None:
+        return values
+
+    enriched_headers = list(target_headers)
+    for header in ("CHIEF_CODE", "CHIEF_NAME"):
+        if header not in target_index:
+            target_index[header] = len(enriched_headers)
+            enriched_headers.append(header)
+
+    enriched: list[list[Any]] = [enriched_headers]
+    chief_code_idx = target_index["CHIEF_CODE"]
+    chief_name_idx = target_index["CHIEF_NAME"]
+    target_width = len(enriched_headers)
+    for row in values[1:]:
+        padded = [str(cell or "") for cell in row] + [""] * max(0, target_width - len(row))
+        wonum = str(padded[target_wonum_idx] if target_wonum_idx < len(padded) else "").strip()
+        nik, name = technician_by_wonum.get(wonum, ("", ""))
+        if nik:
+            padded[chief_code_idx] = nik
+        if name:
+            padded[chief_name_idx] = name
+        enriched.append(padded[:target_width])
+    return enriched
+
+
+def sync_kpro_endstated_branch_snapshot_to_db() -> dict[str, Any]:
+    if not KPRO_ENDSTATED_BRANCH_DB_SYNC_ENABLED:
+        return {"enabled": False}
+    if not db_write_available():
+        return {"enabled": False, "reason": "database write disabled"}
+
+    spreadsheet_id = (KPRO_COPY_ENDSTATED_GSHEET_ID or "").strip()
+    worksheet_name = (KPRO_ENDSTATED_BRANCH_WORKSHEET or "").strip()
+    if not spreadsheet_id or not worksheet_name:
+        return {"enabled": False, "reason": "ENDSTATED_BRANCH target belum diisi"}
+
+    worksheet = get_external_google_worksheet(spreadsheet_id, worksheet_name)
+    values = enrich_endstated_branch_with_copy_endstated2(worksheet.get_all_values())
+    imported = postgres_store.upsert_kpro_endstated_branch_rows(
+        values,
+        source=f"gsheet:{worksheet_name}",
+        replace_source_snapshot=True,
+    )
+    return {
+        "enabled": True,
+        "worksheet": worksheet_name,
+        "rows_written": imported,
+    }
+
+
+async def sync_kpro_endstated_branch_snapshot_to_db_async() -> dict[str, Any]:
+    return await asyncio.to_thread(sync_kpro_endstated_branch_snapshot_to_db)
+
+
+async def sync_kpro_endstated_branch_snapshot_job(context: ContextTypes.DEFAULT_TYPE) -> None:
+    try:
+        result = await sync_kpro_endstated_branch_snapshot_to_db_async()
+        if result.get("enabled") is False:
+            logger.info("Sync snapshot ENDSTATED_BRANCH dilewati: %s", result)
+            return
+        logger.info("Sync snapshot ENDSTATED_BRANCH selesai: %s", result)
+    except Exception:
+        logger.warning("Gagal sync periodik snapshot ENDSTATED_BRANCH ke Supabase", exc_info=True)
+
+
+async def sync_kpro_values_to_gsheet_async(
+    values: list[list[Any]] | None,
+    file_path: Path | None = None,
+    screenshot_path: Path | None = None,
+) -> tuple[dict[str, Any] | None, str | None]:
+    db_result = await persist_integration_values_to_db_async(
+        integration="KPRO",
+        command="KPRO_ENDSTATE",
+        values=values or [],
+        file_path=file_path,
+        screenshot_path=screenshot_path,
+        filters={
+            "regional": KPRO_DEFAULT_REGIONAL,
+            "witel": KPRO_DEFAULT_WITEL,
+            "mode": KPRO_DEFAULT_MODE,
+            "date_start": KPRO_DEFAULT_DATE_START,
+            "date_end": KPRO_DEFAULT_DATE_END,
+            "transaksi": KPRO_DEFAULT_TRANSAKSI,
+            "product": KPRO_DEFAULT_PRODUCT,
+        },
+        source="kpro_download",
+    )
+    if not KPRO_SYNC_TO_GSHEET:
+        return {"enabled": False, "db_result": db_result}, None
+    sync_result, sync_error = await run_gsheet_sync_with_retry("KPRO", sync_kpro_values_to_gsheet, values)
+    if sync_result:
+        sync_result["db_result"] = db_result
+        try:
+            if KPRO_ENDSTATED_BRANCH_DB_SYNC_DELAY_SECONDS:
+                await asyncio.sleep(KPRO_ENDSTATED_BRANCH_DB_SYNC_DELAY_SECONDS)
+            sync_result["endstated_branch_db_result"] = await sync_kpro_endstated_branch_snapshot_to_db_async()
+        except Exception as exc:
+            sync_result["endstated_branch_db_error"] = str(exc)[:300]
+            logger.warning("Gagal sync snapshot ENDSTATED_BRANCH ke Supabase", exc_info=True)
+    elif db_result:
+        sync_result = {"db_result": db_result}
+    return sync_result, sync_error
+
+
+async def record_kpro_no_download_async(
+    *,
+    screenshot_path: Path | None,
+    source: str,
+    detail: str,
+    table_values: list[list[Any]] | None = None,
+) -> None:
+    if not db_write_available():
+        return
+    rows = table_values or []
+    payload = {
+        "run_key": f"KPRO:NO_DOWNLOAD:{screenshot_path.resolve() if screenshot_path else datetime.now(LOCAL_TIMEZONE).isoformat()}"[:500],
+        "integration": "KPRO",
+        "command": "KPRO_ENDSTATE",
+        "status": "NO_DOWNLOAD",
+        "detail": detail[:500],
+        "rows_read": max(len(rows) - 1, 0) if rows else 0,
+        "rows_written": 0,
+        "source": source,
+        "screenshot_path": str(screenshot_path.resolve()) if screenshot_path else "",
+        "filters": {
+            "regional": KPRO_DEFAULT_REGIONAL,
+            "witel": KPRO_DEFAULT_WITEL,
+            "mode": KPRO_DEFAULT_MODE,
+            "date_start": KPRO_DEFAULT_DATE_START,
+            "date_end": KPRO_DEFAULT_DATE_END,
+            "transaksi": KPRO_DEFAULT_TRANSAKSI,
+            "product": KPRO_DEFAULT_PRODUCT,
+        },
+    }
+    try:
+        await asyncio.to_thread(postgres_store.insert_integration_run, payload)
+    except Exception as exc:
+        mark_db_write_error(exc, "KPRO no-download Supabase")
+        logger.warning("Gagal mencatat KPRO no-download ke Supabase", exc_info=exc)
+
+
+def build_kpro_gsheet_caption_line(sync_result: dict[str, Any] | None, sync_error: str | None) -> str:
+    lines: list[str] = []
+    db_result = sync_result.get("db_result") if sync_result else None
+    if isinstance(db_result, dict):
+        if db_result.get("rows_written"):
+            lines.append(f"Supabase: tersimpan {db_result['rows_written']} data")
+        elif db_result.get("error"):
+            lines.append(f"Supabase: gagal simpan ({str(db_result['error'])[:120]})")
+        elif db_result.get("enabled") is False:
+            lines.append("Supabase: nonaktif")
+    if sync_result and sync_result.get("enabled") is False:
+        lines.append("Google Sheet backup: sync nonaktif")
+    elif sync_result and sync_result.get("worksheet"):
+        worksheet_label = sync_result.get("worksheet") or ", ".join(sync_result.get("worksheets") or [])
+        failed = sync_result.get("failed_worksheets") or []
+        failed_suffix = f"; gagal: {', '.join(failed)[:100]}" if failed else ""
+        lines.append(
+            f"Google Sheet backup: {worksheet_label} "
+            f"({sync_result['data_rows']} data, {sync_result['columns']} kolom){failed_suffix}"
+        )
+    elif sync_error:
+        lines.append(f"Google Sheet backup: gagal sync ({sync_error[:120]})")
+    return "\n".join(lines)
+
+
+def get_external_google_worksheet(spreadsheet_id: str, worksheet_name: str) -> gspread.Worksheet:
+    target_spreadsheet_id = (spreadsheet_id or "").strip()
+    target_worksheet_name = (worksheet_name or "").strip()
+    if not target_spreadsheet_id:
+        raise RuntimeError("Spreadsheet report belum diisi.")
+    if not target_worksheet_name:
+        raise RuntimeError("Nama worksheet report belum diisi.")
+
+    cache_key = (target_spreadsheet_id, target_worksheet_name)
+    cached = external_worksheet_cache_map.get(cache_key)
+    if cached is not None:
+        return cached
+
+    spreadsheet = get_google_client().open_by_key(target_spreadsheet_id)
+    worksheet = spreadsheet.worksheet(target_worksheet_name)
+    external_worksheet_cache_map[cache_key] = worksheet
+    return worksheet
+
+
+def read_gsheet_range_values(spreadsheet_id: str, worksheet_name: str, range_name: str) -> list[list[str]]:
+    worksheet = get_external_google_worksheet(spreadsheet_id, worksheet_name)
+    values = worksheet.get(range_name, value_render_option="FORMATTED_VALUE")
+    return [[str(cell or "") for cell in row] for row in values]
+
+
+def parse_report_watch_range(item: str) -> tuple[str, str]:
+    raw = item.strip()
+    if "!" not in raw:
+        return KPRO_REPORT_CAPTURE_DAILY_SHEET, raw
+    sheet_name, range_name = raw.split("!", 1)
+    return sheet_name.strip().strip("'"), range_name.strip()
+
+
+def load_kpro_report_capture_state() -> dict[str, Any]:
+    try:
+        if KPRO_REPORT_CAPTURE_STATE_FILE.exists():
+            return json.loads(KPRO_REPORT_CAPTURE_STATE_FILE.read_text(encoding="utf-8"))
+    except Exception as exc:
+        logger.warning("Gagal membaca state KPRO report capture", exc_info=exc)
+    return {}
+
+
+def save_kpro_report_capture_state(state: dict[str, Any]) -> None:
+    try:
+        KPRO_REPORT_CAPTURE_STATE_FILE.parent.mkdir(parents=True, exist_ok=True)
+        KPRO_REPORT_CAPTURE_STATE_FILE.write_text(json.dumps(state, ensure_ascii=False, indent=2), encoding="utf-8")
+    except Exception as exc:
+        logger.warning("Gagal menyimpan state KPRO report capture", exc_info=exc)
+
+
+def build_kpro_report_fingerprint() -> tuple[str, dict[str, Any]]:
+    payload: dict[str, Any] = {"ranges": {}}
+    for item in KPRO_REPORT_CAPTURE_WATCH_RANGES:
+        sheet_name, range_name = parse_report_watch_range(item)
+        values = read_gsheet_range_values(KPRO_REPORT_CAPTURE_GSHEET_ID, sheet_name, range_name)
+        payload["ranges"][f"{sheet_name}!{range_name}"] = values
+    raw = json.dumps(payload, ensure_ascii=False, sort_keys=True)
+    return hashlib.sha256(raw.encode("utf-8")).hexdigest(), payload
+
+
+def safe_text_size(draw: Any, text: str, font: Any) -> tuple[int, int]:
+    if hasattr(draw, "textbbox"):
+        box = draw.textbbox((0, 0), text, font=font)
+        return max(0, box[2] - box[0]), max(0, box[3] - box[1])
+    return draw.textsize(text, font=font)
+
+
+def load_kpro_report_font(size: int, *, bold: bool = False) -> Any:
+    if ImageFont is None:
+        return None
+    candidates = ("arialbd.ttf", "arial.ttf", "calibrib.ttf", "calibri.ttf") if bold else ("arial.ttf", "calibri.ttf")
+    for candidate in candidates:
+        try:
+            return ImageFont.truetype(candidate, size)
+        except Exception:
+            continue
+    return ImageFont.load_default()
+
+
+def normalize_table_values_for_image(values: list[list[str]]) -> list[list[str]]:
+    if not values:
+        return [[""]]
+    max_cols = max(len(row) for row in values) if values else 1
+    return [list(row) + [""] * (max_cols - len(row)) for row in values]
+
+
+def trim_empty_table_edges(values: list[list[str]]) -> list[list[str]]:
+    rows = normalize_table_values_for_image(values)
+    if not rows:
+        return [[""]]
+
+    def has_value(value: Any) -> bool:
+        return bool(str(value or "").strip())
+
+    non_empty_row_indexes = [
+        row_index
+        for row_index, row in enumerate(rows)
+        if any(has_value(cell) for cell in row)
+    ]
+    if not non_empty_row_indexes:
+        return [[""]]
+
+    non_empty_col_indexes = [
+        col_index
+        for col_index in range(max(len(row) for row in rows))
+        if any(has_value(row[col_index] if col_index < len(row) else "") for row in rows)
+    ]
+    first_row = non_empty_row_indexes[0]
+    last_row = non_empty_row_indexes[-1]
+    first_col = non_empty_col_indexes[0]
+    last_col = non_empty_col_indexes[-1]
+    return [row[first_col : last_col + 1] for row in rows[first_row : last_row + 1]]
+
+
+def render_gsheet_values_image(values: list[list[str]], title: str) -> Any:
+    if Image is None or ImageDraw is None:
+        raise RuntimeError("Pillow belum tersedia, tidak bisa membuat capture report.")
+
+    rows = normalize_table_values_for_image(trim_empty_table_edges(values))
+    font = load_kpro_report_font(18)
+    small_font = load_kpro_report_font(14)
+    title_font = load_kpro_report_font(24, bold=True)
+    probe = Image.new("RGB", (10, 10), "white")
+    draw = ImageDraw.Draw(probe)
+
+    max_cols = max(len(row) for row in rows)
+    col_widths: list[int] = []
+    for col_index in range(max_cols):
+        samples = [row[col_index] if col_index < len(row) else "" for row in rows]
+        longest = max((str(sample)[:32] for sample in samples), key=len, default="")
+        text_width, _ = safe_text_size(draw, longest, font)
+        col_widths.append(min(max(text_width + 22, 64), 170))
+
+    row_height = 30
+    margin = 18
+    title_height = 42
+    width = max(sum(col_widths) + (margin * 2), 420)
+    height = title_height + (len(rows) * row_height) + (margin * 2)
+    image = Image.new("RGB", (width, height), "#f8fafc")
+    draw = ImageDraw.Draw(image)
+
+    draw.rounded_rectangle((8, 8, width - 8, height - 8), radius=12, fill="#ffffff", outline="#cbd5e1", width=1)
+    draw.text((margin, margin - 2), title, fill="#0f172a", font=title_font)
+
+    y = margin + title_height
+    for row_index, row in enumerate(rows):
+        x = margin
+        fill = "#e2e8f0" if row_index == 0 else ("#ffffff" if row_index % 2 else "#f8fafc")
+        for col_index, width_px in enumerate(col_widths):
+            value = str(row[col_index] if col_index < len(row) else "")
+            if len(value) > 42:
+                value = value[:39] + "..."
+            draw.rectangle((x, y, x + width_px, y + row_height), fill=fill, outline="#cbd5e1")
+            text_font = small_font if len(value) > 18 else font
+            draw.text((x + 7, y + 7), value, fill="#111827", font=text_font)
+            x += width_px
+        y += row_height
+
+    return image
+
+
+def export_gsheet_range_pdf(spreadsheet_id: str, worksheet_name: str, range_name: str) -> bytes:
+    worksheet = get_external_google_worksheet(spreadsheet_id, worksheet_name)
+    credentials = get_google_credentials()
+    credentials.refresh(Request())
+    params = {
+        "format": "pdf",
+        "gid": str(worksheet.id),
+        "range": range_name,
+        "portrait": "false",
+        "fitw": "true",
+        "sheetnames": "false",
+        "printtitle": "false",
+        "pagenumbers": "false",
+        "gridlines": "false",
+        "fzr": "false",
+        "size": "7",
+        "top_margin": "0.10",
+        "bottom_margin": "0.10",
+        "left_margin": "0.10",
+        "right_margin": "0.10",
+    }
+    url = f"https://docs.google.com/spreadsheets/d/{spreadsheet_id}/export?{urlencode(params)}"
+    response = requests.get(
+        url,
+        headers={"Authorization": f"Bearer {credentials.token}"},
+        timeout=(GOOGLE_API_CONNECT_TIMEOUT_SECONDS, GOOGLE_API_READ_TIMEOUT_SECONDS),
+    )
+    response.raise_for_status()
+    content_type = response.headers.get("content-type", "")
+    if "pdf" not in content_type.lower():
+        raise RuntimeError(f"Export range tidak menghasilkan PDF: {content_type}")
+    return response.content
+
+
+def render_pdf_first_page_to_image(pdf_bytes: bytes, *, zoom: float = 2.0) -> Any:
+    try:
+        import fitz
+    except Exception as exc:
+        raise RuntimeError("PyMuPDF belum terinstall untuk render PDF export Google Sheets.") from exc
+    if Image is None:
+        raise RuntimeError("Pillow belum tersedia, tidak bisa render PDF.")
+
+    document = fitz.open(stream=pdf_bytes, filetype="pdf")
+    try:
+        page = document.load_page(0)
+        pixmap = page.get_pixmap(matrix=fitz.Matrix(zoom, zoom), alpha=False)
+        return Image.open(io.BytesIO(pixmap.tobytes("png"))).convert("RGB")
+    finally:
+        document.close()
+
+
+def render_gsheet_range_capture_image(spreadsheet_id: str, worksheet_name: str, range_name: str) -> Any:
+    if KPRO_REPORT_CAPTURE_USE_PDF_EXPORT:
+        try:
+            pdf_bytes = export_gsheet_range_pdf(spreadsheet_id, worksheet_name, range_name)
+            return render_pdf_first_page_to_image(pdf_bytes)
+        except Exception as exc:
+            logger.warning(
+                "Capture PDF range %s!%s gagal, fallback ke render values",
+                worksheet_name,
+                range_name,
+                exc_info=exc,
+            )
+    values = read_gsheet_range_values(spreadsheet_id, worksheet_name, range_name)
+    return render_gsheet_values_image(values, f"{worksheet_name}!{range_name}")
+
+
+def resize_image_to_width(image: Any, width: int) -> Any:
+    if image.width == width:
+        return image
+    height = max(1, int(image.height * (width / image.width)))
+    resampling = Image.Resampling.LANCZOS if hasattr(Image, "Resampling") else Image.LANCZOS
+    return image.resize((width, height), resampling)
+
+
+def crop_image_to_visible_content(image: Any, *, margin_px: int | None = None) -> Any:
+    if not KPRO_REPORT_CAPTURE_AUTO_CROP_ENABLED or Image is None:
+        return image
+    if image.mode != "RGB":
+        image = image.convert("RGB")
+
+    threshold = KPRO_REPORT_CAPTURE_CROP_WHITE_THRESHOLD
+    margin = KPRO_REPORT_CAPTURE_CROP_MARGIN_PX if margin_px is None else max(0, margin_px)
+    width, height = image.size
+    pixels = image.load()
+    left = width
+    top = height
+    right = -1
+    bottom = -1
+
+    for y in range(height):
+        for x in range(width):
+            r, g, b = pixels[x, y]
+            if r < threshold or g < threshold or b < threshold:
+                if x < left:
+                    left = x
+                if y < top:
+                    top = y
+                if x > right:
+                    right = x
+                if y > bottom:
+                    bottom = y
+
+    if right < left or bottom < top:
+        return image
+
+    left = max(0, left - margin)
+    top = max(0, top - margin)
+    right = min(width, right + margin + 1)
+    bottom = min(height, bottom + margin + 1)
+
+    if left == 0 and top == 0 and right == width and bottom == height:
+        return image
+    return image.crop((left, top, right, bottom))
+
+
+def save_kpro_report_capture_image(image: Any, label: str, stamp: str) -> Path:
+    KPRO_REPORT_CAPTURE_OUTPUT_DIR.mkdir(parents=True, exist_ok=True)
+    safe_label = re.sub(r"[^A-Za-z0-9_-]+", "_", label).strip("_").lower() or "capture"
+    output_path = KPRO_REPORT_CAPTURE_OUTPUT_DIR / f"kpro_report_{stamp}_{safe_label}.png"
+    image.save(output_path, format="PNG", optimize=True)
+    return output_path
+
+
+def build_kpro_report_capture_images() -> list[tuple[str, Path]]:
+    captures = [
+        (
+            "Dashboard Report",
+            "dashboard_report",
+            KPRO_REPORT_CAPTURE_DASHBOARD_SHEET,
+            KPRO_REPORT_CAPTURE_DASHBOARD_RANGE,
+        ),
+        (
+            "Daily PS/RE B1:G18",
+            "daily_ps_re_1",
+            KPRO_REPORT_CAPTURE_DAILY_SHEET,
+            KPRO_REPORT_CAPTURE_DAILY_RANGE_1,
+        ),
+        (
+            "Daily PS/RE K3:S20",
+            "daily_ps_re_2",
+            KPRO_REPORT_CAPTURE_DAILY_SHEET,
+            KPRO_REPORT_CAPTURE_DAILY_RANGE_2,
+        ),
+    ]
+    stamp = datetime.now(LOCAL_TIMEZONE).strftime("%Y%m%d_%H%M%S")
+    image_paths: list[tuple[str, Path]] = []
+    for title, label, sheet_name, range_name in captures:
+        image = render_gsheet_range_capture_image(
+            KPRO_REPORT_CAPTURE_GSHEET_ID,
+            sheet_name,
+            range_name,
+        )
+        image = crop_image_to_visible_content(image)
+        image_paths.append((title, save_kpro_report_capture_image(image, label, stamp)))
+    return image_paths
+
+
+def build_kpro_report_collage(
+    dashboard_values: list[list[str]],
+    daily_values_1: list[list[str]],
+    daily_values_2: list[list[str]],
+) -> Path:
+    dashboard_image = render_gsheet_range_capture_image(
+        KPRO_REPORT_CAPTURE_GSHEET_ID,
+        KPRO_REPORT_CAPTURE_DASHBOARD_SHEET,
+        KPRO_REPORT_CAPTURE_DASHBOARD_RANGE,
+    )
+    daily_image_1 = render_gsheet_range_capture_image(
+        KPRO_REPORT_CAPTURE_GSHEET_ID,
+        KPRO_REPORT_CAPTURE_DAILY_SHEET,
+        KPRO_REPORT_CAPTURE_DAILY_RANGE_1,
+    )
+    daily_image_2 = render_gsheet_range_capture_image(
+        KPRO_REPORT_CAPTURE_GSHEET_ID,
+        KPRO_REPORT_CAPTURE_DAILY_SHEET,
+        KPRO_REPORT_CAPTURE_DAILY_RANGE_2,
+    )
+
+    dashboard_image = crop_image_to_visible_content(dashboard_image)
+    daily_image_1 = crop_image_to_visible_content(daily_image_1)
+    daily_image_2 = crop_image_to_visible_content(daily_image_2)
+
+    max_width = min(max(dashboard_image.width, 1100), 1700)
+    dashboard_image = resize_image_to_width(dashboard_image, max_width)
+    half_width = max(420, (max_width - 18) // 2)
+    daily_image_1 = resize_image_to_width(daily_image_1, half_width)
+    daily_image_2 = resize_image_to_width(daily_image_2, half_width)
+
+    bottom_height = max(daily_image_1.height, daily_image_2.height)
+    total_height = dashboard_image.height + bottom_height + 36
+    collage = Image.new("RGB", (max_width, total_height), "#0f172a")
+    collage.paste(dashboard_image, ((max_width - dashboard_image.width) // 2, 0))
+    collage.paste(daily_image_1, (0, dashboard_image.height + 18))
+    collage.paste(daily_image_2, (max_width - daily_image_2.width, dashboard_image.height + 18))
+
+    KPRO_REPORT_CAPTURE_OUTPUT_DIR.mkdir(parents=True, exist_ok=True)
+    stamp = datetime.now(LOCAL_TIMEZONE).strftime("%Y%m%d_%H%M%S")
+    output_path = KPRO_REPORT_CAPTURE_OUTPUT_DIR / f"kpro_report_{stamp}.png"
+    collage.save(output_path, format="PNG", optimize=True)
+    return output_path
+
+
+def build_kpro_report_text(values: list[list[str]]) -> str:
+    lines: list[str] = []
+    for row in values:
+        text = " ".join(str(cell or "").strip() for cell in row if str(cell or "").strip()).strip()
+        if text:
+            lines.append(text)
+    return "\n".join(lines).strip()
+
+
+def build_kpro_report_capture_payload() -> tuple[list[tuple[str, Path]], str, str]:
+    fingerprint, _ = build_kpro_report_fingerprint()
+    text_values = read_gsheet_range_values(
+        KPRO_REPORT_CAPTURE_GSHEET_ID,
+        KPRO_REPORT_CAPTURE_TEXT_SHEET,
+        KPRO_REPORT_CAPTURE_TEXT_RANGE,
+    )
+    image_paths = build_kpro_report_capture_images()
+    return image_paths, build_kpro_report_text(text_values), fingerprint
+
+
+def split_telegram_text(text: str, limit: int = 3800) -> list[str]:
+    if len(text) <= limit:
+        return [text]
+    chunks: list[str] = []
+    current: list[str] = []
+    current_len = 0
+    for line in text.splitlines():
+        extra = len(line) + 1
+        if current and current_len + extra > limit:
+            chunks.append("\n".join(current))
+            current = []
+            current_len = 0
+        current.append(line)
+        current_len += extra
+    if current:
+        chunks.append("\n".join(current))
+    return chunks
+
+
+async def send_kpro_report_capture_to_targets(
+    bot_instance: Any,
+    *,
+    force_send: bool = False,
+    source: str = "watch",
+) -> bool:
+    if not KPRO_REPORT_CAPTURE_ENABLED:
+        return False
+    if not KPRO_REPORT_CAPTURE_TARGET_CHAT_IDS:
+        logger.warning("KPRO report capture aktif, tapi target chat belum diisi")
+        return False
+
+    state = load_kpro_report_capture_state()
+    fingerprint, _ = await asyncio.to_thread(build_kpro_report_fingerprint)
+    if not force_send and state.get("fingerprint") == fingerprint:
+        return False
+    image_paths, report_text, fingerprint = await asyncio.to_thread(build_kpro_report_capture_payload)
+
+    timestamp = datetime.now(LOCAL_TIMEZONE).strftime("%d/%m/%Y %H:%M:%S")
+    base_caption = (
+        "📊 UPDATE PROGRESS PS NEW SALES (AO) INDIHOME BRANCH PALANGKARAYA\n"
+        f"Update: {timestamp} WIB"
+    )
+    text_message = report_text or "Data teks report kosong."
+    thread_kwargs = (
+        {"message_thread_id": KPRO_REPORT_CAPTURE_MESSAGE_THREAD_ID}
+        if KPRO_REPORT_CAPTURE_MESSAGE_THREAD_ID > 0
+        else {}
+    )
+    sent = False
+    for chat_id in KPRO_REPORT_CAPTURE_TARGET_CHAT_IDS:
+        try:
+            for index, (title, image_path) in enumerate(image_paths, start=1):
+                caption = f"{base_caption}\n{index}/{len(image_paths)} - {title}"
+                with image_path.open("rb") as photo:
+                    await bot_instance.send_photo(chat_id=chat_id, photo=photo, caption=caption, **thread_kwargs)
+            for chunk in split_telegram_text(text_message):
+                await bot_instance.send_message(chat_id=chat_id, text=chunk, **thread_kwargs)
+            sent = True
+        except Exception as exc:
+            logger.warning("Gagal mengirim KPRO report capture ke %s", chat_id, exc_info=exc)
+
+    if sent:
+        save_kpro_report_capture_state(
+            {
+                "fingerprint": fingerprint,
+                "sent_at": datetime.now(LOCAL_TIMEZONE).isoformat(),
+                "source": source,
+                "image_paths": [str(image_path) for _, image_path in image_paths],
+            }
+        )
+        await log_bot_usage(
+            None,
+            "KPRO_REPORT_CAPTURE",
+            status="SUCCESS",
+            detail=f"{source}: {len(image_paths)} images",
+            extra_payload={
+                "chat_id": ",".join(KPRO_REPORT_CAPTURE_TARGET_CHAT_IDS),
+                "chat_type": "group",
+                "message_thread_id": str(KPRO_REPORT_CAPTURE_MESSAGE_THREAD_ID or ""),
+            },
+            bot=bot_instance,
+        )
+    return sent
+
+
+async def kpro_report_capture_watch_job(context: ContextTypes.DEFAULT_TYPE) -> None:
+    try:
+        await send_kpro_report_capture_to_targets(context.bot, source="watch")
+    except Exception as exc:
+        logger.warning("Watch KPRO report capture gagal", exc_info=exc)
+
+
+async def test_kpro_report_capture(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    if update.message is None:
+        return
+    if not is_owner_user(update):
+        await update.message.reply_text("⛔ Menu ini khusus owner.")
+        return
+    await log_bot_usage(update, "/testkproreport", bot=context.bot)
+    try:
+        sent = await send_kpro_report_capture_to_targets(context.bot, force_send=True, source="/testkproreport")
+        if sent:
+            await update.message.reply_text("✅ Test report KPRO berhasil dikirim ke grup target.")
+        else:
+            await update.message.reply_text("⚠️ Report KPRO tidak terkirim. Cek konfigurasi target dan log.")
+    except Exception as exc:
+        logger.exception("Gagal test KPRO report capture", exc_info=exc)
+        await update.message.reply_text(f"❌ Test report KPRO gagal.\n{str(exc)[:700]}")
+
+
+def parse_wfm_command_args(args: list[str]) -> tuple[str, str, str]:
+    date_start = normalize_text(args[0]) if len(args) >= 1 else ""
+    date_end = normalize_text(args[1]) if len(args) >= 2 else ""
+    region_site = normalize_text(" ".join(args[2:])) if len(args) >= 3 else ""
+    return date_start, date_end, region_site
+
+
+async def run_wfm_download(
+    date_start: str = "",
+    date_end: str = "",
+    region_site: str = "",
+    headless: bool = True,
+    fail_if_login_required: bool = True,
+) -> tuple[Path, str]:
+    script_path = Path(__file__).resolve().parent / "wfm_downloader.py"
+    if not script_path.exists():
+        raise FileNotFoundError(f"File downloader WFM tidak ditemukan: {script_path}")
+
+    batch_dir = get_wfm_download_dir() / datetime.now(LOCAL_TIMEZONE).strftime("%Y%m%d_%H%M%S")
+    batch_dir.mkdir(parents=True, exist_ok=True)
+
+    command = [
+        sys.executable,
+        str(script_path),
+        "--download-dir",
+        str(batch_dir),
+        "--browser",
+        WFM_BROWSER,
+    ]
+    if headless:
+        command.append("--headless")
+    if fail_if_login_required:
+        command.append("--fail-if-login-required")
+    if date_start:
+        command.extend(["--date-start", date_start])
+    if date_end:
+        command.extend(["--date-end", date_end])
+    if region_site:
+        command.extend(["--region-site", region_site])
+
+    process = await asyncio.create_subprocess_exec(
+        *command,
+        cwd=str(script_path.parent),
+        stdout=asyncio.subprocess.PIPE,
+        stderr=asyncio.subprocess.PIPE,
+    )
+    stdout_bytes, stderr_bytes = await process.communicate()
+    stdout_text = stdout_bytes.decode("utf-8", errors="replace").strip()
+    stderr_text = stderr_bytes.decode("utf-8", errors="replace").strip()
+    combined_output = "\n".join(part for part in [stdout_text, stderr_text] if part).strip()
+
+    if process.returncode != 0:
+        raise RuntimeError(combined_output or "Proses download WFM gagal tanpa detail error.")
+
+    downloaded_files = sorted(
+        [path for path in batch_dir.iterdir() if path.is_file()],
+        key=lambda path: path.stat().st_mtime,
+        reverse=True,
+    )
+    if not downloaded_files:
+        raise RuntimeError(
+            "Proses WFM selesai tetapi file hasil download tidak ditemukan di folder output."
+        )
+
+    return downloaded_files[0], combined_output
+
+
+def get_active_bima_session_for_update(update: Update) -> tuple[str | None, BimaLoginSession | None]:
+    session_key = get_tactical_session_key(update)
+    session = BIMA_LOGIN_SESSIONS.get(session_key)
+    if session is not None:
+        return session_key, session
+    if len(BIMA_LOGIN_SESSIONS) == 1:
+        fallback_key, fallback_session = next(iter(BIMA_LOGIN_SESSIONS.items()))
+        return fallback_key, fallback_session
+    return None, None
+
+
+async def send_wfm_document(
+    bot_instance: Any,
+    chat_id: str,
+    file_path: Path,
+    caption: str,
+) -> None:
+    with file_path.open("rb") as document_file:
+        await bot_instance.send_document(
+            chat_id=chat_id,
+            document=document_file,
+            filename=file_path.name,
+            caption=caption,
+            connect_timeout=30,
+            read_timeout=180,
+            write_timeout=300,
+            pool_timeout=60,
+        )
+
+
+def build_wfm_download_caption(
+    source_label: str,
+    date_start: str = "",
+    date_end: str = "",
+    region_site: str = "",
+) -> str:
+    parts = [
+        "📥 DOWNLOAD WFM BERHASIL",
+        f"Sumber: {source_label}",
+    ]
+    if date_start or date_end:
+        parts.append(f"Rentang tanggal: {date_start or '-'} s/d {date_end or '-'}")
+    if region_site:
+        parts.append(f"Region/Site: {region_site}")
+    parts.append(f"Waktu proses: {datetime.now(LOCAL_TIMEZONE).strftime('%d/%m/%Y %H:%M:%S WIB')}")
+    return "\n".join(parts)
+
+
+async def append_wfm_gsheet_status_to_caption(file_path: Path, caption: str) -> tuple[str, str | None]:
+    sync_result, sync_error = await sync_wfm_download_to_gsheet_async(file_path)
+    sync_line = build_wfm_gsheet_caption_line(sync_result, sync_error)
+    if sync_line:
+        caption = f"{caption}\n{sync_line}"
+    return caption, sync_error
+
+
 def build_log_row_from_headers(headers: list[str], payload: dict[str, str]) -> list[str]:
     row: list[str] = []
     for header in headers:
@@ -2350,14 +5615,41 @@ def build_log_row_from_headers(headers: list[str], payload: dict[str, str]) -> l
 
 
 def ensure_log_sheet_headers() -> list[str]:
-    headers = log_sheet_call("row_values", 1)
+    global LOG_HEADERS_CACHE, LOG_HEADERS_LAST_CHECK_AT
+
+    now = time.monotonic()
+    if LOG_HEADERS_CACHE and now - LOG_HEADERS_LAST_CHECK_AT < LOG_HEADER_CHECK_TTL_SECONDS:
+        return list(LOG_HEADERS_CACHE)
+
+    try:
+        headers = log_sheet_call("row_values", 1)
+    except Exception as exc:
+        logger.warning(
+            "Header LOG sheet belum bisa dicek. Pakai header default dan lewati log Google sementara.",
+            exc_info=exc,
+        )
+        LOG_HEADERS_CACHE = list(LOG_HEADERS)
+        LOG_HEADERS_LAST_CHECK_AT = now
+        return list(LOG_HEADERS_CACHE)
+
     normalized_headers = [normalize_text(header).upper() for header in headers]
     if normalized_headers == LOG_HEADERS:
         format_log_sheet_headers()
+        LOG_HEADERS_CACHE = list(headers)
+        LOG_HEADERS_LAST_CHECK_AT = now
         return headers
 
     last_column_letter = get_last_column_letter(len(LOG_HEADERS))
-    first_rows = log_sheet_call("get", f"A1:{last_column_letter}3")
+    try:
+        first_rows = log_sheet_call("get", f"A1:{last_column_letter}3")
+    except Exception as exc:
+        logger.warning(
+            "Header LOG sheet belum bisa diverifikasi. Pakai header default dan lewati log Google sementara.",
+            exc_info=exc,
+        )
+        LOG_HEADERS_CACHE = list(LOG_HEADERS)
+        LOG_HEADERS_LAST_CHECK_AT = now
+        return list(LOG_HEADERS_CACHE)
     has_existing_data = any(
         str(cell).strip()
         for row in first_rows
@@ -2370,7 +5662,9 @@ def ensure_log_sheet_headers() -> list[str]:
         log_sheet_call("insert_row", LOG_HEADERS, index=1, value_input_option="USER_ENTERED")
 
     format_log_sheet_headers()
-    return LOG_HEADERS
+    LOG_HEADERS_CACHE = list(LOG_HEADERS)
+    LOG_HEADERS_LAST_CHECK_AT = now
+    return list(LOG_HEADERS_CACHE)
 
 
 def format_log_sheet_headers() -> None:
@@ -2697,6 +5991,438 @@ def format_sbb_sheet_headers() -> None:
         logger.warning("Gagal memformat header sheet SBB", exc_info=exc)
 
 
+def ensure_surat_tugas_sheet_headers() -> list[str]:
+    headers = surat_tugas_sheet_call("row_values", 1)
+    normalized_headers = [normalize_text(header).upper() for header in headers]
+    if normalized_headers == SURAT_TUGAS_HEADERS:
+        format_surat_tugas_sheet_headers()
+        return headers
+
+    last_column_letter = get_last_column_letter(len(SURAT_TUGAS_HEADERS))
+    first_rows = surat_tugas_sheet_call("get", f"A1:{last_column_letter}3")
+    has_existing_data = any(str(cell).strip() for row in first_rows for cell in row)
+
+    if not has_existing_data:
+        surat_tugas_sheet_call(
+            "batch_update",
+            [{"range": f"A1:{last_column_letter}1", "values": [SURAT_TUGAS_HEADERS]}],
+        )
+    elif normalized_headers != SURAT_TUGAS_HEADERS:
+        surat_tugas_sheet_call("insert_row", SURAT_TUGAS_HEADERS, index=1, value_input_option="USER_ENTERED")
+
+    format_surat_tugas_sheet_headers()
+    return SURAT_TUGAS_HEADERS
+
+
+def format_surat_tugas_sheet_headers() -> None:
+    try:
+        requests = [
+            {
+                "repeatCell": {
+                    "range": {
+                        "sheetId": surat_tugas_sheet.id,
+                        "startRowIndex": 0,
+                        "endRowIndex": 1,
+                        "startColumnIndex": 0,
+                        "endColumnIndex": len(SURAT_TUGAS_HEADERS),
+                    },
+                    "cell": {
+                        "userEnteredFormat": {
+                            "backgroundColor": {"red": 0.18, "green": 0.48, "blue": 0.31},
+                            "horizontalAlignment": "CENTER",
+                            "textFormat": {
+                                "bold": True,
+                                "foregroundColor": {"red": 1.0, "green": 1.0, "blue": 1.0},
+                            },
+                        }
+                    },
+                    "fields": (
+                        "userEnteredFormat.backgroundColor,"
+                        "userEnteredFormat.horizontalAlignment,"
+                        "userEnteredFormat.textFormat.bold,"
+                        "userEnteredFormat.textFormat.foregroundColor"
+                    ),
+                }
+            },
+            {
+                "updateSheetProperties": {
+                    "properties": {
+                        "sheetId": surat_tugas_sheet.id,
+                        "gridProperties": {"frozenRowCount": 1},
+                    },
+                    "fields": "gridProperties.frozenRowCount",
+                }
+            },
+            {
+                "autoResizeDimensions": {
+                    "dimensions": {
+                        "sheetId": surat_tugas_sheet.id,
+                        "dimension": "COLUMNS",
+                        "startIndex": 0,
+                        "endIndex": len(SURAT_TUGAS_HEADERS),
+                    }
+                }
+            },
+            {
+                "setBasicFilter": {
+                    "filter": {
+                        "range": {
+                            "sheetId": surat_tugas_sheet.id,
+                            "startRowIndex": 0,
+                            "startColumnIndex": 0,
+                            "endColumnIndex": len(SURAT_TUGAS_HEADERS),
+                        }
+                    }
+                }
+            },
+        ]
+        surat_tugas_sheet.spreadsheet.batch_update({"requests": requests})
+    except Exception as exc:
+        logger.warning("Gagal memformat header sheet SURAT TUGAS", exc_info=exc)
+
+
+def get_next_surat_tugas_request_id() -> str:
+    today_code = datetime.now(LOCAL_TIMEZONE).strftime("%d%m%y")
+    prefix = f"{SURAT_TUGAS_REQUEST_PREFIX}-{today_code}-"
+    if db_read_available():
+        try:
+            current_count = postgres_store.count_surat_tugas_requests_with_prefix(prefix)
+            return f"{prefix}{current_count + 1:03d}"
+        except Exception as exc:
+            mark_db_read_error(exc, "Nomor surat tugas Supabase")
+            logger.warning("Gagal hitung nomor surat tugas dari Supabase, fallback Sheets", exc_info=exc)
+
+    if not GSHEET_READ_FALLBACK_ENABLED:
+        return f"{prefix}001"
+
+    headers = ensure_surat_tugas_sheet_headers()
+    request_id_column = find_form_column_index(headers, "request id", "id request", "id")
+    if request_id_column is None:
+        return f"{prefix}001"
+
+    existing_ids = surat_tugas_sheet_call("col_values", request_id_column)[1:]
+    current_count = sum(1 for value in existing_ids if str(value).strip().startswith(prefix))
+    return f"{prefix}{current_count + 1:03d}"
+
+
+def initialize_surat_tugas_request_data(
+    context: ContextTypes.DEFAULT_TYPE,
+    *,
+    requester_chat_id: str,
+    requester_username: str,
+    requester_full_name: str,
+) -> None:
+    context.user_data["surat_tugas_data"] = {
+        "requester_chat_id": requester_chat_id,
+        "requester_username": requester_username.lstrip("@"),
+        "requester_full_name": requester_full_name,
+        "selected_names": [],
+        "cc": "-",
+    }
+
+
+def build_surat_tugas_teknisi_lines(selected_names: list[str]) -> str:
+    lines: list[str] = []
+    for index, nama in enumerate(selected_names, start=1):
+        profile = get_teknisi_profile(nama)
+        nik = normalize_text(profile.get("nik", "")) or "-"
+        lines.extend(
+            [
+                f"Nama {index} : {nama}",
+                f"NIK {index} : {nik}",
+                "",
+            ]
+        )
+    return "\n".join(lines).rstrip()
+
+
+def build_surat_tugas_message(data: dict[str, Any]) -> str:
+    selected_names = [normalize_text(name) for name in data.get("selected_names", []) if normalize_text(name)]
+    teknisi_block = build_surat_tugas_teknisi_lines(selected_names)
+    cc_value = normalize_text(str(data.get("cc", ""))) or "-"
+    return "\n".join(
+        [
+            f"Perihal Pekerjaan : {normalize_text(str(data.get('perihal_pekerjaan', '')))}",
+            f"Di lokasi         : {normalize_text(str(data.get('di_lokasi', '')))}",
+            "",
+            teknisi_block,
+            "",
+            f"Kota Asal                : {normalize_text(str(data.get('kota_asal', '')))}",
+            f"Kota Tujuan           : {normalize_text(str(data.get('kota_tujuan', '')))}",
+            (
+                "dari Tanggal Brp sampe Tgl brp : "
+                f"{normalize_text(str(data.get('tanggal_mulai', '')))} sampai tgl {normalize_text(str(data.get('tanggal_selesai', '')))}"
+            ),
+            f"RIFO /TA                 : {normalize_text(str(data.get('rifo_ta', '')))}",
+            f"Nginap di hotel / tidak/Basecame : {normalize_text(str(data.get('penginapan', '')) or '-')}",
+            f"Transportasi (mobil dinas , Travel ,bis,pesawat) : {normalize_text(str(data.get('transportasi', '')))}",
+            "",
+            f"cc {cc_value}",
+            "==========================================",
+        ]
+    ).strip()
+
+
+def build_surat_tugas_payload(data: dict[str, Any], request_id: str, formatted_message: str) -> dict[str, str]:
+    selected_names = [normalize_text(name) for name in data.get("selected_names", []) if normalize_text(name)]
+    nik_list = []
+    for name in selected_names:
+        nik = normalize_text(get_teknisi_profile(name).get("nik", ""))
+        if nik:
+            nik_list.append(nik)
+
+    timestamp = datetime.now(LOCAL_TIMEZONE)
+    payload = {
+        "REQUEST ID": request_id,
+        "TIMESTAMP": timestamp.strftime("%d/%m/%Y %H:%M:%S"),
+        "TANGGAL INPUT": timestamp.strftime("%d/%m/%Y"),
+        "NAMA TEKNISI": " | ".join(selected_names),
+        "NIK": " | ".join(nik_list),
+        "JUMLAH TEKNISI": str(len(selected_names)),
+        "PERIHAL PEKERJAAN": normalize_text(str(data.get("perihal_pekerjaan", ""))),
+        "DI LOKASI": normalize_text(str(data.get("di_lokasi", ""))),
+        "KOTA ASAL": normalize_text(str(data.get("kota_asal", ""))),
+        "KOTA TUJUAN": normalize_text(str(data.get("kota_tujuan", ""))),
+        "TANGGAL MULAI": normalize_text(str(data.get("tanggal_mulai", ""))),
+        "TANGGAL SELESAI": normalize_text(str(data.get("tanggal_selesai", ""))),
+        "RIFO /TA": normalize_text(str(data.get("rifo_ta", ""))),
+        "PENGINAPAN": normalize_text(str(data.get("penginapan", ""))),
+        "TRANSPORTASI": normalize_text(str(data.get("transportasi", ""))),
+        "CC": normalize_text(str(data.get("cc", ""))),
+        "REQUESTER USERNAME": normalize_text(str(data.get("requester_username", ""))).lstrip("@"),
+        "REQUESTER CHAT ID": normalize_text(str(data.get("requester_chat_id", ""))),
+        "REQUESTER FULL NAME": normalize_text(str(data.get("requester_full_name", ""))),
+        "FORMAT HASIL": formatted_message,
+    }
+    return payload
+
+
+def build_surat_tugas_row(data: dict[str, Any], request_id: str, formatted_message: str) -> list[str]:
+    payload = build_surat_tugas_payload(data, request_id, formatted_message)
+    return [payload.get(header, "") for header in SURAT_TUGAS_HEADERS]
+
+
+def get_surat_tugas_headers_and_rows_from_sheet() -> tuple[list[str], list[list[str]]]:
+    headers = ensure_surat_tugas_sheet_headers()
+    all_rows = surat_tugas_sheet_call("get_all_values")
+    return headers, all_rows
+
+
+def get_surat_tugas_headers_and_rows() -> tuple[list[str], list[list[str]]]:
+    if db_read_available():
+        try:
+            db_rows = postgres_store.fetch_surat_tugas_requests(limit=2000)
+            rows = [SURAT_TUGAS_HEADERS]
+            rows.extend(
+                [build_surat_tugas_payload_from_db_row(row).get(header, "") for header in SURAT_TUGAS_HEADERS]
+                for row in db_rows
+            )
+            return SURAT_TUGAS_HEADERS, rows
+        except Exception as exc:
+            mark_db_read_error(exc, "Surat tugas Supabase")
+            logger.warning("Gagal membaca surat tugas dari Supabase, fallback Sheets", exc_info=exc)
+
+    if not GSHEET_READ_FALLBACK_ENABLED:
+        return SURAT_TUGAS_HEADERS, [SURAT_TUGAS_HEADERS]
+
+    return get_surat_tugas_headers_and_rows_from_sheet()
+
+
+def ensure_jadwal_kehadiran_sheet_headers() -> list[str]:
+    headers = jadwal_kehadiran_sheet_call("row_values", 1)
+    normalized_headers = [normalize_text(header).upper() for header in headers]
+    if normalized_headers == JADWAL_KEHADIRAN_HEADERS:
+        format_jadwal_kehadiran_sheet_headers()
+        return headers
+
+    last_column_letter = get_last_column_letter(len(JADWAL_KEHADIRAN_HEADERS))
+    first_rows = jadwal_kehadiran_sheet_call("get", f"A1:{last_column_letter}3")
+    has_existing_data = any(str(cell).strip() for row in first_rows for cell in row)
+
+    if not has_existing_data:
+        jadwal_kehadiran_sheet_call(
+            "batch_update",
+            [{"range": f"A1:{last_column_letter}1", "values": [JADWAL_KEHADIRAN_HEADERS]}],
+        )
+    elif normalized_headers != JADWAL_KEHADIRAN_HEADERS:
+        jadwal_kehadiran_sheet_call("insert_row", JADWAL_KEHADIRAN_HEADERS, index=1, value_input_option="USER_ENTERED")
+
+    format_jadwal_kehadiran_sheet_headers()
+    return JADWAL_KEHADIRAN_HEADERS
+
+
+def format_jadwal_kehadiran_sheet_headers() -> None:
+    try:
+        requests = [
+            {
+                "repeatCell": {
+                    "range": {
+                        "sheetId": jadwal_kehadiran_sheet.id,
+                        "startRowIndex": 0,
+                        "endRowIndex": 1,
+                        "startColumnIndex": 0,
+                        "endColumnIndex": len(JADWAL_KEHADIRAN_HEADERS),
+                    },
+                    "cell": {
+                        "userEnteredFormat": {
+                            "backgroundColor": {"red": 0.21, "green": 0.32, "blue": 0.55},
+                            "horizontalAlignment": "CENTER",
+                            "textFormat": {
+                                "bold": True,
+                                "foregroundColor": {"red": 1.0, "green": 1.0, "blue": 1.0},
+                            },
+                        }
+                    },
+                    "fields": (
+                        "userEnteredFormat.backgroundColor,"
+                        "userEnteredFormat.horizontalAlignment,"
+                        "userEnteredFormat.textFormat.bold,"
+                        "userEnteredFormat.textFormat.foregroundColor"
+                    ),
+                }
+            },
+            {
+                "updateSheetProperties": {
+                    "properties": {
+                        "sheetId": jadwal_kehadiran_sheet.id,
+                        "gridProperties": {"frozenRowCount": 1},
+                    },
+                    "fields": "gridProperties.frozenRowCount",
+                }
+            },
+            {
+                "autoResizeDimensions": {
+                    "dimensions": {
+                        "sheetId": jadwal_kehadiran_sheet.id,
+                        "dimension": "COLUMNS",
+                        "startIndex": 0,
+                        "endIndex": len(JADWAL_KEHADIRAN_HEADERS),
+                    }
+                }
+            },
+            {
+                "setBasicFilter": {
+                    "filter": {
+                        "range": {
+                            "sheetId": jadwal_kehadiran_sheet.id,
+                            "startRowIndex": 0,
+                            "startColumnIndex": 0,
+                            "endColumnIndex": len(JADWAL_KEHADIRAN_HEADERS),
+                        }
+                    }
+                }
+            },
+        ]
+        jadwal_kehadiran_sheet.spreadsheet.batch_update({"requests": requests})
+    except Exception as exc:
+        logger.warning("Gagal memformat header sheet JADWAL_KEHADIRAN", exc_info=exc)
+
+
+def build_jadwal_kehadiran_payload_from_db_row(row: dict[str, Any]) -> dict[str, str]:
+    raw_payload = row.get("raw_payload") if isinstance(row.get("raw_payload"), dict) else {}
+
+    def pick(*keys: str) -> str:
+        for key in keys:
+            value = raw_payload.get(key)
+            if value not in (None, ""):
+                return normalize_text(str(value))
+        return ""
+
+    input_timestamp = row.get("input_timestamp")
+    schedule_date = row.get("schedule_date")
+    return {
+        "TIMESTAMP INPUT": (
+            input_timestamp.strftime("%d/%m/%Y %H:%M:%S")
+            if hasattr(input_timestamp, "strftime")
+            else pick("TIMESTAMP INPUT", "timestamp input", "timestamp")
+        ),
+        "BULAN": normalize_text(str(row.get("month_label") or pick("BULAN", "bulan"))),
+        "TANGGAL": (
+            schedule_date.strftime("%d/%m/%Y")
+            if hasattr(schedule_date, "strftime")
+            else pick("TANGGAL", "tanggal")
+        ),
+        "GROUP": normalize_text(str(row.get("group_name") or pick("GROUP", "group"))),
+        "NAMA TEKNISI": normalize_text(str(row.get("full_name") or pick("NAMA TEKNISI", "nama teknisi"))),
+        "NIK": normalize_text(str(row.get("nik") or pick("NIK", "nik"))),
+        "STATUS": normalize_jadwal_status(str(row.get("status") or pick("STATUS", "status"))),
+        "CATATAN": normalize_text(str(row.get("note") or pick("CATATAN", "catatan"))),
+        "INPUT BY": normalize_text(str(row.get("input_by") or pick("INPUT BY", "input by"))),
+        "INPUT CHAT ID": normalize_text(str(row.get("input_chat_id") or pick("INPUT CHAT ID", "input chat id"))),
+    }
+
+
+def get_jadwal_kehadiran_headers_and_rows_from_sheet() -> tuple[list[str], list[list[str]]]:
+    headers = ensure_jadwal_kehadiran_sheet_headers()
+    all_rows = jadwal_kehadiran_sheet_call("get_all_values")
+    return headers, all_rows
+
+
+def get_jadwal_kehadiran_headers_and_rows(target_month: datetime | None = None) -> tuple[list[str], list[list[str]]]:
+    if db_read_available():
+        try:
+            month_target = target_month or get_target_absen_date()
+            db_rows = postgres_store.fetch_jadwal_kehadiran_for_month(month_target.year, month_target.month)
+            rows = [JADWAL_KEHADIRAN_HEADERS]
+            rows.extend(
+                [build_jadwal_kehadiran_payload_from_db_row(row).get(header, "") for header in JADWAL_KEHADIRAN_HEADERS]
+                for row in db_rows
+            )
+            return JADWAL_KEHADIRAN_HEADERS, rows
+        except Exception as exc:
+            mark_db_read_error(exc, "Jadwal kehadiran Supabase")
+            logger.warning("Gagal membaca jadwal kehadiran dari Supabase, fallback Sheets", exc_info=exc)
+
+    if not GSHEET_READ_FALLBACK_ENABLED:
+        return JADWAL_KEHADIRAN_HEADERS, [JADWAL_KEHADIRAN_HEADERS]
+
+    return get_jadwal_kehadiran_headers_and_rows_from_sheet()
+
+
+def normalize_jadwal_status(value: str) -> str:
+    normalized = normalize_text(value).upper()
+    return JADWAL_STATUS_NORMALIZATION.get(normalized, normalized)
+
+
+def build_surat_tugas_distribution_message(
+    request_id: str,
+    formatted_message: str,
+    requester_label: str,
+) -> str:
+    requester = normalize_text(requester_label) or "Pengaju tidak terbaca"
+    return (
+        f"{report_title('📄 SURAT TUGAS BARU')}\n\n"
+        f"🆔 Request ID: {request_id}\n"
+        f"🙋 Pengaju: {requester}\n\n"
+        f"{formatted_message}"
+    )
+
+
+async def send_surat_tugas_notifications(
+    bot_instance: Any,
+    request_id: str,
+    formatted_message: str,
+    requester_label: str,
+) -> None:
+    message_text = build_surat_tugas_distribution_message(request_id, formatted_message, requester_label)
+    target_map: dict[str, str] = {}
+
+    owner_chat_id = get_primary_owner_chat_id()
+    if owner_chat_id:
+        target_map[owner_chat_id] = "owner"
+
+    for approver in get_ops_approver_contacts():
+        chat_id = normalize_text(approver.get("chat_id", ""))
+        if chat_id:
+            target_map.setdefault(chat_id, approver.get("role", "approver"))
+
+    for chat_id, label in target_map.items():
+        try:
+            await bot_instance.send_message(chat_id=chat_id, text=message_text)
+        except Exception as exc:
+            logger.warning("Gagal mengirim surat tugas ke %s (%s)", chat_id, label, exc_info=exc)
+
+
 def format_rupiah(value: int | str) -> str:
     digits = int(re.sub(r"\D+", "", str(value)) or "0")
     return f"Rp {digits:,}".replace(",", ".")
@@ -2716,6 +6442,100 @@ def parse_positive_integer(value: str) -> int | None:
     except ValueError:
         return None
     return parsed if parsed > 0 else None
+
+
+SURAT_TUGAS_MONTHS = {
+    "JANUARI": 1,
+    "JAN": 1,
+    "FEBRUARI": 2,
+    "FEB": 2,
+    "MARET": 3,
+    "MAR": 3,
+    "APRIL": 4,
+    "APR": 4,
+    "MEI": 5,
+    "JUNI": 6,
+    "JUN": 6,
+    "JULI": 7,
+    "JUL": 7,
+    "AGUSTUS": 8,
+    "AGT": 8,
+    "AGS": 8,
+    "AUG": 8,
+    "SEPTEMBER": 9,
+    "SEP": 9,
+    "OKTOBER": 10,
+    "OKT": 10,
+    "OCT": 10,
+    "NOVEMBER": 11,
+    "NOV": 11,
+    "DESEMBER": 12,
+    "DES": 12,
+    "DEC": 12,
+}
+SURAT_TUGAS_MONTH_NAMES = [
+    "",
+    "Januari",
+    "Februari",
+    "Maret",
+    "April",
+    "Mei",
+    "Juni",
+    "Juli",
+    "Agustus",
+    "September",
+    "Oktober",
+    "November",
+    "Desember",
+]
+JADWAL_STATUS_NORMALIZATION = {
+    "H": "HADIR",
+    "HADIR": "HADIR",
+    "PRESENT": "HADIR",
+    "C": "CUTI",
+    "CUTI": "CUTI",
+    "I": "IZIN",
+    "IZIN": "IZIN",
+    "IJIN": "IZIN",
+    "L": "LIBUR",
+    "LIBUR": "LIBUR",
+    "OFF": "LIBUR",
+    "S": "SAKIT",
+    "SAKIT": "SAKIT",
+}
+
+
+def parse_surat_tugas_date(value: str) -> datetime | None:
+    cleaned = normalize_text(value).replace(".", "-").replace("/", "-")
+    if not cleaned:
+        return None
+
+    for pattern in ("%d-%m-%Y", "%d-%m-%y", "%Y-%m-%d"):
+        try:
+            return datetime.strptime(cleaned, pattern)
+        except ValueError:
+            continue
+
+    alpha_match = re.fullmatch(r"(\d{1,2})\s*[- ]\s*([A-Za-z]+)\s*[- ]\s*(\d{2,4})", cleaned)
+    if alpha_match:
+        day = int(alpha_match.group(1))
+        month_token = alpha_match.group(2).upper()
+        year = int(alpha_match.group(3))
+        if year < 100:
+            year += 2000
+        month = SURAT_TUGAS_MONTHS.get(month_token)
+        if month:
+            try:
+                return datetime(year, month, day)
+            except ValueError:
+                return None
+    return None
+
+
+def format_surat_tugas_date(value: datetime | None) -> str:
+    if value is None:
+        return ""
+    return f"{value.day:02d} - {SURAT_TUGAS_MONTH_NAMES[value.month]} - {value.year}"
 
 
 def parse_nominal_detail(value: str) -> dict[str, int]:
@@ -2768,6 +6588,48 @@ def format_ops_datetime(value: datetime | None) -> str:
     return value.strftime("%d/%m/%Y %H:%M:%S")
 
 
+def exif_fraction_to_float(value: Any) -> float | None:
+    if value is None:
+        return None
+    try:
+        if hasattr(value, "numerator") and hasattr(value, "denominator"):
+            denominator = float(value.denominator) or 0.0
+            if denominator == 0:
+                return None
+            return float(value.numerator) / denominator
+        return float(value)
+    except Exception:
+        return None
+
+
+def convert_exif_dms_to_decimal(values: Any, ref: str) -> float | None:
+    if not values or not isinstance(values, (list, tuple)) or len(values) != 3:
+        return None
+    degrees = exif_fraction_to_float(values[0])
+    minutes = exif_fraction_to_float(values[1])
+    seconds = exif_fraction_to_float(values[2])
+    if None in {degrees, minutes, seconds}:
+        return None
+    decimal = degrees + (minutes / 60.0) + (seconds / 3600.0)
+    if normalize_text(ref).upper() in {"S", "W"}:
+        decimal *= -1
+    return round(decimal, 6)
+
+
+def extract_exif_gps_coordinates(gps_value: Any) -> tuple[float | None, float | None]:
+    if not gps_value or not isinstance(gps_value, dict):
+        return None, None
+
+    gps_map: dict[str, Any] = {}
+    for key, value in gps_value.items():
+        label = ExifTags.GPSTAGS.get(key, str(key)) if ExifTags and hasattr(ExifTags, "GPSTAGS") else str(key)
+        gps_map[str(label)] = value
+
+    latitude = convert_exif_dms_to_decimal(gps_map.get("GPSLatitude"), str(gps_map.get("GPSLatitudeRef", "")))
+    longitude = convert_exif_dms_to_decimal(gps_map.get("GPSLongitude"), str(gps_map.get("GPSLongitudeRef", "")))
+    return latitude, longitude
+
+
 def extract_ops_image_metadata(file_path: str) -> dict[str, Any]:
     default_result: dict[str, Any] = {
         "available": False,
@@ -2780,6 +6642,9 @@ def extract_ops_image_metadata(file_path: str) -> dict[str, Any]:
         "software": "",
         "make": "",
         "model": "",
+        "gps_present": False,
+        "gps_latitude": "",
+        "gps_longitude": "",
         "editor_detected": False,
         "ai_marker_detected": False,
         "warnings": [],
@@ -2813,6 +6678,12 @@ def extract_ops_image_metadata(file_path: str) -> dict[str, Any]:
                     label = ExifTags.TAGS.get(key, str(key)) if ExifTags else str(key)
                     if value is not None:
                         exif_map[str(label)] = str(value)
+                    if str(label) == "GPSInfo" and value:
+                        latitude, longitude = extract_exif_gps_coordinates(value)
+                        if latitude is not None and longitude is not None:
+                            default_result["gps_present"] = True
+                            default_result["gps_latitude"] = f"{latitude:.6f}"
+                            default_result["gps_longitude"] = f"{longitude:.6f}"
             except Exception:
                 exif_map = {}
 
@@ -2845,6 +6716,8 @@ def extract_ops_image_metadata(file_path: str) -> dict[str, Any]:
             warnings: list[str] = []
             if not capture_dt:
                 warnings.append("Tanggal pengambilan dari metadata tidak ditemukan.")
+            if "GPSInfo" in exif_map and not default_result["gps_present"]:
+                warnings.append("Tag GPS ada, tapi koordinat tidak berhasil dibaca.")
             if default_result["editor_detected"]:
                 warnings.append(f"Metadata software mengarah ke editor: {default_result['software']}.")
             if default_result["ai_marker_detected"]:
@@ -2960,6 +6833,17 @@ def build_ops_vision_prompt(
     request_date_text: str,
     typed_odo: int | None = None,
 ) -> str:
+    if image_kind == "PLAT":
+        return (
+            "Anda adalah validator eviden plat kendaraan untuk request operasional. "
+            f"Tanggal pengajuan OPS: {request_date_text}. "
+            "Periksa apakah foto benar-benar menampilkan plat kendaraan, apakah nomor plat terlihat jelas, "
+            "dan apakah ada indikasi visual hasil edit atau generate AI. "
+            "Jawab STRICT JSON tanpa markdown dengan format: "
+            '{"contains_vehicle_plate":true,"plate_text":"","plate_visibility":"CLEAR|UNCLEAR|NOT_VISIBLE",'
+            '"confidence":"LOW|MEDIUM|HIGH","edited_or_generated_suspicion":"LOW|MEDIUM|HIGH","summary":""}'
+        )
+
     expected_text = f"angka ODO input user adalah {typed_odo}" if typed_odo is not None else "tidak ada angka ODO input user"
     return (
         "Anda adalah validator eviden operasional kendaraan. "
@@ -3010,6 +6894,82 @@ def build_ops_metadata_summary(metadata: dict[str, Any], request_date_text: str)
         if warning not in notes:
             notes.append(warning)
     return status, "; ".join(notes)
+
+
+def build_ops_device_line(metadata: dict[str, Any]) -> str:
+    device_parts = [normalize_text(str(metadata.get("make", ""))), normalize_text(str(metadata.get("model", "")))]
+    device_label = " ".join([part for part in device_parts if part]).strip()
+    if device_label:
+        device_text = f"HP {device_label}"
+    else:
+        device_text = "HP tidak terbaca"
+    gps_lat = normalize_text(str(metadata.get("gps_latitude", "")))
+    gps_lng = normalize_text(str(metadata.get("gps_longitude", "")))
+    gps_text = f"GPS {gps_lat}, {gps_lng}" if gps_lat and gps_lng else "GPS tidak ditemukan"
+    return f"{device_text}, {gps_text}"
+
+
+def is_likely_plate_text(value: str) -> bool:
+    cleaned = re.sub(r"[^A-Z0-9]", "", normalize_text(value).upper())
+    if len(cleaned) < 5 or len(cleaned) > 12:
+        return False
+    if not any(char.isdigit() for char in cleaned):
+        return False
+    if not any(char.isalpha() for char in cleaned):
+        return False
+    return True
+
+
+def build_plate_analysis_clarity_line(ai_result: dict[str, Any]) -> str:
+    if not ai_result:
+        return "no plat belum bisa dipastikan dengan AI"
+
+    contains_plate = ai_result.get("contains_vehicle_plate")
+    visibility = normalize_text(str(ai_result.get("plate_visibility", ""))).upper()
+    plate_text = normalize_text(str(ai_result.get("plate_text", "")))
+    confidence = normalize_text(str(ai_result.get("confidence", ""))).upper()
+
+    if contains_plate is False or visibility == "NOT_VISIBLE":
+        text = "no plat tidak terlihat"
+    elif visibility == "CLEAR" and contains_plate is True and confidence == "HIGH" and is_likely_plate_text(plate_text):
+        text = "no plat terlihat jelas"
+    elif visibility == "UNCLEAR":
+        text = "no plat tidak terlihat jelas"
+    else:
+        text = "no plat tidak terlihat jelas"
+    return text
+
+
+def build_plate_analysis_edit_line(metadata: dict[str, Any], ai_result: dict[str, Any]) -> str:
+    suspicion = normalize_text(str(ai_result.get("edited_or_generated_suspicion", ""))).upper() if ai_result else ""
+    if metadata.get("editor_detected"):
+        software = normalize_text(str(metadata.get("software", "")))
+        if software:
+            return f"foto ada indikasi editan (software: {software})"
+        return "foto ada indikasi editan"
+    if metadata.get("ai_marker_detected") or suspicion in {"MEDIUM", "HIGH"}:
+        return "foto ada indikasi editan / generate AI"
+    return "foto tidak ada hasil editan"
+
+
+def build_odo_analysis_visibility_line(extracted_odo: int | None) -> str:
+    if extracted_odo is None:
+        return "ODO tidak terlihat"
+    return "ODO terlihat"
+
+
+def build_odo_analysis_compare_line(
+    typed_odo: int | None,
+    extracted_odo: int | None,
+    compare_status: str,
+) -> str:
+    if typed_odo is None or extracted_odo is None:
+        return "ODO belum bisa dibandingkan dengan yang diinput"
+    if compare_status == "PASS":
+        return "ODO sama dengan yang diinput"
+    if compare_status == "WARN":
+        return "ODO mendekati yang diinput"
+    return "ODO tidak sama dengan yang diinput"
 
 
 def extract_digits_for_odo(text: str) -> int | None:
@@ -3119,9 +7079,70 @@ def analyze_ops_evidence(
 ) -> str:
     metadata = extract_ops_image_metadata(file_path)
     metadata_status, metadata_summary = build_ops_metadata_summary(metadata, request_date_text)
-    local_ocr = analyze_ops_image_with_local_ocr(file_path)
-
     ai_result = analyze_ops_image_with_live_ai(file_path, build_ops_vision_prompt(image_kind, request_date_text, typed_odo))
+
+    if image_kind == "PLAT":
+        contains_plate = ai_result.get("contains_vehicle_plate") if ai_result else None
+        plate_visibility = normalize_text(str(ai_result.get("plate_visibility", ""))).upper() if ai_result else ""
+        suspicion = normalize_text(str(ai_result.get("edited_or_generated_suspicion", ""))).upper() if ai_result else ""
+
+        score = 0
+        if is_document is True:
+            score += 20
+        elif is_document is False:
+            score -= 20
+
+        if metadata.get("available"):
+            score += 10
+        if metadata.get("capture_same_day") is True:
+            score += 10
+        elif metadata.get("capture_same_day") is False:
+            score -= 15
+        if metadata.get("editor_detected"):
+            score -= 10
+        if metadata.get("ai_marker_detected"):
+            score -= 15
+
+        if contains_plate is False:
+            score -= 30
+        elif plate_visibility == "CLEAR":
+            score += 25
+        elif plate_visibility == "UNCLEAR":
+            score += 5
+        elif plate_visibility == "NOT_VISIBLE":
+            score -= 25
+
+        if suspicion == "HIGH":
+            score -= 20
+        elif suspicion == "MEDIUM":
+            score -= 10
+
+        if score >= 50:
+            final_status = "PASS"
+        elif score >= 20:
+            final_status = "WARN"
+        else:
+            final_status = "FAIL"
+
+        metadata_line = metadata_summary
+        capture_datetime = normalize_text(str(metadata.get("capture_datetime", "")))
+        if capture_datetime:
+            metadata_line = f"metadata foto: {capture_datetime}"
+            if metadata.get("capture_same_day") is True:
+                metadata_line += "; tanggal foto cocok dengan hari pengajuan"
+            elif metadata.get("capture_same_day") is False:
+                metadata_line += "; tanggal foto tidak sama dengan hari pengajuan"
+
+        lines = [
+            metadata_line,
+            build_ops_device_line(metadata),
+            build_plate_analysis_edit_line(metadata, ai_result),
+            build_plate_analysis_clarity_line(ai_result),
+        ]
+        clean_lines = [normalize_text(line) for line in lines if normalize_text(line)]
+        return f"{final_status} | skor validasi {score}\n" + "\n".join(clean_lines[:4])
+
+    local_ocr = analyze_ops_image_with_local_ocr(file_path)
     ai_notes: list[str] = []
     ai_status = "WARN"
     ai_extracted_odo = parse_positive_integer(str(ai_result.get("odo_reading", ""))) if ai_result else None
@@ -3239,6 +7260,24 @@ def analyze_ops_evidence(
     else:
         final_status = "FAIL"
 
+    if image_kind == "ODO_SEBELUM":
+        metadata_line = metadata_summary
+        capture_datetime = normalize_text(str(metadata.get("capture_datetime", "")))
+        if capture_datetime:
+            metadata_line = f"metadata foto: {capture_datetime}"
+            if metadata.get("capture_same_day") is True:
+                metadata_line += "; tanggal metadata cocok dengan hari pengajuan"
+            elif metadata.get("capture_same_day") is False:
+                metadata_line += "; tanggal metadata tidak sama dengan hari pengajuan"
+
+        lines = [
+            metadata_line,
+            build_odo_analysis_visibility_line(extracted_odo),
+            build_odo_analysis_compare_line(typed_odo, extracted_odo, compare_status),
+        ]
+        clean_lines = [normalize_text(line) for line in lines if normalize_text(line)]
+        return f"{final_status} | skor validasi {score}\n" + "\n".join(clean_lines[:3])
+
     notes = [f"skor validasi {score}"] + score_notes + [metadata_summary] + local_notes + ai_notes
     if compare_note:
         notes.append(compare_note)
@@ -3254,7 +7293,11 @@ def split_ops_analysis_value(value: Any) -> tuple[str, str]:
         return "", ""
     if "|" in cleaned:
         status, detail = cleaned.split("|", 1)
-        return normalize_text(status).upper(), normalize_text(detail)
+        normalized_detail = "\n".join(
+            normalize_text(line) for line in str(detail).splitlines() if normalize_text(line)
+        )
+        first_line = normalized_detail.splitlines()[0] if normalized_detail else ""
+        return normalize_text(status).upper(), normalize_text(first_line)
     return normalize_text(cleaned).upper(), ""
 
 
@@ -3268,6 +7311,7 @@ def get_ops_validation_badge(status: str) -> str:
 
 
 def build_ops_validation_summary(entry: dict[str, Any]) -> tuple[str, list[str]]:
+    entry = normalize_ops_entry(entry)
     checks = [
         ("Plat", split_ops_analysis_value(entry.get("plat evident analysis", ""))),
         ("ODO sebelum", split_ops_analysis_value(entry.get("odo sebelum analysis", ""))),
@@ -3298,17 +7342,368 @@ def get_attachment_display_name(value: Any) -> str:
     return Path(cleaned).name if any(sep in cleaned for sep in ("\\", "/")) else cleaned
 
 
+def normalize_ops_entry(entry: dict[str, Any] | None) -> dict[str, Any]:
+    normalized: dict[str, Any] = {}
+    if not isinstance(entry, dict):
+        return normalized
+
+    normalized.update(entry)
+    for raw_key, value in list(entry.items()):
+        key_text = normalize_text(str(raw_key)).lower()
+        if not key_text:
+            continue
+        normalized.setdefault(key_text, value)
+        if "_" in key_text:
+            normalized.setdefault(key_text.replace("_", " "), value)
+        if " " in key_text:
+            normalized.setdefault(key_text.replace(" ", "_"), value)
+    return normalized
+
+
+def build_ops_payload_from_db_row(row: dict[str, Any]) -> dict[str, str]:
+    raw_payload: dict[str, Any] = {}
+    for key in ("payload", "raw_payload"):
+        value = row.get(key)
+        if isinstance(value, dict):
+            raw_payload.update(value)
+
+    def pick(*keys: str) -> str:
+        for key in keys:
+            value = raw_payload.get(key)
+            if value not in (None, ""):
+                return normalize_text(str(value))
+        return ""
+
+    request_time = row.get("request_time")
+    request_date = row.get("request_date")
+    approved_at = row.get("approved_at")
+    completed_at = row.get("completed_at")
+    return {
+        "request_id": normalize_text(str(row.get("request_id") or pick("request_id", "request id"))),
+        "timestamp": (
+            request_time.strftime("%d/%m/%Y %H:%M:%S")
+            if hasattr(request_time, "strftime")
+            else pick("timestamp")
+        ),
+        "tanggal": (
+            request_date.strftime("%d/%m/%Y")
+            if hasattr(request_date, "strftime")
+            else pick("tanggal")
+        ),
+        "nama_teknisi": normalize_text(str(row.get("technician_names") or pick("nama_teknisi", "nama teknisi"))),
+        "jumlah_teknisi": normalize_text(str(row.get("technician_count") or pick("jumlah_teknisi", "jumlah teknisi"))),
+        "nik": normalize_text(str(row.get("nik") or pick("nik"))),
+        "keperluan": normalize_text(str(row.get("purpose") or pick("keperluan"))),
+        "detail_keperluan": normalize_text(str(row.get("purpose_detail") or pick("detail_keperluan", "detail keperluan"))),
+        "nominal": str(int(row.get("nominal") or 0)) if row.get("nominal") is not None else pick("nominal"),
+        "detail_nominal": normalize_text(str(row.get("nominal_detail") or pick("detail_nominal", "detail nominal"))),
+        "tujuan": normalize_text(str(row.get("destination") or pick("tujuan"))),
+        "plat": normalize_text(str(row.get("plate") or pick("plat"))),
+        "plat_evident": normalize_text(str(row.get("plate_evidence_path") or pick("plat_evident", "plat evident"))),
+        "plat_evident_analysis": normalize_text(str(row.get("plate_evidence_analysis") or pick("plat_evident_analysis", "plat evident analysis"))),
+        "jenis": normalize_text(str(row.get("vehicle_type") or pick("jenis"))),
+        "odo_sebelum": str(row.get("odo_before") or "") or pick("odo_sebelum", "odo sebelum"),
+        "odo_sebelum_evident": normalize_text(str(row.get("odo_before_evidence_path") or pick("odo_sebelum_evident", "odo sebelum evident"))),
+        "odo_sebelum_analysis": normalize_text(str(row.get("odo_before_analysis") or pick("odo_sebelum_analysis", "odo sebelum analysis"))),
+        "metode": normalize_text(str(row.get("payment_method") or pick("metode"))),
+        "no_rek": normalize_text(str(row.get("account_number") or pick("no_rek", "no rek"))),
+        "requester_username": normalize_text(str(row.get("requester_username") or pick("requester_username", "requester username"))),
+        "requester_chat_id": normalize_text(str(row.get("requester_user_id") or pick("requester_chat_id", "requester chat id"))),
+        "requester_full_name": normalize_text(str(row.get("requester_full_name") or pick("requester_full_name", "requester full name"))),
+        "sto": normalize_text(str(row.get("sto") or pick("sto"))),
+        "service_area": normalize_text(str(row.get("service_area") or pick("service_area", "service area"))),
+        "job_id_real": normalize_text(str(row.get("job_id_real") or pick("job_id_real", "job id real"))),
+        "status": normalize_text(str(row.get("status") or pick("status") or "PENDING")).upper(),
+        "nominal_approved": str(int(row.get("nominal_approved") or 0)) if row.get("nominal_approved") is not None else pick("nominal_approved", "nominal approved"),
+        "approved_by": normalize_text(str(row.get("approved_by") or pick("approved_by", "approved by"))),
+        "approved_at": (
+            approved_at.strftime("%d/%m/%Y %H:%M:%S")
+            if hasattr(approved_at, "strftime")
+            else pick("approved_at", "approved at")
+        ),
+        "bukti_tf": normalize_text(str(row.get("transfer_evidence_path") or pick("bukti_tf", "bukti tf"))),
+        "odo_sesudah": str(row.get("odo_after") or "") or pick("odo_sesudah", "odo sesudah"),
+        "odo_sesudah_evident": normalize_text(str(row.get("odo_after_evidence_path") or pick("odo_sesudah_evident", "odo sesudah evident"))),
+        "odo_sesudah_analysis": normalize_text(str(row.get("odo_after_analysis") or pick("odo_sesudah_analysis", "odo sesudah analysis"))),
+        "nota": normalize_text(str(row.get("receipt_path") or pick("nota"))),
+        "completed_at": (
+            completed_at.strftime("%d/%m/%Y %H:%M:%S")
+            if hasattr(completed_at, "strftime")
+            else pick("completed_at", "completed at")
+        ),
+        "catatan_owner": normalize_text(str(row.get("owner_note") or pick("catatan_owner", "catatan owner"))),
+    }
+
+
+def build_ops_entry_from_payload(payload: dict[str, Any], row_index: int = 0) -> dict[str, Any]:
+    entry: dict[str, Any] = {"row_index": row_index}
+    for key, value in payload.items():
+        text_key = str(key).strip()
+        if not text_key:
+            continue
+        entry[text_key] = value
+        entry[text_key.replace("_", " ")] = value
+    return normalize_ops_entry(entry)
+
+
+def build_ops_entry_from_db_row(row: dict[str, Any]) -> dict[str, Any]:
+    payload = build_ops_payload_from_db_row(row)
+    entry = build_ops_entry_from_payload(payload)
+    entry["_db_id"] = row.get("id")
+    return entry
+
+
+def build_surat_tugas_payload_from_db_row(row: dict[str, Any]) -> dict[str, str]:
+    raw_payload: dict[str, Any] = row.get("raw_payload") if isinstance(row.get("raw_payload"), dict) else {}
+
+    def pick(*keys: str) -> str:
+        for key in keys:
+            value = raw_payload.get(key)
+            if value not in (None, ""):
+                return normalize_text(str(value))
+        return ""
+
+    request_time = row.get("request_time")
+    request_date = row.get("request_date")
+    return {
+        "REQUEST ID": normalize_text(str(row.get("request_id") or pick("REQUEST ID", "request_id"))),
+        "TIMESTAMP": request_time.strftime("%d/%m/%Y %H:%M:%S") if hasattr(request_time, "strftime") else pick("TIMESTAMP", "timestamp"),
+        "TANGGAL INPUT": request_date.strftime("%d/%m/%Y") if hasattr(request_date, "strftime") else pick("TANGGAL INPUT", "tanggal_input"),
+        "NAMA TEKNISI": normalize_text(str(row.get("technician_names") or pick("NAMA TEKNISI", "nama_teknisi"))),
+        "NIK": normalize_text(str(row.get("nik") or pick("NIK", "nik"))),
+        "JUMLAH TEKNISI": str(row.get("technician_count") or "") or pick("JUMLAH TEKNISI", "jumlah_teknisi"),
+        "PERIHAL PEKERJAAN": normalize_text(str(row.get("perihal_pekerjaan") or pick("PERIHAL PEKERJAAN", "perihal_pekerjaan"))),
+        "DI LOKASI": normalize_text(str(row.get("lokasi") or pick("DI LOKASI", "di_lokasi"))),
+        "KOTA ASAL": normalize_text(str(row.get("kota_asal") or pick("KOTA ASAL", "kota_asal"))),
+        "KOTA TUJUAN": normalize_text(str(row.get("kota_tujuan") or pick("KOTA TUJUAN", "kota_tujuan"))),
+        "TANGGAL MULAI": normalize_text(str(row.get("tanggal_mulai") or pick("TANGGAL MULAI", "tanggal_mulai"))),
+        "TANGGAL SELESAI": normalize_text(str(row.get("tanggal_selesai") or pick("TANGGAL SELESAI", "tanggal_selesai"))),
+        "RIFO /TA": normalize_text(str(row.get("rifo_ta") or pick("RIFO /TA", "rifo_ta"))),
+        "PENGINAPAN": normalize_text(str(row.get("penginapan") or pick("PENGINAPAN", "penginapan"))),
+        "TRANSPORTASI": normalize_text(str(row.get("transportasi") or pick("TRANSPORTASI", "transportasi"))),
+        "CC": normalize_text(str(row.get("cc") or pick("CC", "cc"))),
+        "REQUESTER USERNAME": normalize_text(str(row.get("requester_username") or pick("REQUESTER USERNAME", "requester_username"))),
+        "REQUESTER CHAT ID": normalize_text(str(row.get("requester_chat_id") or pick("REQUESTER CHAT ID", "requester_chat_id"))),
+        "REQUESTER FULL NAME": normalize_text(str(row.get("requester_full_name") or pick("REQUESTER FULL NAME", "requester_full_name"))),
+        "FORMAT HASIL": normalize_text(str(row.get("formatted_message") or pick("FORMAT HASIL", "formatted_message"))),
+    }
+
+
 def get_next_sbb_request_id() -> str:
+    today_code = datetime.now(LOCAL_TIMEZONE).strftime("%d%m%y")
+    prefix = f"{OPS_REQUEST_PREFIX}-{today_code}-"
+    if db_read_available():
+        try:
+            current_count = postgres_store.count_ops_requests_with_prefix(prefix)
+            return f"{prefix}{current_count + 1:03d}"
+        except Exception as exc:
+            mark_db_read_error(exc, "Nomor request OPS Supabase")
+            logger.warning("Gagal hitung nomor request OPS dari Supabase, fallback Sheets", exc_info=exc)
+
+    if not GSHEET_READ_FALLBACK_ENABLED:
+        return f"{prefix}001"
+
     headers = ensure_sbb_sheet_headers()
     request_id_column = find_form_column_index(headers, "request id", "id request", "id")
     if request_id_column is None:
-        return f"{OPS_REQUEST_PREFIX}-{datetime.now(LOCAL_TIMEZONE).strftime('%d%m%y')}-001"
+        return f"{prefix}001"
 
-    today_code = datetime.now(LOCAL_TIMEZONE).strftime("%d%m%y")
-    prefix = f"{OPS_REQUEST_PREFIX}-{today_code}-"
     existing_ids = sbb_sheet_call("col_values", request_id_column)[1:]
     current_count = sum(1 for value in existing_ids if str(value).strip().startswith(prefix))
     return f"{prefix}{current_count + 1:03d}"
+
+
+def build_ops_capture_url(request_id: str, kind: str) -> str:
+    normalized_request_id = normalize_text(request_id).upper()
+    normalized_kind = normalize_text(kind).lower()
+    if not WEB_PUBLIC_BASE_URL or not normalized_request_id or not normalized_kind:
+        return ""
+    return f"{WEB_PUBLIC_BASE_URL}/ops/capture/{quote(normalized_request_id, safe='')}?kind={quote(normalized_kind, safe='')}"
+
+
+def build_ops_capture_inline_keyboard(request_id: str, kind: str) -> InlineKeyboardMarkup | None:
+    capture_url = build_ops_capture_url(request_id, kind)
+    if not capture_url:
+        return None
+    return InlineKeyboardMarkup(
+        [[InlineKeyboardButton("📷 Buka Kamera OPS", url=capture_url)]]
+    )
+
+
+def is_sbb_web_upload_continue_choice(text: Any) -> bool:
+    return normalize_text(str(text)).upper() == SBB_WEB_UPLOAD_CONTINUE_OPTION
+
+
+async def send_ops_capture_prompt(
+    message: Any,
+    request_id: str,
+    kind: str,
+    *,
+    file_prompt: str,
+    web_prompt: str,
+) -> None:
+    await message.reply_text(
+        file_prompt,
+        reply_markup=ReplyKeyboardRemove(),
+    )
+    capture_keyboard = build_ops_capture_inline_keyboard(request_id, kind)
+    if capture_keyboard is None:
+        await message.reply_text(
+            "ℹ️ Tombol Web Capture OPS belum aktif karena `WEB_PUBLIC_BASE_URL` belum diisi di server/.env.\n"
+            "Untuk sementara, kirim eviden sebagai FILE langsung dari Telegram."
+        )
+        return
+    await message.reply_text(
+        web_prompt,
+        reply_markup=capture_keyboard,
+    )
+    await message.reply_text(
+        "Jika upload dari Web Capture OPS sudah selesai, tekan tombol di bawah ini untuk lanjut.",
+        reply_markup=make_dynamic_keyboard(
+            [SBB_WEB_UPLOAD_CONTINUE_OPTION],
+            placeholder="Konfirmasi upload web",
+        ),
+    )
+
+
+def build_sbb_draft_payload(
+    sbb_data: dict[str, Any],
+    request_id: str,
+    *,
+    requester_user: Any | None = None,
+) -> dict[str, str]:
+    selected_names = list(dict.fromkeys(sbb_data.get("selected_names", [])))
+    profile_summary = build_sbb_profile_summary(selected_names)
+    request_time = datetime.now(LOCAL_TIMEZONE)
+
+    payload = {
+        "request_id": request_id,
+        "timestamp": request_time.strftime("%d/%m/%Y %H:%M:%S"),
+        "tanggal": request_time.strftime("%d/%m/%Y"),
+        "nama_teknisi": " | ".join(selected_names),
+        "jumlah_teknisi": str(len(selected_names)) if selected_names else "",
+        "nik": profile_summary.get("nik", "") or normalize_text(str(sbb_data.get("nik", ""))),
+        "keperluan": ", ".join(sbb_data.get("selected_keperluan", [])),
+        "detail_keperluan": str(sbb_data.get("keperluan_detail", "")),
+        "nominal": str(get_total_nominal_from_amounts(sbb_data.get("keperluan_amounts", {}))),
+        "detail_nominal": build_nominal_detail_text(
+            sbb_data.get("keperluan_amounts", {}),
+            str(sbb_data.get("keperluan_detail", "")),
+        ),
+        "tujuan": str(sbb_data.get("tujuan", "")),
+        "plat": str(sbb_data.get("plat", "")),
+        "plat_evident": str(sbb_data.get("plat_evident", "")),
+        "plat_evident_analysis": str(sbb_data.get("plat_evident_analysis", "")),
+        "jenis": str(sbb_data.get("jenis", "")),
+        "odo_sebelum": str(sbb_data.get("odo_sebelum", "")),
+        "odo_sebelum_evident": str(sbb_data.get("odo_sebelum_evident", "")),
+        "odo_sebelum_analysis": str(sbb_data.get("odo_sebelum_analysis", "")),
+        "metode": str(sbb_data.get("metode", "")),
+        "no_rek": str(sbb_data.get("no_rek", "")),
+        "requester_username": normalize_text(str(sbb_data.get("requester_username", ""))).lstrip("@"),
+        "requester_chat_id": normalize_text(str(sbb_data.get("requester_chat_id", ""))),
+        "requester_full_name": str(sbb_data.get("requester_full_name", "")),
+        "sto": profile_summary.get("sto", "") or normalize_text(str(sbb_data.get("sto", ""))),
+        "service_area": profile_summary.get("service_area", "") or normalize_text(str(sbb_data.get("service_area", ""))),
+        "job_id_real": profile_summary.get("job_id_real", "") or normalize_text(str(sbb_data.get("job_id_real", ""))),
+        "status": "DRAFT",
+        "nominal_approved": "",
+        "approved_by": "",
+        "approved_at": "",
+        "bukti_tf": "",
+        "odo_sesudah": str(sbb_data.get("odo_sesudah", "")),
+        "odo_sesudah_evident": str(sbb_data.get("odo_sesudah_evident", "")),
+        "odo_sesudah_analysis": str(sbb_data.get("odo_sesudah_analysis", "")),
+        "nota": str(sbb_data.get("nota", "")),
+        "completed_at": "",
+        "catatan_owner": "",
+    }
+
+    if requester_user is not None:
+        payload["requester_username"] = (requester_user.username or "").lstrip("@")
+        payload["requester_chat_id"] = str(requester_user.id)
+        payload["requester_full_name"] = requester_user.full_name or ""
+
+    existing_entry = get_sbb_request_entry(request_id)
+    if existing_entry:
+        for key in [
+            "plat_evident",
+            "plat_evident_analysis",
+            "odo_sebelum_evident",
+            "odo_sebelum_analysis",
+            "odo_sesudah",
+            "odo_sesudah_evident",
+            "odo_sesudah_analysis",
+            "nota",
+        ]:
+            if not payload.get(key):
+                payload[key] = normalize_text(str(existing_entry.get(key.replace("_", " "), "")))
+        if not payload.get("plat"):
+            payload["plat"] = normalize_text(str(existing_entry.get("plat", "")))
+        if not payload.get("jenis"):
+            payload["jenis"] = normalize_text(str(existing_entry.get("jenis", "")))
+    return payload
+
+
+def upsert_sbb_request_payload(payload: dict[str, str]) -> None:
+    saved_db = False
+    if db_write_available():
+        try:
+            postgres_store.upsert_ops_request(payload)
+            saved_db = True
+        except Exception as exc:
+            mark_db_write_error(exc, "OPS Supabase")
+            logger.warning("Gagal menyimpan request OPS ke Supabase, fallback Sheets bila tersedia", exc_info=exc)
+
+    if saved_db and not OPS_GSHEET_WRITE_BACKUP_ENABLED:
+        return
+
+    headers = ensure_sbb_sheet_headers()
+    all_rows = sbb_sheet_call("get_all_values")
+    row_index = find_sbb_row_index_by_request_id(payload.get("request_id", ""), headers, all_rows)
+    row = build_sbb_row_from_headers(headers, payload)
+    if row_index is None:
+        sbb_sheet_call("append_row", row, value_input_option="USER_ENTERED")
+        return
+
+    last_column_letter = get_last_column_letter(len(headers))
+    sbb_sheet_call(
+        "batch_update",
+        [
+            {
+                "range": f"A{row_index}:{last_column_letter}{row_index}",
+                "values": [row],
+            }
+        ],
+    )
+
+
+def get_sbb_headers_and_rows_from_sheet() -> tuple[list[str], list[list[str]]]:
+    headers = ensure_sbb_sheet_headers()
+    all_rows = sbb_sheet_call("get_all_values")
+    return headers, all_rows
+
+
+def ensure_sbb_draft_request(
+    context: ContextTypes.DEFAULT_TYPE,
+    requester_user: Any | None = None,
+) -> str:
+    sbb_data = context.user_data.setdefault("sbb_data", {})
+    request_id = normalize_text(str(sbb_data.get("preview_request_id", ""))).upper() or get_next_sbb_request_id()
+    sbb_data["preview_request_id"] = request_id
+    payload = build_sbb_draft_payload(sbb_data, request_id, requester_user=requester_user)
+    upsert_sbb_request_payload(payload)
+    return request_id
+
+
+def ensure_sbb_draft_request_for_async(
+    sbb_data: dict[str, Any],
+    request_id: str,
+    requester_user: Any | None = None,
+) -> str:
+    payload = build_sbb_draft_payload(sbb_data, request_id, requester_user=requester_user)
+    upsert_sbb_request_payload(payload)
+    return request_id
 
 
 def get_sbb_file_dir() -> Path:
@@ -3338,9 +7733,23 @@ async def save_sbb_file(update: Update, request_id: str, label: str) -> tuple[st
 
 
 def get_sbb_headers_and_rows() -> tuple[list[str], list[list[str]]]:
-    headers = ensure_sbb_sheet_headers()
-    all_rows = sbb_sheet_call("get_all_values")
-    return headers, all_rows
+    if db_read_available():
+        try:
+            db_rows = postgres_store.fetch_ops_requests(limit=2000)
+            rows = [SBB_HEADERS]
+            rows.extend(
+                build_sbb_row_from_headers(SBB_HEADERS, build_ops_payload_from_db_row(row))
+                for row in db_rows
+            )
+            return SBB_HEADERS, rows
+        except Exception as exc:
+            mark_db_read_error(exc, "OPS Supabase")
+            logger.warning("Gagal membaca OPS dari Supabase, fallback Sheets", exc_info=exc)
+
+    if not GSHEET_READ_FALLBACK_ENABLED:
+        return SBB_HEADERS, [SBB_HEADERS]
+
+    return get_sbb_headers_and_rows_from_sheet()
 
 
 def find_sbb_row_index_by_request_id(
@@ -3361,7 +7770,19 @@ def find_sbb_row_index_by_request_id(
 
 
 def get_sbb_request_entry(request_id: str) -> dict[str, Any] | None:
-    headers, all_rows = get_sbb_headers_and_rows()
+    if db_read_available():
+        try:
+            row = postgres_store.get_ops_request(request_id)
+            if row:
+                return build_ops_entry_from_db_row(row)
+        except Exception as exc:
+            mark_db_read_error(exc, "Detail OPS Supabase")
+            logger.warning("Gagal membaca detail OPS dari Supabase, fallback Sheets", exc_info=exc)
+
+    if not GSHEET_READ_FALLBACK_ENABLED:
+        return None
+
+    headers, all_rows = get_sbb_headers_and_rows_from_sheet()
     row_index = find_sbb_row_index_by_request_id(request_id, headers, all_rows)
     if row_index is None:
         return None
@@ -3374,6 +7795,7 @@ def get_sbb_request_entry(request_id: str) -> dict[str, Any] | None:
 
 
 def get_ops_selected_names_from_entry(entry: dict[str, Any]) -> list[str]:
+    entry = normalize_ops_entry(entry)
     raw_names = normalize_text(str(entry.get("nama teknisi", "")))
     if not raw_names:
         return []
@@ -3385,6 +7807,7 @@ def get_ops_selected_names_from_entry(entry: dict[str, Any]) -> list[str]:
 
 
 def get_ops_participant_contacts(entry: dict[str, Any]) -> list[dict[str, str]]:
+    entry = normalize_ops_entry(entry)
     participants: list[dict[str, str]] = []
     seen_chat_ids: set[str] = set()
 
@@ -3419,6 +7842,7 @@ def get_ops_participant_contacts(entry: dict[str, Any]) -> list[dict[str, str]]:
 
 
 def get_ops_allowed_chat_ids(entry: dict[str, Any]) -> set[str]:
+    entry = normalize_ops_entry(entry)
     return {
         normalize_text(str(participant.get("chat_id", "")))
         for participant in get_ops_participant_contacts(entry)
@@ -3461,6 +7885,7 @@ def get_previous_completed_ops_by_plate(plate: str, exclude_request_id: str = ""
 
 
 def build_ops_odo_comparison_text(current_entry: dict[str, Any]) -> str:
+    current_entry = normalize_ops_entry(current_entry)
     current_plate = current_entry.get("plat", "")
     current_request_id = current_entry.get("request id", "")
     current_odo_after = parse_positive_integer(current_entry.get("odo sesudah", ""))
@@ -3483,6 +7908,7 @@ def build_ops_odo_comparison_text(current_entry: dict[str, Any]) -> str:
 
 
 def build_ops_repeat_request_relevance_text(current_entry: dict[str, Any]) -> str:
+    current_entry = normalize_ops_entry(current_entry)
     current_plate = normalize_text(str(current_entry.get("plat", ""))).upper()
     current_odo_before = parse_positive_integer(str(current_entry.get("odo sebelum", "")))
     if not current_plate:
@@ -3560,6 +7986,8 @@ def build_ops_repeat_request_ai_assessment(
     previous_entry: dict[str, Any],
     heuristic_text: str,
 ) -> str:
+    current_entry = normalize_ops_entry(current_entry)
+    previous_entry = normalize_ops_entry(previous_entry)
     provider = get_live_ai_provider()
     if not provider:
         return ""
@@ -3592,7 +8020,30 @@ def build_ops_repeat_request_ai_assessment(
 
 
 def update_sbb_row_fields(request_id: str, updates: dict[str, str]) -> bool:
-    headers, all_rows = get_sbb_headers_and_rows()
+    saved_db = False
+    if db_write_available():
+        try:
+            saved_db = postgres_store.update_ops_request_fields(request_id, updates)
+            if saved_db:
+                try:
+                    postgres_store.insert_ops_request_event(
+                        request_id,
+                        "UPDATE",
+                        {"updates": updates, "detail": ", ".join(updates.keys())},
+                    )
+                except Exception:
+                    logger.debug("Gagal mencatat event OPS Supabase", exc_info=True)
+        except Exception as exc:
+            mark_db_write_error(exc, "Update OPS Supabase")
+            logger.warning("Gagal update OPS di Supabase, fallback Sheets bila tersedia", exc_info=exc)
+
+    if saved_db and not OPS_GSHEET_WRITE_BACKUP_ENABLED:
+        return True
+
+    if not GSHEET_READ_FALLBACK_ENABLED and not OPS_GSHEET_WRITE_BACKUP_ENABLED:
+        return saved_db
+
+    headers, all_rows = get_sbb_headers_and_rows_from_sheet()
     row_index = find_sbb_row_index_by_request_id(request_id, headers, all_rows)
     if row_index is None:
         return False
@@ -3739,17 +8190,28 @@ def build_sbb_summary_text(sbb_data: dict[str, Any]) -> str:
         f"🎯 Tujuan: {escape(format_display_value(sbb_data.get('tujuan'), 'Belum diisi'))}",
         f"🚘 Plat: {escape(format_display_value(sbb_data.get('plat'), 'Belum diisi'))}",
         f"📎 Evident plat: {escape(format_display_value(get_attachment_display_name(sbb_data.get('plat_evident_name') or sbb_data.get('plat_evident')), 'Belum diupload'))}",
-        f"🧪 Analisa plat: {escape(format_display_value(sbb_data.get('plat_evident_analysis'), 'Belum dianalisa'))}",
+        format_ops_analysis_block(
+            "🧪 Analisa plat",
+            sbb_data.get("plat_evident_analysis"),
+            add_separator=True,
+        ),
         f"🏍️ Jenis: {escape(format_display_value(sbb_data.get('jenis'), 'Belum dipilih'))}",
         f"📟 ODO sebelum: {escape(format_display_value(sbb_data.get('odo_sebelum'), 'Belum diisi'))}",
         f"📎 Evident ODO sebelum: {escape(format_display_value(get_attachment_display_name(sbb_data.get('odo_sebelum_evident_name') or sbb_data.get('odo_sebelum_evident')), 'Belum diupload'))}",
-        f"🧠 Analisa ODO sebelum: {escape(format_display_value(sbb_data.get('odo_sebelum_analysis'), 'Belum dianalisa'))}",
+        format_ops_analysis_block(
+            "🧠 Analisa ODO sebelum",
+            sbb_data.get("odo_sebelum_analysis"),
+            add_separator=True,
+        ),
         f"🏦 Metode: {escape(format_display_value(sbb_data.get('metode'), 'Belum dipilih'))}",
         f"💳 No Rek: {escape(format_display_value(sbb_data.get('no_rek'), 'Belum diisi'))}",
         f"🏢 STO: {escape(format_display_value(profile_summary.get('sto'), 'Tidak ditemukan di DATA'))}",
         f"🗺️ Service Area: {escape(format_display_value(profile_summary.get('service_area'), 'Tidak ditemukan di DATA'))}",
         f"📎 Evident ODO sesudah: {escape(format_display_value(get_attachment_display_name(sbb_data.get('odo_sesudah_evident_name') or sbb_data.get('odo_sesudah_evident')), 'Belum diupload'))}" if sbb_data.get("odo_sesudah") or sbb_data.get("odo_sesudah_evident") else "",
-        f"🧠 Analisa ODO sesudah: {escape(format_display_value(sbb_data.get('odo_sesudah_analysis'), 'Belum dianalisa'))}" if sbb_data.get("odo_sesudah") or sbb_data.get("odo_sesudah_analysis") else "",
+        format_ops_analysis_block(
+            "🧠 Analisa ODO sesudah",
+            sbb_data.get("odo_sesudah_analysis"),
+        ) if sbb_data.get("odo_sesudah") or sbb_data.get("odo_sesudah_analysis") else "",
     ]
     return "\n".join([line for line in lines if line])
 
@@ -3778,6 +8240,7 @@ def get_ops_report_targets() -> list[dict[str, Any]]:
 
 
 def build_ops_requester_identity(entry: dict[str, Any]) -> str:
+    entry = normalize_ops_entry(entry)
     requester_name = format_display_value(entry.get("requester full name"), "Tidak diketahui")
     requester_username = normalize_text(str(entry.get("requester username", "")).lstrip("@"))
     if requester_username:
@@ -3785,11 +8248,39 @@ def build_ops_requester_identity(entry: dict[str, Any]) -> str:
     return requester_name
 
 
+def build_sbb_requester_label(sbb_data: dict[str, Any]) -> str:
+    requester_name = format_display_value(sbb_data.get("requester_full_name"), "Tidak diketahui")
+    requester_username = normalize_text(str(sbb_data.get("requester_username", "")).lstrip("@"))
+    if requester_username:
+        return f"{requester_name} @{requester_username}"
+    return requester_name
+
+
+def format_ops_analysis_block(
+    label: str,
+    raw_value: Any,
+    *,
+    default_text: str = "Belum dianalisa",
+    add_separator: bool = False,
+) -> str:
+    normalized_value = str(raw_value or "").replace("\r\n", "\n").replace("\r", "\n")
+    parts = [line.strip() for line in normalized_value.split("\n") if line.strip()]
+    if not parts:
+        parts = [default_text]
+
+    formatted_lines = [f"{label}: {escape(parts[0])}"]
+    formatted_lines.extend(escape(line) for line in parts[1:])
+    if add_separator:
+        formatted_lines.append(OPS_DETAIL_SEPARATOR)
+    return "\n".join(formatted_lines)
+
+
 def build_ops_distribution_message(
     title: str,
     entry: dict[str, Any],
     extra_lines: list[str] | None = None,
 ) -> str:
+    entry = normalize_ops_entry(entry)
     request_id = normalize_text(str(entry.get("request id", "")))
     validation_badge, validation_highlights = build_ops_validation_summary(entry)
     lines = [
@@ -3850,6 +8341,59 @@ async def send_ops_attachment_to_chat(
         return False
 
 
+async def notify_owner_plate_reupload(
+    bot_instance: Any,
+    sbb_data: dict[str, Any],
+) -> None:
+    owner_chat_id = get_primary_owner_chat_id()
+    requester_chat_id = normalize_text(str(sbb_data.get("requester_chat_id", "")))
+    previous_file_path = normalize_text(str(sbb_data.get("plat_evident", "")))
+    if not owner_chat_id or not previous_file_path or requester_chat_id == owner_chat_id:
+        return
+
+    request_id = normalize_text(str(sbb_data.get("preview_request_id", ""))) or "OPS-PREVIEW"
+    caption = (
+        f"{report_title('📎 FOTO PLAT DIGANTI OLEH TEKNISI')}\n\n"
+        f"🆔 Request Preview: {escape(request_id)}\n"
+        f"👤 Pengaju: {escape(build_sbb_requester_label(sbb_data))}\n"
+        f"🚘 Plat: {escape(format_display_value(sbb_data.get('plat'), 'Belum diisi'))}\n"
+        f"🧪 Analisa sebelumnya:\n{escape(format_display_value(sbb_data.get('plat_evident_analysis'), 'Belum dianalisa'))}"
+    )
+    await send_ops_attachment_to_chat(
+        bot_instance,
+        owner_chat_id,
+        previous_file_path,
+        caption,
+    )
+
+
+async def notify_owner_odo_before_reupload(
+    bot_instance: Any,
+    sbb_data: dict[str, Any],
+) -> None:
+    owner_chat_id = get_primary_owner_chat_id()
+    requester_chat_id = normalize_text(str(sbb_data.get("requester_chat_id", "")))
+    previous_file_path = normalize_text(str(sbb_data.get("odo_sebelum_evident", "")))
+    if not owner_chat_id or not previous_file_path or requester_chat_id == owner_chat_id:
+        return
+
+    request_id = normalize_text(str(sbb_data.get("preview_request_id", ""))) or "OPS-PREVIEW"
+    caption = (
+        f"{report_title('📎 FOTO ODO SEBELUM DIGANTI OLEH TEKNISI')}\n\n"
+        f"🆔 Request Preview: {escape(request_id)}\n"
+        f"👤 Pengaju: {escape(build_sbb_requester_label(sbb_data))}\n"
+        f"🚘 Plat: {escape(format_display_value(sbb_data.get('plat'), 'Belum diisi'))}\n"
+        f"📟 ODO input: {escape(format_display_value(sbb_data.get('odo_sebelum'), 'Belum diisi'))}\n"
+        f"🧠 Analisa sebelumnya:\n{escape(format_display_value(sbb_data.get('odo_sebelum_analysis'), 'Belum dianalisa'))}"
+    )
+    await send_ops_attachment_to_chat(
+        bot_instance,
+        owner_chat_id,
+        previous_file_path,
+        caption,
+    )
+
+
 async def send_ops_notifications_to_targets(
     bot_instance: Any,
     title: str,
@@ -3859,8 +8403,10 @@ async def send_ops_notifications_to_targets(
     include_odo_before_evident: bool = False,
     include_bukti_tf_for_full_targets: bool = False,
 ) -> None:
+    entry = normalize_ops_entry(entry)
     message_text = build_ops_distribution_message(title, entry, extra_lines=extra_lines)
     request_id = normalize_text(str(entry.get("request id", "")))
+    plat_evident_path = normalize_text(str(entry.get("plat evident", "")))
     odo_before_path = normalize_text(str(entry.get("odo sebelum evident", "")))
     bukti_tf_path = normalize_text(str(entry.get("bukti tf", "")))
 
@@ -3875,6 +8421,14 @@ async def send_ops_notifications_to_targets(
         except Exception as exc:
             logger.warning("Gagal mengirim laporan OPS ke %s", chat_id, exc_info=exc)
             continue
+
+        if plat_evident_path:
+            await send_ops_attachment_to_chat(
+                bot_instance,
+                chat_id,
+                plat_evident_path,
+                f"📎 Evident plat • {escape(format_display_value(request_id, 'OPS'))}",
+            )
 
         if include_odo_before_evident and odo_before_path:
             await send_ops_attachment_to_chat(
@@ -3901,6 +8455,7 @@ async def send_ops_notifications_to_participants(
     extra_lines: list[str] | None = None,
     include_reply_markup: InlineKeyboardMarkup | None = None,
 ) -> None:
+    entry = normalize_ops_entry(entry)
     message_text = build_ops_distribution_message(title, entry, extra_lines=extra_lines)
     for participant in get_ops_participant_contacts(entry):
         chat_id = normalize_text(participant.get("chat_id", ""))
@@ -3917,6 +8472,51 @@ async def send_ops_notifications_to_participants(
             logger.warning("Gagal mengirim notifikasi OPS ke peserta %s", chat_id, exc_info=exc)
 
 
+async def send_ops_notification_to_owner(
+    bot_instance: Any,
+    title: str,
+    entry: dict[str, Any],
+    *,
+    extra_lines: list[str] | None = None,
+    include_reply_markup: InlineKeyboardMarkup | None = None,
+    include_request_evidents: bool = False,
+) -> None:
+    entry = normalize_ops_entry(entry)
+    owner_chat_id = get_primary_owner_chat_id()
+    if not owner_chat_id:
+        return
+    message_text = build_ops_distribution_message(title, entry, extra_lines=extra_lines)
+    request_id = normalize_text(str(entry.get("request id", "")))
+    try:
+        await bot_instance.send_message(
+            chat_id=owner_chat_id,
+            text=message_text,
+            parse_mode="HTML",
+            reply_markup=include_reply_markup,
+        )
+    except Exception as exc:
+        logger.warning("Gagal mengirim notifikasi OPS ke owner %s", owner_chat_id, exc_info=exc)
+        return
+
+    if include_request_evidents:
+        plat_evident_path = normalize_text(str(entry.get("plat evident", "")))
+        odo_before_path = normalize_text(str(entry.get("odo sebelum evident", "")))
+        if plat_evident_path:
+            await send_ops_attachment_to_chat(
+                bot_instance,
+                owner_chat_id,
+                plat_evident_path,
+                f"📎 Evident plat • {escape(format_display_value(request_id, 'OPS'))}",
+            )
+        if odo_before_path:
+            await send_ops_attachment_to_chat(
+                bot_instance,
+                owner_chat_id,
+                odo_before_path,
+                f"📎 Evident ODO sebelum • {escape(format_display_value(request_id, 'OPS'))}",
+            )
+
+
 async def send_ops_notifications_to_approvers(
     bot_instance: Any,
     title: str,
@@ -3924,8 +8524,13 @@ async def send_ops_notifications_to_approvers(
     *,
     extra_lines: list[str] | None = None,
     include_reply_markup: InlineKeyboardMarkup | None = None,
+    include_request_evidents: bool = False,
 ) -> None:
+    entry = normalize_ops_entry(entry)
     message_text = build_ops_distribution_message(title, entry, extra_lines=extra_lines)
+    request_id = normalize_text(str(entry.get("request id", "")))
+    plat_evident_path = normalize_text(str(entry.get("plat evident", "")))
+    odo_before_path = normalize_text(str(entry.get("odo sebelum evident", "")))
     approvers = get_ops_approver_contacts()
     if not approvers:
         logger.warning("Tidak ada approver OPS aktif (HSA/OSA/KORLAP) yang punya chat ID di DATA.")
@@ -3944,6 +8549,22 @@ async def send_ops_notifications_to_approvers(
             )
         except Exception as exc:
             logger.warning("Gagal mengirim notifikasi OPS ke approver %s", chat_id, exc_info=exc)
+            continue
+        if include_request_evidents:
+            if plat_evident_path:
+                await send_ops_attachment_to_chat(
+                    bot_instance,
+                    chat_id,
+                    plat_evident_path,
+                    f"📎 Evident plat • {escape(format_display_value(request_id, 'OPS'))}",
+                )
+            if odo_before_path:
+                await send_ops_attachment_to_chat(
+                    bot_instance,
+                    chat_id,
+                    odo_before_path,
+                    f"📎 Evident ODO sebelum • {escape(format_display_value(request_id, 'OPS'))}",
+                )
 
 
 def get_sbb_keperluan_display_label(keperluan: str, other_detail: str = "") -> str:
@@ -4108,6 +8729,14 @@ async def log_bot_usage(
     bot: Any | None = None,
 ) -> None:
     try:
+        if (
+            status == "HIT"
+            and not detail
+            and not extra_payload
+            and not BOT_USAGE_LOG_HITS_ENABLED
+        ):
+            return
+
         message_text = (
             update.message.text
             if update is not None and update.message and update.message.text
@@ -4140,12 +8769,33 @@ async def log_bot_usage(
         }
         payload.update(extra_payload)
 
-        headers = ensure_log_sheet_headers()
-        row = build_log_row_from_headers(headers, payload)
-        log_sheet_call("append_row", row, value_input_option="USER_ENTERED")
+        if db_write_available():
+            try:
+                await asyncio.to_thread(postgres_store.insert_bot_log, payload)
+            except Exception as exc:
+                mark_db_write_error(exc, "LOG bot Supabase")
+                logger.warning("Gagal menulis LOG bot ke Postgres", exc_info=True)
 
-        if payload["chat_id"]:
-            update_data_telegram_contact_by_chat_id(payload["chat_id"], payload["username"])
+        if not LOG_SHEET_WRITE_ENABLED:
+            return
+
+        try:
+            headers = await asyncio.to_thread(ensure_log_sheet_headers)
+        except Exception:
+            logger.warning("Gagal cek header LOG. Pakai header cache/default untuk append.", exc_info=True)
+            headers = list(LOG_HEADERS_CACHE or LOG_HEADERS)
+        row = build_log_row_from_headers(headers, payload)
+        await asyncio.to_thread(log_sheet_call, "append_row", row, value_input_option="USER_ENTERED")
+
+        if payload["chat_id"] and payload.get("user_id") and payload.get("chat_type") == "private":
+            try:
+                await asyncio.to_thread(
+                    update_data_telegram_contact_by_chat_id,
+                    payload["chat_id"],
+                    payload["username"],
+                )
+            except Exception:
+                logger.warning("Log tersimpan, tetapi sinkron kontak Telegram DATA gagal.", exc_info=True)
 
     except Exception as exc:
         logger.warning("Gagal menulis log penggunaan bot", exc_info=exc)
@@ -4184,18 +8834,21 @@ def build_pending_approval_message(pending_data: dict[str, str]) -> str:
 
 def build_submit_success_message(
     form_data: dict[str, str],
-    insert_index: int,
+    insert_index: int | str,
     quote: str,
     terlambat: bool,
+    storage_note: str | None = None,
 ) -> str:
     late_prefix = (
         f"⚠️ Absen tercatat lewat dari jam {LATE_CUTOFF_HOUR:02d}:00.\n"
         if terlambat
         else ""
     )
+    saved_line = storage_note or f"✅ Data berhasil disimpan di baris {insert_index}."
     return (
         late_prefix
-        + f"✅ Data berhasil disimpan di baris {insert_index}.\n\n"
+        + saved_line
+        + "\n\n"
         + build_summary(form_data)
         + "\n\n"
         + quote
@@ -4306,6 +8959,27 @@ def get_timestamp_column_index(headers: list[str]) -> int | None:
     return None
 
 
+def get_status_absen_column_index(headers: list[str]) -> int | None:
+    for index, header in enumerate(headers, start=1):
+        if header_matches(header, "status absen", "status", "status_absen"):
+            return index
+    return None
+
+
+def get_keterangan_column_index(headers: list[str]) -> int | None:
+    for index, header in enumerate(headers, start=1):
+        if header_matches(header, "keterangan", "ket", "keterangan status"):
+            return index
+    return None
+
+
+def get_stream_column_index(headers: list[str]) -> int | None:
+    for index, header in enumerate(headers, start=1):
+        if header_matches(header, "stream", "aliran", "stream default"):
+            return index
+    return None
+
+
 def get_last_column_letter(column_count: int) -> str:
     result = ""
     while column_count > 0:
@@ -4315,8 +8989,18 @@ def get_last_column_letter(column_count: int) -> str:
 
 
 def find_first_empty_row(headers: list[str]) -> int:
+    if not FORM_ABSEN_GSHEET_WRITE_ENABLED:
+        cached_rows = load_form_absen_values_cache()
+        return len(cached_rows) + 1 if cached_rows else 2
+
     last_column_letter = get_last_column_letter(len(headers))
-    data_rows = sheet_call("get", f"A2:{last_column_letter}")
+    try:
+        data_rows = sheet_call("get", f"A2:{last_column_letter}")
+    except Exception:
+        cached_rows = load_form_absen_values_cache()
+        if cached_rows:
+            return len(cached_rows) + 1
+        raise
 
     for index, row in enumerate(data_rows, start=2):
         normalized = [str(cell).strip() for cell in row]
@@ -4340,11 +9024,18 @@ def is_duplicate_evident(file_unique_id: str, headers: list[str]) -> bool:
                     except Exception:
                         continue
 
+    if db_read_available() and not FORM_ABSEN_GSHEET_WRITE_ENABLED:
+        return False
+
     evident_column = get_evident_column_index(headers)
     if evident_column is None:
         return False
 
-    existing_values = sheet_call("col_values", evident_column)[1:]
+    try:
+        existing_values = sheet_call("col_values", evident_column)[1:]
+    except Exception:
+        logger.warning("Gagal cek duplicate evident dari Google Sheet; pakai cek file lokal saja", exc_info=True)
+        return False
     return any(file_unique_id in str(value) for value in existing_values if value)
 
 
@@ -4353,13 +9044,28 @@ def is_duplicate_teknisi_on_same_date(
     tanggal_absen: str,
     headers: list[str],
 ) -> bool:
+    if db_read_available():
+        try:
+            target_key = postgres_store.normalize_name(nama_teknisi)
+            return any(
+                postgres_store.normalize_name(row.get("full_name") or row.get("normalized_name") or "") == target_key
+                for row in postgres_store.fetch_attendance_for_date(tanggal_absen)
+            )
+        except Exception as exc:
+            mark_db_read_error(exc, "Duplicate teknisi Supabase")
+            logger.warning("Gagal cek duplicate teknisi dari Supabase, fallback FORM/cache", exc_info=exc)
+
     nama_column = get_nama_teknisi_column_index(headers)
     tanggal_column = get_tanggal_absen_column_index(headers)
 
     if nama_column is None or tanggal_column is None:
         return False
 
-    all_rows = sheet_call("get_all_values")
+    try:
+        _, all_rows = get_form_absen_values_for_report()
+    except Exception:
+        logger.warning("Gagal cek duplicate teknisi dari FORM ABSEN; lanjut tanpa blokir duplicate", exc_info=True)
+        return False
     for row in all_rows[1:]:
         existing_nama = row[nama_column - 1].strip() if len(row) >= nama_column else ""
         existing_tanggal = (
@@ -4376,6 +9082,19 @@ def get_telegram_user_absen_for_date(
     tanggal_absen: str,
     headers: list[str],
 ) -> dict[str, str]:
+    if db_read_available():
+        try:
+            for row in postgres_store.fetch_attendance_for_date(tanggal_absen):
+                row_chat_id = str(row.get("chat_id") or row.get("telegram_user_id") or "").strip()
+                if row_chat_id == str(telegram_id).strip():
+                    return {
+                        "nama_teknisi": str(row.get("full_name") or "").strip(),
+                        "tanggal_absen": str(row.get("attendance_date_text") or tanggal_absen),
+                    }
+        except Exception as exc:
+            mark_db_read_error(exc, "Duplicate Telegram Supabase")
+            logger.warning("Gagal cek duplicate Telegram dari Supabase, fallback FORM/cache", exc_info=exc)
+
     _, chat_id_column = get_telegram_columns_from_form(headers)
     nama_column = get_nama_teknisi_column_index(headers)
     tanggal_column = get_tanggal_absen_column_index(headers)
@@ -4383,7 +9102,11 @@ def get_telegram_user_absen_for_date(
     if chat_id_column is None or tanggal_column is None:
         return {}
 
-    all_rows = sheet_call("get_all_values")
+    try:
+        _, all_rows = get_form_absen_values_for_report()
+    except Exception:
+        logger.warning("Gagal cek duplicate Telegram dari FORM ABSEN; lanjut tanpa blokir duplicate", exc_info=True)
+        return {}
     for row in all_rows[1:]:
         existing_chat_id = row[chat_id_column - 1].strip() if len(row) >= chat_id_column else ""
         existing_tanggal = row[tanggal_column - 1].strip() if len(row) >= tanggal_column else ""
@@ -4426,13 +9149,35 @@ def count_late_submissions_for_teknisi(
     nama_teknisi: str,
     headers: list[str],
 ) -> int:
+    if db_read_available():
+        try:
+            target_key = postgres_store.normalize_name(nama_teknisi)
+            rows = postgres_store.fetch_recent_attendance_for_name(nama_teknisi, 500)
+            return sum(
+                1
+                for row in rows
+                if postgres_store.normalize_name(row.get("full_name") or row.get("normalized_name") or "") == target_key
+                and (
+                    bool(row.get("is_late"))
+                    or "TELAT" in str(row.get("status_waktu") or row.get("status_absen") or "").upper()
+                    or "TERLAMBAT" in str(row.get("status_waktu") or "").upper()
+                )
+            )
+        except Exception as exc:
+            mark_db_read_error(exc, "Hitung telat Supabase")
+            logger.warning("Gagal hitung telat dari Supabase, fallback FORM/cache", exc_info=exc)
+
     nama_column = get_nama_teknisi_column_index(headers)
     timestamp_column = get_timestamp_column_index(headers)
     if nama_column is None or timestamp_column is None:
         return 0
 
     total_late = 0
-    all_rows = sheet_call("get_all_values")
+    try:
+        _, all_rows = get_form_absen_values_for_report()
+    except Exception:
+        logger.warning("Gagal membaca FORM ABSEN untuk hitung telat; pakai 0", exc_info=True)
+        return 0
     for row in all_rows[1:]:
         existing_nama = row[nama_column - 1].strip() if len(row) >= nama_column else ""
         existing_timestamp = (
@@ -4446,14 +9191,53 @@ def count_late_submissions_for_teknisi(
 
 
 def build_late_ranking(headers: list[str]) -> list[tuple[str, int]]:
-    ranking: list[tuple[str, int]] = []
-    nama_unik = get_teknisi_options()
+    if db_read_available():
+        try:
+            rows = postgres_store.fetch_attendance_between_dates(
+                get_target_absen_date() - timedelta(days=120),
+                get_target_absen_date(),
+            )
+            late_counts: dict[str, int] = {}
+            display_names: dict[str, str] = {}
+            for row in rows:
+                name = normalize_text(row.get("full_name", ""))
+                key = postgres_store.normalize_name(name)
+                if not key:
+                    continue
+                if bool(row.get("is_late")) or "TELAT" in str(row.get("status_waktu") or row.get("status_absen") or "").upper() or "TERLAMBAT" in str(row.get("status_waktu") or "").upper():
+                    late_counts[key] = late_counts.get(key, 0) + 1
+                    display_names[key] = name
+            ranking = [(display_names[key], count) for key, count in late_counts.items() if count > 0]
+            ranking.sort(key=lambda item: (-item[1], item[0]))
+            return ranking
+        except Exception as exc:
+            mark_db_read_error(exc, "Ranking telat Supabase")
+            logger.warning("Gagal build ranking telat dari Supabase, fallback FORM/cache", exc_info=exc)
 
-    for nama_teknisi in nama_unik:
-        total_late = count_late_submissions_for_teknisi(nama_teknisi, headers)
-        if total_late > 0:
-            ranking.append((nama_teknisi, total_late))
+    nama_column = get_nama_teknisi_column_index(headers)
+    timestamp_column = get_timestamp_column_index(headers)
+    if nama_column is None or timestamp_column is None:
+        return []
 
+    known_names = set(get_teknisi_options())
+    late_counts: dict[str, int] = {}
+    try:
+        _, all_rows = get_form_absen_values_for_report()
+    except Exception:
+        logger.warning("Gagal membaca FORM ABSEN untuk peta absen hari ini; anggap belum ada", exc_info=True)
+        return set()
+    for row in all_rows[1:]:
+        existing_nama = row[nama_column - 1].strip() if len(row) >= nama_column else ""
+        if not existing_nama or existing_nama not in known_names:
+            continue
+        existing_timestamp = (
+            row[timestamp_column - 1].strip() if len(row) >= timestamp_column else ""
+        )
+        parsed_timestamp = parse_sheet_timestamp(existing_timestamp)
+        if parsed_timestamp and is_late_submission(parsed_timestamp):
+            late_counts[existing_nama] = late_counts.get(existing_nama, 0) + 1
+
+    ranking = [(nama, count) for nama, count in late_counts.items() if count > 0]
     ranking.sort(key=lambda item: (-item[1], item[0]))
     return ranking
 
@@ -4480,6 +9264,235 @@ def get_absen_today_map(headers: list[str], tanggal_absen: str) -> set[str]:
 def get_available_teknisi_options_for_today() -> list[str]:
     return get_teknisi_options(available_only=True, target_date=get_target_absen_date())
 
+async def get_teknisi_master_records_async() -> list[dict[str, Any]]:
+    memory_records = await asyncio.to_thread(load_data_master_records_memory)
+    if memory_records:
+        return prepare_teknisi_records(memory_records)
+
+    if db_read_available():
+        try:
+            technicians = await asyncio.to_thread(postgres_store.fetch_technicians)
+            db_records = db_technicians_to_master_records(technicians)
+            if db_records:
+                await asyncio.to_thread(save_data_master_records_memory, db_records)
+                await asyncio.to_thread(save_data_master_records_cache, db_records)
+                return prepare_teknisi_records(db_records)
+        except Exception as exc:
+            mark_db_read_error(exc, "Master teknisi Supabase async")
+            logger.warning("Gagal membaca master teknisi Supabase async, fallback ke cache/Sheets", exc_info=exc)
+
+    cached_records = await asyncio.to_thread(load_data_master_records_cache, DATA_MASTER_CACHE_TTL_SECONDS)
+    if cached_records:
+        await asyncio.to_thread(save_data_master_records_memory, cached_records)
+        return prepare_teknisi_records(cached_records)
+
+    if not GSHEET_READ_FALLBACK_ENABLED:
+        return prepare_teknisi_records(build_static_teknisi_records())
+
+    try:
+        records = await async_data_sheet_call("get_all_records")
+    except Exception as exc:
+        logger.warning("Gagal membaca sheet DATA, pakai cache master lokal/static", exc_info=exc)
+        cached_records = await asyncio.to_thread(load_data_master_records_cache)
+        if cached_records:
+            return prepare_teknisi_records(cached_records)
+        return prepare_teknisi_records(build_static_teknisi_records())
+
+    teknisi_records = prepare_teknisi_records(records)
+    if not teknisi_records:
+        cached_records = await asyncio.to_thread(load_data_master_records_cache)
+        if cached_records:
+            await asyncio.to_thread(save_data_master_records_memory, cached_records)
+            return prepare_teknisi_records(cached_records)
+        return prepare_teknisi_records(build_static_teknisi_records())
+
+    await asyncio.to_thread(save_data_master_records_memory, records)
+    await asyncio.to_thread(save_data_master_records_cache, records)
+    return teknisi_records
+
+
+async def get_absen_today_map_async(headers: list[str], tanggal_absen: str) -> set[str]:
+    nama_column = get_nama_teknisi_column_index(headers)
+    tanggal_column = get_tanggal_absen_column_index(headers)
+    if nama_column is None or tanggal_column is None:
+        return set()
+
+    hadir_hari_ini: set[str] = set()
+    try:
+        all_rows = await async_sheet_call("get_all_values")
+    except Exception as exc:
+        logger.warning(
+            "Gagal membaca nilai FORM ABSEN untuk map absen hari ini, skip filter absensi: %s",
+            exc,
+            exc_info=exc,
+        )
+        return set()
+
+    for row in all_rows[1:]:
+        existing_nama = row[nama_column - 1].strip() if len(row) >= nama_column else ""
+        existing_tanggal = (
+            row[tanggal_column - 1].strip() if len(row) >= tanggal_column else ""
+        )
+        if existing_nama and existing_tanggal == tanggal_absen:
+            hadir_hari_ini.add(existing_nama)
+
+    return hadir_hari_ini
+
+
+async def get_teknisi_options_async(
+    available_only: bool = False,
+    target_date: datetime | None = None,
+) -> list[str]:
+    nama_list = [
+        record.get("_display_nama") or find_record_value(record, "nama teknisi", "nama", "teknisi")
+        for record in await get_teknisi_master_records_async()
+    ]
+    cleaned = list(dict.fromkeys([nama for nama in nama_list if nama]))
+    if not available_only:
+        return cleaned
+    target = target_date or get_target_absen_date()
+    if db_read_available():
+        try:
+            attendance_rows = await asyncio.to_thread(postgres_store.fetch_attendance_for_date, target)
+            hadir_keys = {
+                postgres_store.normalize_name(row.get("full_name") or row.get("normalized_name") or "")
+                for row in attendance_rows
+            }
+            return [nama for nama in cleaned if postgres_store.normalize_name(nama) not in hadir_keys]
+        except Exception as exc:
+            mark_db_read_error(exc, "Filter teknisi tersedia Supabase async")
+            logger.warning("Gagal filter teknisi tersedia dari Supabase async, fallback cache/Sheets", exc_info=exc)
+
+    if not FORM_ABSEN_LIVE_READ_ENABLED:
+        return cleaned
+
+    if not GSHEET_READ_FALLBACK_ENABLED:
+        return cleaned
+
+    try:
+        headers = await async_sheet_call("row_values", 1)
+        hadir_hari_ini = await get_absen_today_map_async(headers, target.strftime("%d/%m/%Y"))
+        return [nama for nama in cleaned if nama not in hadir_hari_ini]
+    except Exception as exc:
+        logger.warning(
+            "Gagal membaca header FORM ABSEN untuk menentukan teknisi tersedia hari ini, kembalikan semua teknisi: %s",
+            exc,
+            exc_info=exc,
+        )
+        return cleaned
+
+
+async def get_available_teknisi_options_for_today_async() -> list[str]:
+    return await get_teknisi_options_async(available_only=True, target_date=get_target_absen_date())
+
+
+async def get_telegram_user_absen_for_date_async(
+    telegram_id: str,
+    tanggal_absen: str,
+    headers: list[str],
+) -> dict[str, str]:
+    if db_read_available():
+        try:
+            rows = await asyncio.to_thread(postgres_store.fetch_attendance_for_date, tanggal_absen)
+            for row in rows:
+                row_chat_id = str(row.get("chat_id") or row.get("telegram_user_id") or "").strip()
+                if row_chat_id == str(telegram_id).strip():
+                    return {
+                        "nama_teknisi": str(row.get("full_name") or "").strip(),
+                        "tanggal_absen": str(row.get("attendance_date_text") or tanggal_absen),
+                    }
+        except Exception as exc:
+            mark_db_read_error(exc, "Duplicate Telegram Supabase async")
+            logger.warning("Gagal cek duplicate Telegram dari Supabase async, fallback FORM/cache", exc_info=exc)
+
+    _, chat_id_column = get_telegram_columns_from_form(headers)
+    nama_column = get_nama_teknisi_column_index(headers)
+    tanggal_column = get_tanggal_absen_column_index(headers)
+
+    if chat_id_column is None or tanggal_column is None:
+        return {}
+
+    try:
+        all_rows = await async_sheet_call("get_all_values")
+    except Exception as exc:
+        logger.warning(
+            "Gagal membaca nilai FORM ABSEN untuk deteksi duplicate telegram user, skip duplicate check: %s",
+            exc,
+            exc_info=exc,
+        )
+        return {}
+
+    for row in all_rows[1:]:
+        existing_chat_id = row[chat_id_column - 1].strip() if len(row) >= chat_id_column else ""
+        existing_tanggal = row[tanggal_column - 1].strip() if len(row) >= tanggal_column else ""
+        if existing_chat_id == telegram_id and existing_tanggal == tanggal_absen:
+            return {
+                "nama_teknisi": row[nama_column - 1].strip() if nama_column and len(row) >= nama_column else "",
+                "tanggal_absen": existing_tanggal,
+            }
+    return {}
+
+
+async def is_duplicate_teknisi_on_same_date_async(
+    nama_teknisi: str,
+    tanggal_absen: str,
+    headers: list[str],
+) -> bool:
+    if db_read_available():
+        try:
+            target_key = postgres_store.normalize_name(nama_teknisi)
+            rows = await asyncio.to_thread(postgres_store.fetch_attendance_for_date, tanggal_absen)
+            return any(
+                postgres_store.normalize_name(row.get("full_name") or row.get("normalized_name") or "") == target_key
+                for row in rows
+            )
+        except Exception as exc:
+            mark_db_read_error(exc, "Duplicate teknisi Supabase async")
+            logger.warning("Gagal cek duplicate teknisi dari Supabase async, fallback FORM/cache", exc_info=exc)
+
+    nama_column = get_nama_teknisi_column_index(headers)
+    tanggal_column = get_tanggal_absen_column_index(headers)
+
+    if nama_column is None or tanggal_column is None:
+        return False
+
+    try:
+        all_rows = await async_sheet_call("get_all_values")
+    except Exception as exc:
+        logger.warning(
+            "Gagal membaca nilai FORM ABSEN saat cek duplicate teknisi, skip duplicate tanggal: %s",
+            exc,
+            exc_info=exc,
+        )
+        return False
+
+    for row in all_rows[1:]:
+        existing_nama = row[nama_column - 1].strip() if len(row) >= nama_column else ""
+        existing_tanggal = (
+            row[tanggal_column - 1].strip() if len(row) >= tanggal_column else ""
+        )
+        if existing_nama == nama_teknisi and existing_tanggal == tanggal_absen:
+            return True
+
+    return False
+
+
+async def is_duplicate_telegram_user_on_same_date_async(
+    telegram_id: str,
+    tanggal_absen: str,
+    headers: list[str],
+) -> bool:
+    return bool(await get_telegram_user_absen_for_date_async(telegram_id, tanggal_absen, headers))
+
+
+async def async_update_rekap_for_status(
+    nama_teknisi: str,
+    nik: str,
+    tanggal_absen: str,
+    status_code: str,
+) -> None:
+    await asyncio.to_thread(update_rekap_for_status, nama_teknisi, nik, tanggal_absen, status_code)
+
 
 def get_target_absen_date(now: datetime | None = None) -> datetime:
     current = now or datetime.now(LOCAL_TIMEZONE)
@@ -4493,19 +9506,93 @@ def get_target_absen_date(now: datetime | None = None) -> datetime:
 def build_absen_stats(target_date: datetime | None = None) -> dict[str, Any]:
     target = target_date or get_target_absen_date()
     tanggal_absen = target.strftime("%d/%m/%Y")
-    headers = sheet_call("row_values", 1)
+    if db_read_available():
+        try:
+            technicians = postgres_store.fetch_technicians()
+            attendance_rows = postgres_store.fetch_attendance_for_date(target)
+            semua_teknisi = list(
+                dict.fromkeys(
+                    normalize_text(item.get("full_name", ""))
+                    for item in technicians
+                    if normalize_text(item.get("full_name", ""))
+                )
+            )
+            present_by_name: dict[str, dict[str, Any]] = {}
+            for row in attendance_rows:
+                name = normalize_text(row.get("full_name", ""))
+                if not name:
+                    continue
+                present_by_name.setdefault(name, row)
+                if name not in semua_teknisi:
+                    semua_teknisi.append(name)
+
+            hadir_hari_ini = set(present_by_name.keys())
+            belum_absen_unik = [nama for nama in semua_teknisi if nama not in hadir_hari_ini]
+            telat_count = sum(
+                1
+                for row in present_by_name.values()
+                if bool(row.get("is_late"))
+                or "TELAT" in str(row.get("status_waktu") or row.get("status_absen") or "").upper()
+                or "TERLAMBAT" in str(row.get("status_waktu") or "").upper()
+            )
+            hadir_count = len(hadir_hari_ini)
+            total_count = len(semua_teknisi)
+            belum_count = len(belum_absen_unik)
+            return {
+                "tanggal_absen": tanggal_absen,
+                "semua_teknisi": semua_teknisi,
+                "hadir_set": hadir_hari_ini,
+                "belum_absen_list": belum_absen_unik,
+                "hadir_count": hadir_count,
+                "belum_count": belum_count,
+                "tepat_waktu_count": max(hadir_count - telat_count, 0),
+                "telat_count": telat_count,
+                "total_count": total_count,
+                "persen_hadir": round((hadir_count / total_count) * 100, 1) if total_count else 0.0,
+                "persen_belum": round((belum_count / total_count) * 100, 1) if total_count else 0.0,
+                "job_real_stats": build_job_real_attendance_stats(hadir_hari_ini),
+            }
+        except Exception as exc:
+            mark_db_read_error(exc, "Statistik absen Supabase")
+            logger.warning("Gagal build statistik absen dari Supabase, fallback FORM/cache", exc_info=exc)
+
+    if not GSHEET_READ_FALLBACK_ENABLED:
+        semua_teknisi = get_teknisi_options()
+        return {
+            "tanggal_absen": tanggal_absen,
+            "semua_teknisi": semua_teknisi,
+            "hadir_set": set(),
+            "belum_absen_list": semua_teknisi,
+            "hadir_count": 0,
+            "belum_count": len(semua_teknisi),
+            "tepat_waktu_count": 0,
+            "telat_count": 0,
+            "total_count": len(semua_teknisi),
+            "persen_hadir": 0.0,
+            "persen_belum": 100.0 if semua_teknisi else 0.0,
+            "job_real_stats": build_job_real_attendance_stats(set()),
+        }
+
+    headers, all_rows = get_form_absen_values_for_report()
     semua_teknisi = get_teknisi_options()
-    hadir_hari_ini = get_absen_today_map(headers, tanggal_absen)
+    nama_column = get_nama_teknisi_column_index(headers)
+    tanggal_column = get_tanggal_absen_column_index(headers)
+    hadir_hari_ini: set[str] = set()
+    if nama_column is not None and tanggal_column is not None:
+        for row in all_rows[1:]:
+            existing_nama = row[nama_column - 1].strip() if len(row) >= nama_column else ""
+            existing_tanggal = (
+                row[tanggal_column - 1].strip() if len(row) >= tanggal_column else ""
+            )
+            if existing_nama and existing_tanggal == tanggal_absen:
+                hadir_hari_ini.add(existing_nama)
     belum_absen_list = [nama for nama in semua_teknisi if nama not in hadir_hari_ini]
     belum_absen_unik = list(dict.fromkeys(belum_absen_list))
 
     telat_count = 0
     tepat_waktu_count = 0
-    nama_column = get_nama_teknisi_column_index(headers)
-    tanggal_column = get_tanggal_absen_column_index(headers)
     timestamp_column = get_timestamp_column_index(headers)
     if nama_column is not None and tanggal_column is not None and timestamp_column is not None:
-        all_rows = sheet_call("get_all_values")
         for row in all_rows[1:]:
             existing_nama = row[nama_column - 1].strip() if len(row) >= nama_column else ""
             existing_tanggal = (
@@ -4648,7 +9735,7 @@ def build_semua_teknisi_today_report(target_date: datetime | None = None) -> str
 
 
 def build_reminder_message(target_date: datetime | None = None) -> str:
-    sync_absent_to_rekap(target_date)
+    safe_sync_absent_to_rekap(target_date, "reminder grup")
     stats = build_absen_stats(target_date)
     target = target_date or get_target_absen_date()
     today_label = stats["tanggal_absen"]
@@ -4682,7 +9769,7 @@ def build_reminder_message(target_date: datetime | None = None) -> str:
 
 
 def build_pretty_reminder_message(target_date: datetime | None = None) -> str:
-    sync_absent_to_rekap(target_date)
+    safe_sync_absent_to_rekap(target_date, "reminder grup")
     stats = build_absen_stats(target_date)
     target = target_date or get_target_absen_date()
     laporan_job_real_hadir = build_job_real_report_lines(
@@ -4739,7 +9826,7 @@ def build_pretty_belum_absen_message(target_date: datetime | None = None) -> str
 
 
 def build_pretty_rekap_absen_message(target_date: datetime | None = None) -> str:
-    sync_absent_to_rekap(target_date)
+    safe_sync_absent_to_rekap(target_date, "rekap absen")
     stats = build_absen_stats(target_date)
     title = f"📋 REKAP ABSEN TANGGAL {stats['tanggal_absen']}"
     laporan_grup = build_group_status_report(target_date)
@@ -5348,7 +10435,7 @@ def build_ai_help_message() -> str:
         f"{report_title('🤖 AI ABSEN LENSA')}\n\n"
         f"{REPORT_SEPARATOR}\n"
         f"Mode aktif: {escape(mode_label)}\n"
-        "Saya bisa bantu jawab dari sheet DATA, FORM ABSEN, REKAP, LOG, dan Google Drive.\n\n"
+        "Saya bisa bantu jawab dari database Supabase (teknisi, absensi, rekap, OPS, log), Google Drive, dan fallback Sheet bila diperlukan.\n\n"
         "Contoh pertanyaan:\n"
         f"{contoh}"
     )
@@ -5362,6 +10449,7 @@ def build_menu_message() -> str:
             "/ping - cek bot aktif",
             "/isi - input absen teknisi",
             "/ops - request uang operasional",
+            "/surattugas - buat permintaan surat tugas",
             "/opsselesai - tutup OPS approved dengan ODO sesudah + nota",
             "/batal - batalkan input berjalan",
         ]
@@ -5384,6 +10472,17 @@ def build_menu_message() -> str:
             "/aireset - reset sesi AI live",
             "/ai data NUGROHO ATMOJO",
             "/ai drive SOP LENSA",
+            "/bimalogin - login B.I.M.A/WFM + OTP via bot (owner)",
+            "/downloadwfm - download file workorder WFM (owner)",
+            "/tacticallogin - login Tactical + OTP via bot (owner)",
+            "/tacticalsummary - capture Summary Provisioning Tactical (owner)",
+            "/tacticalassurance - capture Summary Assurance Tactical (owner)",
+            "/tacticalsummaryall - capture Provisioning + Assurance Tactical (owner)",
+            "/tacticalstatus - cek session Tactical (owner)",
+            "/kprologin - login KPRO + captcha/OTP via bot (owner)",
+            "/kproendstate - capture Fulfillment Endstate KPRO (owner)",
+            "/kprostatus - cek session KPRO (owner)",
+            "/synckprosnapshot - sync ENDSTATED_BRANCH ke Supabase (owner)",
             "/approveops REQUEST_ID - approve OPS + bukti TF (owner)",
             "/rejectops REQUEST_ID alasan - tolak OPS (owner)",
             "/broadcastjob B2C isi pesan (owner)",
@@ -5407,8 +10506,8 @@ def build_status_saya_message(chat_id: str, username: str) -> str:
         return (
             f"{report_title('🙋 STATUS SAYA')}\n\n"
             f"{REPORT_SEPARATOR}\n"
-            "Akun Telegram ini belum terhubung ke nama teknisi di sheet DATA.\n"
-            "Silakan lakukan /isi sekali atau isi USERNAME/CHAT ID di sheet DATA."
+            "Akun Telegram ini belum terhubung ke data teknisi.\n"
+            "Silakan lakukan /isi sekali atau isi USERNAME/CHAT ID di master teknisi."
         )
 
     target_date = get_target_absen_date()
@@ -5438,6 +10537,56 @@ def build_status_saya_message(chat_id: str, username: str) -> str:
 
 
 def build_leaderboard_message(limit: int = 10) -> str:
+    if db_read_available():
+        try:
+            end_date = datetime.now(LOCAL_TIMEZONE)
+            start_date = end_date - timedelta(days=365)
+            db_rows = postgres_store.fetch_attendance_between_dates(start_date, end_date)
+            if db_rows:
+                stats_by_name: dict[str, dict[str, int]] = {}
+                seen_daily: set[tuple[str, str]] = set()
+                for row in db_rows:
+                    nama = str(row.get("full_name") or "").strip()
+                    tanggal = str(row.get("attendance_date_text") or row.get("attendance_date") or "").strip()
+                    if not nama or not tanggal or (nama, tanggal) in seen_daily:
+                        continue
+
+                    seen_daily.add((nama, tanggal))
+                    bucket = stats_by_name.setdefault(nama, {"tepat_waktu": 0, "telat": 0, "total": 0})
+                    bucket["total"] += 1
+                    status_waktu = str(row.get("status_waktu") or "").upper()
+                    if bool(row.get("is_late")) or "TELAT" in status_waktu or "TERLAMBAT" in status_waktu:
+                        bucket["telat"] += 1
+                    else:
+                        bucket["tepat_waktu"] += 1
+
+                if stats_by_name:
+                    ranking = sorted(
+                        stats_by_name.items(),
+                        key=lambda item: (-item[1]["tepat_waktu"], item[1]["telat"], -item[1]["total"], item[0]),
+                    )
+                    lines: list[str] = []
+                    for index, (nama, data) in enumerate(ranking[:limit], start=1):
+                        ratio = round((data["tepat_waktu"] / data["total"]) * 100, 1) if data["total"] else 0.0
+                        lines.append(
+                            f"{index}. {escape(nama)} - Tepat waktu {data['tepat_waktu']}x | Telat {data['telat']}x | Skor {ratio}%"
+                        )
+                    ranking_text = "\n".join(lines)
+                    return (
+                        f"{report_title('🏆 LEADERBOARD DISIPLIN')}\n\n"
+                        f"{report_section('PERINGKAT TEKNISI PALING DISIPLIN', ranking_text)}"
+                    )
+        except Exception as exc:
+            mark_db_read_error(exc, "Leaderboard Supabase")
+            logger.warning("Gagal membaca leaderboard dari Supabase, fallback FORM/cache", exc_info=exc)
+
+    if not GSHEET_READ_FALLBACK_ENABLED:
+        return (
+            f"{report_title('🏆 LEADERBOARD DISIPLIN')}\n\n"
+            f"{REPORT_SEPARATOR}\n"
+            "❌ Belum ada histori absensi di database utama."
+        )
+
     headers = sheet_call("row_values", 1)
     all_rows = sheet_call("get_all_values")
     nama_column = get_nama_teknisi_column_index(headers)
@@ -5489,9 +10638,10 @@ def build_leaderboard_message(limit: int = 10) -> str:
             f"{index}. {escape(nama)} - Tepat waktu {data['tepat_waktu']}x | Telat {data['telat']}x | Skor {ratio}%"
         )
 
+    ranking_text = "\n".join(lines)
     return (
         f"{report_title('🏆 LEADERBOARD DISIPLIN')}\n\n"
-        f"{report_section('PERINGKAT TEKNISI PALING DISIPLIN', '\n'.join(lines))}"
+        f"{report_section('PERINGKAT TEKNISI PALING DISIPLIN', ranking_text)}"
     )
 
 
@@ -5501,7 +10651,42 @@ def build_riwayat_saya_message(chat_id: str, username: str, limit: int = 7) -> s
         return (
             f"{report_title('🗂️ RIWAYAT ABSEN SAYA')}\n\n"
             f"{REPORT_SEPARATOR}\n"
-            "Akun Telegram ini belum terhubung ke nama teknisi di sheet DATA."
+            "Akun Telegram ini belum terhubung ke data teknisi."
+        )
+
+    if db_read_available():
+        try:
+            rows: list[tuple[float, str]] = []
+            for nama in matched_names:
+                for row in postgres_store.fetch_recent_attendance_for_name(nama, limit):
+                    input_time = row.get("input_time") or row.get("input_timestamp")
+                    sort_value = input_time.timestamp() if isinstance(input_time, datetime) else 0.0
+                    lines = [
+                        f"👤 {escape(str(row.get('full_name') or nama))}",
+                        f"📅 {escape(str(row.get('attendance_date_text') or '-'))}",
+                        f"🕒 {escape(str(row.get('input_time_text') or '-'))}",
+                        f"📌 {escape(str(row.get('keterangan') or '-'))}",
+                        f"📝 {escape(str(row.get('status_absen') or '-'))}",
+                        f"🧭 {escape(str(row.get('stream') or '-'))}",
+                    ]
+                    rows.append((sort_value, "\n".join(lines)))
+
+            rows.sort(key=lambda item: item[0], reverse=True)
+            if rows:
+                sections = [
+                    report_section(f"ENTRI {index}", body)
+                    for index, (_, body) in enumerate(rows[:limit], start=1)
+                ]
+                return f"{report_title('🗂️ RIWAYAT ABSEN SAYA')}\n\n" + "\n\n".join(sections)
+        except Exception as exc:
+            mark_db_read_error(exc, "Riwayat saya Supabase")
+            logger.warning("Gagal membaca riwayat saya dari Supabase, fallback FORM/cache", exc_info=exc)
+
+    if not GSHEET_READ_FALLBACK_ENABLED:
+        return (
+            f"{report_title('🗂️ RIWAYAT ABSEN SAYA')}\n\n"
+            f"{REPORT_SEPARATOR}\n"
+            "❌ Belum ada histori absensi untuk akun ini di database utama."
         )
 
     headers = sheet_call("row_values", 1)
@@ -5582,6 +10767,27 @@ def find_form_column_index(headers: list[str], *aliases: str) -> int | None:
 
 
 def get_latest_absen_for_teknisi(nama_teknisi: str) -> dict[str, str]:
+    if db_read_available():
+        try:
+            rows = postgres_store.fetch_recent_attendance_for_name(nama_teknisi, 1)
+            if rows:
+                row = rows[0]
+                return {
+                    "timestamp": str(row.get("input_time_text") or ""),
+                    "tanggal_absen": str(row.get("attendance_date_text") or ""),
+                    "keterangan": str(row.get("keterangan") or ""),
+                    "stream": str(row.get("stream") or ""),
+                    "status_absen": str(row.get("status_absen") or ""),
+                    "freetext": "",
+                    "evident": str(row.get("evident_file_name") or row.get("evident_filename") or row.get("evident_path") or ""),
+                }
+        except Exception as exc:
+            mark_db_read_error(exc, "Absen terakhir Supabase")
+            logger.warning("Gagal membaca absen terakhir dari Supabase, fallback FORM/cache", exc_info=exc)
+
+    if not GSHEET_READ_FALLBACK_ENABLED:
+        return {}
+
     headers = sheet_call("row_values", 1)
     all_rows = sheet_call("get_all_values")
     nama_column = get_nama_teknisi_column_index(headers)
@@ -5804,7 +11010,9 @@ def build_local_ai_response(question: str) -> str:
         return build_pretty_rekap_absen_message()
 
     if "telat" in normalized or "terlambat" in normalized:
-        headers = sheet_call("row_values", 1)
+        headers = list(FORM_ABSEN_DEFAULT_HEADERS)
+        if not db_read_available() and GSHEET_READ_FALLBACK_ENABLED and FORM_ABSEN_LIVE_READ_ENABLED:
+            headers = sheet_call("row_values", 1)
         return build_pretty_rekap_telat_message(headers)
 
     if any(keyword in normalized for keyword in ("anggota b2c", "daftar b2c", "teknisi b2c")):
@@ -5832,7 +11040,7 @@ def build_local_ai_response(question: str) -> str:
         return (
             f"{report_title('🤖 HASIL AI')}\n\n"
             f"{REPORT_SEPARATOR}\n"
-            f"❌ NIK {escape(nik_match.group(0))} tidak ditemukan di sheet DATA."
+            f"❌ NIK {escape(nik_match.group(0))} tidak ditemukan di master teknisi."
         )
 
     cleaned_question = re.sub(
@@ -5860,7 +11068,7 @@ def build_local_ai_response(question: str) -> str:
     return (
         f"{report_title('🤖 HASIL AI')}\n\n"
         f"{REPORT_SEPARATOR}\n"
-        "Saya belum menemukan jawaban yang cocok dari sheet saat ini.\n\n"
+        "Saya belum menemukan jawaban yang cocok dari data operasional saat ini.\n\n"
         "Coba pertanyaan seperti:\n"
         "- siapa yang belum absen hari ini\n"
         "- tampilkan rekap absen hari ini\n"
@@ -5957,15 +11165,16 @@ async def send_personal_belum_absen_reminders(
     bot: Any,
     target_date: datetime | None = None,
 ) -> None:
-    stats = build_absen_stats(target_date)
+    stats = await asyncio.to_thread(build_absen_stats, target_date)
+    contact_map = await build_teknisi_telegram_contact_map_async()
     for nama in stats["belum_absen_list"]:
-        contact = get_teknisi_telegram_contact(nama)
+        contact = contact_map.get(nama, {"username": "", "chat_id": ""})
         chat_id = str(contact.get("chat_id", "")).strip()
         username = str(contact.get("username", "")).strip().lstrip("@")
         if not chat_id:
             continue
 
-        personal_message = build_personal_belum_absen_message(nama, target_date)
+        personal_message = await asyncio.to_thread(build_personal_belum_absen_message, nama, target_date)
         try:
             await bot.send_message(
                 chat_id=chat_id,
@@ -6007,12 +11216,21 @@ async def send_final_report_to_group(
     chat_id: str,
     target_date: datetime | None = None,
 ) -> None:
-    headers = sheet_call("row_values", 1)
+    headers: list[str] = list(FORM_ABSEN_DEFAULT_HEADERS)
+    if not db_read_available() and GSHEET_READ_FALLBACK_ENABLED and FORM_ABSEN_LIVE_READ_ENABLED:
+        try:
+            headers = await async_sheet_call("row_values", 1)
+        except Exception as exc:
+            logger.warning("Gagal membaca header FORM untuk laporan akhir; pakai Supabase/default header", exc_info=exc)
+    intro_message = await asyncio.to_thread(build_pretty_final_report_intro, target_date)
+    belum_absen_message = await asyncio.to_thread(build_pretty_belum_absen_message, target_date)
+    rekap_absen_message = await asyncio.to_thread(build_pretty_rekap_absen_message, target_date)
+    rekap_telat_message = await asyncio.to_thread(build_pretty_rekap_telat_message, headers)
     messages = [
-        build_pretty_final_report_intro(target_date),
-        build_pretty_belum_absen_message(target_date),
-        build_pretty_rekap_absen_message(target_date),
-        build_pretty_rekap_telat_message(headers),
+        intro_message,
+        belum_absen_message,
+        rekap_absen_message,
+        rekap_telat_message,
     ]
     for message in messages:
         await bot.send_message(
@@ -6069,12 +11287,36 @@ async def start(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
 async def isi(update: Update, context: ContextTypes.DEFAULT_TYPE) -> int:
     if update.message is None:
         return ConversationHandler.END
+    await update.message.reply_text(
+        "⏳ Saya cek data absen dan akun Telegram dulu...",
+        reply_markup=ReplyKeyboardRemove(),
+    )
     await log_bot_usage(update, "/isi", bot=context.bot)
     context.user_data.clear()
-    teknisi_options = get_available_teknisi_options_for_today()
-    headers = sheet_call("row_values", 1)
+
     target_date = get_target_absen_date()
     tanggal_absen = target_date.strftime("%d/%m/%Y")
+    headers: list[str] | None = None
+    if FORM_ABSEN_LIVE_READ_ENABLED and not db_read_available():
+        try:
+            headers = await async_sheet_call("row_values", 1)
+        except Exception as exc:
+            logger.warning("Gagal membaca header FORM ABSEN awal untuk /isi, lanjutkan dengan fallback: %s", exc, exc_info=exc)
+    if not headers:
+        cached_rows = load_form_absen_values_cache()
+        headers = cached_rows[0] if cached_rows else list(FORM_ABSEN_DEFAULT_HEADERS)
+
+    try:
+        teknisi_options = await get_available_teknisi_options_for_today_async()
+    except Exception as exc:
+        logger.exception("Gagal membuka data awal /isi", exc_info=exc)
+        await update.message.reply_text(
+            "❌ Data absen sedang lambat/gagal dibaca dari database maupun fallback data.\n"
+            "Coba ulang /isi beberapa saat lagi. Bot tetap aktif, hanya sumber data sedang bermasalah.",
+            reply_markup=ReplyKeyboardRemove(),
+        )
+        return ConversationHandler.END
+
     if not teknisi_options:
         await update.message.reply_text(
             "✅ Semua teknisi untuk tanggal target ini sudah tercatat absen.",
@@ -6084,11 +11326,13 @@ async def isi(update: Update, context: ContextTypes.DEFAULT_TYPE) -> int:
 
     if update.effective_user is not None:
         telegram_id = str(update.effective_user.id)
-        duplicate_user_absen = get_telegram_user_absen_for_date(
-            telegram_id,
-            tanggal_absen,
-            headers,
-        )
+        duplicate_user_absen: dict[str, str] = {}
+        if headers is not None:
+            duplicate_user_absen = await get_telegram_user_absen_for_date_async(
+                telegram_id,
+                tanggal_absen,
+                headers,
+            )
         if duplicate_user_absen:
             nama_info = duplicate_user_absen.get("nama_teknisi", "").strip()
             suffix = f" atas nama {nama_info}" if nama_info else ""
@@ -6099,14 +11343,15 @@ async def isi(update: Update, context: ContextTypes.DEFAULT_TYPE) -> int:
             )
             return ConversationHandler.END
 
-        resolution = resolve_teknisi_for_absen(
+        resolution = await resolve_teknisi_for_absen_async(
             chat_id=telegram_id,
             username=update.effective_user.username or "",
+            available_today=teknisi_options,
         )
         status = resolution["status"]
         if status == "resolved":
             nama_teknisi = resolution["nama_teknisi"]
-            form_data = initialize_form_data_for_teknisi(context, nama_teknisi)
+            form_data = await initialize_form_data_for_teknisi_async(context, nama_teknisi)
             stream_info = form_data.get("stream", "").strip() or "-"
             await update.message.reply_text(
                 f"👤 Teknisi terdeteksi: {nama_teknisi}\n"
@@ -6137,6 +11382,15 @@ async def isi(update: Update, context: ContextTypes.DEFAULT_TYPE) -> int:
             )
             return ConversationHandler.END
         if status == "unlinked":
+            if ALLOW_UNLINKED_ISI_MANUAL_SELECTION:
+                context.user_data["isi_candidate_options"] = teknisi_options
+                await update.message.reply_text(
+                    "⚠️ Akun Telegram ini belum terhubung otomatis.\n"
+                    "Untuk sementara, silakan pilih nama teknisi Anda:",
+                    reply_markup=make_keyboard(teknisi_options),
+                )
+                return STATE_TEKNISI
+
             context.user_data["pending_registration"] = {
                 "nik": "",
                 "sto": "",
@@ -6160,7 +11414,7 @@ async def pilih_teknisi(update: Update, context: ContextTypes.DEFAULT_TYPE) -> i
     if update.message is None or update.message.text is None:
         return STATE_TEKNISI
 
-    teknisi_options = get_current_isi_teknisi_options(context)
+    teknisi_options = await get_current_isi_teknisi_options_async(context)
     nama_teknisi = normalize_text(update.message.text)
     if nama_teknisi not in teknisi_options:
         await update.message.reply_text(
@@ -6169,7 +11423,7 @@ async def pilih_teknisi(update: Update, context: ContextTypes.DEFAULT_TYPE) -> i
         )
         return STATE_TEKNISI
 
-    form_data = initialize_form_data_for_teknisi(context, nama_teknisi)
+    form_data = await initialize_form_data_for_teknisi_async(context, nama_teknisi)
     stream_info = form_data.get("stream", "").strip() or "-"
     context.user_data.pop("isi_candidate_options", None)
     await update.message.reply_text(
@@ -6236,7 +11490,7 @@ async def isi_pending_nik(update: Update, context: ContextTypes.DEFAULT_TYPE) ->
 
     pending_data = context.user_data.setdefault("pending_registration", {})
     pending_data["nik"] = nik
-    sto_options = get_pending_sto_options()
+    sto_options = await get_pending_sto_options_async()
     if sto_options:
         await update.message.reply_text(
             "🏢 Pilih STO Anda:",
@@ -6261,7 +11515,7 @@ async def isi_pending_sto(update: Update, context: ContextTypes.DEFAULT_TYPE) ->
 
     pending_data = context.user_data.setdefault("pending_registration", {})
     pending_data["sto"] = sto
-    service_area_options = get_pending_service_area_options()
+    service_area_options = await get_pending_service_area_options_async()
     if service_area_options:
         await update.message.reply_text(
             "🗺️ Pilih Service Area Anda:",
@@ -6321,15 +11575,27 @@ async def simpan_evident(update: Update, context: ContextTypes.DEFAULT_TYPE) -> 
         await update.message.reply_text("⚠️ Kirim foto atau file untuk EVIDENT LENSA.")
         return STATE_EVIDENT
 
-    try:
-        headers = sheet_call("row_values", 1)
+    headers: list[str] | None = None
+    if FORM_ABSEN_LIVE_READ_ENABLED and not db_read_available():
+        try:
+            headers = await async_sheet_call("row_values", 1)
+        except Exception as exc:
+            logger.warning(
+                "Gagal membaca header FORM ABSEN saat simpan evident /isi, lanjutkan dengan fallback: %s",
+                exc,
+                exc_info=exc,
+            )
+    if not headers:
+        cached_rows = load_form_absen_values_cache()
+        headers = cached_rows[0] if cached_rows else list(FORM_ABSEN_DEFAULT_HEADERS)
 
+    try:
         if update.message.photo:
             file_unique_id = update.message.photo[-1].file_unique_id
         else:
             file_unique_id = update.message.document.file_unique_id
 
-        if is_duplicate_evident(file_unique_id, headers):
+        if await asyncio.to_thread(is_duplicate_evident, file_unique_id, headers):
             context.user_data.clear()
             await log_bot_usage(
                 update,
@@ -6346,7 +11612,7 @@ async def simpan_evident(update: Update, context: ContextTypes.DEFAULT_TYPE) -> 
 
         form_data = context.user_data["form_data"]
         if not form_data.get("stream", "").strip():
-            form_data["stream"] = get_auto_stream_for_teknisi(form_data.get("nama_teknisi", ""))
+            form_data["stream"] = await get_auto_stream_for_teknisi_async(form_data.get("nama_teknisi", ""))
         submit_time = datetime.now()
         form_data["waktu_input"] = submit_time.strftime("%d/%m/%Y %H:%M:%S")
         form_data["tanggal_absen"] = submit_time.strftime("%d/%m/%Y")
@@ -6367,15 +11633,14 @@ async def simpan_evident(update: Update, context: ContextTypes.DEFAULT_TYPE) -> 
                 if terlambat
                 else "ABSEN DI BAWAH JAM 7 PAGI"
             )
-        form_data["jumlah_telat"] = str(
-            count_late_submissions_for_teknisi(
-                form_data["nama_teknisi"],
-                headers,
-            )
-            + (1 if terlambat else 0)
+        jumlah_telat = await asyncio.to_thread(
+            count_late_submissions_for_teknisi,
+            form_data["nama_teknisi"],
+            headers,
         )
+        form_data["jumlah_telat"] = str(jumlah_telat + (1 if terlambat else 0))
 
-        if is_duplicate_teknisi_on_same_date(
+        if await is_duplicate_teknisi_on_same_date_async(
             form_data["nama_teknisi"],
             form_data["tanggal_absen"],
             headers,
@@ -6394,12 +11659,12 @@ async def simpan_evident(update: Update, context: ContextTypes.DEFAULT_TYPE) -> 
             )
             return ConversationHandler.END
 
-        if form_data["telegram_id"] and is_duplicate_telegram_user_on_same_date(
+        if form_data["telegram_id"] and await is_duplicate_telegram_user_on_same_date_async(
             form_data["telegram_id"],
             form_data["tanggal_absen"],
             headers,
         ):
-            existing_absen = get_telegram_user_absen_for_date(
+            existing_absen = await get_telegram_user_absen_for_date_async(
                 form_data["telegram_id"],
                 form_data["tanggal_absen"],
                 headers,
@@ -6427,7 +11692,7 @@ async def simpan_evident(update: Update, context: ContextTypes.DEFAULT_TYPE) -> 
         form_data["evident_file_name"] = file_name
         form_data["evident_path"] = file_path
         form_data["evident_unique_id"] = file_unique_id
-        teknisi_profile = get_teknisi_profile(form_data["nama_teknisi"])
+        teknisi_profile = await asyncio.to_thread(get_teknisi_profile, form_data["nama_teknisi"])
         form_data["nik"] = teknisi_profile["nik"]
         form_data["real_job"] = teknisi_profile["real_job"]
         form_data["job_tactical"] = teknisi_profile["job_tactical"]
@@ -6435,26 +11700,55 @@ async def simpan_evident(update: Update, context: ContextTypes.DEFAULT_TYPE) -> 
         form_data["telegram_user"] = (
             update.effective_user.username or update.effective_user.full_name
         )
-        update_data_telegram_contact_for_teknisi(
+        await asyncio.to_thread(
+            sync_teknisi_contact_after_isi,
             form_data["nama_teknisi"],
             update.effective_user.username or "",
             form_data["telegram_id"],
         )
 
         row = build_row_from_headers(headers, form_data)
-        insert_index = find_first_empty_row(headers)
-        sheet_call(
-            "insert_row",
-            row,
-            index=insert_index,
-            value_input_option="USER_ENTERED",
-        )
-        update_rekap_for_status(
-            nama_teknisi=form_data["nama_teknisi"],
-            nik=form_data.get("nik", ""),
-            tanggal_absen=form_data["tanggal_absen"],
-            status_code=get_rekap_status_code(form_data["keterangan"]),
-        )
+        raw_row = dict(zip(headers, row)) if headers and row else {"form_data": form_data}
+        db_saved = False
+        if db_write_available():
+            try:
+                db_saved = bool(await asyncio.to_thread(
+                    postgres_store.insert_attendance,
+                    form_data,
+                    raw_row=raw_row,
+                ))
+            except Exception as exc:
+                mark_db_write_error(exc, "Absen /isi Supabase")
+                logger.warning("Gagal menulis absen /isi ke Postgres", exc_info=True)
+
+        insert_index: int | str = "-"
+        gsheet_saved = False
+        if FORM_ABSEN_GSHEET_WRITE_ENABLED:
+            try:
+                insert_index = await asyncio.to_thread(find_first_empty_row, headers)
+                await async_sheet_call(
+                    "insert_row",
+                    row,
+                    index=insert_index,
+                    value_input_option="USER_ENTERED",
+                )
+                gsheet_saved = True
+            except Exception:
+                logger.warning("Gagal menulis FORM ABSEN Google Sheet; lanjut jika Postgres sudah menyimpan", exc_info=True)
+                if not db_saved:
+                    raise
+
+        await asyncio.to_thread(append_form_absen_values_cache, headers, row)
+        if FORM_ABSEN_GSHEET_WRITE_ENABLED:
+            try:
+                await async_update_rekap_for_status(
+                    nama_teknisi=form_data["nama_teknisi"],
+                    nik=form_data.get("nik", ""),
+                    tanggal_absen=form_data["tanggal_absen"],
+                    status_code=get_rekap_status_code(form_data["keterangan"]),
+                )
+            except Exception:
+                logger.warning("Gagal update REKAP Google Sheet setelah /isi; data utama tetap tersimpan", exc_info=True)
 
         quote = random.choice(KATA_BIJAK)
         success_message = build_submit_success_message(
@@ -6462,6 +11756,11 @@ async def simpan_evident(update: Update, context: ContextTypes.DEFAULT_TYPE) -> 
             insert_index,
             quote,
             terlambat,
+            storage_note=(
+                f"✅ Data berhasil disimpan di baris {insert_index}."
+                if gsheet_saved
+                else "✅ Data berhasil disimpan di database Supabase. Google Sheet sedang lambat."
+            ),
         )
 
         await update.message.reply_text(
@@ -6474,7 +11773,8 @@ async def simpan_evident(update: Update, context: ContextTypes.DEFAULT_TYPE) -> 
             status="SUCCESS",
             detail=(
                 f"{form_data['nama_teknisi']} | {form_data['keterangan']} | "
-                f"{form_data['tanggal_absen']} | row {insert_index}"
+                f"{form_data['tanggal_absen']} | row {insert_index} | "
+                f"db={'yes' if db_saved else 'no'} | gsheet={'yes' if gsheet_saved else 'no'}"
             ),
             bot=context.bot,
         )
@@ -6528,13 +11828,12 @@ async def status_saya(update: Update, context: ContextTypes.DEFAULT_TYPE) -> Non
 
     try:
         await log_bot_usage(update, "/statussaya", bot=context.bot)
-        await update.message.reply_text(
-            build_status_saya_message(
-                str(update.effective_user.id),
-                update.effective_user.username or "",
-            ),
-            parse_mode="HTML",
+        status_text = await asyncio.to_thread(
+            build_status_saya_message,
+            str(update.effective_user.id),
+            update.effective_user.username or "",
         )
+        await update.message.reply_text(status_text, parse_mode="HTML")
     except Exception as exc:
         logger.exception("Gagal mengambil status pribadi", exc_info=exc)
         await update.message.reply_text(
@@ -6555,10 +11854,8 @@ async def cari_teknisi(update: Update, context: ContextTypes.DEFAULT_TYPE) -> No
 
     try:
         await log_bot_usage(update, "/cari", detail=query[:250], bot=context.bot)
-        await update.message.reply_text(
-            build_local_ai_response(query),
-            parse_mode="HTML",
-        )
+        response_text = await asyncio.to_thread(build_local_ai_response, query)
+        await update.message.reply_text(response_text, parse_mode="HTML")
     except Exception as exc:
         logger.exception("Gagal mencari teknisi", exc_info=exc)
         await update.message.reply_text(
@@ -6572,10 +11869,8 @@ async def leaderboard_command(update: Update, context: ContextTypes.DEFAULT_TYPE
 
     try:
         await log_bot_usage(update, "/leaderboard", bot=context.bot)
-        await update.message.reply_text(
-            build_leaderboard_message(),
-            parse_mode="HTML",
-        )
+        leaderboard_text = await asyncio.to_thread(build_leaderboard_message)
+        await update.message.reply_text(leaderboard_text, parse_mode="HTML")
     except Exception as exc:
         logger.exception("Gagal mengambil leaderboard", exc_info=exc)
         await update.message.reply_text(
@@ -6589,13 +11884,12 @@ async def riwayat_saya(update: Update, context: ContextTypes.DEFAULT_TYPE) -> No
 
     try:
         await log_bot_usage(update, "/laporansaya", bot=context.bot)
-        await update.message.reply_text(
-            build_riwayat_saya_message(
-                str(update.effective_user.id),
-                update.effective_user.username or "",
-            ),
-            parse_mode="HTML",
+        riwayat_text = await asyncio.to_thread(
+            build_riwayat_saya_message,
+            str(update.effective_user.id),
+            update.effective_user.username or "",
         )
+        await update.message.reply_text(riwayat_text, parse_mode="HTML")
     except Exception as exc:
         logger.exception("Gagal mengambil riwayat pribadi", exc_info=exc)
         await update.message.reply_text(
@@ -6604,7 +11898,9 @@ async def riwayat_saya(update: Update, context: ContextTypes.DEFAULT_TYPE) -> No
 
 
 def is_owner_user(update: Update) -> bool:
-    return update.effective_user is not None and str(update.effective_user.id) == str(OWNER_CHAT_ID)
+    if update.effective_user is None:
+        return False
+    return normalize_text(str(update.effective_user.id)) in set(build_owner_chat_ids())
 
 
 async def pending_approval_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
@@ -6617,15 +11913,1211 @@ async def pending_approval_command(update: Update, context: ContextTypes.DEFAULT
 
     try:
         await log_bot_usage(update, "/pendingapproval", bot=context.bot)
-        await update.message.reply_text(
-            build_pending_approval_list_message(get_pending_approval_entries()),
-            parse_mode="HTML",
+        pending_entries = await asyncio.to_thread(get_pending_approval_entries)
+        pending_text = await asyncio.to_thread(
+            build_pending_approval_list_message,
+            pending_entries,
         )
+        await update.message.reply_text(pending_text, parse_mode="HTML")
     except Exception as exc:
         logger.exception("Gagal mengambil daftar pending approval", exc_info=exc)
         await update.message.reply_text(
             "❌ Gagal mengambil daftar pending approval."
         )
+
+
+async def download_wfm_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    if update.message is None:
+        return
+
+    if not is_owner_user(update):
+        await update.message.reply_text("⛔ Menu ini khusus owner.")
+        return
+
+    date_start, date_end, region_site = parse_wfm_command_args(context.args)
+    command_detail = " | ".join(value for value in [date_start, date_end, region_site] if value)
+    await log_bot_usage(update, "/downloadwfm", detail=command_detail, bot=context.bot)
+    await update.message.reply_text(
+        "⏳ Sedang memproses download WFM.\n"
+        "Mode debug aktif: browser WFM akan tampil di layar.\n"
+        "Kalau sesi login WFM sudah aktif, file akan langsung saya kirim ke sini."
+    )
+
+    try:
+        active_session_key, active_session = get_active_bima_session_for_update(update)
+        if active_session is not None:
+            batch_dir = get_wfm_download_dir() / datetime.now(LOCAL_TIMEZONE).strftime("%Y%m%d_%H%M%S")
+            file_path = await active_session.download_workorders(
+                date_start=date_start or WFM_DATE_START,
+                date_end=date_end or WFM_DATE_END,
+                region_site=region_site or WFM_REGION_SITE,
+                download_dir=batch_dir,
+                timeout_ms=WFM_PAGE_TIMEOUT_SECONDS * 1000,
+            )
+            source_label = f"BOT /downloadwfm SESSION {active_session_key}"
+        else:
+            file_path, _ = await run_wfm_download(
+                date_start=date_start,
+                date_end=date_end,
+                region_site=region_site,
+                headless=WFM_HEADLESS,
+                fail_if_login_required=True,
+            )
+            source_label = "BOT /downloadwfm"
+        caption = build_wfm_download_caption(
+            source_label,
+            date_start=date_start or WFM_DATE_START,
+            date_end=date_end or WFM_DATE_END,
+            region_site=region_site or WFM_REGION_SITE,
+        )
+        caption, sync_error = await append_wfm_gsheet_status_to_caption(file_path, caption)
+        await send_wfm_document(context.bot, str(update.effective_chat.id), file_path, caption)
+        if sync_error:
+            await update.message.reply_text(
+                "⚠️ File WFM sudah terkirim, tapi sync ke Google Sheet belum berhasil.\n"
+                f"Detail: {sync_error[:500]}"
+            )
+        await log_bot_usage(
+            update,
+            "/downloadwfm",
+            status="SUCCESS",
+            detail=file_path.name,
+            bot=context.bot,
+        )
+    except Exception as exc:
+        logger.exception("Gagal memproses download WFM via bot", exc_info=exc)
+        error_text = str(exc).strip()
+        if "Sesi login WFM belum aktif" in error_text:
+            message = (
+                "❌ Sesi login WFM belum aktif atau sudah kedaluwarsa.\n"
+                "Jalankan /bimalogin lewat chat private owner, masukkan OTP dari HCM BOT, "
+                "lalu coba /downloadwfm lagi."
+            )
+        else:
+            message = f"❌ Download WFM gagal.\n{error_text[:700]}"
+        await update.message.reply_text(message)
+        await log_bot_usage(
+            update,
+            "/downloadwfm",
+            status="ERROR",
+            detail=error_text[:250],
+            bot=context.bot,
+        )
+
+
+TACTICAL_LOGIN_SESSIONS: dict[str, TacticalLoginSession] = {}
+BIMA_LOGIN_SESSIONS: dict[str, BimaLoginSession] = {}
+KPRO_LOGIN_SESSIONS: dict[str, KproLoginSession] = {}
+SESSION_WATCHDOG_LAST_STATUSES: dict[str, str] = {}
+SESSION_WATCHDOG_LOCK = asyncio.Lock()
+
+
+def get_tactical_session_key(update: Update) -> str:
+    chat_id = update.effective_chat.id if update.effective_chat is not None else ""
+    user_id = update.effective_user.id if update.effective_user is not None else ""
+    return f"{chat_id}:{user_id}"
+
+
+async def cleanup_tactical_session(session_key: str | None) -> None:
+    if not session_key:
+        return
+    session = TACTICAL_LOGIN_SESSIONS.pop(session_key, None)
+    if session is not None:
+        await session.close()
+
+
+def is_tactical_env_ready() -> bool:
+    return bool(TACTICAL_USERNAME and TACTICAL_PASSWORD)
+
+
+async def tactical_login_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> int:
+    if update.message is None:
+        return ConversationHandler.END
+
+    if not is_owner_user(update):
+        await update.message.reply_text("⛔ Menu ini khusus owner.")
+        return ConversationHandler.END
+
+    if update.effective_chat is None or update.effective_chat.type != "private":
+        await update.message.reply_text(
+            "🔒 Login Tactical hanya boleh dijalankan lewat chat private owner, bukan grup."
+        )
+        return ConversationHandler.END
+
+    if not is_tactical_env_ready():
+        await update.message.reply_text(
+            "❌ TACTICAL_USERNAME dan TACTICAL_PASSWORD belum diisi di .env."
+        )
+        return ConversationHandler.END
+
+    session_key = get_tactical_session_key(update)
+    await cleanup_tactical_session(session_key)
+    context.user_data["tactical_session_id"] = session_key
+
+    await log_bot_usage(update, "/tacticallogin", bot=context.bot)
+    await update.message.reply_text(
+        "⏳ Membuka Tactical dan menyiapkan captcha.\n"
+        "Nanti balas pesan ini dengan kode captcha yang terlihat."
+    )
+
+    session = TacticalLoginSession(
+        login_url=TACTICAL_LOGIN_URL,
+        otp_url=TACTICAL_OTP_URL,
+        username=TACTICAL_USERNAME,
+        password=TACTICAL_PASSWORD,
+        storage_state_path=TACTICAL_STORAGE_STATE_PATH,
+        screenshot_dir=TACTICAL_SCREENSHOT_DIR,
+        browser_name=TACTICAL_BROWSER,
+        headless=TACTICAL_HEADLESS,
+        timeout_ms=TACTICAL_PAGE_TIMEOUT_SECONDS * 1000,
+    )
+    TACTICAL_LOGIN_SESSIONS[session_key] = session
+
+    try:
+        result = await session.start()
+    except Exception as exc:
+        await cleanup_tactical_session(session_key)
+        logger.exception("Gagal memulai login Tactical", exc_info=exc)
+        await update.message.reply_text(f"❌ Gagal membuka Tactical.\n{str(exc)[:700]}")
+        return ConversationHandler.END
+
+    if result.status == "success":
+        await cleanup_tactical_session(session_key)
+        await update.message.reply_text(
+            "✅ Session Tactical masih aktif dan sudah siap dipakai bot."
+        )
+        return ConversationHandler.END
+
+    if result.captcha_path and result.captcha_path.exists():
+        with result.captcha_path.open("rb") as photo:
+            await update.message.reply_photo(
+                photo=photo,
+                caption=(
+                    "🔐 Captcha Tactical\n"
+                    "Balas dengan kode captcha saja.\n\n"
+                    "Contoh: ABC"
+                ),
+            )
+    else:
+        await update.message.reply_text("🔐 Balas dengan kode captcha Tactical.")
+    return STATE_TACTICAL_CAPTCHA
+
+
+async def tactical_captcha_input(update: Update, context: ContextTypes.DEFAULT_TYPE) -> int:
+    if update.message is None:
+        return STATE_TACTICAL_CAPTCHA
+
+    session_key = context.user_data.get("tactical_session_id") or get_tactical_session_key(update)
+    session = TACTICAL_LOGIN_SESSIONS.get(str(session_key))
+    if session is None:
+        await update.message.reply_text(
+            "❌ Session login Tactical tidak ditemukan. Jalankan /tacticallogin ulang."
+        )
+        return ConversationHandler.END
+
+    captcha_text = (update.message.text or "").strip()
+    await update.message.reply_text("⏳ Mengirim captcha ke Tactical...")
+    try:
+        result = await session.submit_captcha(captcha_text)
+    except Exception as exc:
+        logger.exception("Gagal submit captcha Tactical", exc_info=exc)
+        await update.message.reply_text(f"❌ Gagal submit captcha Tactical.\n{str(exc)[:700]}")
+        return STATE_TACTICAL_CAPTCHA
+
+    if result.status == "otp_required":
+        await update.message.reply_text(
+            "✅ Captcha diterima.\n"
+            "Kirim OTP 6 digit dari HCM BOT."
+        )
+        return STATE_TACTICAL_OTP
+
+    if result.status == "success":
+        await cleanup_tactical_session(str(session_key))
+        await update.message.reply_text(
+            "✅ Login Tactical berhasil dan session sudah disimpan."
+        )
+        return ConversationHandler.END
+
+    if result.status == "captcha_required":
+        if result.captcha_path and result.captcha_path.exists():
+            with result.captcha_path.open("rb") as photo:
+                await update.message.reply_photo(
+                    photo=photo,
+                    caption="⚠️ Captcha belum berhasil. Balas dengan captcha baru.",
+                )
+        else:
+            await update.message.reply_text("⚠️ Captcha belum berhasil. Kirim captcha baru.")
+        return STATE_TACTICAL_CAPTCHA
+
+    await update.message.reply_text(f"❌ Login Tactical belum berhasil.\n{result.message[:700]}")
+    return STATE_TACTICAL_CAPTCHA
+
+
+async def tactical_otp_input(update: Update, context: ContextTypes.DEFAULT_TYPE) -> int:
+    if update.message is None:
+        return STATE_TACTICAL_OTP
+
+    session_key = context.user_data.get("tactical_session_id") or get_tactical_session_key(update)
+    session = TACTICAL_LOGIN_SESSIONS.get(str(session_key))
+    if session is None:
+        await update.message.reply_text(
+            "❌ Session OTP Tactical tidak ditemukan. Jalankan /tacticallogin ulang."
+        )
+        return ConversationHandler.END
+
+    otp_text = (update.message.text or "").strip()
+    await update.message.reply_text("⏳ Mengirim OTP ke Tactical...")
+    try:
+        result = await session.submit_otp(otp_text)
+    except Exception as exc:
+        logger.exception("Gagal submit OTP Tactical", exc_info=exc)
+        await update.message.reply_text(f"❌ Gagal submit OTP Tactical.\n{str(exc)[:700]}")
+        return STATE_TACTICAL_OTP
+
+    if result.status == "success":
+        await cleanup_tactical_session(str(session_key))
+        context.user_data.pop("tactical_session_id", None)
+        await update.message.reply_text(
+            "✅ Login Tactical berhasil.\n"
+            "Session sudah disimpan, jadi nanti bot bisa akses data Tactical tanpa laptop selama session belum expired."
+        )
+        await log_bot_usage(update, "/tacticallogin", status="SUCCESS", detail="Session Tactical tersimpan", bot=context.bot)
+        return ConversationHandler.END
+
+    if result.status == "otp_required":
+        await update.message.reply_text("⚠️ OTP belum valid. Kirim OTP terbaru.")
+        return STATE_TACTICAL_OTP
+
+    if result.status == "captcha_required":
+        if result.captcha_path and result.captcha_path.exists():
+            with result.captcha_path.open("rb") as photo:
+                await update.message.reply_photo(
+                    photo=photo,
+                    caption="⚠️ Tactical kembali ke login. Balas captcha baru.",
+                )
+        else:
+            await update.message.reply_text("⚠️ Tactical kembali ke login. Kirim captcha baru.")
+        return STATE_TACTICAL_CAPTCHA
+
+    await update.message.reply_text(f"❌ Login Tactical gagal.\n{result.message[:700]}")
+    return STATE_TACTICAL_OTP
+
+
+async def tactical_cancel(update: Update, context: ContextTypes.DEFAULT_TYPE) -> int:
+    session_key = context.user_data.get("tactical_session_id")
+    await cleanup_tactical_session(str(session_key) if session_key else None)
+    context.user_data.pop("tactical_session_id", None)
+    if update.message is not None:
+        await update.message.reply_text(
+            "❌ Login Tactical dibatalkan.",
+            reply_markup=ReplyKeyboardRemove(),
+        )
+    return ConversationHandler.END
+
+
+async def tactical_status_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    if update.message is None:
+        return
+    if not is_owner_user(update):
+        await update.message.reply_text("⛔ Menu ini khusus owner.")
+        return
+
+    active_session = bool(TACTICAL_LOGIN_SESSIONS)
+    saved_state = TACTICAL_STORAGE_STATE_PATH.exists()
+    await update.message.reply_text(
+        "📡 STATUS TACTICAL\n\n"
+        f"Session login berjalan: {'YA' if active_session else 'TIDAK'}\n"
+        f"Session tersimpan: {'YA' if saved_state else 'TIDAK'}\n"
+        f"Login URL: {TACTICAL_LOGIN_URL}\n"
+        f"OTP URL: {TACTICAL_OTP_URL}"
+    )
+
+
+async def cleanup_kpro_session(session_key: str | None) -> None:
+    if not session_key:
+        return
+    session = KPRO_LOGIN_SESSIONS.pop(session_key, None)
+    if session is not None:
+        await session.close()
+
+
+def is_kpro_env_ready() -> bool:
+    return bool(KPRO_USERNAME and KPRO_PASSWORD)
+
+
+async def send_kpro_endstate_capture(
+    update: Update,
+    context: ContextTypes.DEFAULT_TYPE,
+    *,
+    command_name: str = "/kproendstate",
+) -> bool:
+    if update.message is None:
+        return False
+    if not is_owner_user(update):
+        await update.message.reply_text("⛔ Menu ini khusus owner.")
+        return False
+
+    await log_bot_usage(update, command_name, bot=context.bot)
+    await update.message.reply_text(
+        "⏳ Membuka KPRO Fulfillment Endstate.\n"
+        f"Regional: {KPRO_DEFAULT_REGIONAL}\n"
+        f"Witel: {KPRO_DEFAULT_WITEL}\n"
+        f"Mode: {KPRO_DEFAULT_MODE}\n"
+        f"Periode: {KPRO_DEFAULT_DATE_START} s/d {KPRO_DEFAULT_DATE_END}\n"
+        "Saya akan submit filter, klik total kanan bawah, lalu kirim capture hasilnya."
+    )
+
+    client = KproEndstateClient(
+        login_url=KPRO_LOGIN_URL,
+        endstate_url=KPRO_ENDSTATE_URL,
+        storage_state_path=KPRO_STORAGE_STATE_PATH,
+        screenshot_dir=KPRO_SCREENSHOT_DIR,
+        browser_name=KPRO_BROWSER,
+        headless=KPRO_HEADLESS,
+        timeout_ms=KPRO_PAGE_TIMEOUT_SECONDS * 1000,
+    )
+
+    try:
+        result = await client.capture_endstate(
+            regional=KPRO_DEFAULT_REGIONAL,
+            witel=KPRO_DEFAULT_WITEL,
+            mode=KPRO_DEFAULT_MODE,
+            date_start=KPRO_DEFAULT_DATE_START,
+            date_end=KPRO_DEFAULT_DATE_END,
+            transaksi=KPRO_DEFAULT_TRANSAKSI,
+            product=KPRO_DEFAULT_PRODUCT,
+        )
+    except Exception as exc:
+        logger.exception("Gagal capture KPRO Endstate", exc_info=exc)
+        await update.message.reply_text(f"❌ Capture KPRO gagal.\n{str(exc)[:700]}")
+        await log_bot_usage(update, command_name, status="ERROR", detail=str(exc)[:250], bot=context.bot)
+        return False
+
+    if result.status == "needs_login":
+        await update.message.reply_text(
+            "❌ Session KPRO belum aktif atau sudah expired.\n"
+            "Jalankan /kprologin dulu, isi captcha dan OTP, lalu ulangi /kproendstate."
+        )
+        await log_bot_usage(update, command_name, status="ERROR", detail=result.message[:250], bot=context.bot)
+        return False
+
+    if result.status != "success" or not result.screenshot_path or not result.screenshot_path.exists():
+        await update.message.reply_text(f"❌ Capture KPRO belum berhasil.\n{result.message[:700]}")
+        await log_bot_usage(update, command_name, status="ERROR", detail=result.message[:250], bot=context.bot)
+        return False
+
+    sync_result: dict[str, Any] | None = None
+    sync_error: str | None = None
+    if result.download_path and result.download_path.exists():
+        try:
+            kpro_sync_values = await asyncio.to_thread(load_wfm_xlsx_values, result.download_path)
+            sync_result, sync_error = await sync_kpro_values_to_gsheet_async(
+                kpro_sync_values,
+                file_path=result.download_path,
+                screenshot_path=result.screenshot_path,
+            )
+        except Exception as exc:
+            logger.warning("Gagal membaca atau sync file download KPRO", exc_info=exc)
+            sync_error = str(exc)
+    else:
+        sync_error = "file detail KPRO belum berhasil diunduh, sync Google Sheet dilewati agar tidak mengisi tabel ringkasan."
+        await record_kpro_no_download_async(
+            screenshot_path=result.screenshot_path,
+            source=command_name,
+            detail=sync_error,
+            table_values=result.table_values,
+        )
+    sync_line = build_kpro_gsheet_caption_line(sync_result, sync_error)
+    caption = (
+        "📊 KPRO Fulfillment Endstate\n"
+        f"Regional: {KPRO_DEFAULT_REGIONAL}\n"
+        f"Witel: {KPRO_DEFAULT_WITEL}\n"
+        f"Mode: {KPRO_DEFAULT_MODE}\n"
+        f"Periode: {KPRO_DEFAULT_DATE_START} s/d {KPRO_DEFAULT_DATE_END}\n"
+        f"Transaksi: {KPRO_DEFAULT_TRANSAKSI}\n"
+        f"Product: {KPRO_DEFAULT_PRODUCT}"
+    )
+    if sync_line:
+        caption = f"{caption}\n{sync_line}"
+    try:
+        with result.screenshot_path.open("rb") as photo:
+            await update.message.reply_photo(photo=photo, caption=caption)
+    except TelegramError:
+        with result.screenshot_path.open("rb") as document:
+            await update.message.reply_document(document=document, caption=caption)
+
+    if result.download_path and result.download_path.exists():
+        with result.download_path.open("rb") as document:
+            await update.message.reply_document(
+                document=document,
+                filename=result.download_path.name,
+                caption="📥 File detail KPRO dari klik Total Nasional.",
+            )
+
+    if sync_error:
+        await update.message.reply_text(
+            "⚠️ Capture KPRO sudah terkirim, tapi sync ke Google Sheet belum berhasil.\n"
+            f"Detail: {sync_error[:500]}"
+        )
+    elif sync_result and sync_result.get("enabled") is not False:
+        try:
+            await send_kpro_report_capture_to_targets(
+                context.bot,
+                source=command_name,
+            )
+        except Exception as exc:
+            logger.warning("Gagal trigger report capture setelah %s", command_name, exc_info=exc)
+
+    await log_bot_usage(
+        update,
+        command_name,
+        status="SUCCESS",
+        detail=result.screenshot_path.name,
+        bot=context.bot,
+    )
+    return True
+
+
+async def kpro_login_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> int:
+    if update.message is None:
+        return ConversationHandler.END
+
+    if not is_owner_user(update):
+        await update.message.reply_text("⛔ Menu ini khusus owner.")
+        return ConversationHandler.END
+
+    if update.effective_chat is None or update.effective_chat.type != "private":
+        await update.message.reply_text(
+            "🔒 Login KPRO hanya boleh dijalankan lewat chat private owner, bukan grup."
+        )
+        return ConversationHandler.END
+
+    if not is_kpro_env_ready():
+        await update.message.reply_text("❌ KPRO_USERNAME dan KPRO_PASSWORD belum diisi di .env.")
+        return ConversationHandler.END
+
+    session_key = get_tactical_session_key(update)
+    await cleanup_kpro_session(session_key)
+    context.user_data["kpro_session_id"] = session_key
+
+    await log_bot_usage(update, "/kprologin", bot=context.bot)
+    await update.message.reply_text(
+        "⏳ Membuka KPRO dan menyiapkan captcha.\n"
+        "Nanti balas pesan ini dengan kode captcha yang terlihat."
+    )
+
+    session = KproLoginSession(
+        login_url=KPRO_LOGIN_URL,
+        otp_url=KPRO_OTP_URL,
+        endstate_url=KPRO_ENDSTATE_URL,
+        username=KPRO_USERNAME,
+        password=KPRO_PASSWORD,
+        storage_state_path=KPRO_STORAGE_STATE_PATH,
+        screenshot_dir=KPRO_SCREENSHOT_DIR,
+        browser_name=KPRO_BROWSER,
+        headless=KPRO_HEADLESS,
+        timeout_ms=KPRO_PAGE_TIMEOUT_SECONDS * 1000,
+    )
+    KPRO_LOGIN_SESSIONS[session_key] = session
+
+    try:
+        result = await session.start()
+    except Exception as exc:
+        await cleanup_kpro_session(session_key)
+        logger.exception("Gagal memulai login KPRO", exc_info=exc)
+        await update.message.reply_text(f"❌ Gagal membuka KPRO.\n{str(exc)[:700]}")
+        return ConversationHandler.END
+
+    if result.status == "success":
+        await cleanup_kpro_session(session_key)
+        context.user_data.pop("kpro_session_id", None)
+        await update.message.reply_text(
+            "✅ Session KPRO masih aktif.\n"
+            "Saya lanjut capture Fulfillment Endstate."
+        )
+        await send_kpro_endstate_capture(update, context, command_name="/kprologin")
+        return ConversationHandler.END
+
+    if result.captcha_path and result.captcha_path.exists():
+        with result.captcha_path.open("rb") as photo:
+            await update.message.reply_photo(
+                photo=photo,
+                caption=(
+                    "🔐 Captcha KPRO\n"
+                    "Balas dengan kode captcha saja, tanpa spasi/tambahan.\n"
+                    "Biasanya 4 karakter.\n\n"
+                    "Contoh: 6060"
+                ),
+            )
+    else:
+        await update.message.reply_text("🔐 Balas dengan kode captcha KPRO saja, tanpa spasi/tambahan.")
+    return STATE_KPRO_CAPTCHA
+
+
+async def kpro_captcha_input(update: Update, context: ContextTypes.DEFAULT_TYPE) -> int:
+    if update.message is None:
+        return STATE_KPRO_CAPTCHA
+
+    session_key = context.user_data.get("kpro_session_id") or get_tactical_session_key(update)
+    session = KPRO_LOGIN_SESSIONS.get(str(session_key))
+    if session is None:
+        await update.message.reply_text("❌ Session login KPRO tidak ditemukan. Jalankan /kprologin ulang.")
+        return ConversationHandler.END
+
+    captcha_text = (update.message.text or "").strip()
+    await update.message.reply_text("⏳ Mengirim captcha ke KPRO...")
+    try:
+        result = await session.submit_captcha(captcha_text)
+    except Exception as exc:
+        logger.exception("Gagal submit captcha KPRO", exc_info=exc)
+        await update.message.reply_text(f"❌ Gagal submit captcha KPRO.\n{str(exc)[:700]}")
+        return STATE_KPRO_CAPTCHA
+
+    if result.status == "otp_required":
+        await update.message.reply_text(
+            "✅ Captcha diterima.\n"
+            "Kirim OTP KPRO dari bot/portal terkait."
+        )
+        return STATE_KPRO_OTP
+
+    if result.status == "success":
+        await cleanup_kpro_session(str(session_key))
+        context.user_data.pop("kpro_session_id", None)
+        await update.message.reply_text(
+            "✅ Login KPRO berhasil.\n"
+            "Saya lanjut capture Fulfillment Endstate."
+        )
+        await send_kpro_endstate_capture(update, context, command_name="/kprologin")
+        return ConversationHandler.END
+
+    if result.status == "captcha_required":
+        if result.captcha_path and result.captcha_path.exists():
+            with result.captcha_path.open("rb") as photo:
+                await update.message.reply_photo(
+                    photo=photo,
+                    caption=(
+                        "⚠️ Captcha KPRO belum berhasil.\n"
+                        "Saya sudah isi ulang username/password dan checklist.\n"
+                        "Balas dengan captcha baru saja, biasanya 4 karakter."
+                    ),
+                )
+        else:
+            await update.message.reply_text(
+                "⚠️ Captcha KPRO belum berhasil. Kirim captcha baru saja, tanpa spasi/tambahan."
+            )
+        return STATE_KPRO_CAPTCHA
+
+    await update.message.reply_text(f"❌ Login KPRO belum berhasil.\n{result.message[:700]}")
+    return STATE_KPRO_CAPTCHA
+
+
+async def kpro_otp_input(update: Update, context: ContextTypes.DEFAULT_TYPE) -> int:
+    if update.message is None:
+        return STATE_KPRO_OTP
+
+    session_key = context.user_data.get("kpro_session_id") or get_tactical_session_key(update)
+    session = KPRO_LOGIN_SESSIONS.get(str(session_key))
+    if session is None:
+        await update.message.reply_text("❌ Session OTP KPRO tidak ditemukan. Jalankan /kprologin ulang.")
+        return ConversationHandler.END
+
+    otp_text = (update.message.text or "").strip()
+    await update.message.reply_text("⏳ Mengirim OTP ke KPRO...")
+    try:
+        result = await session.submit_otp(otp_text)
+    except Exception as exc:
+        logger.exception("Gagal submit OTP KPRO", exc_info=exc)
+        await update.message.reply_text(f"❌ Gagal submit OTP KPRO.\n{str(exc)[:700]}")
+        return STATE_KPRO_OTP
+
+    if result.status == "success":
+        await cleanup_kpro_session(str(session_key))
+        context.user_data.pop("kpro_session_id", None)
+        await update.message.reply_text(
+            "✅ Login KPRO berhasil.\n"
+            "Session sudah disimpan. Saya lanjut capture Fulfillment Endstate."
+        )
+        await log_bot_usage(update, "/kprologin", status="SUCCESS", detail="Session KPRO tersimpan", bot=context.bot)
+        await send_kpro_endstate_capture(update, context, command_name="/kprologin")
+        return ConversationHandler.END
+
+    if result.status == "otp_required":
+        await update.message.reply_text("⚠️ OTP KPRO belum valid. Kirim OTP terbaru.")
+        return STATE_KPRO_OTP
+
+    if result.status == "captcha_required":
+        if result.captcha_path and result.captcha_path.exists():
+            with result.captcha_path.open("rb") as photo:
+                await update.message.reply_photo(
+                    photo=photo,
+                    caption="⚠️ KPRO kembali ke login. Balas captcha baru.",
+                )
+        else:
+            await update.message.reply_text("⚠️ KPRO kembali ke login. Kirim captcha baru.")
+        return STATE_KPRO_CAPTCHA
+
+    await update.message.reply_text(f"❌ Login KPRO gagal.\n{result.message[:700]}")
+    return STATE_KPRO_OTP
+
+
+async def kpro_cancel(update: Update, context: ContextTypes.DEFAULT_TYPE) -> int:
+    session_key = context.user_data.get("kpro_session_id")
+    await cleanup_kpro_session(str(session_key) if session_key else None)
+    context.user_data.pop("kpro_session_id", None)
+    if update.message is not None:
+        await update.message.reply_text("❌ Login KPRO dibatalkan.", reply_markup=ReplyKeyboardRemove())
+    return ConversationHandler.END
+
+
+async def kpro_status_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    if update.message is None:
+        return
+    if not is_owner_user(update):
+        await update.message.reply_text("⛔ Menu ini khusus owner.")
+        return
+
+    await update.message.reply_text(
+        "📡 STATUS KPRO\n\n"
+        f"Session login berjalan: {'YA' if KPRO_LOGIN_SESSIONS else 'TIDAK'}\n"
+        f"Session tersimpan: {'YA' if KPRO_STORAGE_STATE_PATH.exists() else 'TIDAK'}\n"
+        f"Browser: {KPRO_BROWSER}\n"
+        f"Visible: {'YA' if not KPRO_HEADLESS else 'TIDAK'}\n"
+        f"Login URL: {KPRO_LOGIN_URL}\n"
+        f"Endstate URL: {KPRO_ENDSTATE_URL}"
+    )
+
+
+async def sync_kpro_snapshot_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    if update.message is None:
+        return
+    if not is_owner_user(update):
+        await update.message.reply_text("⛔ Menu ini khusus owner.")
+        return
+
+    await log_bot_usage(update, "/synckprosnapshot", bot=context.bot)
+    await update.message.reply_text("⏳ Sync snapshot ENDSTATED_BRANCH ke Supabase sedang dijalankan...")
+    try:
+        result = await sync_kpro_endstated_branch_snapshot_to_db_async()
+    except Exception as exc:
+        logger.warning("Gagal menjalankan /synckprosnapshot", exc_info=True)
+        await update.message.reply_text(f"❌ Sync snapshot KPRO gagal.\nDetail: {str(exc)[:700]}")
+        return
+
+    if result.get("enabled") is False:
+        await update.message.reply_text(f"⚠️ Sync snapshot KPRO tidak aktif.\nDetail: {result}")
+        return
+
+    await update.message.reply_text(
+        "✅ Sync snapshot KPRO selesai.\n"
+        f"Worksheet: {result.get('worksheet', KPRO_ENDSTATED_BRANCH_WORKSHEET)}\n"
+        f"Baris tersimpan: {result.get('imported', 0)}"
+    )
+
+
+async def kpro_endstate_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    await send_kpro_endstate_capture(update, context, command_name="/kproendstate")
+
+
+async def session_status_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    if update.message is None:
+        return
+    if not is_owner_user(update):
+        await update.message.reply_text("⛔ Menu ini khusus owner.")
+        return
+
+    await update.message.reply_text("⏳ Mengecek session Tactical, B.I.M.A/WFM, dan KPRO...")
+    results = await run_session_watchdog_checks()
+    lines = ["🛰️ STATUS SESSION AUTO UPDATE", ""]
+    for result in results:
+        status_label = "✅ AKTIF" if result["status"] == "success" else "⚠️ PERLU LOGIN"
+        lines.append(f"{status_label} - {result['name']}")
+        lines.append(f"Detail: {result.get('message') or '-'}")
+        if result.get("current_url"):
+            lines.append(f"URL: {result['current_url']}")
+        lines.append("")
+    await update.message.reply_text("\n".join(lines).strip()[:4000])
+
+
+async def cleanup_bima_session(session_key: str | None) -> None:
+    if not session_key:
+        return
+    session = BIMA_LOGIN_SESSIONS.pop(session_key, None)
+    if session is not None:
+        await session.close()
+
+
+def is_bima_env_ready() -> bool:
+    return bool(WFM_USERNAME and WFM_PASSWORD)
+
+
+async def bima_login_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> int:
+    if update.message is None:
+        return ConversationHandler.END
+
+    if not is_owner_user(update):
+        await update.message.reply_text("⛔ Menu ini khusus owner.")
+        return ConversationHandler.END
+
+    if update.effective_chat is None or update.effective_chat.type != "private":
+        await update.message.reply_text(
+            "🔒 Login B.I.M.A/WFM hanya boleh dijalankan lewat chat private owner, bukan grup."
+        )
+        return ConversationHandler.END
+
+    if not is_bima_env_ready():
+        await update.message.reply_text("❌ WFM_USERNAME dan WFM_PASSWORD belum diisi di .env.")
+        return ConversationHandler.END
+
+    session_key = get_tactical_session_key(update)
+    await cleanup_bima_session(session_key)
+    context.user_data["bima_session_id"] = session_key
+
+    await log_bot_usage(update, "/bimalogin", bot=context.bot)
+    await update.message.reply_text(
+        "⏳ Membuka login B.I.M.A/WFM.\n"
+        "Jika OTP muncul, nanti balas pesan ini dengan kode OTP dari HCM BOT."
+    )
+
+    session = BimaLoginSession(
+        login_url=WFM_LOGIN_URL,
+        workorder_url=WFM_WORKORDER_URL,
+        oss_welcome_url=WFM_OSS_WELCOME_URL,
+        wfm_welcome_url=WFM_WELCOME_URL,
+        username=WFM_USERNAME,
+        password=WFM_PASSWORD,
+        user_data_dir=WFM_USER_DATA_DIR,
+        screenshot_dir=WFM_LOGIN_SCREENSHOT_DIR,
+        browser_name=WFM_BROWSER,
+        headless=WFM_LOGIN_HEADLESS,
+        timeout_ms=WFM_PAGE_TIMEOUT_SECONDS * 1000,
+    )
+    BIMA_LOGIN_SESSIONS[session_key] = session
+
+    try:
+        result = await session.start()
+    except Exception as exc:
+        await cleanup_bima_session(session_key)
+        logger.exception("Gagal memulai login B.I.M.A/WFM", exc_info=exc)
+        await update.message.reply_text(f"❌ Gagal membuka B.I.M.A/WFM.\n{str(exc)[:700]}")
+        return ConversationHandler.END
+
+    if result.status == "success":
+        context.user_data.pop("bima_session_id", None)
+        await update.message.reply_text(
+            "✅ Session B.I.M.A/WFM sudah aktif.\n"
+            "Sekarang /downloadwfm bisa memakai browser/session yang sama tanpa login ulang.\n"
+            "Kalau sudah selesai, gunakan /bimaclose."
+        )
+        await log_bot_usage(update, "/bimalogin", status="SUCCESS", detail="Session WFM aktif dan tetap terbuka", bot=context.bot)
+        return ConversationHandler.END
+
+    if result.status == "otp_required":
+        await update.message.reply_text("✅ Login awal diterima.\nKirim OTP B.I.M.A/HCM BOT.")
+        return STATE_BIMA_OTP
+
+    if result.screenshot_path and result.screenshot_path.exists():
+        with result.screenshot_path.open("rb") as photo:
+            await update.message.reply_photo(
+                photo=photo,
+                caption=f"❌ Login B.I.M.A belum berhasil.\n{result.message[:500]}",
+            )
+    else:
+        await update.message.reply_text(f"❌ Login B.I.M.A belum berhasil.\n{result.message[:700]}")
+    await cleanup_bima_session(session_key)
+    context.user_data.pop("bima_session_id", None)
+    return ConversationHandler.END
+
+
+async def bima_otp_input(update: Update, context: ContextTypes.DEFAULT_TYPE) -> int:
+    if update.message is None:
+        return STATE_BIMA_OTP
+
+    session_key = context.user_data.get("bima_session_id") or get_tactical_session_key(update)
+    session = BIMA_LOGIN_SESSIONS.get(str(session_key))
+    if session is None:
+        await update.message.reply_text("❌ Session OTP B.I.M.A tidak ditemukan. Jalankan /bimalogin ulang.")
+        return ConversationHandler.END
+
+    otp_text = (update.message.text or "").strip()
+    await update.message.reply_text("⏳ Mengirim OTP ke B.I.M.A/WFM...")
+    try:
+        result = await session.submit_otp(otp_text)
+    except Exception as exc:
+        logger.exception("Gagal submit OTP B.I.M.A/WFM", exc_info=exc)
+        await update.message.reply_text(f"❌ Gagal submit OTP B.I.M.A.\n{str(exc)[:700]}")
+        return STATE_BIMA_OTP
+
+    if result.status == "success":
+        await update.message.reply_text(
+            "✅ Login B.I.M.A/WFM berhasil.\n"
+            "Saya lanjutkan download WFM di browser yang sama. Jangan tutup browser sampai file selesai dikirim."
+        )
+        try:
+            batch_dir = get_wfm_download_dir() / datetime.now(LOCAL_TIMEZONE).strftime("%Y%m%d_%H%M%S")
+            file_path = await session.download_workorders(
+                date_start=WFM_DATE_START,
+                date_end=WFM_DATE_END,
+                region_site=WFM_REGION_SITE,
+                download_dir=batch_dir,
+                timeout_ms=WFM_PAGE_TIMEOUT_SECONDS * 1000,
+            )
+            caption = build_wfm_download_caption(
+                "B.I.M.A LOGIN OTOMATIS",
+                date_start=WFM_DATE_START,
+                date_end=WFM_DATE_END,
+                region_site=WFM_REGION_SITE,
+            )
+            caption, sync_error = await append_wfm_gsheet_status_to_caption(file_path, caption)
+            await send_wfm_document(context.bot, str(update.effective_chat.id), file_path, caption)
+            if sync_error:
+                await update.message.reply_text(
+                    "⚠️ File WFM sudah terkirim, tapi sync ke Google Sheet belum berhasil.\n"
+                    f"Detail: {sync_error[:500]}"
+                )
+            context.user_data.pop("bima_session_id", None)
+            await update.message.reply_text(
+                "✅ Session B.I.M.A tetap aktif.\n"
+                "Kamu bisa pakai /downloadwfm lagi tanpa login ulang selama browser/session belum ditutup.\n"
+                "Kalau sudah selesai, gunakan /bimaclose."
+            )
+            await log_bot_usage(update, "/bimalogin", status="SUCCESS", detail="Login dan download WFM selesai, session tetap aktif", bot=context.bot)
+            return ConversationHandler.END
+        except Exception as exc:
+            logger.exception("Login B.I.M.A berhasil tetapi download WFM gagal", exc_info=exc)
+            screenshot_path = None
+            try:
+                screenshot_path = await session.capture_page("bima_download_failed")
+            except Exception:
+                screenshot_path = None
+            message = (
+                "⚠️ Login B.I.M.A berhasil, tapi download WFM belum selesai.\n"
+                "Browser saya biarkan terbuka untuk dicek.\n\n"
+                f"Detail: {str(exc)[:700]}"
+            )
+            if screenshot_path and screenshot_path.exists():
+                with screenshot_path.open("rb") as photo:
+                    await update.message.reply_photo(photo=photo, caption=message[:1000])
+            else:
+                await update.message.reply_text(message)
+            return ConversationHandler.END
+
+    if result.status == "otp_required":
+        if result.screenshot_path and result.screenshot_path.exists():
+            with result.screenshot_path.open("rb") as photo:
+                await update.message.reply_photo(
+                    photo=photo,
+                    caption=(
+                        "⚠️ OTP belum diterima B.I.M.A.\n"
+                        f"{result.message[:500]}"
+                    ),
+                )
+        else:
+            await update.message.reply_text(f"⚠️ OTP belum valid.\n{result.message[:700]}")
+        return STATE_BIMA_OTP
+
+    if result.screenshot_path and result.screenshot_path.exists():
+        with result.screenshot_path.open("rb") as photo:
+            await update.message.reply_photo(
+                photo=photo,
+                caption=f"❌ Login B.I.M.A gagal.\n{result.message[:500]}",
+            )
+    else:
+        await update.message.reply_text(f"❌ Login B.I.M.A gagal.\n{result.message[:700]}")
+    await cleanup_bima_session(str(session_key))
+    context.user_data.pop("bima_session_id", None)
+    return ConversationHandler.END
+
+
+async def bima_cancel(update: Update, context: ContextTypes.DEFAULT_TYPE) -> int:
+    session_key = context.user_data.get("bima_session_id")
+    await cleanup_bima_session(str(session_key) if session_key else None)
+    context.user_data.pop("bima_session_id", None)
+    if update.message is not None:
+        await update.message.reply_text(
+            "❌ Login B.I.M.A/WFM dibatalkan.",
+            reply_markup=ReplyKeyboardRemove(),
+        )
+    return ConversationHandler.END
+
+
+async def bima_status_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    if update.message is None:
+        return
+    if not is_owner_user(update):
+        await update.message.reply_text("⛔ Menu ini khusus owner.")
+        return
+
+    await update.message.reply_text(
+        "📡 STATUS B.I.M.A/WFM\n\n"
+        f"Session login berjalan: {'YA' if BIMA_LOGIN_SESSIONS else 'TIDAK'}\n"
+        f"Folder session: {WFM_USER_DATA_DIR}\n"
+        f"Browser: {WFM_BROWSER}\n"
+        f"Login visible: {'YA' if not WFM_LOGIN_HEADLESS else 'TIDAK'}\n"
+        f"Download visible: {'YA' if not WFM_HEADLESS else 'TIDAK'}\n"
+        f"Login URL: {WFM_LOGIN_URL}\n"
+        f"Workorder URL: {WFM_WORKORDER_URL}"
+    )
+
+
+async def bima_close_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    if update.message is None:
+        return
+    if not is_owner_user(update):
+        await update.message.reply_text("⛔ Menu ini khusus owner.")
+        return
+
+    session_key, session = get_active_bima_session_for_update(update)
+    if session is None:
+        await update.message.reply_text("ℹ️ Tidak ada session B.I.M.A/WFM aktif.")
+        return
+
+    await cleanup_bima_session(session_key)
+    context.user_data.pop("bima_session_id", None)
+    await update.message.reply_text("✅ Session/browser B.I.M.A/WFM sudah ditutup.")
+
+
+def parse_tactical_summary_args(args: list[str]) -> tuple[str, str]:
+    unit = TACTICAL_DEFAULT_UNIT
+    craft = TACTICAL_DEFAULT_CRAFT
+    if args:
+        unit = normalize_text(args[0]) or unit
+    if len(args) > 1:
+        craft = normalize_text(" ".join(args[1:])) or craft
+    return unit, craft
+
+
+def format_tactical_filter_value(value: str) -> str:
+    parts = [part.strip() for part in re.split(r"[,|;]+", str(value or "")) if part.strip()]
+    return ", ".join(parts) if parts else str(value or "-")
+
+
+async def send_tactical_summary_capture(
+    update: Update,
+    context: ContextTypes.DEFAULT_TYPE,
+    *,
+    command_name: str,
+    title: str,
+    unit: str,
+    craft: str,
+) -> bool:
+    if update.message is None:
+        return False
+
+    if not is_owner_user(update):
+        await update.message.reply_text("⛔ Menu ini khusus owner.")
+        return False
+
+    craft_label = format_tactical_filter_value(craft)
+    await log_bot_usage(update, command_name, detail=f"{unit} | {craft_label}", bot=context.bot)
+    await update.message.reply_text(
+        f"⏳ Membuka Tactical Summary {title}.\n"
+        f"Filter: Unit {unit}, Craft {craft}\n"
+        "Saya akan kirim capture hasilnya setelah data selesai tampil."
+    )
+
+    client = TacticalSummaryClient(
+        login_url=TACTICAL_LOGIN_URL,
+        otp_url=TACTICAL_OTP_URL,
+        summary_url=TACTICAL_SUMMARY_URL,
+        storage_state_path=TACTICAL_STORAGE_STATE_PATH,
+        screenshot_dir=TACTICAL_SCREENSHOT_DIR,
+        browser_name=TACTICAL_BROWSER,
+        headless=TACTICAL_HEADLESS,
+        timeout_ms=TACTICAL_PAGE_TIMEOUT_SECONDS * 1000,
+    )
+
+    try:
+        result = await client.capture_summary_teknisi(unit=unit, craft=craft)
+    except Exception as exc:
+        logger.exception("Gagal capture Tactical Summary Teknisi", exc_info=exc)
+        await update.message.reply_text(f"❌ Capture Tactical gagal.\n{str(exc)[:700]}")
+        await log_bot_usage(update, command_name, status="ERROR", detail=str(exc)[:250], bot=context.bot)
+        return False
+
+    if result.status == "needs_login":
+        await update.message.reply_text(
+            "❌ Session Tactical belum aktif atau sudah expired.\n"
+            f"Jalankan /tacticallogin dulu, isi captcha dan OTP, lalu ulangi {command_name}."
+        )
+        await log_bot_usage(update, command_name, status="ERROR", detail=result.message[:250], bot=context.bot)
+        return False
+
+    if result.status != "success" or not result.screenshot_path or not result.screenshot_path.exists():
+        await update.message.reply_text(f"❌ Capture Tactical belum berhasil.\n{result.message[:700]}")
+        await log_bot_usage(update, command_name, status="ERROR", detail=result.message[:250], bot=context.bot)
+        return False
+
+    await persist_integration_values_to_db_async(
+        integration="TACTICAL",
+        command=command_name,
+        values=result.table_values,
+        screenshot_path=result.screenshot_path,
+        filters={"title": title, "unit": unit, "craft": craft_label},
+        source="tactical_capture",
+        detail=result.message,
+    )
+
+    caption = (
+        f"📊 Tactical Summary {title}\n"
+        f"Unit: {unit}\n"
+        f"Craft: {craft_label}"
+    )
+    try:
+        with result.screenshot_path.open("rb") as photo:
+            await update.message.reply_photo(photo=photo, caption=caption)
+    except TelegramError:
+        with result.screenshot_path.open("rb") as document:
+            await update.message.reply_document(document=document, caption=caption)
+
+    await log_bot_usage(
+        update,
+        command_name,
+        status="SUCCESS",
+        detail=result.screenshot_path.name,
+        bot=context.bot,
+    )
+    return True
+
+
+async def tactical_summary_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    unit, craft = parse_tactical_summary_args(context.args)
+    await send_tactical_summary_capture(
+        update,
+        context,
+        command_name="/tacticalsummary",
+        title="Provisioning",
+        unit=unit,
+        craft=craft,
+    )
+
+
+async def tactical_assurance_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    unit = TACTICAL_ASSURANCE_UNIT
+    craft = TACTICAL_ASSURANCE_CRAFT
+    if context.args:
+        unit = normalize_text(context.args[0]) or unit
+    if len(context.args) > 1:
+        craft = normalize_text(" ".join(context.args[1:])) or craft
+    await send_tactical_summary_capture(
+        update,
+        context,
+        command_name="/tacticalassurance",
+        title="Assurance",
+        unit=unit,
+        craft=craft,
+    )
+
+
+async def tactical_summary_all_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    ok = await send_tactical_summary_capture(
+        update,
+        context,
+        command_name="/tacticalsummaryall",
+        title="Provisioning",
+        unit=TACTICAL_DEFAULT_UNIT,
+        craft=TACTICAL_DEFAULT_CRAFT,
+    )
+    if ok:
+        await send_tactical_summary_capture(
+            update,
+            context,
+            command_name="/tacticalsummaryall",
+            title="Assurance",
+            unit=TACTICAL_ASSURANCE_UNIT,
+            craft=TACTICAL_ASSURANCE_CRAFT,
+        )
+
+
+async def send_tactical_summary_to_chat(
+    bot: Any,
+    chat_id: str,
+    *,
+    command_name: str,
+    title: str,
+    unit: str,
+    craft: str,
+) -> bool:
+    craft_label = format_tactical_filter_value(craft)
+    client = TacticalSummaryClient(
+        login_url=TACTICAL_LOGIN_URL,
+        otp_url=TACTICAL_OTP_URL,
+        summary_url=TACTICAL_SUMMARY_URL,
+        storage_state_path=TACTICAL_STORAGE_STATE_PATH,
+        screenshot_dir=TACTICAL_SCREENSHOT_DIR,
+        browser_name=TACTICAL_BROWSER,
+        headless=TACTICAL_HEADLESS,
+        timeout_ms=TACTICAL_PAGE_TIMEOUT_SECONDS * 1000,
+    )
+
+    try:
+        result = await client.capture_summary_teknisi(unit=unit, craft=craft)
+    except Exception as exc:
+        logger.exception("Gagal auto capture Tactical Summary %s", title, exc_info=exc)
+        await bot.send_message(
+            chat_id=chat_id,
+            text=f"❌ Auto Tactical Summary {title} gagal.\n{str(exc)[:700]}",
+        )
+        await log_bot_usage(
+            None,
+            command_name,
+            status="ERROR",
+            detail=str(exc)[:250],
+            extra_payload={"chat_id": str(chat_id), "title": title, "craft": craft_label},
+            bot=bot,
+        )
+        return False
+
+    if result.status != "success" or not result.screenshot_path or not result.screenshot_path.exists():
+        await bot.send_message(
+            chat_id=chat_id,
+            text=(
+                f"❌ Auto Tactical Summary {title} belum berhasil.\n"
+                f"{result.message[:700]}\n"
+                "Jika session expired, owner perlu jalankan /tacticallogin ulang."
+            ),
+        )
+        await log_bot_usage(
+            None,
+            command_name,
+            status="ERROR",
+            detail=result.message[:250],
+            extra_payload={"chat_id": str(chat_id), "title": title, "craft": craft_label},
+            bot=bot,
+        )
+        return False
+
+    await persist_integration_values_to_db_async(
+        integration="TACTICAL",
+        command=command_name,
+        values=result.table_values,
+        screenshot_path=result.screenshot_path,
+        filters={"title": title, "unit": unit, "craft": craft_label, "chat_id": str(chat_id)},
+        source="tactical_auto_capture",
+        detail=result.message,
+    )
+
+    caption = (
+        f"📊 AUTO TACTICAL SUMMARY {title.upper()}\n"
+        f"Jam: {datetime.now(LOCAL_TIMEZONE).strftime('%d/%m/%Y %H:%M')} WIB\n"
+        f"Unit: {unit}\n"
+        f"Craft: {craft_label}"
+    )
+    try:
+        with result.screenshot_path.open("rb") as photo:
+            await bot.send_photo(chat_id=chat_id, photo=photo, caption=caption)
+    except TelegramError:
+        with result.screenshot_path.open("rb") as document:
+            await bot.send_document(chat_id=chat_id, document=document, caption=caption)
+
+    await log_bot_usage(
+        None,
+        command_name,
+        status="SUCCESS",
+        detail=result.screenshot_path.name,
+        extra_payload={"chat_id": str(chat_id), "title": title, "craft": craft_label},
+        bot=bot,
+    )
+    return True
 
 
 async def approve_pending_account(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
@@ -6651,39 +13143,95 @@ async def approve_pending_account(update: Update, context: ContextTypes.DEFAULT_
             )
             return
 
-        headers = data_sheet_call("row_values", 1)
-        all_rows = data_sheet_call("get_all_values")
-        target_row_index = find_data_row_index_by_nik(pending_entry["nik"], headers, all_rows)
-        if target_row_index is None:
-            await update.message.reply_text(
-                f"❌ NIK {pending_entry['nik']} tidak ditemukan di sheet DATA."
-            )
-            return
+        matched_name = ""
+        if db_write_available():
+            technician = await asyncio.to_thread(postgres_store.get_technician_by_nik, pending_entry["nik"])
+            if technician is None:
+                await update.message.reply_text(
+                    f"❌ NIK {pending_entry['nik']} tidak ditemukan di Supabase technicians."
+                )
+                return
 
-        existing_chat_row = find_data_row_index_by_chat_id(pending_entry["chat_id"], headers, all_rows)
-        if existing_chat_row is not None and existing_chat_row != target_row_index:
-            nama_column, _, _ = get_data_contact_columns(headers)
-            existing_name = (
-                all_rows[existing_chat_row - 1][nama_column - 1].strip()
-                if nama_column is not None and len(all_rows[existing_chat_row - 1]) >= nama_column
-                else "-"
+            existing_chat = await asyncio.to_thread(
+                postgres_store.get_technician_by_chat_id,
+                pending_entry.get("chat_id", ""),
             )
-            await update.message.reply_text(
-                "⚠️ Chat ID pending ini sudah terhubung ke teknisi lain.\n"
-                f"Chat ID: {pending_entry['chat_id']}\n"
-                f"Teknisi saat ini: {existing_name}\n"
-                "Silakan periksa data terlebih dahulu."
+            if (
+                existing_chat
+                and normalize_nik_key(str(existing_chat.get("nik") or "")) != normalize_nik_key(pending_entry["nik"])
+            ):
+                await update.message.reply_text(
+                    "⚠️ Chat ID pending ini sudah terhubung ke teknisi lain.\n"
+                    f"Chat ID: {pending_entry['chat_id']}\n"
+                    f"Teknisi saat ini: {existing_chat.get('full_name', '-') or '-'}\n"
+                    "Silakan periksa data terlebih dahulu."
+                )
+                return
+
+            updated = await asyncio.to_thread(
+                postgres_store.update_technician_contact_by_nik,
+                pending_entry["nik"],
+                pending_entry.get("username", ""),
+                pending_entry.get("chat_id", ""),
             )
-            return
+            if not updated:
+                await update.message.reply_text("❌ Kontak teknisi belum berhasil diupdate di Supabase.")
+                return
+            matched_name = str(technician.get("full_name") or "").strip() or pending_entry["nik"]
+            await asyncio.to_thread(
+                postgres_store.resolve_pending_account_approval,
+                pending_entry.get("key") or pending_entry["nik"],
+                "APPROVED",
+                actor_user_id=str(update.effective_user.id) if update.effective_user else "",
+                actor_username=update.effective_user.username if update.effective_user and update.effective_user.username else "",
+                actor_full_name=update.effective_user.full_name if update.effective_user else "",
+            )
 
-        update_data_contact_row(
-            target_row_index,
-            headers,
-            pending_entry.get("username", ""),
-            pending_entry.get("chat_id", ""),
-        )
+            if DATA_CONTACT_SYNC_ENABLED:
+                try:
+                    await asyncio.to_thread(
+                        update_data_telegram_contact_for_teknisi,
+                        matched_name,
+                        pending_entry.get("username", ""),
+                        pending_entry.get("chat_id", ""),
+                    )
+                except Exception:
+                    logger.warning("Approval DB sukses, tetapi sync kontak ke DATA Sheet gagal", exc_info=True)
+        else:
+            headers = await async_data_sheet_call("row_values", 1)
+            all_rows = await async_data_sheet_call("get_all_values")
+            target_row_index = find_data_row_index_by_nik(pending_entry["nik"], headers, all_rows)
+            if target_row_index is None:
+                await update.message.reply_text(
+                    f"❌ NIK {pending_entry['nik']} tidak ditemukan di master teknisi."
+                )
+                return
 
-        matched_name = find_teknisi_by_nik(pending_entry["nik"]) or pending_entry["nik"]
+            existing_chat_row = find_data_row_index_by_chat_id(pending_entry["chat_id"], headers, all_rows)
+            if existing_chat_row is not None and existing_chat_row != target_row_index:
+                nama_column, _, _ = get_data_contact_columns(headers)
+                existing_name = (
+                    all_rows[existing_chat_row - 1][nama_column - 1].strip()
+                    if nama_column is not None and len(all_rows[existing_chat_row - 1]) >= nama_column
+                    else "-"
+                )
+                await update.message.reply_text(
+                    "⚠️ Chat ID pending ini sudah terhubung ke teknisi lain.\n"
+                    f"Chat ID: {pending_entry['chat_id']}\n"
+                    f"Teknisi saat ini: {existing_name}\n"
+                    "Silakan periksa data terlebih dahulu."
+                )
+                return
+
+            await asyncio.to_thread(
+                update_data_contact_row,
+                target_row_index,
+                headers,
+                pending_entry.get("username", ""),
+                pending_entry.get("chat_id", ""),
+            )
+            matched_name = find_teknisi_by_nik(pending_entry["nik"]) or pending_entry["nik"]
+
         approval_detail = (
             f"NIK: {pending_entry['nik']} | CHAT ID: {pending_entry.get('chat_id', '')} | "
             f"USERNAME: {pending_entry.get('username', '')} | ACTION: APPROVE"
@@ -6753,6 +13301,21 @@ async def reject_pending_account(update: Update, context: ContextTypes.DEFAULT_T
             )
             return
 
+        if db_write_available():
+            try:
+                await asyncio.to_thread(
+                    postgres_store.resolve_pending_account_approval,
+                    pending_entry.get("key") or pending_entry["nik"],
+                    "REJECTED",
+                    reason=reason,
+                    actor_user_id=str(update.effective_user.id) if update.effective_user else "",
+                    actor_username=update.effective_user.username if update.effective_user and update.effective_user.username else "",
+                    actor_full_name=update.effective_user.full_name if update.effective_user else "",
+                )
+            except Exception as exc:
+                mark_db_write_error(exc, "Reject pending approval akun Supabase")
+                logger.warning("Gagal update status pending approval akun di Supabase", exc_info=exc)
+
         rejection_detail = (
             f"NIK: {pending_entry['nik']} | CHAT ID: {pending_entry.get('chat_id', '')} | "
             f"ACTION: REJECT | REASON: {reason[:120]}"
@@ -6809,7 +13372,11 @@ async def prompt_sbb_name_mode(update: Update, context: ContextTypes.DEFAULT_TYP
 async def prompt_sbb_extra_names(update: Update, context: ContextTypes.DEFAULT_TYPE) -> int:
     sbb_data = context.user_data.get("sbb_data", {})
     selected_names = set(sbb_data.get("selected_names", []))
-    available_names = [name for name in get_teknisi_options(available_only=False) if name not in selected_names]
+    available_names = [
+        name
+        for name in await get_teknisi_options_async(available_only=False)
+        if name not in selected_names
+    ]
     options = available_names + ["SELESAI PILIH NAMA"]
     await update.message.reply_text(
         "👥 Pilih teknisi lain yang ikut terlibat.\n"
@@ -6877,13 +13444,382 @@ async def start_sbb_nominal_flow(update: Update, context: ContextTypes.DEFAULT_T
     return await prompt_sbb_next_nominal(update, context)
 
 
+async def prompt_surat_tugas_name_mode(update: Update, context: ContextTypes.DEFAULT_TYPE) -> int:
+    selected_names = context.user_data.get("surat_tugas_data", {}).get("selected_names", [])
+    nama_text = ", ".join(selected_names) if selected_names else "-"
+    await update.message.reply_text(
+        "👥 Nama teknisi terpilih:\n"
+        f"{nama_text}\n\n"
+        "Pilih apakah surat tugas ini hanya untuk nama di atas atau mau tambah teknisi lain.",
+        reply_markup=make_dynamic_keyboard(
+            SURAT_TUGAS_NAME_MODE_OPTIONS,
+            placeholder="Pilih mode nama",
+        ),
+    )
+    return STATE_ST_NAME_MODE
+
+
+async def prompt_surat_tugas_extra_names(update: Update, context: ContextTypes.DEFAULT_TYPE) -> int:
+    surat_data = context.user_data.get("surat_tugas_data", {})
+    selected_names = surat_data.setdefault("selected_names", [])
+    available_names = [
+        name
+        for name in await get_teknisi_options_async(available_only=False)
+        if name not in selected_names
+    ]
+    keyboard_options = available_names + ["SELESAI PILIH NAMA"]
+    await update.message.reply_text(
+        "➕ Pilih teknisi tambahan yang ikut di surat tugas.\n"
+        "Kalau sudah selesai, tekan `SELESAI PILIH NAMA`.",
+        reply_markup=make_dynamic_keyboard(keyboard_options, placeholder="Pilih teknisi tambahan"),
+        parse_mode="Markdown",
+    )
+    return STATE_ST_EXTRA_NAME
+
+
+async def surat_tugas_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> int:
+    if update.message is None or update.effective_user is None:
+        return ConversationHandler.END
+
+    await log_bot_usage(update, "/surattugas", bot=context.bot)
+    context.user_data.pop("surat_tugas_data", None)
+
+    linked_names = await find_teknisi_by_telegram_identity_async(
+        chat_id=str(update.effective_user.id),
+        username=update.effective_user.username or "",
+    )
+    if not linked_names:
+        await update.message.reply_text(
+            "⚠️ Akun Telegram ini belum terhubung ke data teknisi.\n"
+            "Silakan hubungkan akun dulu lewat flow approval yang sudah ada, lalu coba lagi.",
+            reply_markup=ReplyKeyboardRemove(),
+        )
+        return ConversationHandler.END
+
+    initialize_surat_tugas_request_data(
+        context,
+        requester_chat_id=str(update.effective_user.id),
+        requester_username=update.effective_user.username or "",
+        requester_full_name=update.effective_user.full_name or "",
+    )
+
+    if len(linked_names) == 1:
+        context.user_data["surat_tugas_data"]["selected_names"] = [linked_names[0]]
+        return await prompt_surat_tugas_name_mode(update, context)
+
+    context.user_data["surat_tugas_linked_options"] = linked_names
+    await update.message.reply_text(
+        "👤 Akun Telegram ini terhubung ke lebih dari satu nama.\n"
+        "Pilih nama utama untuk surat tugas ini:",
+        reply_markup=make_dynamic_keyboard(linked_names, placeholder="Pilih nama utama"),
+    )
+    return STATE_ST_PRIMARY_NAME
+
+
+async def surat_tugas_primary_name(update: Update, context: ContextTypes.DEFAULT_TYPE) -> int:
+    if update.message is None or update.message.text is None:
+        return STATE_ST_PRIMARY_NAME
+
+    options = context.user_data.get("surat_tugas_linked_options", [])
+    selected_name = normalize_text(update.message.text)
+    if selected_name not in options:
+        await update.message.reply_text(
+            "⚠️ Nama utama tidak valid. Pilih dari tombol yang tersedia.",
+            reply_markup=make_dynamic_keyboard(options, placeholder="Pilih nama utama"),
+        )
+        return STATE_ST_PRIMARY_NAME
+
+    context.user_data["surat_tugas_data"]["selected_names"] = [selected_name]
+    return await prompt_surat_tugas_name_mode(update, context)
+
+
+async def surat_tugas_name_mode(update: Update, context: ContextTypes.DEFAULT_TYPE) -> int:
+    if update.message is None or update.message.text is None:
+        return STATE_ST_NAME_MODE
+
+    choice = normalize_text(update.message.text).upper()
+    if choice == "HANYA SAYA":
+        await update.message.reply_text("📝 Masukkan perihal pekerjaan.")
+        return STATE_ST_PERIHAL
+    if choice == "TAMBAH TEKNISI LAIN":
+        return await prompt_surat_tugas_extra_names(update, context)
+
+    await update.message.reply_text(
+        "⚠️ Pilihan tidak valid. Gunakan tombol yang tersedia.",
+        reply_markup=make_dynamic_keyboard(
+            SURAT_TUGAS_NAME_MODE_OPTIONS,
+            placeholder="Pilih mode nama",
+        ),
+    )
+    return STATE_ST_NAME_MODE
+
+
+async def surat_tugas_extra_name(update: Update, context: ContextTypes.DEFAULT_TYPE) -> int:
+    if update.message is None or update.message.text is None:
+        return STATE_ST_EXTRA_NAME
+
+    selected_value = normalize_text(update.message.text)
+    surat_data = context.user_data.get("surat_tugas_data", {})
+    selected_names = surat_data.setdefault("selected_names", [])
+    available_names = [
+        name
+        for name in await get_teknisi_options_async(available_only=False)
+        if name not in selected_names
+    ]
+
+    if selected_value == "SELESAI PILIH NAMA":
+        if not selected_names:
+            await update.message.reply_text("⚠️ Minimal pilih satu teknisi.")
+            return await prompt_surat_tugas_extra_names(update, context)
+        await update.message.reply_text("📝 Masukkan perihal pekerjaan.")
+        return STATE_ST_PERIHAL
+
+    if selected_value not in available_names:
+        await update.message.reply_text("⚠️ Nama teknisi tidak valid. Pilih dari tombol yang tersedia.")
+        return await prompt_surat_tugas_extra_names(update, context)
+
+    selected_names.append(selected_value)
+    await update.message.reply_text(
+        f"✅ {selected_value} ditambahkan.\n"
+        f"Total teknisi: {len(selected_names)}"
+    )
+    return await prompt_surat_tugas_extra_names(update, context)
+
+
+async def surat_tugas_perihal(update: Update, context: ContextTypes.DEFAULT_TYPE) -> int:
+    if update.message is None or update.message.text is None:
+        return STATE_ST_PERIHAL
+
+    perihal = normalize_text(update.message.text)
+    if not perihal:
+        await update.message.reply_text("⚠️ Perihal pekerjaan tidak boleh kosong.")
+        return STATE_ST_PERIHAL
+
+    context.user_data["surat_tugas_data"]["perihal_pekerjaan"] = perihal
+    await update.message.reply_text("📍 Masukkan lokasi pekerjaan. Contoh: KURUN, SEI HANYO, TEWAH")
+    return STATE_ST_LOKASI
+
+
+async def surat_tugas_lokasi(update: Update, context: ContextTypes.DEFAULT_TYPE) -> int:
+    if update.message is None or update.message.text is None:
+        return STATE_ST_LOKASI
+
+    lokasi = normalize_text(update.message.text)
+    if not lokasi:
+        await update.message.reply_text("⚠️ Lokasi pekerjaan tidak boleh kosong.")
+        return STATE_ST_LOKASI
+
+    context.user_data["surat_tugas_data"]["di_lokasi"] = lokasi
+    await update.message.reply_text("🏙️ Masukkan kota asal. Contoh: PALANGKARAYA")
+    return STATE_ST_KOTA_ASAL
+
+
+async def surat_tugas_kota_asal(update: Update, context: ContextTypes.DEFAULT_TYPE) -> int:
+    if update.message is None or update.message.text is None:
+        return STATE_ST_KOTA_ASAL
+
+    kota_asal = normalize_text(update.message.text)
+    if not kota_asal:
+        await update.message.reply_text("⚠️ Kota asal tidak boleh kosong.")
+        return STATE_ST_KOTA_ASAL
+
+    context.user_data["surat_tugas_data"]["kota_asal"] = kota_asal
+    await update.message.reply_text("🧭 Masukkan kota tujuan. Contoh: KUALA KURUN")
+    return STATE_ST_KOTA_TUJUAN
+
+
+async def surat_tugas_kota_tujuan(update: Update, context: ContextTypes.DEFAULT_TYPE) -> int:
+    if update.message is None or update.message.text is None:
+        return STATE_ST_KOTA_TUJUAN
+
+    kota_tujuan = normalize_text(update.message.text)
+    if not kota_tujuan:
+        await update.message.reply_text("⚠️ Kota tujuan tidak boleh kosong.")
+        return STATE_ST_KOTA_TUJUAN
+
+    context.user_data["surat_tugas_data"]["kota_tujuan"] = kota_tujuan
+    await update.message.reply_text(
+        "📅 Masukkan tanggal mulai.\n"
+        "Contoh: 15-04-2026 atau 15 April 2026"
+    )
+    return STATE_ST_TANGGAL_MULAI
+
+
+async def surat_tugas_tanggal_mulai(update: Update, context: ContextTypes.DEFAULT_TYPE) -> int:
+    if update.message is None or update.message.text is None:
+        return STATE_ST_TANGGAL_MULAI
+
+    parsed = parse_surat_tugas_date(update.message.text)
+    if parsed is None:
+        await update.message.reply_text("⚠️ Format tanggal mulai belum terbaca. Contoh: 15-04-2026")
+        return STATE_ST_TANGGAL_MULAI
+
+    context.user_data["surat_tugas_data"]["tanggal_mulai"] = format_surat_tugas_date(parsed)
+    context.user_data["surat_tugas_data"]["tanggal_mulai_raw"] = parsed.strftime("%Y-%m-%d")
+    await update.message.reply_text(
+        "📅 Masukkan tanggal selesai.\n"
+        "Contoh: 19-04-2026 atau 19 April 2026"
+    )
+    return STATE_ST_TANGGAL_SELESAI
+
+
+async def surat_tugas_tanggal_selesai(update: Update, context: ContextTypes.DEFAULT_TYPE) -> int:
+    if update.message is None or update.message.text is None:
+        return STATE_ST_TANGGAL_SELESAI
+
+    parsed = parse_surat_tugas_date(update.message.text)
+    if parsed is None:
+        await update.message.reply_text("⚠️ Format tanggal selesai belum terbaca. Contoh: 19-04-2026")
+        return STATE_ST_TANGGAL_SELESAI
+
+    surat_data = context.user_data.get("surat_tugas_data", {})
+    start_raw = surat_data.get("tanggal_mulai_raw", "")
+    start_dt = datetime.strptime(start_raw, "%Y-%m-%d") if start_raw else None
+    if start_dt is not None and parsed < start_dt:
+        await update.message.reply_text("⚠️ Tanggal selesai tidak boleh lebih awal dari tanggal mulai.")
+        return STATE_ST_TANGGAL_SELESAI
+
+    surat_data["tanggal_selesai"] = format_surat_tugas_date(parsed)
+    surat_data["tanggal_selesai_raw"] = parsed.strftime("%Y-%m-%d")
+    await update.message.reply_text(
+        "🗂️ Masukkan jenis penugasan RIFO / TA.",
+        reply_markup=make_dynamic_keyboard(SURAT_TUGAS_RIFO_OPTIONS, placeholder="Pilih RIFO / TA"),
+    )
+    return STATE_ST_RIFO_TA
+
+
+async def surat_tugas_rifo_ta(update: Update, context: ContextTypes.DEFAULT_TYPE) -> int:
+    if update.message is None or update.message.text is None:
+        return STATE_ST_RIFO_TA
+
+    rifo_ta = normalize_text(update.message.text).upper()
+    if rifo_ta not in SURAT_TUGAS_RIFO_OPTIONS:
+        await update.message.reply_text(
+            "⚠️ Pilihan RIFO / TA tidak valid.",
+            reply_markup=make_dynamic_keyboard(SURAT_TUGAS_RIFO_OPTIONS, placeholder="Pilih RIFO / TA"),
+        )
+        return STATE_ST_RIFO_TA
+
+    context.user_data["surat_tugas_data"]["rifo_ta"] = rifo_ta
+    await update.message.reply_text(
+        "🏨 Masukkan penginapan.\n"
+        "Contoh: HOTEL / TIDAK / BASECAMP / -"
+    )
+    return STATE_ST_PENGINAPAN
+
+
+async def surat_tugas_penginapan(update: Update, context: ContextTypes.DEFAULT_TYPE) -> int:
+    if update.message is None or update.message.text is None:
+        return STATE_ST_PENGINAPAN
+
+    penginapan = normalize_text(update.message.text)
+    if not penginapan:
+        await update.message.reply_text("⚠️ Penginapan tidak boleh kosong. Isi `-` jika tidak ada.")
+        return STATE_ST_PENGINAPAN
+
+    context.user_data["surat_tugas_data"]["penginapan"] = penginapan
+    await update.message.reply_text(
+        "🚗 Masukkan transportasi.\n"
+        "Contoh: Motor / Mobil dinas / Travel / Bis / Pesawat"
+    )
+    return STATE_ST_TRANSPORTASI
+
+
+async def surat_tugas_transportasi(update: Update, context: ContextTypes.DEFAULT_TYPE) -> int:
+    if update.message is None or update.message.text is None:
+        return STATE_ST_TRANSPORTASI
+
+    transportasi = normalize_text(update.message.text)
+    if not transportasi:
+        await update.message.reply_text("⚠️ Transportasi tidak boleh kosong.")
+        return STATE_ST_TRANSPORTASI
+
+    context.user_data["surat_tugas_data"]["transportasi"] = transportasi
+    await update.message.reply_text(
+        "👥 Masukkan CC.\n"
+        "Contoh: @Putte29 @nraliahifji\n"
+        "Kalau tidak ada, isi `-`.",
+        reply_markup=ReplyKeyboardRemove(),
+    )
+    return STATE_ST_CC
+
+
+async def surat_tugas_cc(update: Update, context: ContextTypes.DEFAULT_TYPE) -> int:
+    if update.message is None or update.message.text is None:
+        return STATE_ST_CC
+
+    cc_value = normalize_text(update.message.text) or "-"
+    context.user_data["surat_tugas_data"]["cc"] = cc_value
+    preview = build_surat_tugas_message(context.user_data["surat_tugas_data"])
+    await update.message.reply_text(
+        "📄 Preview surat tugas:\n\n"
+        f"{preview}\n\n"
+        "Kalau sudah sesuai, tekan `KIRIM SURAT TUGAS`.",
+        reply_markup=make_dynamic_keyboard(
+            ["KIRIM SURAT TUGAS"],
+            placeholder="Kirim surat tugas",
+        ),
+    )
+    return STATE_ST_CONFIRM
+
+
+async def surat_tugas_confirm(update: Update, context: ContextTypes.DEFAULT_TYPE) -> int:
+    if update.message is None or update.message.text is None:
+        return STATE_ST_CONFIRM
+
+    choice = normalize_text(update.message.text).upper()
+    if choice != "KIRIM SURAT TUGAS":
+        await update.message.reply_text(
+            "⚠️ Pilihan tidak valid. Gunakan tombol `KIRIM SURAT TUGAS` atau /batal."
+        )
+        return STATE_ST_CONFIRM
+
+    surat_data = context.user_data.get("surat_tugas_data", {})
+    request_id = await asyncio.to_thread(get_next_surat_tugas_request_id)
+    formatted_message = build_surat_tugas_message(surat_data)
+    payload = build_surat_tugas_payload(surat_data, request_id, formatted_message)
+    saved_db = False
+    if db_write_available():
+        try:
+            await asyncio.to_thread(postgres_store.upsert_surat_tugas_request, payload)
+            saved_db = True
+        except Exception as exc:
+            mark_db_write_error(exc, "Surat tugas Supabase")
+            logger.warning("Gagal menyimpan surat tugas ke Supabase, fallback Sheets bila tersedia", exc_info=exc)
+
+    if not saved_db or SURAT_TUGAS_GSHEET_WRITE_BACKUP_ENABLED:
+        await asyncio.to_thread(ensure_surat_tugas_sheet_headers)
+        row = [payload.get(header, "") for header in SURAT_TUGAS_HEADERS]
+        await asyncio.to_thread(
+            surat_tugas_sheet_call,
+            "append_row",
+            row,
+            value_input_option="USER_ENTERED",
+        )
+    await send_surat_tugas_notifications(
+        context.bot,
+        request_id,
+        formatted_message,
+        surat_data.get("requester_full_name") or surat_data.get("requester_username", ""),
+    )
+
+    await log_bot_usage(update, "/surattugas", detail=request_id, bot=context.bot)
+    await update.message.reply_text(
+        f"✅ SURAT TUGAS BERHASIL DIBUAT ({request_id})\n\n{formatted_message}",
+        reply_markup=ReplyKeyboardRemove(),
+    )
+    context.user_data.pop("surat_tugas_data", None)
+    context.user_data.pop("surat_tugas_linked_options", None)
+    return ConversationHandler.END
+
+
 async def sbb_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> int:
     if update.message is None or update.effective_user is None:
         return ConversationHandler.END
 
     await log_bot_usage(update, "/ops", bot=context.bot)
     context.user_data.pop("sbb_data", None)
-    linked_names = find_teknisi_by_telegram_identity(
+    linked_names = await find_teknisi_by_telegram_identity_async(
         chat_id=str(update.effective_user.id),
         username=update.effective_user.username or "",
     )
@@ -6959,7 +13895,11 @@ async def sbb_extra_name(update: Update, context: ContextTypes.DEFAULT_TYPE) -> 
     selected_value = normalize_text(update.message.text)
     sbb_data = context.user_data.get("sbb_data", {})
     selected_names = sbb_data.setdefault("selected_names", [])
-    available_names = [name for name in get_teknisi_options(available_only=False) if name not in selected_names]
+    available_names = [
+        name
+        for name in await get_teknisi_options_async(available_only=False)
+        if name not in selected_names
+    ]
 
     if selected_value == "SELESAI PILIH NAMA":
         if not selected_names:
@@ -7070,9 +14010,20 @@ async def sbb_plat(update: Update, context: ContextTypes.DEFAULT_TYPE) -> int:
         return STATE_SBB_PLAT
 
     context.user_data["sbb_data"]["plat"] = plat
-    await update.message.reply_text(
-        "📎 Kirim evident plat kendaraan dalam bentuk FILE, bukan foto biasa.",
-        reply_markup=ReplyKeyboardRemove(),
+    request_id = context.user_data.get("sbb_data", {}).get("preview_request_id", "") or await asyncio.to_thread(get_next_sbb_request_id)
+    context.user_data["sbb_data"]["preview_request_id"] = request_id
+    await asyncio.to_thread(
+        ensure_sbb_draft_request_for_async,
+        context.user_data["sbb_data"],
+        request_id,
+        update.effective_user,
+    )
+    await send_ops_capture_prompt(
+        update.message,
+        request_id,
+        "plat",
+        file_prompt="📎 Kirim evident plat kendaraan dalam bentuk FILE, bukan foto biasa.",
+        web_prompt="📷 Kalau mau ambil foto plat real-time dengan kamera dan lokasi aktif, buka Web Capture OPS ini:",
     )
     return STATE_SBB_PLAT_EVIDENT
 
@@ -7087,7 +14038,7 @@ async def sbb_plat_evident(update: Update, context: ContextTypes.DEFAULT_TYPE) -
         )
         return STATE_SBB_PLAT_EVIDENT
 
-    request_id = context.user_data.get("sbb_data", {}).get("preview_request_id", "") or get_next_sbb_request_id()
+    request_id = context.user_data.get("sbb_data", {}).get("preview_request_id", "") or await asyncio.to_thread(get_next_sbb_request_id)
     context.user_data["sbb_data"]["preview_request_id"] = request_id
     file_name, file_path = await save_sbb_file(update, request_id, "plat")
     context.user_data["sbb_data"]["plat_evident"] = file_path
@@ -7100,11 +14051,95 @@ async def sbb_plat_evident(update: Update, context: ContextTypes.DEFAULT_TYPE) -
     )
     context.user_data["sbb_data"]["plat_evident_analysis"] = plat_analysis
     await update.message.reply_text(
-        "🏍️ Pilih jenis kendaraan:\n"
-        f"🧪 Analisa plat: {plat_analysis}",
-        reply_markup=make_dynamic_keyboard(SBB_JENIS_OPTIONS, placeholder="Pilih jenis"),
+        "🧪 Analisa plat\n"
+        f"{plat_analysis}\n\n"
+        "Pilih tindak lanjut foto ini:",
+        reply_markup=make_dynamic_keyboard(SBB_EVIDENT_REVIEW_OPTIONS, placeholder="Pilih tindak lanjut"),
     )
-    return STATE_SBB_JENIS
+    return STATE_SBB_PLAT_REVIEW
+
+
+async def sbb_plat_evident_text(update: Update, context: ContextTypes.DEFAULT_TYPE) -> int:
+    if update.message is None or update.message.text is None:
+        return STATE_SBB_PLAT_EVIDENT
+    if not is_sbb_web_upload_continue_choice(update.message.text):
+        await update.message.reply_text(
+            "⚠️ Kirim evident plat sebagai FILE di Telegram, atau tekan tombol setelah upload dari Web Capture OPS selesai.",
+            reply_markup=make_dynamic_keyboard(
+                [SBB_WEB_UPLOAD_CONTINUE_OPTION],
+                placeholder="Konfirmasi upload web",
+            ),
+        )
+        return STATE_SBB_PLAT_EVIDENT
+
+    request_id = context.user_data.get("sbb_data", {}).get("preview_request_id", "") or await asyncio.to_thread(get_next_sbb_request_id)
+    context.user_data.setdefault("sbb_data", {})["preview_request_id"] = request_id
+    await asyncio.to_thread(
+        ensure_sbb_draft_request_for_async,
+        context.user_data["sbb_data"],
+        request_id,
+        update.effective_user,
+    )
+    entry = await asyncio.to_thread(get_sbb_request_entry, request_id) or {}
+    file_path = normalize_text(str(entry.get("plat evident", "")))
+    plat_analysis = normalize_text(str(entry.get("plat evident analysis", "")))
+    if not file_path:
+        await send_ops_capture_prompt(
+            update.message,
+            request_id,
+            "plat",
+            file_prompt="⚠️ Evident plat dari Web Capture belum terdeteksi. Silakan upload dulu atau kirim sebagai FILE di Telegram.",
+            web_prompt="📷 Buka kembali Web Capture OPS untuk ambil foto plat:",
+        )
+        return STATE_SBB_PLAT_EVIDENT
+
+    sbb_data = context.user_data.setdefault("sbb_data", {})
+    sbb_data["preview_request_id"] = request_id
+    sbb_data["plat_evident"] = file_path
+    sbb_data["plat_evident_name"] = get_attachment_display_name(file_path)
+    sbb_data["plat_evident_analysis"] = plat_analysis
+    await update.message.reply_text(
+        "✅ Evident plat dari Web Capture OPS sudah terbaca."
+    )
+    await update.message.reply_text(
+        "🧪 Analisa plat\n"
+        f"{plat_analysis}\n\n"
+        "Pilih tindak lanjut foto ini:",
+        reply_markup=make_dynamic_keyboard(SBB_EVIDENT_REVIEW_OPTIONS, placeholder="Pilih tindak lanjut"),
+    )
+    return STATE_SBB_PLAT_REVIEW
+
+
+async def sbb_plat_review(update: Update, context: ContextTypes.DEFAULT_TYPE) -> int:
+    if update.message is None or update.message.text is None:
+        return STATE_SBB_PLAT_REVIEW
+
+    choice = normalize_text(update.message.text).upper()
+    sbb_data = context.user_data.get("sbb_data", {})
+
+    if choice == "INPUT ULANG FOTO":
+        await notify_owner_plate_reupload(context.bot, sbb_data)
+        sbb_data["plat_evident"] = ""
+        sbb_data["plat_evident_name"] = ""
+        sbb_data["plat_evident_analysis"] = ""
+        await update.message.reply_text(
+            "📎 Silakan kirim ulang evident plat kendaraan dalam bentuk FILE.",
+            reply_markup=ReplyKeyboardRemove(),
+        )
+        return STATE_SBB_PLAT_EVIDENT
+
+    if choice == "YAKIN FOTO INI REAL":
+        await update.message.reply_text(
+            "🏍️ Pilih jenis kendaraan:",
+            reply_markup=make_dynamic_keyboard(SBB_JENIS_OPTIONS, placeholder="Pilih jenis"),
+        )
+        return STATE_SBB_JENIS
+
+    await update.message.reply_text(
+        "⚠️ Pilihan tidak valid. Gunakan tombol yang tersedia.",
+        reply_markup=make_dynamic_keyboard(SBB_EVIDENT_REVIEW_OPTIONS, placeholder="Pilih tindak lanjut"),
+    )
+    return STATE_SBB_PLAT_REVIEW
 
 
 async def sbb_jenis(update: Update, context: ContextTypes.DEFAULT_TYPE) -> int:
@@ -7134,9 +14169,20 @@ async def sbb_odo(update: Update, context: ContextTypes.DEFAULT_TYPE) -> int:
         return STATE_SBB_ODO
 
     context.user_data["sbb_data"]["odo_sebelum"] = odo
-    await update.message.reply_text(
-        "📎 Kirim evident ODO sebelum dalam bentuk FILE, bukan foto biasa.",
-        reply_markup=ReplyKeyboardRemove(),
+    request_id = context.user_data.get("sbb_data", {}).get("preview_request_id", "") or await asyncio.to_thread(get_next_sbb_request_id)
+    context.user_data["sbb_data"]["preview_request_id"] = request_id
+    await asyncio.to_thread(
+        ensure_sbb_draft_request_for_async,
+        context.user_data["sbb_data"],
+        request_id,
+        update.effective_user,
+    )
+    await send_ops_capture_prompt(
+        update.message,
+        request_id,
+        "odo_sebelum",
+        file_prompt="📎 Kirim evident ODO sebelum dalam bentuk FILE, bukan foto biasa.",
+        web_prompt="📷 Kalau mau ambil foto ODO sebelum real-time dengan kamera dan lokasi aktif, buka Web Capture OPS ini:",
     )
     return STATE_SBB_ODO_EVIDENT
 
@@ -7151,7 +14197,7 @@ async def sbb_odo_evident(update: Update, context: ContextTypes.DEFAULT_TYPE) ->
         )
         return STATE_SBB_ODO_EVIDENT
 
-    request_id = context.user_data.get("sbb_data", {}).get("preview_request_id", "") or get_next_sbb_request_id()
+    request_id = context.user_data.get("sbb_data", {}).get("preview_request_id", "") or await asyncio.to_thread(get_next_sbb_request_id)
     context.user_data["sbb_data"]["preview_request_id"] = request_id
     file_name, file_path = await save_sbb_file(update, request_id, "odo_sebelum")
     context.user_data["sbb_data"]["odo_sebelum_evident"] = file_path
@@ -7172,11 +14218,95 @@ async def sbb_odo_evident(update: Update, context: ContextTypes.DEFAULT_TYPE) ->
     context.user_data["sbb_data"]["odo_sebelum_analysis"] = odo_before_analysis
 
     await update.message.reply_text(
-        "🏦 Pilih metode pembayaran yang diinginkan:\n"
-        f"🧠 Analisa ODO sebelum: {odo_before_analysis}",
-        reply_markup=make_dynamic_keyboard(SBB_METODE_OPTIONS, placeholder="Pilih metode"),
+        "🧠 Analisa ODO sebelum:\n"
+        f"{odo_before_analysis}\n\n"
+        "Pilih tindak lanjut foto ini:",
+        reply_markup=make_dynamic_keyboard(SBB_EVIDENT_REVIEW_OPTIONS, placeholder="Pilih tindak lanjut"),
     )
-    return STATE_SBB_METODE
+    return STATE_SBB_ODO_REVIEW
+
+
+async def sbb_odo_evident_text(update: Update, context: ContextTypes.DEFAULT_TYPE) -> int:
+    if update.message is None or update.message.text is None:
+        return STATE_SBB_ODO_EVIDENT
+    if not is_sbb_web_upload_continue_choice(update.message.text):
+        await update.message.reply_text(
+            "⚠️ Kirim evident ODO sebelum sebagai FILE di Telegram, atau tekan tombol setelah upload dari Web Capture OPS selesai.",
+            reply_markup=make_dynamic_keyboard(
+                [SBB_WEB_UPLOAD_CONTINUE_OPTION],
+                placeholder="Konfirmasi upload web",
+            ),
+        )
+        return STATE_SBB_ODO_EVIDENT
+
+    request_id = context.user_data.get("sbb_data", {}).get("preview_request_id", "") or await asyncio.to_thread(get_next_sbb_request_id)
+    context.user_data.setdefault("sbb_data", {})["preview_request_id"] = request_id
+    await asyncio.to_thread(
+        ensure_sbb_draft_request_for_async,
+        context.user_data["sbb_data"],
+        request_id,
+        update.effective_user,
+    )
+    entry = await asyncio.to_thread(get_sbb_request_entry, request_id) or {}
+    file_path = normalize_text(str(entry.get("odo sebelum evident", "")))
+    analysis_text = normalize_text(str(entry.get("odo sebelum analysis", "")))
+    if not file_path:
+        await send_ops_capture_prompt(
+            update.message,
+            request_id,
+            "odo_sebelum",
+            file_prompt="⚠️ Evident ODO sebelum dari Web Capture belum terdeteksi. Silakan upload dulu atau kirim sebagai FILE di Telegram.",
+            web_prompt="📷 Buka kembali Web Capture OPS untuk ambil foto ODO sebelum:",
+        )
+        return STATE_SBB_ODO_EVIDENT
+
+    sbb_data = context.user_data.setdefault("sbb_data", {})
+    sbb_data["preview_request_id"] = request_id
+    sbb_data["odo_sebelum_evident"] = file_path
+    sbb_data["odo_sebelum_evident_name"] = get_attachment_display_name(file_path)
+    sbb_data["odo_sebelum_analysis"] = analysis_text
+    await update.message.reply_text(
+        "✅ Evident ODO sebelum dari Web Capture OPS sudah terbaca."
+    )
+    await update.message.reply_text(
+        "🧠 Analisa ODO sebelum:\n"
+        f"{analysis_text}\n\n"
+        "Pilih tindak lanjut foto ini:",
+        reply_markup=make_dynamic_keyboard(SBB_EVIDENT_REVIEW_OPTIONS, placeholder="Pilih tindak lanjut"),
+    )
+    return STATE_SBB_ODO_REVIEW
+
+
+async def sbb_odo_review(update: Update, context: ContextTypes.DEFAULT_TYPE) -> int:
+    if update.message is None or update.message.text is None:
+        return STATE_SBB_ODO_REVIEW
+
+    choice = normalize_text(update.message.text).upper()
+    sbb_data = context.user_data.get("sbb_data", {})
+
+    if choice == "INPUT ULANG FOTO":
+        await notify_owner_odo_before_reupload(context.bot, sbb_data)
+        sbb_data["odo_sebelum_evident"] = ""
+        sbb_data["odo_sebelum_evident_name"] = ""
+        sbb_data["odo_sebelum_analysis"] = ""
+        await update.message.reply_text(
+            "📎 Silakan kirim ulang evident ODO sebelum dalam bentuk FILE.",
+            reply_markup=ReplyKeyboardRemove(),
+        )
+        return STATE_SBB_ODO_EVIDENT
+
+    if choice == "YAKIN FOTO INI REAL":
+        await update.message.reply_text(
+            "🏦 Pilih metode pembayaran yang diinginkan:",
+            reply_markup=make_dynamic_keyboard(SBB_METODE_OPTIONS, placeholder="Pilih metode"),
+        )
+        return STATE_SBB_METODE
+
+    await update.message.reply_text(
+        "⚠️ Pilihan tidak valid. Gunakan tombol yang tersedia.",
+        reply_markup=make_dynamic_keyboard(SBB_EVIDENT_REVIEW_OPTIONS, placeholder="Pilih tindak lanjut"),
+    )
+    return STATE_SBB_ODO_REVIEW
 
 
 async def sbb_metode(update: Update, context: ContextTypes.DEFAULT_TYPE) -> int:
@@ -7240,7 +14370,8 @@ async def finalize_sbb_submission(
     selected_names = list(dict.fromkeys(sbb_data.get("selected_names", [])))
     profile_summary = build_sbb_profile_summary(selected_names)
     request_time = datetime.now(LOCAL_TIMEZONE)
-    request_id = sbb_data.get("preview_request_id", "") or get_next_sbb_request_id()
+    request_id = sbb_data.get("preview_request_id", "") or await asyncio.to_thread(get_next_sbb_request_id)
+    existing_entry = await asyncio.to_thread(get_sbb_request_entry, request_id) or {}
     payload = {
         "request_id": request_id,
         "timestamp": request_time.strftime("%d/%m/%Y %H:%M:%S"),
@@ -7261,8 +14392,8 @@ async def finalize_sbb_submission(
         "plat_evident_analysis": sbb_data.get("plat_evident_analysis", ""),
         "jenis": sbb_data.get("jenis", ""),
         "odo_sebelum": str(sbb_data.get("odo_sebelum", "")),
-        "odo_sebelum_evident": sbb_data.get("odo_sebelum_evident", ""),
-        "odo_sebelum_analysis": sbb_data.get("odo_sebelum_analysis", ""),
+        "odo_sebelum_evident": sbb_data.get("odo_sebelum_evident", "") or existing_entry.get("odo sebelum evident", ""),
+        "odo_sebelum_analysis": sbb_data.get("odo_sebelum_analysis", "") or existing_entry.get("odo sebelum analysis", ""),
         "metode": sbb_data.get("metode", ""),
         "no_rek": sbb_data.get("no_rek", ""),
         "requester_username": (update.effective_user.username or "").lstrip("@"),
@@ -7283,11 +14414,11 @@ async def finalize_sbb_submission(
         "completed_at": "",
         "catatan_owner": "",
     }
+    payload["plat_evident"] = sbb_data.get("plat_evident", "") or existing_entry.get("plat evident", "")
+    payload["plat_evident_analysis"] = sbb_data.get("plat_evident_analysis", "") or existing_entry.get("plat evident analysis", "")
     repeat_request_relevance_text = build_ops_repeat_request_relevance_text(payload)
 
-    headers = ensure_sbb_sheet_headers()
-    row = build_sbb_row_from_headers(headers, payload)
-    sbb_sheet_call("append_row", row, value_input_option="USER_ENTERED")
+    await asyncio.to_thread(upsert_sbb_request_payload, payload)
 
     await log_bot_usage(
         update,
@@ -7318,6 +14449,7 @@ async def finalize_sbb_submission(
                 f"{report_section('RELEVANSI OPS ULANG', repeat_request_relevance_text)}",
             ],
             include_reply_markup=build_sbb_owner_inline_keyboard(request_id),
+            include_request_evidents=True,
         )
 
     await send_ops_notifications_to_participants(
@@ -7330,6 +14462,24 @@ async def finalize_sbb_submission(
             f"{report_section('RELEVANSI OPS ULANG', repeat_request_relevance_text)}",
         ],
     )
+
+    if not broadcast_notifications and is_owner_user(update):
+        await send_ops_notification_to_owner(
+            context.bot,
+            "🧾 REQUEST OPS BARU",
+            payload,
+            extra_lines=[
+                f"👤 Pengaju: {escape(format_display_value(update.effective_user.full_name, 'Tidak diketahui'))}"
+                + (f" @{escape(update.effective_user.username)}" if update.effective_user.username else ""),
+                f"💬 Chat ID: {escape(str(update.effective_user.id))}",
+                "📢 Status: PENDING",
+                "🔒 Mode: PRIVATE SAJA",
+                "Tombol approval ini hanya dikirim ke owner.",
+                f"{report_section('RELEVANSI OPS ULANG', repeat_request_relevance_text)}",
+            ],
+            include_reply_markup=build_sbb_owner_inline_keyboard(request_id),
+            include_request_evidents=True,
+        )
 
     if broadcast_notifications:
         await send_ops_notifications_to_targets(
@@ -7392,6 +14542,14 @@ async def sbb_owner_broadcast_choice(update: Update, context: ContextTypes.DEFAU
         return STATE_SBB_OWNER_BROADCAST
 
     context.user_data.setdefault("sbb_data", {})["owner_broadcast_choice_pending"] = False
+    if choice == "TIDAK, PRIVATE SAJA":
+        await update.message.reply_text(
+            "ℹ️ Mode PRIVATE SAJA dipilih.\n"
+            "Request tetap dibuat, tidak dikirim ke grup/approver lain.\n"
+            "Tombol approve/reject tetap akan dikirim ke owner saja.\n"
+            "Jika ingin approver lain ikut menerima, pilih `YA, BROADCAST`.",
+            parse_mode="Markdown",
+        )
     return await finalize_sbb_submission(
         update,
         context,
@@ -7419,7 +14577,7 @@ async def begin_sbb_approval_flow(
     context: ContextTypes.DEFAULT_TYPE,
     request_id: str,
 ) -> int:
-    entry = get_sbb_request_entry(request_id)
+    entry = await asyncio.to_thread(get_sbb_request_entry, request_id)
     target_message = update.effective_message
     if target_message is None:
         return ConversationHandler.END
@@ -7503,7 +14661,8 @@ async def approve_sbb_evident(update: Update, context: ContextTypes.DEFAULT_TYPE
         if update.effective_user and update.effective_user.username
         else (update.effective_user.full_name if update.effective_user else "")
     )
-    update_sbb_row_fields(
+    await asyncio.to_thread(
+        update_sbb_row_fields,
         request_id,
         {
             "status": "APPROVED",
@@ -7514,7 +14673,7 @@ async def approve_sbb_evident(update: Update, context: ContextTypes.DEFAULT_TYPE
             "catatan owner": f"Bukti TF: {file_name}",
         },
     )
-    updated_entry = get_sbb_request_entry(request_id) or {}
+    updated_entry = await asyncio.to_thread(get_sbb_request_entry, request_id) or {}
 
     await log_bot_usage(
         update,
@@ -7575,12 +14734,13 @@ async def reject_sbb_command(update: Update, context: ContextTypes.DEFAULT_TYPE)
     parts = raw_args.split(maxsplit=1)
     request_id = parts[0].strip().upper()
     reason = parts[1].strip() if len(parts) > 1 else "Belum disetujui owner."
-    entry = get_sbb_request_entry(request_id)
+    entry = await asyncio.to_thread(get_sbb_request_entry, request_id)
     if entry is None:
         await update.message.reply_text("❌ Request OPS tidak ditemukan.")
         return
 
-    update_sbb_row_fields(
+    await asyncio.to_thread(
+        update_sbb_row_fields,
         request_id,
         {
             "status": "REJECTED",
@@ -7593,7 +14753,7 @@ async def reject_sbb_command(update: Update, context: ContextTypes.DEFAULT_TYPE)
             "approved at": datetime.now(LOCAL_TIMEZONE).strftime("%d/%m/%Y %H:%M:%S"),
         },
     )
-    updated_entry = get_sbb_request_entry(request_id) or entry
+    updated_entry = await asyncio.to_thread(get_sbb_request_entry, request_id) or entry
     await log_bot_usage(update, "/rejectops", status="SUCCESS", detail=f"{request_id} | {reason[:120]}", bot=context.bot)
 
     await send_ops_notifications_to_participants(
@@ -7631,13 +14791,14 @@ async def reject_sbb_callback(update: Update, context: ContextTypes.DEFAULT_TYPE
         return
 
     _, _, request_id = (query.data or "").split(":", 2)
-    entry = get_sbb_request_entry(request_id)
+    entry = await asyncio.to_thread(get_sbb_request_entry, request_id)
     if entry is None:
         await query.message.reply_text("❌ Request OPS tidak ditemukan.")
         return
 
     reason = "Ditolak owner via tombol Telegram."
-    update_sbb_row_fields(
+    await asyncio.to_thread(
+        update_sbb_row_fields,
         request_id,
         {
             "status": "REJECTED",
@@ -7650,7 +14811,7 @@ async def reject_sbb_callback(update: Update, context: ContextTypes.DEFAULT_TYPE
             "approved at": datetime.now(LOCAL_TIMEZONE).strftime("%d/%m/%Y %H:%M:%S"),
         },
     )
-    updated_entry = get_sbb_request_entry(request_id) or entry
+    updated_entry = await asyncio.to_thread(get_sbb_request_entry, request_id) or entry
     await log_bot_usage(update, "/rejectops", status="SUCCESS", detail=f"{request_id} | {reason}", bot=context.bot)
     try:
         await query.edit_message_reply_markup(reply_markup=None)
@@ -7687,7 +14848,7 @@ async def sbb_complete_command(update: Update, context: ContextTypes.DEFAULT_TYP
 
     await log_bot_usage(update, "/opsselesai", bot=context.bot)
     request_id_arg = " ".join(context.args).strip().upper()
-    pending_entries = get_sbb_pending_completion_entries(str(update.effective_user.id))
+    pending_entries = await asyncio.to_thread(get_sbb_pending_completion_entries, str(update.effective_user.id))
     if not pending_entries:
         await update.message.reply_text(
             "✅ Tidak ada request OPS berstatus APPROVED yang menunggu penutupan dari akun ini."
@@ -7732,7 +14893,7 @@ async def begin_sbb_completion_flow(
     if target_message is None:
         return ConversationHandler.END
 
-    entry = get_sbb_request_entry(request_id)
+    entry = await asyncio.to_thread(get_sbb_request_entry, request_id)
     if entry is None:
         await target_message.reply_text("❌ Request OPS tidak ditemukan.")
         return ConversationHandler.END
@@ -7757,7 +14918,7 @@ async def sbb_complete_callback(update: Update, context: ContextTypes.DEFAULT_TY
 
     await query.answer()
     _, _, request_id = (query.data or "").split(":", 2)
-    entry = get_sbb_request_entry(request_id)
+    entry = await asyncio.to_thread(get_sbb_request_entry, request_id)
     if entry is None:
         await query.message.reply_text("❌ Request OPS tidak ditemukan.")
         return ConversationHandler.END
@@ -7800,7 +14961,7 @@ async def sbb_complete_odo(update: Update, context: ContextTypes.DEFAULT_TYPE) -
         return STATE_SBB_COMPLETE_ODO
 
     request_id = context.user_data.get("sbb_completion", {}).get("request_id", "")
-    entry = get_sbb_request_entry(request_id)
+    entry = await asyncio.to_thread(get_sbb_request_entry, request_id)
     if entry is None:
         await update.message.reply_text("❌ Request OPS tidak ditemukan.")
         return ConversationHandler.END
@@ -7813,9 +14974,12 @@ async def sbb_complete_odo(update: Update, context: ContextTypes.DEFAULT_TYPE) -
         return STATE_SBB_COMPLETE_ODO
 
     context.user_data.setdefault("sbb_completion", {})["odo_sesudah"] = odo_after
-    await update.message.reply_text(
-        "📎 Kirim evident ODO sesudah dalam bentuk FILE, bukan foto biasa.",
-        reply_markup=ReplyKeyboardRemove(),
+    await send_ops_capture_prompt(
+        update.message,
+        request_id,
+        "odo_sesudah",
+        file_prompt="📎 Kirim evident ODO sesudah dalam bentuk FILE, bukan foto biasa.",
+        web_prompt="📷 Kalau mau ambil foto ODO sesudah real-time dengan kamera dan lokasi aktif, buka Web Capture OPS ini:",
     )
     return STATE_SBB_COMPLETE_ODO_EVIDENT
 
@@ -7836,7 +15000,7 @@ async def sbb_complete_odo_evident(update: Update, context: ContextTypes.DEFAULT
         await update.message.reply_text("❌ Session penutupan OPS tidak ditemukan. Gunakan /opsselesai lagi.")
         return ConversationHandler.END
 
-    entry = get_sbb_request_entry(request_id)
+    entry = await asyncio.to_thread(get_sbb_request_entry, request_id)
     if entry is None:
         await update.message.reply_text("❌ Request OPS tidak ditemukan.")
         return ConversationHandler.END
@@ -7857,38 +15021,41 @@ async def sbb_complete_odo_evident(update: Update, context: ContextTypes.DEFAULT
     completion_data["odo_sesudah_analysis"] = odo_after_analysis
 
     await update.message.reply_text(
-        "📎 Kirim nota / bukti pembelian operasional dalam bentuk foto atau file.\n"
         f"🧠 Analisa ODO sesudah: {odo_after_analysis}",
-        reply_markup=ReplyKeyboardRemove(),
+    )
+    await send_ops_capture_prompt(
+        update.message,
+        request_id,
+        "nota",
+        file_prompt="📎 Kirim nota / bukti pembelian operasional dalam bentuk foto atau file.",
+        web_prompt="📷 Kalau mau ambil foto nota langsung dari kamera dan lokasi aktif, buka Web Capture OPS ini:",
     )
     return STATE_SBB_COMPLETE_NOTA
 
 
-async def sbb_complete_nota(update: Update, context: ContextTypes.DEFAULT_TYPE) -> int:
-    if update.message is None or (not update.message.photo and not update.message.document):
-        await update.message.reply_text("⚠️ Kirim foto atau file nota.")
-        return STATE_SBB_COMPLETE_NOTA
-
-    completion_data = context.user_data.get("sbb_completion", {})
-    request_id = completion_data.get("request_id", "")
-    if not request_id:
-        await update.message.reply_text("❌ Session penutupan OPS tidak ditemukan. Gunakan /opsselesai lagi.")
-        return ConversationHandler.END
-
-    file_name, file_path = await save_sbb_file(update, request_id, "nota")
+async def finalize_sbb_completion_submission(
+    update: Update,
+    context: ContextTypes.DEFAULT_TYPE,
+    *,
+    request_id: str,
+    completion_data: dict[str, Any],
+    nota_file_name: str,
+    nota_file_path: str,
+) -> int:
     completed_at = datetime.now(LOCAL_TIMEZONE).strftime("%d/%m/%Y %H:%M:%S")
-    update_sbb_row_fields(
+    await asyncio.to_thread(
+        update_sbb_row_fields,
         request_id,
         {
             "status": "COMPLETED",
             "odo sesudah": str(completion_data.get("odo_sesudah", "")),
             "odo sesudah evident": completion_data.get("odo_sesudah_evident", ""),
             "odo sesudah analysis": completion_data.get("odo_sesudah_analysis", ""),
-            "nota": file_path,
+            "nota": nota_file_path,
             "completed at": completed_at,
         },
     )
-    updated_entry = get_sbb_request_entry(request_id) or {}
+    updated_entry = await asyncio.to_thread(get_sbb_request_entry, request_id) or {}
     comparison_text = build_ops_odo_comparison_text(updated_entry)
     completed_by = (
         f"{update.effective_user.full_name} (@{update.effective_user.username})"
@@ -7900,14 +15067,14 @@ async def sbb_complete_nota(update: Update, context: ContextTypes.DEFAULT_TYPE) 
         update,
         "/opsselesai",
         status="SUCCESS",
-        detail=f"{request_id} | ODO sesudah {completion_data.get('odo_sesudah', '')} | nota {file_name}",
+        detail=f"{request_id} | ODO sesudah {completion_data.get('odo_sesudah', '')} | nota {nota_file_name}",
         bot=context.bot,
     )
 
     await update.message.reply_text(
         f"✅ Request {request_id} berhasil ditutup.\n"
         f"📟 ODO sesudah: {completion_data.get('odo_sesudah', '')}\n"
-        f"📎 Nota: {file_name}",
+        f"📎 Nota: {nota_file_name}",
         reply_markup=ReplyKeyboardRemove(),
     )
 
@@ -7922,7 +15089,7 @@ async def sbb_complete_nota(update: Update, context: ContextTypes.DEFAULT_TYPE) 
             f"🧑‍🔧 Ditutup oleh: {escape(format_display_value(completed_by, 'Belum tercatat'))}",
             f"🚘 Plat: {escape(format_display_value(updated_entry.get('plat'), 'Belum tercatat'))}",
             f"📟 ODO sesudah: {escape(str(completion_data.get('odo_sesudah', '')))}",
-            f"📎 Nota: {escape(file_name)}",
+            f"📎 Nota: {escape(nota_file_name)}",
             f"{report_section('PEMBANDING ODO', comparison_text)}",
             "📢 Status: COMPLETED",
         ],
@@ -7937,7 +15104,7 @@ async def sbb_complete_nota(update: Update, context: ContextTypes.DEFAULT_TYPE) 
             f"✅ Nama approval: {escape(format_display_value(updated_entry.get('approved by'), 'Belum tercatat'))}",
             f"🚘 Plat: {escape(format_display_value(updated_entry.get('plat'), 'Belum tercatat'))}",
             f"📟 ODO sesudah: {escape(str(completion_data.get('odo_sesudah', '')))}",
-            f"📎 Nota: {escape(file_name)}",
+            f"📎 Nota: {escape(nota_file_name)}",
             f"{report_section('PEMBANDING ODO', comparison_text)}",
             "📢 Status: COMPLETED",
         ],
@@ -7963,16 +15130,136 @@ async def sbb_complete_nota(update: Update, context: ContextTypes.DEFAULT_TYPE) 
     return ConversationHandler.END
 
 
+async def sbb_complete_odo_evident_text(update: Update, context: ContextTypes.DEFAULT_TYPE) -> int:
+    if update.message is None or update.message.text is None:
+        return STATE_SBB_COMPLETE_ODO_EVIDENT
+    if not is_sbb_web_upload_continue_choice(update.message.text):
+        await update.message.reply_text(
+            "⚠️ Kirim evident ODO sesudah sebagai FILE di Telegram, atau tekan tombol setelah upload dari Web Capture OPS selesai.",
+            reply_markup=make_dynamic_keyboard(
+                [SBB_WEB_UPLOAD_CONTINUE_OPTION],
+                placeholder="Konfirmasi upload web",
+            ),
+        )
+        return STATE_SBB_COMPLETE_ODO_EVIDENT
+
+    completion_data = context.user_data.get("sbb_completion", {})
+    request_id = normalize_text(str(completion_data.get("request_id", ""))).upper()
+    if not request_id:
+        await update.message.reply_text("❌ Session penutupan OPS tidak ditemukan. Gunakan /opsselesai lagi.")
+        return ConversationHandler.END
+
+    entry = await asyncio.to_thread(get_sbb_request_entry, request_id) or {}
+    file_path = normalize_text(str(entry.get("odo sesudah evident", "")))
+    analysis_text = normalize_text(str(entry.get("odo sesudah analysis", "")))
+    odo_after = parse_positive_integer(str(entry.get("odo sesudah", "")))
+    if not file_path or odo_after is None:
+        await send_ops_capture_prompt(
+            update.message,
+            request_id,
+            "odo_sesudah",
+            file_prompt="⚠️ Evident ODO sesudah dari Web Capture belum terdeteksi lengkap. Silakan upload dulu atau kirim sebagai FILE di Telegram.",
+            web_prompt="📷 Buka kembali Web Capture OPS untuk ambil foto ODO sesudah:",
+        )
+        return STATE_SBB_COMPLETE_ODO_EVIDENT
+
+    completion_data["odo_sesudah"] = odo_after
+    completion_data["odo_sesudah_evident"] = file_path
+    completion_data["odo_sesudah_evident_name"] = get_attachment_display_name(file_path)
+    completion_data["odo_sesudah_analysis"] = analysis_text
+    await update.message.reply_text(
+        "✅ Evident ODO sesudah dari Web Capture OPS sudah terbaca."
+    )
+    await update.message.reply_text(
+        f"🧠 Analisa ODO sesudah: {analysis_text}"
+    )
+    await send_ops_capture_prompt(
+        update.message,
+        request_id,
+        "nota",
+        file_prompt="📎 Kirim nota / bukti pembelian operasional dalam bentuk foto atau file.",
+        web_prompt="📷 Kalau mau ambil foto nota langsung dari kamera dan lokasi aktif, buka Web Capture OPS ini:",
+    )
+    return STATE_SBB_COMPLETE_NOTA
+
+
+async def sbb_complete_nota(update: Update, context: ContextTypes.DEFAULT_TYPE) -> int:
+    if update.message is None or (not update.message.photo and not update.message.document):
+        await update.message.reply_text("⚠️ Kirim foto atau file nota.")
+        return STATE_SBB_COMPLETE_NOTA
+
+    completion_data = context.user_data.get("sbb_completion", {})
+    request_id = completion_data.get("request_id", "")
+    if not request_id:
+        await update.message.reply_text("❌ Session penutupan OPS tidak ditemukan. Gunakan /opsselesai lagi.")
+        return ConversationHandler.END
+
+    file_name, file_path = await save_sbb_file(update, request_id, "nota")
+    return await finalize_sbb_completion_submission(
+        update,
+        context,
+        request_id=request_id,
+        completion_data=completion_data,
+        nota_file_name=file_name,
+        nota_file_path=file_path,
+    )
+
+
+async def sbb_complete_nota_text(update: Update, context: ContextTypes.DEFAULT_TYPE) -> int:
+    if update.message is None or update.message.text is None:
+        return STATE_SBB_COMPLETE_NOTA
+    if not is_sbb_web_upload_continue_choice(update.message.text):
+        await update.message.reply_text(
+            "⚠️ Kirim nota sebagai foto/file di Telegram, atau tekan tombol setelah upload dari Web Capture OPS selesai.",
+            reply_markup=make_dynamic_keyboard(
+                [SBB_WEB_UPLOAD_CONTINUE_OPTION],
+                placeholder="Konfirmasi upload web",
+            ),
+        )
+        return STATE_SBB_COMPLETE_NOTA
+
+    completion_data = context.user_data.get("sbb_completion", {})
+    request_id = normalize_text(str(completion_data.get("request_id", ""))).upper()
+    if not request_id:
+        await update.message.reply_text("❌ Session penutupan OPS tidak ditemukan. Gunakan /opsselesai lagi.")
+        return ConversationHandler.END
+
+    entry = await asyncio.to_thread(get_sbb_request_entry, request_id) or {}
+    nota_file_path = normalize_text(str(entry.get("nota", "")))
+    odo_after = parse_positive_integer(str(entry.get("odo sesudah", "")))
+    odo_after_evident = normalize_text(str(entry.get("odo sesudah evident", "")))
+    if not nota_file_path or odo_after is None or not odo_after_evident:
+        await send_ops_capture_prompt(
+            update.message,
+            request_id,
+            "nota",
+            file_prompt="⚠️ Nota dari Web Capture belum terdeteksi lengkap. Silakan upload dulu atau kirim sebagai foto/file di Telegram.",
+            web_prompt="📷 Buka kembali Web Capture OPS untuk ambil foto nota:",
+        )
+        return STATE_SBB_COMPLETE_NOTA
+
+    completion_data["odo_sesudah"] = odo_after
+    completion_data["odo_sesudah_evident"] = odo_after_evident
+    completion_data["odo_sesudah_evident_name"] = get_attachment_display_name(odo_after_evident)
+    completion_data["odo_sesudah_analysis"] = normalize_text(str(entry.get("odo sesudah analysis", "")))
+    return await finalize_sbb_completion_submission(
+        update,
+        context,
+        request_id=request_id,
+        completion_data=completion_data,
+        nota_file_name=get_attachment_display_name(nota_file_path),
+        nota_file_path=nota_file_path,
+    )
+
+
 async def sbb_saya_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     if update.message is None or update.effective_user is None:
         return
 
     try:
         await log_bot_usage(update, "/opssaya", bot=context.bot)
-        await update.message.reply_text(
-            build_sbb_saya_message(str(update.effective_user.id)),
-            parse_mode="HTML",
-        )
+        sbb_saya_text = await asyncio.to_thread(build_sbb_saya_message, str(update.effective_user.id))
+        await update.message.reply_text(sbb_saya_text, parse_mode="HTML")
     except Exception as exc:
         logger.exception("Gagal mengambil riwayat OPS pribadi", exc_info=exc)
         await update.message.reply_text("❌ Gagal mengambil riwayat request OPS.")
@@ -7988,10 +15275,8 @@ async def rekap_sbb_command(update: Update, context: ContextTypes.DEFAULT_TYPE) 
 
     try:
         await log_bot_usage(update, "/rekapops", bot=context.bot)
-        await update.message.reply_text(
-            build_sbb_recap_message(),
-            parse_mode="HTML",
-        )
+        sbb_recap_text = await asyncio.to_thread(build_sbb_recap_message)
+        await update.message.reply_text(sbb_recap_text, parse_mode="HTML")
     except Exception as exc:
         logger.exception("Gagal mengambil rekap OPS", exc_info=exc)
         await update.message.reply_text("❌ Gagal mengambil rekap OPS.")
@@ -8147,8 +15432,9 @@ async def belum_absen(update: Update, context: ContextTypes.DEFAULT_TYPE) -> Non
 
     try:
         await log_bot_usage(update, "/belumabsen", bot=context.bot)
+        message = await asyncio.to_thread(build_pretty_belum_absen_message)
         await update.message.reply_text(
-            build_pretty_belum_absen_message(),
+            message,
             parse_mode="HTML",
         )
     except Exception as exc:
@@ -8164,8 +15450,9 @@ async def rekap_absen(update: Update, context: ContextTypes.DEFAULT_TYPE) -> Non
 
     try:
         await log_bot_usage(update, "/rekapabsen", bot=context.bot)
+        message = await asyncio.to_thread(build_pretty_rekap_absen_message)
         await update.message.reply_text(
-            build_pretty_rekap_absen_message(),
+            message,
             parse_mode="HTML",
         )
     except Exception as exc:
@@ -8181,9 +15468,15 @@ async def rekap_telat(update: Update, context: ContextTypes.DEFAULT_TYPE) -> Non
 
     try:
         await log_bot_usage(update, "/rekaptelat", bot=context.bot)
-        headers = sheet_call("row_values", 1)
+        headers = list(FORM_ABSEN_DEFAULT_HEADERS)
+        if not db_read_available() and GSHEET_READ_FALLBACK_ENABLED and FORM_ABSEN_LIVE_READ_ENABLED:
+            try:
+                headers = await async_sheet_call("row_values", 1)
+            except Exception as header_exc:
+                logger.warning("Gagal membaca header FORM untuk /rekaptelat; pakai Supabase/default", exc_info=header_exc)
+        message = await asyncio.to_thread(build_pretty_rekap_telat_message, headers)
         await update.message.reply_text(
-            build_pretty_rekap_telat_message(headers),
+            message,
             parse_mode="HTML",
         )
     except Exception as exc:
@@ -8199,9 +15492,9 @@ async def sync_rekap_manual(update: Update, context: ContextTypes.DEFAULT_TYPE) 
 
     try:
         await log_bot_usage(update, "/syncrekap", bot=context.bot)
-        sync_absent_to_rekap()
+        await asyncio.to_thread(sync_absent_to_rekap)
         await update.message.reply_text(
-            "✅ Sheet REKAP berhasil disinkronkan."
+            "✅ Snapshot REKAP Supabase berhasil diperbarui. Export Google Sheets berjalan hanya jika backup Sheet diaktifkan."
         )
     except Exception as exc:
         logger.exception("Gagal sinkron REKAP manual", exc_info=exc)
@@ -8215,17 +15508,34 @@ async def send_group_reminder(context: ContextTypes.DEFAULT_TYPE) -> None:
         return
 
     try:
-        message = build_pretty_reminder_message()
+        try:
+            message = await asyncio.to_thread(build_pretty_reminder_message)
+            status = "SENT"
+            detail = "Reminder grup otomatis berhasil dikirim"
+        except Exception as build_exc:
+            logger.exception("Gagal membentuk reminder lengkap, kirim fallback reminder", exc_info=build_exc)
+            target = get_target_absen_date()
+            message = (
+                f"{report_title('🔔 PENGINGAT ABSEN LENSA')}\n"
+                f"📅 Tanggal absen: {target.strftime('%d/%m/%Y')}\n"
+                f"⏳ {format_remaining_time(target)}\n\n"
+                f"{REPORT_SEPARATOR}\n"
+                "Google Sheets sedang lambat, jadi ringkasan lengkap belum bisa dibaca.\n"
+                "Silakan tetap lakukan absen dengan /isi."
+            )
+            status = "SENT_FALLBACK"
+            detail = f"Reminder fallback karena sheet lambat: {build_exc}"
         await context.bot.send_message(
             chat_id=GROUP_CHAT_ID,
             text=message,
             parse_mode="HTML",
         )
+        await asyncio.to_thread(persist_rekap_snapshot_to_db, None, "auto_group_reminder")
         await log_bot_usage(
             None,
             "AUTO_REMINDER",
-            status="SENT",
-            detail="Reminder grup otomatis berhasil dikirim",
+            status=status,
+            detail=detail[:250],
             extra_payload={"chat_id": GROUP_CHAT_ID, "chat_type": "group"},
             bot=context.bot,
         )
@@ -8255,9 +15565,448 @@ async def send_personal_reminder_job(context: ContextTypes.DEFAULT_TYPE) -> None
         )
 
 
+async def send_owner_approval_reminder(context: ContextTypes.DEFAULT_TYPE) -> None:
+    owner_chat_id = get_primary_owner_chat_id()
+    if not owner_chat_id:
+        return
+
+    try:
+        message = await asyncio.to_thread(build_owner_pending_approval_reminder_message)
+        if not message:
+            return
+        await context.bot.send_message(
+            chat_id=owner_chat_id,
+            text=message,
+            parse_mode="HTML",
+        )
+        await log_bot_usage(
+            None,
+            "OWNER_APPROVAL_REMINDER",
+            status="SENT",
+            detail="Reminder approval owner berhasil dikirim",
+            extra_payload={"chat_id": owner_chat_id, "chat_type": "private"},
+            bot=context.bot,
+        )
+    except Exception as exc:
+        logger.exception("Gagal mengirim reminder approval owner", exc_info=exc)
+        await log_bot_usage(
+            None,
+            "OWNER_APPROVAL_REMINDER",
+            status="ERROR",
+            detail=str(exc),
+            extra_payload={"chat_id": owner_chat_id, "chat_type": "private"},
+            bot=context.bot,
+        )
+
+
+def build_session_watchdog_caption(service_name: str, status: str, message: str, current_url: str = "") -> str:
+    status_label = "AKTIF" if status == "success" else "HABIS / PERLU LOGIN ULANG"
+    text = (
+        f"🛰️ SESSION {service_name}\n\n"
+        f"Status: {status_label}\n"
+        f"Detail: {message or '-'}"
+    )
+    if current_url:
+        text += f"\nURL: {current_url}"
+    if status != "success":
+        command_hint = {
+            "TACTICAL": "/tacticallogin",
+            "BIMA/WFM": "/bimalogin",
+            "KPRO/KRO": "/kprologin",
+        }.get(service_name, "")
+        if command_hint:
+            text += f"\n\nJalankan {command_hint} dari chat private owner agar auto update tetap berjalan."
+    return text[:3500]
+
+
+async def check_tactical_session_state() -> dict[str, str]:
+    client = TacticalSummaryClient(
+        login_url=TACTICAL_LOGIN_URL,
+        otp_url=TACTICAL_OTP_URL,
+        summary_url=TACTICAL_SUMMARY_URL,
+        storage_state_path=TACTICAL_STORAGE_STATE_PATH,
+        screenshot_dir=TACTICAL_SCREENSHOT_DIR,
+        browser_name=TACTICAL_BROWSER,
+        headless=True,
+        timeout_ms=min(TACTICAL_PAGE_TIMEOUT_SECONDS, 60) * 1000,
+    )
+    result = await client.check_session_ready()
+    return {
+        "key": "tactical",
+        "name": "TACTICAL",
+        "status": result.status,
+        "message": result.message,
+        "current_url": result.current_url,
+    }
+
+
+async def check_bima_session_state() -> dict[str, str]:
+    if BIMA_LOGIN_SESSIONS:
+        active_count = sum(1 for session in BIMA_LOGIN_SESSIONS.values() if session.page is not None)
+        if active_count:
+            return {
+                "key": "bima",
+                "name": "BIMA/WFM",
+                "status": "success",
+                "message": f"Session browser aktif di memory bot ({active_count} session).",
+                "current_url": WFM_WORKORDER_URL,
+            }
+
+    if not WFM_USER_DATA_DIR.exists():
+        return {
+            "key": "bima",
+            "name": "BIMA/WFM",
+            "status": "needs_login",
+            "message": "Profil browser WFM belum ada. Jalankan /bimalogin dulu.",
+            "current_url": WFM_LOGIN_URL,
+        }
+
+    session = BimaLoginSession(
+        login_url=WFM_LOGIN_URL,
+        workorder_url=WFM_WORKORDER_URL,
+        oss_welcome_url=WFM_OSS_WELCOME_URL,
+        wfm_welcome_url=WFM_WELCOME_URL,
+        username=WFM_USERNAME,
+        password=WFM_PASSWORD,
+        user_data_dir=WFM_USER_DATA_DIR,
+        screenshot_dir=WFM_LOGIN_SCREENSHOT_DIR,
+        browser_name=WFM_BROWSER,
+        headless=True,
+        timeout_ms=min(WFM_PAGE_TIMEOUT_SECONDS, 60) * 1000,
+    )
+    result = await session.check_session_ready()
+    return {
+        "key": "bima",
+        "name": "BIMA/WFM",
+        "status": result.status,
+        "message": result.message,
+        "current_url": result.current_url,
+    }
+
+
+async def check_kpro_session_state() -> dict[str, str]:
+    client = KproEndstateClient(
+        login_url=KPRO_LOGIN_URL,
+        endstate_url=KPRO_ENDSTATE_URL,
+        storage_state_path=KPRO_STORAGE_STATE_PATH,
+        screenshot_dir=KPRO_SCREENSHOT_DIR,
+        browser_name=KPRO_BROWSER,
+        headless=True,
+        timeout_ms=min(KPRO_PAGE_TIMEOUT_SECONDS, 60) * 1000,
+    )
+    result = await client.check_session_ready()
+    return {
+        "key": "kpro",
+        "name": "KPRO/KRO",
+        "status": result.status,
+        "message": result.message,
+        "current_url": result.current_url,
+    }
+
+
+async def run_session_watchdog_checks() -> list[dict[str, str]]:
+    checks: list[dict[str, str]] = []
+    for checker in (check_tactical_session_state, check_bima_session_state, check_kpro_session_state):
+        try:
+            checks.append(await checker())
+        except Exception as exc:
+            logger.exception("Session watchdog gagal menjalankan checker", exc_info=exc)
+            checks.append(
+                {
+                    "key": getattr(checker, "__name__", "unknown"),
+                    "name": getattr(checker, "__name__", "UNKNOWN"),
+                    "status": "error",
+                    "message": str(exc),
+                    "current_url": "",
+                }
+            )
+    return checks
+
+
+async def send_session_watchdog_alerts(context: ContextTypes.DEFAULT_TYPE) -> None:
+    target_chat_ids = build_session_watchdog_target_chat_ids()
+    if not target_chat_ids:
+        return
+
+    if SESSION_WATCHDOG_LOCK.locked():
+        return
+
+    async with SESSION_WATCHDOG_LOCK:
+        results = await run_session_watchdog_checks()
+        for result in results:
+            key = result["key"]
+            status = result["status"]
+            previous_status = SESSION_WATCHDOG_LAST_STATUSES.get(key)
+            SESSION_WATCHDOG_LAST_STATUSES[key] = status
+
+            should_alert_expired = status != "success" and previous_status != status
+            should_alert_recovery = (
+                status == "success"
+                and SESSION_WATCHDOG_NOTIFY_RECOVERY
+                and previous_status not in (None, "success")
+            )
+            if not should_alert_expired and not should_alert_recovery:
+                continue
+
+            text = build_session_watchdog_caption(
+                result["name"],
+                status,
+                result.get("message", ""),
+                result.get("current_url", ""),
+            )
+            if should_alert_recovery:
+                text = (
+                    f"✅ SESSION {result['name']} PULIH\n\n"
+                    f"Status: AKTIF\n"
+                    f"Detail: {result.get('message', '-')}"
+                )
+            for chat_id in target_chat_ids:
+                try:
+                    await context.bot.send_message(chat_id=chat_id, text=text)
+                except Exception as exc:
+                    logger.warning("Gagal mengirim session watchdog ke %s", chat_id, exc_info=exc)
+
+        await log_bot_usage(
+            None,
+            "SESSION_WATCHDOG",
+            status="SUCCESS",
+            detail=", ".join(f"{item['name']}={item['status']}" for item in results),
+            extra_payload={"chat_id": ",".join(target_chat_ids), "chat_type": "private"},
+            bot=context.bot,
+        )
+
+
+async def send_wfm_auto_download(context: ContextTypes.DEFAULT_TYPE) -> None:
+    target_chat_ids = build_wfm_target_chat_ids()
+    if not target_chat_ids:
+        return
+
+    try:
+        if BIMA_LOGIN_SESSIONS:
+            session_key, active_session = next(iter(BIMA_LOGIN_SESSIONS.items()))
+            batch_dir = get_wfm_download_dir() / datetime.now(LOCAL_TIMEZONE).strftime("%Y%m%d_%H%M%S")
+            file_path = await active_session.download_workorders(
+                date_start=WFM_DATE_START,
+                date_end=WFM_DATE_END,
+                region_site=WFM_REGION_SITE,
+                download_dir=batch_dir,
+                timeout_ms=WFM_PAGE_TIMEOUT_SECONDS * 1000,
+            )
+            source_label = f"AUTO WFM SCHEDULER SESSION {session_key}"
+        else:
+            file_path, _ = await run_wfm_download(
+                date_start=WFM_DATE_START,
+                date_end=WFM_DATE_END,
+                region_site=WFM_REGION_SITE,
+                headless=WFM_HEADLESS,
+                fail_if_login_required=True,
+            )
+            source_label = "AUTO WFM SCHEDULER"
+
+        caption = build_wfm_download_caption(
+            source_label,
+            date_start=WFM_DATE_START,
+            date_end=WFM_DATE_END,
+            region_site=WFM_REGION_SITE,
+        )
+        caption, sync_error = await append_wfm_gsheet_status_to_caption(file_path, caption)
+        for chat_id in target_chat_ids:
+            try:
+                await send_wfm_document(context.bot, chat_id, file_path, caption)
+                if sync_error:
+                    await context.bot.send_message(
+                        chat_id=chat_id,
+                        text=(
+                            "⚠️ File WFM otomatis sudah terkirim, tapi sync ke Google Sheet belum berhasil.\n"
+                            f"Detail: {sync_error[:500]}"
+                        ),
+                    )
+            except Exception as exc:
+                logger.warning("Gagal mengirim file WFM otomatis ke %s", chat_id, exc_info=exc)
+        await log_bot_usage(
+            None,
+            "AUTO_WFM_DOWNLOAD",
+            status="SUCCESS",
+            detail=file_path.name,
+            extra_payload={"chat_id": ",".join(target_chat_ids), "chat_type": "private"},
+            bot=context.bot,
+        )
+    except Exception as exc:
+        logger.exception("Gagal menjalankan auto download WFM", exc_info=exc)
+        await log_bot_usage(
+            None,
+            "AUTO_WFM_DOWNLOAD",
+            status="ERROR",
+            detail=str(exc)[:250],
+            extra_payload={"chat_id": ",".join(target_chat_ids), "chat_type": "private"},
+            bot=context.bot,
+        )
+
+
+async def send_kpro_auto_update(context: ContextTypes.DEFAULT_TYPE) -> None:
+    target_chat_ids = build_kpro_target_chat_ids()
+
+    client = KproEndstateClient(
+        login_url=KPRO_LOGIN_URL,
+        endstate_url=KPRO_ENDSTATE_URL,
+        storage_state_path=KPRO_STORAGE_STATE_PATH,
+        screenshot_dir=KPRO_SCREENSHOT_DIR,
+        browser_name=KPRO_BROWSER,
+        headless=KPRO_HEADLESS,
+        timeout_ms=KPRO_PAGE_TIMEOUT_SECONDS * 1000,
+    )
+
+    try:
+        result = await client.capture_endstate(
+            regional=KPRO_DEFAULT_REGIONAL,
+            witel=KPRO_DEFAULT_WITEL,
+            mode=KPRO_DEFAULT_MODE,
+            date_start=KPRO_DEFAULT_DATE_START,
+            date_end=KPRO_DEFAULT_DATE_END,
+            transaksi=KPRO_DEFAULT_TRANSAKSI,
+            product=KPRO_DEFAULT_PRODUCT,
+        )
+
+        if result.status == "needs_login":
+            message = (
+                "❌ Auto KPRO/KRO gagal karena session login belum aktif atau expired.\n"
+                "Jalankan /kprologin dari chat private owner."
+            )
+            for chat_id in target_chat_ids:
+                await context.bot.send_message(chat_id=chat_id, text=message)
+            await log_bot_usage(
+                None,
+                "AUTO_KPRO_UPDATE",
+                status="ERROR",
+                detail=result.message[:250],
+                extra_payload={"chat_id": ",".join(target_chat_ids), "chat_type": "private"},
+                bot=context.bot,
+            )
+            return
+
+        if result.status != "success" or not result.screenshot_path or not result.screenshot_path.exists():
+            raise RuntimeError(result.message or "Capture KPRO belum berhasil.")
+
+        sync_result: dict[str, Any] | None = None
+        sync_error: str | None = None
+        if result.download_path and result.download_path.exists():
+            try:
+                kpro_sync_values = await asyncio.to_thread(load_wfm_xlsx_values, result.download_path)
+                sync_result, sync_error = await sync_kpro_values_to_gsheet_async(
+                    kpro_sync_values,
+                    file_path=result.download_path,
+                    screenshot_path=result.screenshot_path,
+                )
+            except Exception as exc:
+                logger.warning("Gagal membaca atau sync file download KPRO untuk auto update", exc_info=exc)
+                sync_error = str(exc)
+        else:
+            sync_error = "file detail KPRO belum berhasil diunduh, sync Google Sheet dilewati agar tidak mengisi tabel ringkasan."
+            await record_kpro_no_download_async(
+                screenshot_path=result.screenshot_path,
+                source="AUTO_KPRO_UPDATE",
+                detail=sync_error,
+                table_values=result.table_values,
+            )
+        sync_line = build_kpro_gsheet_caption_line(sync_result, sync_error)
+        caption = (
+            "📊 AUTO KPRO/KRO FULFILLMENT ENDSTATE\n"
+            f"Regional: {KPRO_DEFAULT_REGIONAL}\n"
+            f"Witel: {KPRO_DEFAULT_WITEL}\n"
+            f"Mode: {KPRO_DEFAULT_MODE}\n"
+            f"Periode: {KPRO_DEFAULT_DATE_START} s/d {KPRO_DEFAULT_DATE_END}\n"
+            f"Transaksi: {KPRO_DEFAULT_TRANSAKSI}\n"
+            f"Product: {KPRO_DEFAULT_PRODUCT}"
+        )
+        if sync_line:
+            caption = f"{caption}\n{sync_line}"
+
+        for chat_id in target_chat_ids:
+            try:
+                with result.screenshot_path.open("rb") as photo:
+                    await context.bot.send_photo(chat_id=chat_id, photo=photo, caption=caption)
+                if result.download_path and result.download_path.exists():
+                    with result.download_path.open("rb") as document:
+                        await context.bot.send_document(
+                            chat_id=chat_id,
+                            document=document,
+                            filename=result.download_path.name,
+                            caption="📥 File detail KPRO dari klik Total Nasional.",
+                        )
+                if sync_error:
+                    await context.bot.send_message(
+                        chat_id=chat_id,
+                        text=(
+                            "⚠️ Auto KPRO/KRO sudah capture, tapi sync ke Google Sheet belum berhasil.\n"
+                            f"Detail: {sync_error[:500]}"
+                        ),
+                    )
+            except Exception as exc:
+                logger.warning("Gagal mengirim auto KPRO ke %s", chat_id, exc_info=exc)
+
+        if not sync_error and sync_result and sync_result.get("enabled") is not False:
+            try:
+                await send_kpro_report_capture_to_targets(
+                    context.bot,
+                    source="AUTO_KPRO_UPDATE",
+                )
+            except Exception as exc:
+                logger.warning("Gagal trigger report capture setelah AUTO_KPRO_UPDATE", exc_info=exc)
+
+        await log_bot_usage(
+            None,
+            "AUTO_KPRO_UPDATE",
+            status="SUCCESS",
+            detail=result.screenshot_path.name,
+            extra_payload={"chat_id": ",".join(target_chat_ids), "chat_type": "private"},
+            bot=context.bot,
+        )
+    except Exception as exc:
+        logger.exception("Gagal menjalankan auto update KPRO", exc_info=exc)
+        for chat_id in target_chat_ids:
+            try:
+                await context.bot.send_message(
+                    chat_id=chat_id,
+                    text=f"❌ Auto KPRO/KRO gagal.\n{str(exc)[:700]}",
+                )
+            except Exception:
+                pass
+        await log_bot_usage(
+            None,
+            "AUTO_KPRO_UPDATE",
+            status="ERROR",
+            detail=str(exc)[:250],
+            extra_payload={"chat_id": ",".join(target_chat_ids), "chat_type": "private"},
+            bot=context.bot,
+        )
+
+
+async def send_tactical_auto_summary_all(context: ContextTypes.DEFAULT_TYPE) -> None:
+    if not TACTICAL_AUTO_SUMMARY_TARGET_CHAT_IDS:
+        return
+
+    for chat_id in TACTICAL_AUTO_SUMMARY_TARGET_CHAT_IDS:
+        await send_tactical_summary_to_chat(
+            context.bot,
+            chat_id,
+            command_name="AUTO_TACTICAL_SUMMARY_ALL",
+            title="Provisioning",
+            unit=TACTICAL_DEFAULT_UNIT,
+            craft=TACTICAL_DEFAULT_CRAFT,
+        )
+        await send_tactical_summary_to_chat(
+            context.bot,
+            chat_id,
+            command_name="AUTO_TACTICAL_SUMMARY_ALL",
+            title="Assurance",
+            unit=TACTICAL_ASSURANCE_UNIT,
+            craft=TACTICAL_ASSURANCE_CRAFT,
+        )
+
+
 async def sync_rekap_periodic(context: ContextTypes.DEFAULT_TYPE) -> None:
     try:
-        sync_absent_to_rekap()
+        await asyncio.to_thread(sync_absent_to_rekap)
         await log_bot_usage(
             None,
             "AUTO_SYNC_REKAP",
@@ -8282,6 +16031,7 @@ async def send_group_final_report(context: ContextTypes.DEFAULT_TYPE) -> None:
 
     try:
         await send_final_report_to_group(context.bot, GROUP_CHAT_ID)
+        await asyncio.to_thread(persist_rekap_snapshot_to_db, None, "auto_final_report")
         await log_bot_usage(
             None,
             "AUTO_FINAL_REPORT",
@@ -8358,7 +16108,7 @@ async def test_reminder(update: Update, context: ContextTypes.DEFAULT_TYPE) -> N
 
     try:
         await log_bot_usage(update, "/testreminder", bot=context.bot)
-        message = build_pretty_reminder_message()
+        message = await asyncio.to_thread(build_pretty_reminder_message)
         await context.bot.send_message(
             chat_id=GROUP_CHAT_ID,
             text=message,
@@ -8397,11 +16147,110 @@ async def test_laporan_akhir(update: Update, context: ContextTypes.DEFAULT_TYPE)
         )
 
 
+def build_work_order_update_status_label(status: str) -> str:
+    mapping = {
+        "PROGRESS": "Progress",
+        "AHR_DONE": "Done AHR",
+        "QUEUE": "Antrian",
+        "BLOCKED": "Kendala",
+        "CONFIG": "Konfig",
+        "PS": "PS",
+    }
+    return mapping.get(str(status or "").upper(), str(status or "").strip() or "-")
+
+
+async def work_order_update_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) -> int:
+    query = update.callback_query
+    if query is None:
+        return ConversationHandler.END
+    await query.answer()
+    data = str(query.data or "")
+    parts = data.split(":")
+    if len(parts) != 4:
+        if query.message:
+            await query.message.reply_text("❌ Data update WO tidak valid.")
+        return ConversationHandler.END
+    _, _, assignment_id_text, status_code = parts
+    if not assignment_id_text.isdigit():
+        if query.message:
+            await query.message.reply_text("❌ Assignment WO tidak valid.")
+        return ConversationHandler.END
+    if postgres_store is None or not postgres_store.is_write_enabled():
+        if query.message:
+            await query.message.reply_text("❌ Database belum siap untuk menyimpan update WO.")
+        return ConversationHandler.END
+
+    assignment = postgres_store.get_work_order_assignment(int(assignment_id_text))
+    if not assignment:
+        if query.message:
+            await query.message.reply_text("❌ Assignment WO tidak ditemukan.")
+        return ConversationHandler.END
+
+    context.user_data["pending_work_order_update"] = {
+        "assignment_id": int(assignment_id_text),
+        "status_code": status_code.upper(),
+        "wonum": assignment.get("wonum") or assignment.get("order_key") or "",
+    }
+    label = build_work_order_update_status_label(status_code)
+    if query.message:
+        await query.message.reply_text(
+            f"📝 Update WO {assignment.get('wonum') or '-'}: {label}\n"
+            "Balas dengan keterangan singkat. Contoh: sudah OTW, jalur izin, selesai tarik kabel, menunggu konfig."
+        )
+    return STATE_WO_UPDATE_NOTE
+
+
+async def work_order_update_note(update: Update, context: ContextTypes.DEFAULT_TYPE) -> int:
+    if update.message is None:
+        return ConversationHandler.END
+    pending = context.user_data.get("pending_work_order_update") or {}
+    assignment_id = pending.get("assignment_id")
+    status_code = str(pending.get("status_code") or "").upper()
+    note = str(update.message.text or "").strip()
+    if not assignment_id or not status_code:
+        await update.message.reply_text("❌ Tidak ada update WO yang sedang menunggu. Klik tombol update dari pesan WO.")
+        return ConversationHandler.END
+    if not note:
+        await update.message.reply_text("⚠️ Keterangan tidak boleh kosong.")
+        return STATE_WO_UPDATE_NOTE
+    try:
+        row = postgres_store.insert_work_order_update(
+            int(assignment_id),
+            status_code=status_code,
+            note=note,
+            telegram_chat_id=str(update.effective_chat.id if update.effective_chat else ""),
+            telegram_message_id=str(update.message.message_id),
+            raw_payload={
+                "telegram_user_id": str(update.effective_user.id if update.effective_user else ""),
+                "telegram_username": str(update.effective_user.username if update.effective_user else ""),
+            },
+        )
+        context.user_data.pop("pending_work_order_update", None)
+        await update.message.reply_text(
+            f"✅ Update WO tersimpan.\n"
+            f"Status: {escape(str(row.get('status_label') or '-'))}\n"
+            f"Catatan: {escape(note)}",
+            parse_mode="HTML",
+        )
+    except Exception as exc:
+        logger.exception("Gagal menyimpan update WO", exc_info=exc)
+        await update.message.reply_text("❌ Update WO gagal disimpan. Coba lagi sebentar.")
+    return ConversationHandler.END
+
+
 async def handle_error(
     update: object,
     context: ContextTypes.DEFAULT_TYPE,
 ) -> None:
     logger.exception("Unhandled bot error", exc_info=context.error)
+    if isinstance(update, Update) and update.effective_message is not None:
+        try:
+            await update.effective_message.reply_text(
+                "❌ Perintah gagal diproses karena ada error internal.\n"
+                "Saya sudah catat errornya di log. Silakan coba lagi sebentar lagi atau gunakan /batal lalu ulangi perintah."
+            )
+        except Exception:
+            logger.warning("Gagal mengirim pesan error ke user", exc_info=True)
 
 
 def build_application() -> Application:
@@ -8423,6 +16272,88 @@ def register_reminder_jobs(app: Application) -> None:
             sync_rekap_periodic,
             time=dt_time(hour=hour, minute=0, second=0, tzinfo=LOCAL_TIMEZONE),
             name=f"sync_rekap_{hour:02d}00",
+        )
+
+    if LOCAL_DOWNLOAD_CLEANUP_ENABLED or INTEGRATION_DATA_CLEANUP_ENABLED:
+        cleanup_hour = min(LOCAL_DOWNLOAD_CLEANUP_HOUR, INTEGRATION_DATA_CLEANUP_HOUR)
+        app.job_queue.run_daily(
+            storage_cleanup_job,
+            time=dt_time(hour=cleanup_hour, minute=20, second=0, tzinfo=LOCAL_TIMEZONE),
+            name="storage_cleanup_daily",
+        )
+
+    if build_owner_chat_ids():
+        for hour in APPROVAL_REMINDER_HOURS:
+            app.job_queue.run_daily(
+                send_owner_approval_reminder,
+                time=dt_time(hour=hour, minute=0, second=0, tzinfo=LOCAL_TIMEZONE),
+                name=f"owner_approval_reminder_{hour:02d}00",
+            )
+
+    if SESSION_WATCHDOG_ENABLED and build_session_watchdog_target_chat_ids():
+        interval_seconds = max(SESSION_WATCHDOG_INTERVAL_MINUTES, 5) * 60
+        app.job_queue.run_repeating(
+            send_session_watchdog_alerts,
+            interval=interval_seconds,
+            first=120,
+            name="session_watchdog",
+        )
+
+    if WFM_AUTO_DOWNLOAD_ENABLED and build_wfm_target_chat_ids():
+        for hour in WFM_AUTO_DOWNLOAD_HOURS:
+            app.job_queue.run_daily(
+                send_wfm_auto_download,
+                time=dt_time(
+                    hour=hour,
+                    minute=WFM_AUTO_DOWNLOAD_MINUTE,
+                    second=0,
+                    tzinfo=LOCAL_TIMEZONE,
+                ),
+                name=f"wfm_auto_download_{hour:02d}{WFM_AUTO_DOWNLOAD_MINUTE:02d}",
+            )
+
+    if KPRO_AUTO_UPDATE_ENABLED and (build_kpro_target_chat_ids() or KPRO_SYNC_TO_GSHEET):
+        for hour in KPRO_AUTO_UPDATE_HOURS:
+            app.job_queue.run_daily(
+                send_kpro_auto_update,
+                time=dt_time(
+                    hour=hour,
+                    minute=KPRO_AUTO_UPDATE_MINUTE,
+                    second=0,
+                    tzinfo=LOCAL_TIMEZONE,
+                ),
+                name=f"kpro_auto_update_{hour:02d}{KPRO_AUTO_UPDATE_MINUTE:02d}",
+            )
+
+    if KPRO_ENDSTATED_BRANCH_DB_SYNC_ENABLED and KPRO_ENDSTATED_BRANCH_DB_PERIODIC_SYNC_ENABLED:
+        app.job_queue.run_repeating(
+            sync_kpro_endstated_branch_snapshot_job,
+            interval=KPRO_ENDSTATED_BRANCH_DB_SYNC_INTERVAL_MINUTES * 60,
+            first=KPRO_ENDSTATED_BRANCH_DB_SYNC_FIRST_SECONDS,
+            name="kpro_endstated_branch_db_snapshot_sync",
+        )
+
+    if TACTICAL_AUTO_SUMMARY_ENABLED and TACTICAL_AUTO_SUMMARY_TARGET_CHAT_IDS:
+        for hour in TACTICAL_AUTO_SUMMARY_HOURS:
+            if hour < 0 or hour > 23:
+                logger.warning("Jam auto Tactical dilewati karena tidak valid: %s", hour)
+                continue
+            app.job_queue.run_daily(
+                send_tactical_auto_summary_all,
+                time=dt_time(hour=hour, minute=0, second=0, tzinfo=LOCAL_TIMEZONE),
+                name=f"tactical_auto_summary_all_{hour:02d}00",
+            )
+
+    if (
+        KPRO_REPORT_CAPTURE_ENABLED
+        and KPRO_REPORT_CAPTURE_WATCH_ENABLED
+        and KPRO_REPORT_CAPTURE_TARGET_CHAT_IDS
+    ):
+        app.job_queue.run_repeating(
+            kpro_report_capture_watch_job,
+            interval=KPRO_REPORT_CAPTURE_INTERVAL_SECONDS,
+            first=KPRO_REPORT_CAPTURE_FIRST_SECONDS,
+            name="kpro_report_capture_watch",
         )
 
     if not GROUP_CHAT_ID:
@@ -8498,6 +16429,58 @@ def main() -> None:
         persistent=False,
     )
 
+    surat_tugas_handler = ConversationHandler(
+        entry_points=[CommandHandler("surattugas", surat_tugas_command), CommandHandler("st", surat_tugas_command)],
+        states={
+            STATE_ST_PRIMARY_NAME: [
+                MessageHandler(filters.TEXT & ~filters.COMMAND, surat_tugas_primary_name)
+            ],
+            STATE_ST_NAME_MODE: [
+                MessageHandler(filters.TEXT & ~filters.COMMAND, surat_tugas_name_mode)
+            ],
+            STATE_ST_EXTRA_NAME: [
+                MessageHandler(filters.TEXT & ~filters.COMMAND, surat_tugas_extra_name)
+            ],
+            STATE_ST_PERIHAL: [
+                MessageHandler(filters.TEXT & ~filters.COMMAND, surat_tugas_perihal)
+            ],
+            STATE_ST_LOKASI: [
+                MessageHandler(filters.TEXT & ~filters.COMMAND, surat_tugas_lokasi)
+            ],
+            STATE_ST_KOTA_ASAL: [
+                MessageHandler(filters.TEXT & ~filters.COMMAND, surat_tugas_kota_asal)
+            ],
+            STATE_ST_KOTA_TUJUAN: [
+                MessageHandler(filters.TEXT & ~filters.COMMAND, surat_tugas_kota_tujuan)
+            ],
+            STATE_ST_TANGGAL_MULAI: [
+                MessageHandler(filters.TEXT & ~filters.COMMAND, surat_tugas_tanggal_mulai)
+            ],
+            STATE_ST_TANGGAL_SELESAI: [
+                MessageHandler(filters.TEXT & ~filters.COMMAND, surat_tugas_tanggal_selesai)
+            ],
+            STATE_ST_RIFO_TA: [
+                MessageHandler(filters.TEXT & ~filters.COMMAND, surat_tugas_rifo_ta)
+            ],
+            STATE_ST_PENGINAPAN: [
+                MessageHandler(filters.TEXT & ~filters.COMMAND, surat_tugas_penginapan)
+            ],
+            STATE_ST_TRANSPORTASI: [
+                MessageHandler(filters.TEXT & ~filters.COMMAND, surat_tugas_transportasi)
+            ],
+            STATE_ST_CC: [
+                MessageHandler(filters.TEXT & ~filters.COMMAND, surat_tugas_cc)
+            ],
+            STATE_ST_CONFIRM: [
+                MessageHandler(filters.TEXT & ~filters.COMMAND, surat_tugas_confirm)
+            ],
+        },
+        fallbacks=[CommandHandler("batal", batal)],
+        allow_reentry=True,
+        name="surat_tugas_form",
+        persistent=False,
+    )
+
     sbb_handler = ConversationHandler(
         entry_points=[CommandHandler("sbb", sbb_command), CommandHandler("ops", sbb_command)],
         states={
@@ -8526,7 +16509,11 @@ def main() -> None:
                 MessageHandler(filters.TEXT & ~filters.COMMAND, sbb_plat)
             ],
             STATE_SBB_PLAT_EVIDENT: [
-                MessageHandler((filters.PHOTO | filters.Document.ALL) & ~filters.COMMAND, sbb_plat_evident)
+                MessageHandler((filters.PHOTO | filters.Document.ALL) & ~filters.COMMAND, sbb_plat_evident),
+                MessageHandler(filters.TEXT & ~filters.COMMAND, sbb_plat_evident_text),
+            ],
+            STATE_SBB_PLAT_REVIEW: [
+                MessageHandler(filters.TEXT & ~filters.COMMAND, sbb_plat_review)
             ],
             STATE_SBB_JENIS: [
                 MessageHandler(filters.TEXT & ~filters.COMMAND, sbb_jenis)
@@ -8535,7 +16522,11 @@ def main() -> None:
                 MessageHandler(filters.TEXT & ~filters.COMMAND, sbb_odo)
             ],
             STATE_SBB_ODO_EVIDENT: [
-                MessageHandler((filters.PHOTO | filters.Document.ALL) & ~filters.COMMAND, sbb_odo_evident)
+                MessageHandler((filters.PHOTO | filters.Document.ALL) & ~filters.COMMAND, sbb_odo_evident),
+                MessageHandler(filters.TEXT & ~filters.COMMAND, sbb_odo_evident_text),
+            ],
+            STATE_SBB_ODO_REVIEW: [
+                MessageHandler(filters.TEXT & ~filters.COMMAND, sbb_odo_review)
             ],
             STATE_SBB_METODE: [
                 MessageHandler(filters.TEXT & ~filters.COMMAND, sbb_metode)
@@ -8590,15 +16581,87 @@ def main() -> None:
                 MessageHandler(filters.TEXT & ~filters.COMMAND, sbb_complete_odo)
             ],
             STATE_SBB_COMPLETE_ODO_EVIDENT: [
-                MessageHandler((filters.PHOTO | filters.Document.ALL) & ~filters.COMMAND, sbb_complete_odo_evident)
+                MessageHandler((filters.PHOTO | filters.Document.ALL) & ~filters.COMMAND, sbb_complete_odo_evident),
+                MessageHandler(filters.TEXT & ~filters.COMMAND, sbb_complete_odo_evident_text),
             ],
             STATE_SBB_COMPLETE_NOTA: [
-                MessageHandler((filters.PHOTO | filters.Document.ALL) & ~filters.COMMAND, sbb_complete_nota)
+                MessageHandler((filters.PHOTO | filters.Document.ALL) & ~filters.COMMAND, sbb_complete_nota),
+                MessageHandler(filters.TEXT & ~filters.COMMAND, sbb_complete_nota_text),
             ],
         },
         fallbacks=[CommandHandler("batal", batal)],
         allow_reentry=True,
         name="sbb_completion_form",
+        persistent=False,
+    )
+
+    tactical_login_handler = ConversationHandler(
+        entry_points=[
+            CommandHandler("tacticallogin", tactical_login_command),
+            CommandHandler("tactical_login", tactical_login_command),
+        ],
+        states={
+            STATE_TACTICAL_CAPTCHA: [
+                MessageHandler(filters.TEXT & ~filters.COMMAND, tactical_captcha_input)
+            ],
+            STATE_TACTICAL_OTP: [
+                MessageHandler(filters.TEXT & ~filters.COMMAND, tactical_otp_input)
+            ],
+        },
+        fallbacks=[CommandHandler("batal", tactical_cancel)],
+        allow_reentry=True,
+        name="tactical_login_form",
+        persistent=False,
+    )
+
+    kpro_login_handler = ConversationHandler(
+        entry_points=[
+            CommandHandler("kprologin", kpro_login_command),
+            CommandHandler("kpro_login", kpro_login_command),
+        ],
+        states={
+            STATE_KPRO_CAPTCHA: [
+                MessageHandler(filters.TEXT & ~filters.COMMAND, kpro_captcha_input)
+            ],
+            STATE_KPRO_OTP: [
+                MessageHandler(filters.TEXT & ~filters.COMMAND, kpro_otp_input)
+            ],
+        },
+        fallbacks=[CommandHandler("batal", kpro_cancel)],
+        allow_reentry=True,
+        name="kpro_login_form",
+        persistent=False,
+    )
+
+    bima_login_handler = ConversationHandler(
+        entry_points=[
+            CommandHandler("bimalogin", bima_login_command),
+            CommandHandler("wfmlogin", bima_login_command),
+            CommandHandler("bima_login", bima_login_command),
+        ],
+        states={
+            STATE_BIMA_OTP: [
+                MessageHandler(filters.TEXT & ~filters.COMMAND, bima_otp_input)
+            ],
+        },
+        fallbacks=[CommandHandler("batal", bima_cancel)],
+        allow_reentry=True,
+        name="bima_login_form",
+        persistent=False,
+    )
+
+    work_order_update_handler = ConversationHandler(
+        entry_points=[
+            CallbackQueryHandler(work_order_update_callback, pattern=r"^wo:update:\d+:[A-Z_]+$"),
+        ],
+        states={
+            STATE_WO_UPDATE_NOTE: [
+                MessageHandler(filters.TEXT & ~filters.COMMAND, work_order_update_note)
+            ],
+        },
+        fallbacks=[CommandHandler("batal", batal)],
+        allow_reentry=True,
+        name="work_order_update_form",
         persistent=False,
     )
 
@@ -8619,6 +16682,25 @@ def main() -> None:
     app.add_handler(CommandHandler("rejectsbb", reject_sbb_command))
     app.add_handler(CommandHandler("rejectops", reject_sbb_command))
     app.add_handler(CallbackQueryHandler(reject_sbb_callback, pattern=r"^sbb:reject:"))
+    app.add_handler(CommandHandler("bimastatus", bima_status_command))
+    app.add_handler(CommandHandler("bimaclose", bima_close_command))
+    app.add_handler(CommandHandler("downloadwfm", download_wfm_command))
+    app.add_handler(CommandHandler("tacticalstatus", tactical_status_command))
+    app.add_handler(CommandHandler("tacticalsummary", tactical_summary_command))
+    app.add_handler(CommandHandler("lensasummary", tactical_summary_command))
+    app.add_handler(CommandHandler("tacticalassurance", tactical_assurance_command))
+    app.add_handler(CommandHandler("lensaassurance", tactical_assurance_command))
+    app.add_handler(CommandHandler("tacticalsummaryall", tactical_summary_all_command))
+    app.add_handler(CommandHandler("sessionstatus", session_status_command))
+    app.add_handler(CommandHandler("kprostatus", kpro_status_command))
+    app.add_handler(CommandHandler("synckprosnapshot", sync_kpro_snapshot_command))
+    app.add_handler(CommandHandler("kproendstate", kpro_endstate_command))
+    app.add_handler(CommandHandler("testkproreport", test_kpro_report_capture))
+    app.add_handler(CommandHandler("cleanupstorage", cleanup_storage_command))
+    app.add_handler(CommandHandler("restartbot", restart_service_command))
+    app.add_handler(CommandHandler("restartweb", restart_service_command))
+    app.add_handler(CommandHandler("restartotp", restart_service_command))
+    app.add_handler(CommandHandler("restartall", restart_service_command))
     app.add_handler(CommandHandler("broadcastjob", broadcast_job))
     app.add_handler(CommandHandler("ai", ai_command))
     app.add_handler(CommandHandler("aireset", ai_reset_command))
@@ -8631,9 +16713,14 @@ def main() -> None:
     app.add_handler(CommandHandler("rekapabsen", rekap_absen))
     app.add_handler(CommandHandler("rekaptelat", rekap_telat))
     app.add_handler(form_handler)
+    app.add_handler(surat_tugas_handler)
     app.add_handler(sbb_handler)
     app.add_handler(sbb_approval_handler)
     app.add_handler(sbb_completion_handler)
+    app.add_handler(work_order_update_handler)
+    app.add_handler(bima_login_handler)
+    app.add_handler(tactical_login_handler)
+    app.add_handler(kpro_login_handler)
     app.add_error_handler(handle_error)
     register_reminder_jobs(app)
 

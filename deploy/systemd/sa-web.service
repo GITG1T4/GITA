@@ -1,0 +1,21 @@
+[Unit]
+Description=SA Palangkaraya Flask Web Fallback
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=__APP_USER__
+Group=__APP_USER__
+WorkingDirectory=/opt/sa-palangkaraya
+EnvironmentFile=/opt/sa-palangkaraya/.env
+Environment=PYTHONUNBUFFERED=1
+ExecStart=/opt/sa-palangkaraya/.venv/bin/gunicorn web_app:app --bind 127.0.0.1:5000 --workers 2 --timeout 120
+Restart=always
+RestartSec=8
+TimeoutStopSec=30
+NoNewPrivileges=true
+PrivateTmp=true
+
+[Install]
+WantedBy=multi-user.target

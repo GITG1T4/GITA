@@ -1,0 +1,100 @@
+{% extends "base.html" %}
+
+{% block page_title %}Command Center{% endblock %}
+
+{% block content %}
+<section class="hero-panel command-hero">
+    <div class="hero-copy">
+        <div class="hero-tags">
+            <span class="tag-chip">WEB CONTROL</span>
+            <span class="tag-chip muted">BOT FUNCTION RUNNER</span>
+        </div>
+        <div class="eyebrow">Aksi Operasional</div>
+        <h3>Jalankan fungsi utama bot dari web tanpa membuka Telegram.</h3>
+        <p>Panel ini memakai fungsi yang sama dari <span class="mono">bot.py</span>. Aksi baca data akan menampilkan hasil di web; aksi kirim pesan atau mengubah data wajib dikonfirmasi dulu.</p>
+    </div>
+    <div class="hero-visual">
+        <div class="hero-screen compact-screen">
+            <div class="screen-row">
+                <span class="screen-label">Tanggal Aktif</span>
+                <strong>{{ target_label }}</strong>
+            </div>
+            <div class="screen-row">
+                <span class="screen-label">Total Aksi</span>
+                <strong>{{ actions|length }}</strong>
+            </div>
+            <div class="screen-row">
+                <span class="screen-label">Timeout</span>
+                <strong>{{ action_timeout_seconds }} detik</strong>
+            </div>
+            <div class="screen-row">
+                <span class="screen-label">Mode</span>
+                <strong>Shared Bot Logic</strong>
+            </div>
+        </div>
+    </div>
+</section>
+
+<section class="surface-card command-panel">
+    <form method="post" class="command-form">
+        <div class="filter-grid command-filter">
+            <label>
+                <span>Tanggal data</span>
+                <input type="date" name="date" value="{{ selected_date_value }}">
+            </label>
+            <label class="command-action-select">
+                <span>Aksi bot</span>
+                <select name="action" required>
+                    <option value="">Pilih aksi</option>
+                    {% for item in actions %}
+                    <option value="{{ item.key }}" {% if selected_action == item.key %}selected{% endif %}>
+                        {{ item.category }} - {{ item.label }}
+                    </option>
+                    {% endfor %}
+                </select>
+            </label>
+            <label class="confirm-check">
+                <span>Konfirmasi</span>
+                <label class="checkline">
+                    <input type="checkbox" name="confirm" value="1">
+                    <span>Izinkan aksi kirim/ubah data</span>
+                </label>
+            </label>
+            <button type="submit" class="primary-btn command-run-btn">Jalankan</button>
+        </div>
+    </form>
+</section>
+
+<section class="command-grid">
+    {% for item in actions %}
+    <article class="surface-card command-card {% if item.danger %}danger-zone{% endif %}">
+        <div class="section-heading">
+            <h3>{{ item.label }}</h3>
+            <span class="status-chip {{ 'warn' if item.danger else 'success' }}">{{ item.category }}</span>
+        </div>
+        <p>{{ item.description }}</p>
+        <form method="post" class="quick-command-form">
+            <input type="hidden" name="date" value="{{ selected_date_value }}">
+            <input type="hidden" name="action" value="{{ item.key }}">
+            {% if item.danger %}
+            <label class="checkline small">
+                <input type="checkbox" name="confirm" value="1" required>
+                <span>Konfirmasi</span>
+            </label>
+            {% endif %}
+            <button type="submit" class="{{ 'ghost-btn danger-btn' if item.danger else 'ghost-btn' }}">Run</button>
+        </form>
+    </article>
+    {% endfor %}
+</section>
+
+{% if result %}
+<section class="surface-card command-result">
+    <div class="section-heading">
+        <h3>Hasil Eksekusi</h3>
+        <span class="status-chip {{ result.status|lower }}">{{ result.status }} | {{ result.finished_at }}</span>
+    </div>
+    <pre class="result-output">{{ result.output }}</pre>
+</section>
+{% endif %}
+{% endblock %}

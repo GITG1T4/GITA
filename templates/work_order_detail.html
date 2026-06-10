@@ -1,0 +1,136 @@
+{% extends "base.html" %}
+
+{% block page_title %}Detail Work Order{% endblock %}
+
+{% block content %}
+{% set assignment = work_order.active_assignment or {} %}
+<section class="hero-panel work-order-hero">
+    <div class="hero-copy">
+        <div class="hero-tags">
+            <span class="tag-chip">{{ work_order.kpro_status or "WO" }}</span>
+            <span class="tag-chip muted">{{ assignment.status or "UNASSIGNED" }}</span>
+            <span class="tag-chip muted">{{ work_order.sto2 or "-" }}</span>
+        </div>
+        <div class="eyebrow">Work Order Dispatch</div>
+        <h3>{{ work_order.wonum or work_order.order_key }}</h3>
+        <p>{{ work_order.customer_name or "Nama pelanggan belum tersedia" }} - {{ work_order.customer_address or "Alamat belum tersedia" }}</p>
+        <div class="action-row">
+            <a href="{{ url_for('work_orders_page') }}" class="ghost-btn">Kembali ke Antrean</a>
+            <a href="{{ url_for('kpro_analysis_page', detail_q=work_order.wonum) }}" class="ghost-btn">Lihat di KPRO</a>
+        </div>
+    </div>
+    <div class="hero-visual">
+        <div class="hero-screen compact-screen">
+            <div class="screen-row"><span class="screen-label">Order Code</span><strong>{{ work_order.order_code or "-" }}</strong></div>
+            <div class="screen-row"><span class="screen-label">Booking</span><strong>{{ work_order.booking_date or "-" }}</strong></div>
+            <div class="screen-row"><span class="screen-label">Tim</span><strong>{{ assignment.main_technician_name or "Belum assign" }}</strong></div>
+        </div>
+    </div>
+</section>
+
+<section class="panel-row work-order-detail-grid">
+    <article class="surface-card wide">
+        <div class="section-heading"><h3>Detail Gabungan KPRO + BIMA</h3><span class="pill">Supabase</span></div>
+        <dl class="detail-grid">
+            <dt>Wonum</dt><dd>{{ work_order.wonum or "-" }}</dd>
+            <dt>SC Order</dt><dd>{{ work_order.sc_order or "-" }}</dd>
+            <dt>Order Code</dt><dd>{{ work_order.order_code or "-" }}</dd>
+            <dt>Service No</dt><dd>{{ work_order.service_no or "-" }}</dd>
+            <dt>Service Area</dt><dd>{{ work_order.service_area or "-" }}</dd>
+            <dt>Sector</dt><dd>{{ work_order.sector or "-" }}</dd>
+            <dt>Workzone</dt><dd>{{ work_order.workzone or work_order.sto2 or "-" }}</dd>
+            <dt>Area</dt><dd>{{ work_order.area or "-" }}</dd>
+            <dt>Order Date</dt><dd>{{ work_order.order_date or "-" }}</dd>
+            <dt>Booking Date</dt><dd>{{ work_order.booking_date or "-" }}</dd>
+            <dt>Segment</dt><dd>{{ work_order.crm_type or work_order.segment or "-" }}</dd>
+            <dt>Product</dt><dd>{{ work_order.product or "-" }}</dd>
+            <dt>Customer</dt><dd>{{ work_order.customer_name or "-" }}</dd>
+            <dt>Contact</dt><dd>{{ work_order.contact_phone or "-" }}</dd>
+            <dt>Address</dt><dd>{{ work_order.customer_address or "-" }}</dd>
+            <dt>ODP</dt><dd>{{ work_order.odp or "-" }}</dd>
+        </dl>
+    </article>
+
+    <article class="surface-card assignment-panel">
+        <div class="section-heading"><h3>Assign Tim</h3><span class="pill">{{ assignment.status or "READY" }}</span></div>
+        <form method="post" action="{{ url_for('work_order_assign', work_order_id=work_order.id) }}" class="stack-form">
+            <label>
+                <span>Teknisi Utama</span>
+                <select name="main_technician_id" required>
+                    <option value="">Pilih teknisi</option>
+                    {% for tech in technicians %}
+                    <option value="{{ tech.id }}" {% if assignment.main_technician_id == tech.id %}selected{% endif %}>{{ tech.full_name }}{% if tech.nik %} - {{ tech.nik }}{% endif %}{% if not tech.telegram_chat_id and not tech.chat_id %} (tanpa chat ID){% endif %}</option>
+                    {% endfor %}
+                </select>
+            </label>
+            <label>
+                <span>Partner (opsional)</span>
+                <select name="partner_technician_id">
+                    <option value="">Solo</option>
+                    {% for tech in technicians %}
+                    <option value="{{ tech.id }}" {% if assignment.partner_technician_id == tech.id %}selected{% endif %}>{{ tech.full_name }}{% if tech.nik %} - {{ tech.nik }}{% endif %}</option>
+                    {% endfor %}
+                </select>
+            </label>
+            <label>
+                <span>Prioritas</span>
+                <select name="priority">
+                    {% for value in ["NORMAL", "HIGH", "URGENT"] %}
+                    <option value="{{ value }}" {% if assignment.priority == value %}selected{% endif %}>{{ value }}</option>
+                    {% endfor %}
+                </select>
+            </label>
+            <label><span>Target</span><input type="date" name="target_date" value="{{ assignment.target_date or selected_date_value }}"></label>
+            <label><span>Catatan Korlap / Helpdesk</span><textarea name="note" rows="4" placeholder="Akses lokasi, koordinasi, kebutuhan material">{{ assignment.note or "" }}</textarea></label>
+            <button type="submit" class="primary-btn">{% if assignment %}Reassign & Kirim Ulang{% else %}Assign & Kirim Telegram{% endif %}</button>
+        </form>
+    </article>
+</section>
+
+<section class="panel-row two-column">
+    <article class="surface-card">
+        <div class="section-heading"><h3>Update Teknisi</h3><span class="pill">{{ work_order.updates|length }} update</span></div>
+        <div class="timeline-list">
+            {% for item in work_order.updates %}
+            <div class="timeline-item">
+                <span>{{ item.created_at }}</span>
+                <strong>{{ item.status_label }}</strong>
+                <p>{{ item.technician_name or "-" }}{% if item.note %} - {{ item.note }}{% endif %}</p>
+            </div>
+            {% else %}
+            <p class="support-copy">Belum ada update teknisi.</p>
+            {% endfor %}
+        </div>
+    </article>
+    <article class="surface-card">
+        <div class="section-heading"><h3>Riwayat Assignment</h3><span class="pill">{{ work_order.assignments|length }} versi</span></div>
+        <div class="timeline-list">
+            {% for item in work_order.assignments %}
+            <div class="timeline-item">
+                <span>{{ item.created_at }}</span>
+                <strong>{{ item.main_technician_name or "-" }}{% if item.partner_technician_name %} + {{ item.partner_technician_name }}{% endif %}</strong>
+                <p>{{ item.status }} - {{ item.priority }}{% if item.note %} - {{ item.note }}{% endif %}</p>
+            </div>
+            {% else %}
+            <p class="support-copy">Belum pernah di-assign.</p>
+            {% endfor %}
+        </div>
+    </article>
+</section>
+
+<section class="surface-card">
+    <div class="section-heading"><h3>Audit Event</h3><span class="pill">{{ work_order.events|length }} event</span></div>
+    <div class="table-wrap">
+        <table>
+            <thead><tr><th>Waktu</th><th>Event</th><th>Actor</th><th>Detail</th></tr></thead>
+            <tbody>
+                {% for item in work_order.events %}
+                <tr><td>{{ item.created_at }}</td><td>{{ item.event_type }}</td><td>{{ item.actor or "-" }}</td><td>{{ item.detail or "-" }}</td></tr>
+                {% else %}
+                <tr><td colspan="4">Belum ada event.</td></tr>
+                {% endfor %}
+            </tbody>
+        </table>
+    </div>
+</section>
+{% endblock %}

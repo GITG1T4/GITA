@@ -1,0 +1,181 @@
+{% extends "base.html" %}
+
+{% block page_title %}Work Order Dispatch{% endblock %}
+
+{% block content %}
+{% set summary = work_orders.summary or {} %}
+<section class="hero-panel work-order-hero">
+    <div class="hero-copy">
+        <div class="hero-tags">
+            <span class="tag-chip">KPRO + BIMA</span>
+            <span class="tag-chip muted">SUPABASE</span>
+        </div>
+        <div class="eyebrow">Dispatch Command Center</div>
+        <h3>Assign order ke teknisi, kirim ke Telegram, dan pantau update lapangan.</h3>
+        <p>Data order diperbarui dari KPRO dan WFM/BIMA tanpa menghapus assignment atau histori update teknisi.</p>
+        <div class="action-row">
+            <form method="post" action="{{ url_for('work_orders_sync') }}">
+                <button type="submit" class="primary-btn">Sync KPRO + BIMA</button>
+            </form>
+            <a href="{{ url_for('kpro_analysis_page') }}" class="ghost-btn">Buka KPRO Analysis</a>
+        </div>
+    </div>
+    <div class="hero-visual">
+        <div class="hero-screen compact-screen">
+            <div class="screen-row"><span class="screen-label">Total</span><strong>{{ summary.total_orders or 0 }}</strong></div>
+            <div class="screen-row"><span class="screen-label">Belum Assign</span><strong>{{ summary.unassigned or 0 }}</strong></div>
+            <div class="screen-row"><span class="screen-label">Progress</span><strong>{{ summary.progress or 0 }}</strong></div>
+        </div>
+    </div>
+</section>
+
+<section class="card-grid five work-order-kpis">
+    <article class="surface-card kpi-card">
+        <span class="eyebrow">Total Order</span>
+        <div class="big-number">{{ summary.total_orders or 0 }}</div>
+        <p>Sesuai filter aktif.</p>
+    </article>
+    <article class="surface-card kpi-card alert-card">
+        <span class="eyebrow">Belum Assign</span>
+        <div class="big-number">{{ summary.unassigned or 0 }}</div>
+        <p>Perlu dipilihkan tim.</p>
+    </article>
+    <article class="surface-card kpi-card">
+        <span class="eyebrow">Assigned</span>
+        <div class="big-number">{{ summary.assigned or 0 }}</div>
+        <p>Sudah mempunyai tim aktif.</p>
+    </article>
+    <article class="surface-card kpi-card">
+        <span class="eyebrow">Progress</span>
+        <div class="big-number">{{ summary.progress or 0 }}</div>
+        <p>Sedang dikerjakan teknisi.</p>
+    </article>
+    <article class="surface-card kpi-card">
+        <span class="eyebrow">Perlu Follow Up</span>
+        <div class="big-number">{{ summary.needs_followup or 0 }}</div>
+        <p>Antrian atau kendala.</p>
+    </article>
+</section>
+
+<section class="surface-card">
+    <div class="section-heading">
+        <h3>Filter Antrean WO</h3>
+    </div>
+    <form method="get" class="date-toolbar work-order-filter">
+        <label>
+            <span>Cari WO / SC / pelanggan / teknisi</span>
+            <input type="text" name="q" value="{{ filters.q }}" placeholder="WO055..., service no, nama">
+        </label>
+        <label><span>Tanggal Start</span><input type="date" name="start_date" value="{{ filters.start_date }}"></label>
+        <label><span>Tanggal End</span><input type="date" name="end_date" value="{{ filters.end_date }}"></label>
+        <label>
+            <span>Branch</span>
+            <select name="branch" multiple size="3">
+                {% for option in filter_options.branches or [] %}
+                <option value="{{ option }}" {% if option in filters.branch %}selected{% endif %}>{{ option }}</option>
+                {% endfor %}
+            </select>
+        </label>
+        <label>
+            <span>Service Area</span>
+            <select name="service_area" multiple size="3">
+                {% for option in filter_options.service_areas or [] %}
+                <option value="{{ option }}" {% if option in filters.service_area %}selected{% endif %}>{{ option }}</option>
+                {% endfor %}
+            </select>
+        </label>
+        <label>
+            <span>STO</span>
+            <select name="sto2" multiple size="3">
+                {% for option in filter_options.sto2 or [] %}
+                <option value="{{ option }}" {% if option in filters.sto2 %}selected{% endif %}>{{ option }}</option>
+                {% endfor %}
+            </select>
+        </label>
+        <label>
+            <span>Status Assignment</span>
+            <select name="assignment_status" multiple size="3">
+                {% for option in filter_options.statuses or [] %}
+                <option value="{{ option }}" {% if option in filters.assignment_status %}selected{% endif %}>{{ option }}</option>
+                {% endfor %}
+            </select>
+        </label>
+        <label>
+            <span>Teknisi</span>
+            <select name="technician_id">
+                <option value="">Semua</option>
+                {% for tech in technicians %}
+                <option value="{{ tech.id }}" {% if filters.technician_id == tech.id|string %}selected{% endif %}>{{ tech.full_name }}{% if tech.nik %} - {{ tech.nik }}{% endif %}</option>
+                {% endfor %}
+            </select>
+        </label>
+        <label><span>Limit</span><input type="number" name="limit" value="{{ filters.limit }}" min="10" max="500"></label>
+        <button type="submit" class="primary-btn">Terapkan Filter</button>
+        <a href="{{ url_for('work_orders_page') }}" class="ghost-btn">Reset</a>
+    </form>
+</section>
+
+<section class="surface-card">
+    <div class="section-heading">
+        <h3>Antrean Work Order</h3>
+        <span class="pill">{{ work_orders.total or 0 }} order</span>
+    </div>
+    <div class="table-wrap work-order-table-wrap">
+        <table class="work-order-table">
+            <thead>
+                <tr>
+                    <th>WO</th>
+                    <th>Booking</th>
+                    <th>Area</th>
+                    <th>Pelanggan</th>
+                    <th>KPRO</th>
+                    <th>Tim</th>
+                    <th>Update Terakhir</th>
+                    <th>Status</th>
+                    <th>Aksi</th>
+                </tr>
+            </thead>
+            <tbody>
+                {% for row in work_orders.rows %}
+                <tr>
+                    <td>
+                        <strong>{{ row.wonum or row.order_key }}</strong>
+                        <small>{{ row.order_code or row.sc_order or "-" }}</small>
+                    </td>
+                    <td>{{ row.booking_date or row.order_date or "-" }}</td>
+                    <td>
+                        <strong>{{ row.sto2 or "-" }}</strong>
+                        <small>{{ row.service_area or "-" }} / {{ row.area or "-" }}</small>
+                    </td>
+                    <td>
+                        <strong>{{ row.customer_name or "-" }}</strong>
+                        <small>{{ row.service_no or "-" }}</small>
+                    </td>
+                    <td>
+                        <strong>{{ row.kpro_status or "-" }}</strong>
+                        <small>{{ row.status_progress or row.grouping or "-" }}</small>
+                    </td>
+                    <td>
+                        <strong>{{ row.main_technician_name or "Belum assign" }}</strong>
+                        <small>{% if row.partner_technician_name %}Partner: {{ row.partner_technician_name }}{% else %}Solo{% endif %}</small>
+                    </td>
+                    <td>{{ row.latest_update or "-" }}</td>
+                    <td><span class="status-badge status-{{ row.assignment_status|lower }}">{{ row.assignment_status }}</span></td>
+                    <td><a href="{{ url_for('work_order_detail_page', work_order_id=row.id) }}" class="primary-btn slim-btn">Buka</a></td>
+                </tr>
+                {% else %}
+                <tr><td colspan="9">Belum ada order sesuai filter. Jalankan Sync KPRO + BIMA.</td></tr>
+                {% endfor %}
+            </tbody>
+        </table>
+    </div>
+    <div class="pagination-row">
+        {% if has_previous %}
+        <a class="ghost-btn slim-btn" href="{{ url_for('work_orders_page', page=page_number-1, q=filters.q, start_date=filters.start_date, end_date=filters.end_date, limit=filters.limit) }}">Sebelumnya</a>
+        {% endif %}
+        {% if has_next %}
+        <a class="primary-btn slim-btn" href="{{ url_for('work_orders_page', page=page_number+1, q=filters.q, start_date=filters.start_date, end_date=filters.end_date, limit=filters.limit) }}">Berikutnya</a>
+        {% endif %}
+    </div>
+</section>
+{% endblock %}

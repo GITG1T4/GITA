@@ -1,0 +1,125 @@
+{% extends "base.html" %}
+
+{% block page_title %}Detail OPS{% endblock %}
+
+{% block content %}
+<section class="hero-panel">
+    <div class="hero-copy">
+        <div class="hero-tags">
+            <span class="tag-chip">OPS DETAIL</span>
+            <span class="tag-chip muted">{{ ops_detail.status }}</span>
+            <span class="tag-chip muted">{{ ops_detail.request_id }}</span>
+        </div>
+        <div class="eyebrow">Request Operasional</div>
+        <h3>{{ ops_detail.nama_teknisi or "Detail request OPS" }}</h3>
+        <p>{{ ops_detail.keperluan or "Belum ada detail keperluan." }}</p>
+        <div class="action-row">
+            <a href="{{ url_for('ops_page', date=selected_date_value) }}" class="ghost-btn">Kembali</a>
+            <a href="{{ url_for('ops_capture_page', request_id=ops_detail.request_id, date=selected_date_value) }}" class="primary-btn">Capture Evident</a>
+        </div>
+    </div>
+    <div class="hero-visual">
+        <div class="hero-screen compact-screen">
+            <div class="screen-row"><span class="screen-label">Request</span><strong>{{ ops_detail.request_id }}</strong></div>
+            <div class="screen-row"><span class="screen-label">Tanggal</span><strong>{{ ops_detail.tanggal or "-" }}</strong></div>
+            <div class="screen-row"><span class="screen-label">Nominal</span><strong>{{ ops_detail.nominal }}</strong></div>
+        </div>
+    </div>
+</section>
+
+<section class="card-grid four">
+    <article class="surface-card kpi-card">
+        <span class="eyebrow">Status</span>
+        <div class="big-number small">{{ ops_detail.status }}</div>
+        <p>{{ ops_detail.approved_by or "Belum ada approval tercatat." }}</p>
+    </article>
+    <article class="surface-card kpi-card">
+        <span class="eyebrow">Approved</span>
+        <div class="big-number small">{{ ops_detail.nominal_approved }}</div>
+        <p>{{ ops_detail.approved_at or "Belum ada waktu approval." }}</p>
+    </article>
+    <article class="surface-card kpi-card">
+        <span class="eyebrow">Metode</span>
+        <div class="big-number small">{{ ops_detail.metode or "-" }}</div>
+        <p>{{ ops_detail.no_rek or "Nomor rekening belum tercatat." }}</p>
+    </article>
+    <article class="surface-card kpi-card alert-card">
+        <span class="eyebrow">Kendaraan</span>
+        <div class="big-number small">{{ ops_detail.plat or "-" }}</div>
+        <p>{{ ops_detail.jenis or "Jenis kendaraan belum tercatat." }}</p>
+    </article>
+</section>
+
+<section class="panel-row">
+    <article class="surface-card wide">
+        <div class="section-heading">
+            <h3>Data Request</h3>
+            <span class="pill">Supabase</span>
+        </div>
+        <dl class="detail-grid">
+            <dt>Waktu</dt><dd>{{ ops_detail.timestamp or "-" }}</dd>
+            <dt>Requester</dt><dd>{{ ops_detail.requester or "-" }}</dd>
+            <dt>Chat ID</dt><dd>{{ ops_detail.requester_chat_id or "-" }}</dd>
+            <dt>Teknisi</dt><dd>{{ ops_detail.nama_teknisi or "-" }}</dd>
+            <dt>NIK</dt><dd>{{ ops_detail.nik or "-" }}</dd>
+            <dt>Jumlah Teknisi</dt><dd>{{ ops_detail.jumlah_teknisi or "-" }}</dd>
+            <dt>STO</dt><dd>{{ ops_detail.sto or "-" }}</dd>
+            <dt>Service Area</dt><dd>{{ ops_detail.service_area or "-" }}</dd>
+            <dt>JOB ID Real</dt><dd>{{ ops_detail.job_id_real or "-" }}</dd>
+            <dt>Tujuan</dt><dd>{{ ops_detail.tujuan or "-" }}</dd>
+            <dt>Detail Keperluan</dt><dd>{{ ops_detail.detail_keperluan or "-" }}</dd>
+            <dt>ODO Sebelum</dt><dd>{{ ops_detail.odo_sebelum or "-" }}</dd>
+            <dt>ODO Sesudah</dt><dd>{{ ops_detail.odo_sesudah or "-" }}</dd>
+            <dt>Completed</dt><dd>{{ ops_detail.completed_at or "-" }}</dd>
+            <dt>Catatan Owner</dt><dd>{{ ops_detail.catatan_owner or "-" }}</dd>
+        </dl>
+    </article>
+
+    <article class="surface-card">
+        <div class="section-heading">
+            <h3>Event OPS</h3>
+            <span class="pill">{{ ops_detail.events|length }} event</span>
+        </div>
+        <div class="ops-insight-stack">
+            {% for event in ops_detail.events %}
+            <div class="ops-insight-card">
+                <span>{{ event.time or "-" }}</span>
+                <strong>{{ event.type or "EVENT" }}</strong>
+                <p>{{ event.actor or "-" }}{% if event.detail %} - {{ event.detail }}{% endif %}</p>
+            </div>
+            {% else %}
+            <p class="support-copy">Belum ada event tambahan.</p>
+            {% endfor %}
+        </div>
+    </article>
+</section>
+
+<section class="surface-card">
+    <div class="section-heading">
+        <h3>Evident</h3>
+        <span class="pill">{{ ops_detail.evidences|length }} item</span>
+    </div>
+    <div class="table-wrap">
+        <table>
+            <thead>
+                <tr>
+                    <th>Jenis</th>
+                    <th>File / Path</th>
+                    <th>Analisa</th>
+                </tr>
+            </thead>
+            <tbody>
+                {% for item in ops_detail.evidences %}
+                <tr>
+                    <td>{{ item.label }}</td>
+                    <td>{{ item.path or "-" }}</td>
+                    <td>{{ item.analysis or "-" }}</td>
+                </tr>
+                {% else %}
+                <tr><td colspan="3">Belum ada evident tersimpan.</td></tr>
+                {% endfor %}
+            </tbody>
+        </table>
+    </div>
+</section>
+{% endblock %}

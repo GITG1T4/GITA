@@ -1,0 +1,163 @@
+{% extends "base.html" %}
+
+{% block page_title %}Log Monitor{% endblock %}
+
+{% block content %}
+<section class="hero-panel">
+    <div class="hero-copy">
+        <div class="hero-tags">
+            <span class="tag-chip">SUPABASE LOGS</span>
+            <span class="tag-chip muted">BOT & INTEGRATION RUNS</span>
+        </div>
+        <div class="eyebrow">Riwayat Sistem</div>
+        <h3>Monitor aktivitas bot, error command, dan hasil download integrasi dari database utama.</h3>
+        <p>Halaman ini membaca tabel <span class="mono">bot_logs</span> dan <span class="mono">integration_runs</span> di Supabase. Google Sheets tidak dibaca untuk menampilkan log.</p>
+        <form class="date-toolbar" method="get">
+            <label>
+                <span>Command</span>
+                <input type="text" name="command" value="{{ command_filter }}" placeholder="/isi, /kpro, web">
+            </label>
+            <label>
+                <span>Status</span>
+                <select name="status">
+                    <option value="" {% if not status_filter %}selected{% endif %}>Semua</option>
+                    <option value="SUCCESS" {% if status_filter == "SUCCESS" %}selected{% endif %}>SUCCESS</option>
+                    <option value="ERROR" {% if status_filter == "ERROR" %}selected{% endif %}>ERROR</option>
+                    <option value="TIMEOUT" {% if status_filter == "TIMEOUT" %}selected{% endif %}>TIMEOUT</option>
+                    <option value="HIT" {% if status_filter == "HIT" %}selected{% endif %}>HIT</option>
+                </select>
+            </label>
+            <label>
+                <span>Integrasi</span>
+                <input type="text" name="integration" value="{{ integration_filter }}" placeholder="KPRO, WFM, TACTICAL">
+            </label>
+            <label>
+                <span>Limit</span>
+                <input type="number" name="limit" value="{{ limit }}" min="25" max="500" step="25">
+            </label>
+            <button type="submit" class="primary-btn">Terapkan</button>
+            <a href="{{ url_for('log_monitor_page', date=selected_date_value) }}" class="ghost-btn">Reset</a>
+        </form>
+    </div>
+    <div class="hero-visual">
+        <div class="hero-screen compact-screen">
+            <div class="screen-row">
+                <span class="screen-label">Database</span>
+                <strong>{{ "OK" if log_overview.database_ok else "OFF" }}</strong>
+            </div>
+            <div class="screen-row">
+                <span class="screen-label">Log 24 Jam</span>
+                <strong>{{ log_overview.summary.total }}</strong>
+            </div>
+            <div class="screen-row">
+                <span class="screen-label">Error 24 Jam</span>
+                <strong>{{ log_overview.summary.error }}</strong>
+            </div>
+        </div>
+    </div>
+</section>
+
+<section class="card-grid four">
+    <article class="surface-card kpi-card">
+        <span class="eyebrow">Total Log 24 Jam</span>
+        <div class="big-number">{{ log_overview.summary.total }}</div>
+        <p>Semua aktivitas bot dan web yang masuk ke Supabase.</p>
+    </article>
+    <article class="surface-card kpi-card">
+        <span class="eyebrow">Success</span>
+        <div class="big-number">{{ log_overview.summary.success }}</div>
+        <p>Command dan aksi yang berhasil dicatat.</p>
+    </article>
+    <article class="surface-card kpi-card alert-card">
+        <span class="eyebrow">Error</span>
+        <div class="big-number">{{ log_overview.summary.error }}</div>
+        <p>Command yang butuh perhatian teknis.</p>
+    </article>
+    <article class="surface-card kpi-card">
+        <span class="eyebrow">Hit</span>
+        <div class="big-number">{{ log_overview.summary.hit }}</div>
+        <p>Aktivitas ringan jika log hit diaktifkan.</p>
+    </article>
+</section>
+
+<section class="surface-card">
+    <div class="section-heading">
+        <h3>Bot Logs Terbaru</h3>
+        <span class="pill">{{ log_overview.bot_logs|length }} item</span>
+    </div>
+    <div class="table-wrap">
+        <table>
+            <thead>
+                <tr>
+                    <th>Waktu</th>
+                    <th>Command</th>
+                    <th>Status</th>
+                    <th>User</th>
+                    <th>Chat</th>
+                    <th>Detail</th>
+                </tr>
+            </thead>
+            <tbody>
+                {% for row in log_overview.bot_logs %}
+                <tr>
+                    <td>{{ row.log_time_text or "-" }}</td>
+                    <td><span class="mono">{{ row.command or "-" }}</span></td>
+                    <td><span class="status-chip {{ (row.status or '')|lower }}">{{ row.status or "-" }}</span></td>
+                    <td>
+                        <strong>{{ row.full_name or "-" }}</strong><br>
+                        <span class="muted">{{ ("@" ~ row.username) if row.username else row.user_id or "-" }}</span>
+                    </td>
+                    <td>{{ row.chat_id or "-" }}<br><span class="muted">{{ row.chat_type or "-" }}</span></td>
+                    <td>{{ row.detail or row.message or "-" }}</td>
+                </tr>
+                {% else %}
+                <tr><td colspan="6">Belum ada log yang cocok dengan filter.</td></tr>
+                {% endfor %}
+            </tbody>
+        </table>
+    </div>
+</section>
+
+<section class="surface-card">
+    <div class="section-heading">
+        <h3>Integration Runs Terbaru</h3>
+        <span class="pill">{{ log_overview.integration_runs|length }} item</span>
+    </div>
+    <div class="table-wrap">
+        <table>
+            <thead>
+                <tr>
+                    <th>Waktu</th>
+                    <th>Integrasi</th>
+                    <th>Command</th>
+                    <th>Status</th>
+                    <th>Rows</th>
+                    <th>File</th>
+                    <th>Detail</th>
+                </tr>
+            </thead>
+            <tbody>
+                {% for row in log_overview.integration_runs %}
+                <tr>
+                    <td>{{ row.run_time_text or "-" }}</td>
+                    <td>
+                        {% if row.id and (row.rows_written or 0) > 0 %}
+                        <a href="{{ url_for('integration_detail_page', run_id=row.id, date=selected_date_value) }}" class="text-link">{{ row.integration or "-" }}</a>
+                        {% else %}
+                        {{ row.integration or "-" }}
+                        {% endif %}
+                    </td>
+                    <td><span class="mono">{{ row.command or "-" }}</span></td>
+                    <td><span class="status-chip {{ (row.status or '')|lower }}">{{ row.status or "-" }}</span></td>
+                    <td>{{ row.rows_written if row.rows_written is not none else "-" }}/{{ row.rows_read if row.rows_read is not none else "-" }}</td>
+                    <td>{{ row.file_name or "-" }}</td>
+                    <td>{{ row.detail or "-" }}</td>
+                </tr>
+                {% else %}
+                <tr><td colspan="7">Belum ada run integrasi yang cocok dengan filter.</td></tr>
+                {% endfor %}
+            </tbody>
+        </table>
+    </div>
+</section>
+{% endblock %}

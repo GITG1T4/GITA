@@ -1,0 +1,624 @@
+{% extends "base.html" %}
+
+{% block page_title %}KPRO Analysis{% endblock %}
+
+{% block content %}
+{% set run = kpro_overview.run %}
+{% set summary = kpro_overview.summary or {} %}
+{% set groups = kpro_overview.groups or {} %}
+{% set filters = kpro_overview.filters or {} %}
+{% set filter_options = kpro_overview.filter_options or {} %}
+{% set daily_groups = (daily_overview.groups if daily_overview else {}) or {} %}
+{% set daily_filters = (daily_overview.filters if daily_overview else {}) or {} %}
+{% set daily_filter_options = (daily_overview.filter_options if daily_overview else filter_options) or {} %}
+{% set detail_groups = (detail_overview.groups if detail_overview else {}) or {} %}
+{% set detail_filters = (detail_overview.filters if detail_overview else {}) or {} %}
+{% set detail_filter_options = (detail_overview.filter_options if detail_overview else filter_options) or {} %}
+{% set kendala_summary = (kendala_overview.summary if kendala_overview else {}) or {} %}
+{% set kendala_groups = (kendala_overview.groups if kendala_overview else {}) or {} %}
+{% set kendala_filters = (kendala_overview.filters if kendala_overview else {}) or {} %}
+{% set filter_state = kpro_filter_state or {} %}
+{% set palangka_psre = namespace(row={}) %}
+{% for row in daily_groups.daily_ps_re or [] %}
+    {% if row.row_type == "grand_total" %}
+        {% set palangka_psre.row = row %}
+    {% endif %}
+{% endfor %}
+{% if not palangka_psre.row %}
+{% for row in daily_groups.daily_ps_re or [] %}
+    {% if row.row_type == "branch_total" %}
+        {% set palangka_psre.row = row %}
+    {% endif %}
+{% endfor %}
+{% endif %}
+{% if not palangka_psre.row %}
+{% for row in daily_groups.daily_ps_re or [] %}
+    {% if row.branch in ["TOTAL PALANGKARAYA", "BRANCH PALANGKARAYA"] %}
+        {% set palangka_psre.row = row %}
+    {% endif %}
+{% endfor %}
+{% endif %}
+{% set manja_total = namespace(row={}) %}
+{% for row in groups.pivot_histori_manja or [] %}
+    {% if row.row_type == "grand_total" %}
+        {% set manja_total.row = row %}
+    {% endif %}
+{% endfor %}
+
+{% macro multi_select(name, label, options, selected_values) -%}
+<div class="chip-filter">
+    <span class="filter-label">{{ label }}</span>
+    <details class="multi-picker">
+        <summary>
+            <span class="selected-chip-list">
+                {% if selected_values %}
+                    {% for selected in selected_values %}
+                    <b class="selected-chip">× {{ selected }}</b>
+                    {% endfor %}
+                {% else %}
+                    <b class="selected-placeholder">All</b>
+                {% endif %}
+            </span>
+            <span class="picker-arrow">▾</span>
+        </summary>
+        <div class="picker-menu">
+            <label class="picker-option all-option">
+                <input type="checkbox" value="" data-all-option {% if not selected_values %}checked{% endif %}>
+                <span>All</span>
+            </label>
+            {% for option in options or [] %}
+            <label class="picker-option">
+                <input type="checkbox" name="{{ name }}" value="{{ option }}" {% if option in (selected_values or []) %}checked{% endif %}>
+                <span>{{ option }}</span>
+            </label>
+            {% endfor %}
+        </div>
+    </details>
+</div>
+{%- endmacro %}
+
+{% macro date_filter(name, label, selected_values) -%}
+<label>
+    <span>{{ label }}</span>
+    <input type="date" name="{{ name }}" value="{{ (selected_values or [''])|first }}">
+</label>
+{%- endmacro %}
+
+{% macro hidden_values(name, values) -%}
+    {% for value in values or [] %}
+    <input type="hidden" name="{{ name }}" value="{{ value }}">
+    {% endfor %}
+{%- endmacro %}
+
+{% macro hidden_state(state, exclude_group="") -%}
+    {% for group_name, fields in state.items() %}
+        {% if group_name != exclude_group %}
+            {% for field_name, values in fields.items() %}
+                {{ hidden_values(field_name, values) }}
+            {% endfor %}
+        {% endif %}
+    {% endfor %}
+{%- endmacro %}
+
+<div class="kpro-page">
+
+<section class="hero-panel">
+    <div class="hero-copy">
+        <div class="hero-tags">
+            <span class="tag-chip">KPRO</span>
+            <span class="tag-chip muted">Supabase</span>
+        </div>
+        <div class="eyebrow">Raw Download Diolah Otomatis</div>
+        <h3>Analisa KPRO dari integration_data_rows tanpa membaca Google Sheets.</h3>
+        <p>Kolom olahan mengikuti pola formula COPY ENDSTATED2 BG-CO: histori manja, umur RE, transaksi, status progress, grouping, jam RE, STO, dan service area.</p>
+        <form class="date-toolbar kpro-filter-toolbar kpro-slicer-bar" method="get">
+            {{ hidden_state(filter_state, "main") }}
+            <label>
+                <span>Cari NIK / teknisi / WO</span>
+                <input type="text" name="main_q" value="{{ kpro_overview.search }}" placeholder="NIK, nama teknisi, WO042...">
+            </label>
+            {{ multi_select("main_branch", "Branch", filter_options.branches, filters.branch) }}
+            {{ multi_select("main_service_area", "Service Area", filter_options.service_areas, filters.service_area) }}
+            {{ multi_select("main_sto2", "STO2", filter_options.sto2, filters.sto2) }}
+            {{ multi_select("main_validation", "Validation", filter_options.validations, filters.validation) }}
+            {{ multi_select("main_crm_type", "CRM Type", filter_options.crm_types, filters.crm_type) }}
+            {{ date_filter("main_tgl_re_start", "Tanggal Start", filters.tgl_re_start or [kpro_default_start_date]) }}
+            {{ date_filter("main_tgl_re_end", "Tanggal End", filters.tgl_re_end or filters.tgl_re or [kpro_default_end_date]) }}
+            <label>
+                <span>Limit</span>
+                <input type="number" name="limit" value="{{ kpro_overview.limit }}" min="25" max="500" step="25">
+            </label>
+            <button type="submit" class="primary-btn">Terapkan</button>
+            <button type="submit" name="reset_group" value="main" class="ghost-btn">Reset</button>
+            <a href="{{ url_for('log_monitor_page', integration='KPRO', date=selected_date_value) }}" class="ghost-btn">Log KPRO</a>
+        </form>
+    </div>
+    <div class="hero-visual">
+        <div class="hero-screen compact-screen">
+            <div class="screen-row">
+                <span class="screen-label">Run</span>
+                <strong>{{ run.id if run else "-" }}</strong>
+            </div>
+            <div class="screen-row">
+                <span class="screen-label">Rows</span>
+                <strong>{{ summary.total or 0 }}</strong>
+            </div>
+            <div class="screen-row">
+                <span class="screen-label">Update</span>
+                <strong>{{ run.run_time_text if run else "-" }}</strong>
+            </div>
+        </div>
+    </div>
+</section>
+
+<section class="card-grid five kpro-kpi-grid">
+    <article class="surface-card kpi-card">
+        <span class="eyebrow">PS/RE Palangkaraya</span>
+        <div class="big-number">{{ palangka_psre.row.ach_percent|default(0) }}%</div>
+        <p>PS {{ palangka_psre.row.ps_total|default(0) }} / RE {{ palangka_psre.row.re_total|default(0) }} dari Tabel 3.</p>
+    </article>
+    <article class="surface-card kpi-card">
+        <span class="eyebrow">Lewat Manja</span>
+        <div class="big-number">{{ manja_total.row.lewat_manja|default(summary.lewat_manja_total|default(0)) }}</div>
+        <p>Total LEWAT MANJA dari Tabel 1.</p>
+    </article>
+    <article class="surface-card kpi-card alert-card">
+        <span class="eyebrow">Kendala</span>
+        <div class="big-number">{{ kendala_summary.kendala_total or 0 }}</div>
+        <p>Teknik {{ kendala_summary.kendala_teknik_total|default(0) }} / Pelanggan {{ kendala_summary.kendala_pelanggan_total|default(0) }}.</p>
+        <p>% Order Kendala {{ kendala_summary.kendala_order_percent|default(0) }}% dari saldo {{ kendala_summary.kendala_order_base|default(0) }}.</p>
+    </article>
+    <article class="surface-card kpi-card">
+        <span class="eyebrow">Bottom 3 STO WO Terbanyak</span>
+        <div class="rank-list">
+            {% for row in groups.top_sto_startwork or [] %}
+            <strong>{{ loop.index }}. {{ row.label }} - {{ row.total }}</strong>
+            {% else %}
+            <strong>-</strong>
+            {% endfor %}
+        </div>
+        <p>Jumlah STARTWORK terbanyak per STO2.</p>
+    </article>
+    <article class="surface-card kpi-card">
+        <span class="eyebrow">Top 3 PS Teknisi</span>
+        <div class="rank-list">
+            {% for row in detail_groups.top_ps_teknisi or [] %}
+            <strong>{{ loop.index }}. {{ row.label }} - {{ row.total }}</strong>
+            {% else %}
+            <strong>-</strong>
+            {% endfor %}
+        </div>
+        <p>Jumlah COMPWORK terbanyak dari Detail Row Olahan.</p>
+    </article>
+</section>
+
+<section class="surface-card">
+    <div class="section-heading">
+        <h3>Tabel 1 - Histori Manja Per Area</h3>
+    </div>
+    <div class="table-wrap integration-table-wrap kpro-table-scroll">
+        <table class="integration-detail-table compact-kpro-table" data-table-id="histori">
+            <thead>
+                <tr>
+                    <th>Branch</th>
+                    <th>Sub Branch</th>
+                    <th>STO2</th>
+                    <th>Area</th>
+                    <th>Lewat Manja</th>
+                    <th>Manja +</th>
+                    <th>Manja ++</th>
+                    <th>Manja +++</th>
+                    <th>Manja HI</th>
+                    <th>Total</th>
+                </tr>
+            </thead>
+            <tbody>
+                {% for row in groups.pivot_histori_manja or [] %}
+                <tr class="{% if row.is_total %}summary-row{% endif %}">
+                    <td>{{ row.branch }}</td>
+                    <td>{{ row.service_area }}</td>
+                    <td>{{ row.sto2 }}</td>
+                    <td>{{ row.area }}</td>
+                    <td>{{ row.lewat_manja }}</td>
+                    <td>{{ row.manja_plus }}</td>
+                    <td>{{ row.manja_plus_plus }}</td>
+                    <td>{{ row.manja_plus_plus_plus }}</td>
+                    <td>{{ row.manja_hi }}</td>
+                    <td><strong>{{ row.total }}</strong></td>
+                </tr>
+                {% else %}
+                <tr><td colspan="10">Belum ada data sesuai filter.</td></tr>
+                {% endfor %}
+            </tbody>
+        </table>
+    </div>
+</section>
+
+<section class="panel-row two-column">
+    <article class="surface-card">
+        <div class="section-heading">
+            <h3>Tabel 2 - Jam RE Per Area</h3>
+        </div>
+        <div class="table-wrap integration-table-wrap kpro-table-scroll">
+            <table class="integration-detail-table compact-kpro-table" data-table-id="jamre">
+                <thead>
+                    <tr>
+                        <th>Service Area</th>
+                        <th>STO2</th>
+                        <th>Area</th>
+                        <th>RE Pagi</th>
+                        <th>RE Siang</th>
+                        <th>RE Sore</th>
+                        <th>Total</th>
+                    </tr>
+                </thead>
+                <tbody>
+                    {% for row in groups.pivot_jam_re or [] %}
+                    <tr>
+                        <td>{{ row.service_area }}</td>
+                        <td>{{ row.sto2 }}</td>
+                        <td>{{ row.area }}</td>
+                        <td>{{ row.re_pagi }}</td>
+                        <td>{{ row.re_siang }}</td>
+                        <td>{{ row.re_sore }}</td>
+                        <td><strong>{{ row.total }}</strong></td>
+                    </tr>
+                    {% else %}
+                    <tr><td colspan="7">Belum ada data sesuai filter.</td></tr>
+                    {% endfor %}
+                </tbody>
+            </table>
+        </div>
+    </article>
+
+    <article class="surface-card">
+        <div class="section-heading">
+            <h3>Kendala Per Service Area</h3>
+        </div>
+        <form class="date-toolbar kpro-filter-toolbar kpro-slicer-bar kendala-filter-bar section-filter" method="get">
+            {{ hidden_state(filter_state, "kendala") }}
+            {{ multi_select("kendala_branch", "Branch", filter_options.branches, kendala_filters.branch) }}
+            {{ multi_select("kendala_service_area", "Service Area", filter_options.service_areas, kendala_filters.service_area) }}
+            {{ multi_select("kendala_sto2", "STO2", filter_options.sto2, kendala_filters.sto2) }}
+            {{ multi_select("kendala_validation", "Validation", ["WORKFAIL", "CANCLWORK"], kendala_filters.validation) }}
+            {{ multi_select("kendala_crm_type", "CRM Type", filter_options.crm_types, kendala_filters.crm_type) }}
+            {{ date_filter("kendala_date", "Tanggal Kendala", kendala_filters.report_date or [kpro_default_end_date]) }}
+            <button type="submit" class="primary-btn">Terapkan Kendala</button>
+            <button type="submit" name="reset_group" value="kendala" class="ghost-btn">Reset</button>
+        </form>
+        <div class="table-wrap integration-table-wrap kpro-table-scroll">
+            <table class="integration-detail-table compact-kpro-table" data-table-id="kendala">
+                <thead>
+                    <tr>
+                        <th>Service Area</th>
+                        <th>STO2</th>
+                        <th>Grup</th>
+                        <th>Kendala</th>
+                        <th>Total</th>
+                    </tr>
+                </thead>
+                <tbody>
+                    {% for row in kendala_groups.kendala_by_area or [] %}
+                    <tr class="{% if row.is_group_total %}summary-row{% endif %}">
+                        <td>{{ row.service_area }}</td>
+                        <td>{{ row.sto2 }}</td>
+                        <td>{{ row.kendala_group }}</td>
+                        <td>{{ row.kendala }}</td>
+                        <td><strong>{{ row.total }}</strong></td>
+                    </tr>
+                    {% else %}
+                    <tr><td colspan="5">Tidak ada kendala sesuai filter.</td></tr>
+                    {% endfor %}
+                </tbody>
+            </table>
+        </div>
+    </article>
+</section>
+
+<section class="surface-card">
+    <div class="section-heading">
+        <h3>Tabel 3 - Daily PS/RE</h3>
+    </div>
+    <form class="date-toolbar kpro-filter-toolbar kpro-slicer-bar section-filter" method="get">
+        {{ hidden_state(filter_state, "daily") }}
+        {{ multi_select("daily_branch", "Branch", daily_filter_options.branches, daily_filters.branch) }}
+        {{ multi_select("daily_service_area", "Service Area", daily_filter_options.service_areas, daily_filters.service_area) }}
+        {{ multi_select("daily_sto2", "STO2", daily_filter_options.sto2, daily_filters.sto2) }}
+        {{ multi_select("daily_validation", "Validation", daily_filter_options.validations, daily_filters.validation) }}
+        {{ multi_select("daily_crm_type", "CRM Type", daily_filter_options.crm_types, daily_filters.crm_type) }}
+        {{ date_filter("daily_tgl_re_start", "Tanggal Start", daily_filters.tgl_re_start or [kpro_default_start_date]) }}
+        {{ date_filter("daily_tgl_re_end", "Tanggal End", daily_filters.tgl_re_end or daily_filters.tgl_re or [kpro_default_end_date]) }}
+        <button type="submit" class="primary-btn">Terapkan Tabel 3</button>
+        <button type="submit" name="reset_group" value="daily" class="ghost-btn">Reset</button>
+    </form>
+    <div class="table-wrap kpro-table-scroll">
+        <table class="compact-kpro-table" data-table-id="daily">
+            <thead>
+                <tr>
+                    <th>Branch</th>
+                    <th>Selection</th>
+                    <th>STO</th>
+                    <th>RE</th>
+                    <th>PS</th>
+                    <th>ACH</th>
+                </tr>
+            </thead>
+            <tbody>
+                {% for row in daily_groups.daily_ps_re or [] %}
+                <tr class="{% if row.is_total %}summary-row{% endif %}">
+                    <td>{{ row.branch }}</td>
+                    <td>{{ row.selection }}</td>
+                    <td>{{ row.sto2 }}</td>
+                    <td>{{ row.re_total }}</td>
+                    <td>{{ row.ps_total }}</td>
+                    <td>{{ row.ach_percent }}%</td>
+                </tr>
+                {% else %}
+                <tr><td colspan="6">Belum ada data Daily PS/RE.</td></tr>
+                {% endfor %}
+            </tbody>
+        </table>
+    </div>
+</section>
+
+<section class="panel-row two-column">
+    <article class="surface-card">
+        <div class="section-heading">
+            <h3>Status Progress</h3>
+        </div>
+        <div class="table-wrap">
+            <table>
+                <thead>
+                    <tr>
+                        <th>Status</th>
+                        <th>Grouping</th>
+                        <th>Total</th>
+                    </tr>
+                </thead>
+                <tbody>
+                    {% for row in groups.by_status_progress or [] %}
+                    <tr>
+                        <td>{{ row.label }}</td>
+                        <td>{{ row.sub_label }}</td>
+                        <td>{{ row.total }}</td>
+                    </tr>
+                    {% else %}
+                    <tr><td colspan="3">Belum ada data.</td></tr>
+                    {% endfor %}
+                </tbody>
+            </table>
+        </div>
+    </article>
+    <article class="surface-card">
+        <div class="section-heading">
+            <h3>Histori Manja</h3>
+        </div>
+        <div class="table-wrap">
+            <table>
+                <thead>
+                    <tr>
+                        <th>Histori</th>
+                        <th>Total</th>
+                    </tr>
+                </thead>
+                <tbody>
+                    {% for row in groups.by_histori_manja or [] %}
+                    <tr>
+                        <td>{{ row.label }}</td>
+                        <td>{{ row.total }}</td>
+                    </tr>
+                    {% else %}
+                    <tr><td colspan="2">Belum ada data.</td></tr>
+                    {% endfor %}
+                </tbody>
+            </table>
+        </div>
+    </article>
+</section>
+
+<section class="panel-row two-column">
+    <article class="surface-card">
+        <div class="section-heading">
+            <h3>STO / Service Area</h3>
+        </div>
+        <div class="table-wrap">
+            <table>
+                <thead>
+                    <tr>
+                        <th>STO</th>
+                        <th>Area</th>
+                        <th>Total</th>
+                        <th>Complete</th>
+                        <th>Lewat Manja</th>
+                    </tr>
+                </thead>
+                <tbody>
+                    {% for row in groups.by_sto or [] %}
+                    <tr>
+                        <td>{{ row.label }}</td>
+                        <td>{{ row.sub_label }}</td>
+                        <td>{{ row.total }}</td>
+                        <td>{{ row.complete_total }}</td>
+                        <td>{{ row.lewat_manja_total }}</td>
+                    </tr>
+                    {% else %}
+                    <tr><td colspan="5">Belum ada data.</td></tr>
+                    {% endfor %}
+                </tbody>
+            </table>
+        </div>
+    </article>
+    <article class="surface-card">
+        <div class="section-heading">
+            <h3>Jam RE & Transaksi</h3>
+        </div>
+        <div class="table-wrap">
+            <table>
+                <thead>
+                    <tr>
+                        <th>Kategori</th>
+                        <th>Total</th>
+                    </tr>
+                </thead>
+                <tbody>
+                    {% for row in groups.by_jam_re or [] %}
+                    <tr>
+                        <td>{{ row.label }}</td>
+                        <td>{{ row.total }}</td>
+                    </tr>
+                    {% endfor %}
+                    {% for row in groups.by_transaksi or [] %}
+                    <tr>
+                        <td>{{ row.label }}</td>
+                        <td>{{ row.total }}</td>
+                    </tr>
+                    {% else %}
+                    <tr><td colspan="2">Belum ada data transaksi.</td></tr>
+                    {% endfor %}
+                </tbody>
+            </table>
+        </div>
+    </article>
+</section>
+
+<section class="surface-card">
+    <div class="section-heading">
+        <h3>Detail Row Olahan {{ detail_overview.showing_from }}-{{ detail_overview.showing_to }}</h3>
+    </div>
+    <form class="date-toolbar kpro-filter-toolbar kpro-slicer-bar section-filter" method="get">
+        {{ hidden_state(filter_state, "detail") }}
+        <label>
+            <span>Cari NIK / teknisi / WO</span>
+            <input type="text" name="detail_q" value="{{ detail_overview.search }}" placeholder="NIK, nama teknisi, WO042...">
+        </label>
+        {{ multi_select("detail_branch", "Branch", detail_filter_options.branches, detail_filters.branch) }}
+        {{ multi_select("detail_service_area", "Service Area", detail_filter_options.service_areas, detail_filters.service_area) }}
+        {{ multi_select("detail_sto2", "STO2", detail_filter_options.sto2, detail_filters.sto2) }}
+        {{ multi_select("detail_validation", "Validation", detail_filter_options.validations, detail_filters.validation) }}
+        {{ multi_select("detail_crm_type", "CRM Type", detail_filter_options.crm_types, detail_filters.crm_type) }}
+        {{ date_filter("detail_tgl_re_start", "Tanggal Start", detail_filters.tgl_re_start or [kpro_default_start_date]) }}
+        {{ date_filter("detail_tgl_re_end", "Tanggal End", detail_filters.tgl_re_end or detail_filters.tgl_re or [kpro_default_end_date]) }}
+        <label>
+            <span>Limit</span>
+            <input type="number" name="limit" value="{{ detail_overview.limit }}" min="25" max="500" step="25">
+        </label>
+        <button type="submit" class="primary-btn">Terapkan Detail</button>
+        <button type="submit" name="reset_group" value="detail" class="ghost-btn">Reset</button>
+    </form>
+    <div class="table-wrap integration-table-wrap kpro-table-scroll">
+        <table class="integration-detail-table compact-kpro-table detail-kpro-table" data-table-id="detail">
+            <thead>
+                <tr>
+                    <th>#</th>
+                    <th>WO</th>
+                    <th>STO</th>
+                    <th>Area</th>
+                    <th>NIK</th>
+                    <th>Teknisi</th>
+                    <th>Product</th>
+                    <th>Status</th>
+                    <th>Status Progress</th>
+                    <th>Grouping</th>
+                    <th>Histori Manja</th>
+                    <th>Umur RE</th>
+                    <th>Jam RE</th>
+                    <th>Transaksi</th>
+                    <th>ODP</th>
+                    <th>Tgl RE</th>
+                    <th>Tgl Manja</th>
+                </tr>
+            </thead>
+            <tbody>
+                {% for row in detail_overview.rows %}
+                <tr>
+                    <td><span class="mono">{{ row.row_number }}</span></td>
+                    <td>{{ row.wonum or "-" }}</td>
+                    <td>{{ row.sto2 or "-" }}</td>
+                    <td>{{ row.area or "-" }}</td>
+                    <td>{{ row.technician_nik or "-" }}</td>
+                    <td>{{ row.technician_name or "-" }}</td>
+                    <td>{{ row.product or "-" }}</td>
+                    <td>{{ row.status or "-" }}</td>
+                    <td>{{ row.status_progress or "-" }}</td>
+                    <td>{{ row.grouping or "-" }}</td>
+                    <td>{{ row.histori_manja or "-" }}</td>
+                    <td>{{ row.umur_re or "-" }}</td>
+                    <td>{{ row.jam_re or "-" }}</td>
+                    <td>{{ row.transaksi or "-" }}</td>
+                    <td>{{ row.odp_clean or "-" }}</td>
+                    <td>{{ row.datecreated_ts_text or "-" }}</td>
+                    <td>{{ row.tgl_manja_ts_text or "-" }}</td>
+                </tr>
+                {% else %}
+                <tr><td colspan="17">Belum ada data KPRO yang cocok.</td></tr>
+                {% endfor %}
+            </tbody>
+        </table>
+    </div>
+    <div class="pagination-row">
+        {% if detail_overview.has_previous %}
+        <form method="get">
+            <input type="hidden" name="page" value="{{ detail_overview.previous_page }}">
+            <input type="hidden" name="limit" value="{{ detail_overview.limit }}">
+            {{ hidden_state(filter_state) }}
+            <button type="submit" class="ghost-btn slim-btn">Sebelumnya</button>
+        </form>
+        {% endif %}
+        {% if detail_overview.has_next %}
+        <form method="get">
+            <input type="hidden" name="page" value="{{ detail_overview.next_page }}">
+            <input type="hidden" name="limit" value="{{ detail_overview.limit }}">
+            {{ hidden_state(filter_state) }}
+            <button type="submit" class="primary-btn slim-btn">Berikutnya</button>
+        </form>
+        {% endif %}
+    </div>
+</section>
+
+</div>
+
+<script>
+    (function () {
+        function escapeHtml(value) {
+            return String(value || "").replace(/[&<>"']/g, function (char) {
+                return {"&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;"}[char];
+            });
+        }
+
+        function updatePicker(picker) {
+            const allOption = picker.querySelector("[data-all-option]");
+            const checked = Array.from(picker.querySelectorAll("input[name]:checked"));
+            if (allOption) allOption.checked = checked.length === 0;
+            const list = picker.querySelector(".selected-chip-list");
+            if (!list) return;
+            list.innerHTML = checked.length
+                ? checked.map((input) => '<b class="selected-chip">x ' + escapeHtml(input.value) + '</b>').join("")
+                : '<b class="selected-placeholder">All</b>';
+        }
+
+        document.querySelectorAll(".multi-picker").forEach((picker) => {
+            const arrow = picker.querySelector(".picker-arrow");
+            if (arrow) arrow.textContent = "v";
+            picker.addEventListener("change", (event) => {
+                const target = event.target;
+                if (!(target instanceof HTMLInputElement)) return;
+                if (target.dataset.allOption !== undefined && target.checked) {
+                    picker.querySelectorAll("input[name]").forEach((input) => { input.checked = false; });
+                } else if (target.name && target.checked) {
+                    const allOption = picker.querySelector("[data-all-option]");
+                    if (allOption) allOption.checked = false;
+                }
+                updatePicker(picker);
+            });
+            updatePicker(picker);
+        });
+
+        document.addEventListener("click", (event) => {
+            document.querySelectorAll(".multi-picker[open]").forEach((picker) => {
+                if (!picker.contains(event.target)) picker.removeAttribute("open");
+            });
+        });
+
+    })();
+</script>
+{% endblock %}

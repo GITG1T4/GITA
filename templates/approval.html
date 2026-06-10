@@ -1,0 +1,147 @@
+{% extends "base.html" %}
+
+{% block page_title %}Approval Center{% endblock %}
+
+{% block content %}
+<section class="hero-panel">
+    <div class="hero-copy">
+        <div class="hero-tags">
+            <span class="tag-chip">APPROVAL CENTER</span>
+            <span class="tag-chip muted">OWNER & APPROVER DESK</span>
+        </div>
+        <div class="eyebrow">Antrian Persetujuan</div>
+        <h3>Semua approval yang masih terbuka dikumpulkan dalam satu tempat supaya owner dan approver bisa bergerak lebih cepat.</h3>
+        <p>Panel ini sekarang menangani approval akun Telegram yang belum terhubung dan approval OPS yang masih menunggu keputusan. Tombol dibuat sesingkat mungkin: cukup Approve atau Reject.</p>
+    </div>
+    <div class="hero-visual">
+        <div class="hero-screen compact-screen">
+            <div class="screen-row">
+                <span class="screen-label">Total Pending</span>
+                <strong>{{ approval_overview.total_pending }}</strong>
+            </div>
+            <div class="screen-row">
+                <span class="screen-label">Akun Pending</span>
+                <strong>{{ approval_overview.pending_account_count }}</strong>
+            </div>
+            <div class="screen-row">
+                <span class="screen-label">OPS Pending</span>
+                <strong>{{ approval_overview.pending_ops_count }}</strong>
+            </div>
+        </div>
+    </div>
+</section>
+
+<section class="card-grid three">
+    <article class="surface-card kpi-card alert-card">
+        <span class="eyebrow">Total Pending</span>
+        <div class="big-number">{{ approval_overview.total_pending }}</div>
+        <p>Semua item yang masih butuh keputusan.</p>
+    </article>
+    <article class="surface-card kpi-card">
+        <span class="eyebrow">Akun Telegram</span>
+        <div class="big-number">{{ approval_overview.pending_account_count }}</div>
+        <p>Teknisi baru yang menunggu penghubungan akun.</p>
+    </article>
+    <article class="surface-card kpi-card">
+        <span class="eyebrow">OPS</span>
+        <div class="big-number">{{ approval_overview.pending_ops_count }}</div>
+        <p>Request operasional yang belum diputuskan.</p>
+    </article>
+</section>
+
+<section class="surface-card">
+    <div class="section-heading">
+        <h3>Approval Akun Pending</h3>
+        <span class="pill">{{ approval_overview.pending_account_count }} item</span>
+    </div>
+    <div class="table-wrap">
+        <table>
+            <thead>
+                <tr>
+                    <th>NIK</th>
+                    <th>Nama Telegram</th>
+                    <th>Username</th>
+                    <th>Chat ID</th>
+                    <th>STO</th>
+                    <th>Service Area</th>
+                    <th>Waktu</th>
+                    <th>Aksi</th>
+                </tr>
+            </thead>
+            <tbody>
+                {% for row in approval_overview.pending_accounts %}
+                <tr>
+                    <td>{{ row.nik or "-" }}</td>
+                    <td>{{ row.full_name or "-" }}</td>
+                    <td>{{ ("@" ~ row.username) if row.username else "-" }}</td>
+                    <td>{{ row.chat_id or "-" }}</td>
+                    <td>{{ row.sto or "-" }}</td>
+                    <td>{{ row.service_area or "-" }}</td>
+                    <td>{{ row.timestamp or "-" }}</td>
+                    <td>
+                        <div class="action-row">
+                            <form method="post" action="{{ url_for('approval_account_approve', identifier=row.nik) }}">
+                                <button type="submit" class="primary-btn slim-btn">Approve</button>
+                            </form>
+                            <form method="post" action="{{ url_for('approval_account_reject', identifier=row.nik) }}">
+                                <button type="submit" class="ghost-btn danger-btn slim-btn">Reject</button>
+                            </form>
+                        </div>
+                    </td>
+                </tr>
+                {% else %}
+                <tr><td colspan="8">Tidak ada approval akun yang menunggu.</td></tr>
+                {% endfor %}
+            </tbody>
+        </table>
+    </div>
+</section>
+
+<section class="surface-card">
+    <div class="section-heading">
+        <h3>Approval OPS</h3>
+        <span class="pill">{{ approval_overview.pending_ops_count }} item</span>
+    </div>
+    <div class="table-wrap">
+        <table>
+            <thead>
+                <tr>
+                    <th>Request</th>
+                    <th>Tanggal</th>
+                    <th>Nama Teknisi</th>
+                    <th>Keperluan</th>
+                    <th>Nominal</th>
+                    <th>Metode</th>
+                    <th>Plat</th>
+                    <th>Aksi</th>
+                </tr>
+            </thead>
+            <tbody>
+                {% for row in approval_overview.pending_ops %}
+                <tr>
+                    <td>{{ row["request id"] or "-" }}</td>
+                    <td>{{ row["tanggal"] or row["timestamp"] or "-" }}</td>
+                    <td>{{ row["nama teknisi"] or "-" }}</td>
+                    <td>{{ row["keperluan"] or "-" }}</td>
+                    <td>{{ "Rp {:,}".format((row["nominal"] or 0)|int).replace(",", ".") }}</td>
+                    <td>{{ row["metode"] or "-" }}</td>
+                    <td>{{ row["plat"] or "-" }}</td>
+                    <td>
+                        <div class="action-row">
+                            <form method="post" action="{{ url_for('approval_ops_approve', request_id=row['request id']) }}">
+                                <button type="submit" class="primary-btn slim-btn">Approve</button>
+                            </form>
+                            <form method="post" action="{{ url_for('approval_ops_reject', request_id=row['request id']) }}">
+                                <button type="submit" class="ghost-btn danger-btn slim-btn">Reject</button>
+                            </form>
+                        </div>
+                    </td>
+                </tr>
+                {% else %}
+                <tr><td colspan="8">Tidak ada OPS yang menunggu approval.</td></tr>
+                {% endfor %}
+            </tbody>
+        </table>
+    </div>
+</section>
+{% endblock %}

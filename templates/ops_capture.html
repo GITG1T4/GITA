@@ -1,0 +1,339 @@
+{% extends "base.html" %}
+
+{% block page_title %}Web Capture OPS{% endblock %}
+
+{% block content %}
+<section class="hero-panel">
+    <div class="hero-copy">
+        <div class="hero-tags">
+            <span class="tag-chip">WEB CAPTURE OPS</span>
+            <span class="tag-chip muted">CAMERA + GEOLOCATION</span>
+        </div>
+        <div class="eyebrow">Capture Eviden Langsung</div>
+        <h3>{{ capture_config.label }} untuk request {{ ops_entry.request_id }}</h3>
+        <p>{{ capture_config.helper_text }}</p>
+        <div class="capture-request-meta">
+            <span class="pill">Status {{ ops_entry.status }}</span>
+            <span class="pill">{{ ops_entry.nama_teknisi or "-" }}</span>
+            <span class="pill">{{ ops_entry.plat or "Plat belum diisi" }}</span>
+        </div>
+    </div>
+    <div class="hero-visual">
+        <div class="hero-screen compact-screen">
+            <div class="screen-row">
+                <span class="screen-label">Request</span>
+                <strong>{{ ops_entry.request_id }}</strong>
+            </div>
+            <div class="screen-row">
+                <span class="screen-label">Jenis</span>
+                <strong>{{ ops_entry.jenis or "-" }}</strong>
+            </div>
+            <div class="screen-row">
+                <span class="screen-label">ODO Awal</span>
+                <strong>{{ ops_entry.odo_sebelum or "-" }}</strong>
+            </div>
+        </div>
+    </div>
+</section>
+
+<section class="surface-card">
+    <div class="section-heading">
+        <h3>Pilih Eviden</h3>
+        <a href="{{ url_for('ops_page', date=selected_date_value) }}" class="text-link">Kembali ke OPS Panel</a>
+    </div>
+    <div class="capture-kind-grid">
+        {% for tab in capture_tabs %}
+            {% if tab.enabled %}
+            <a
+                href="{{ url_for('ops_capture_page', request_id=ops_entry.request_id, kind=tab.kind, date=selected_date_value) }}"
+                class="capture-kind-link {% if tab.kind == capture_kind %}active{% endif %}"
+            >
+                {{ tab.label }}
+            </a>
+            {% else %}
+            <span class="capture-kind-link disabled">{{ tab.label }}</span>
+            {% endif %}
+        {% endfor %}
+    </div>
+</section>
+
+<section class="panel-row capture-layout">
+    <article class="surface-card wide">
+        <div class="section-heading">
+            <h3>Camera Capture</h3>
+            <span class="pill">Lokasi wajib aktif</span>
+        </div>
+        <div class="capture-status-grid">
+            <div class="capture-status-card">
+                <span>Lokasi</span>
+                <strong id="locationStatus">Belum aktif</strong>
+                <small id="locationDetail">Browser akan minta izin lokasi sebelum upload.</small>
+            </div>
+            <div class="capture-status-card">
+                <span>Kamera</span>
+                <strong id="cameraStatus">Belum aktif</strong>
+                <small id="cameraDetail">Gunakan kamera belakang bila tersedia.</small>
+            </div>
+            <div class="capture-status-card">
+                <span>Capture</span>
+                <strong id="captureStatus">Belum ada foto</strong>
+                <small id="captureDetail">Ambil foto lalu upload langsung ke request OPS ini.</small>
+            </div>
+        </div>
+
+        {% if capture_config.requires_odo_input %}
+        <div class="capture-input-row">
+            <label>
+                <span>Input ODO Sesudah</span>
+                <input type="number" id="typedOdoInput" min="0" step="1" placeholder="Masukkan angka ODO sesudah">
+            </label>
+        </div>
+        {% endif %}
+
+        <div class="capture-stage">
+            <video id="captureVideo" class="capture-video" autoplay playsinline muted></video>
+            <canvas id="captureCanvas" class="capture-canvas" hidden></canvas>
+            <img id="capturePreview" class="capture-preview" alt="Preview capture" hidden>
+        </div>
+
+        <div class="capture-actions">
+            <button type="button" class="primary-btn" id="initCaptureBtn">Aktifkan Kamera & Lokasi</button>
+            <button type="button" class="ghost-btn" id="captureFrameBtn" disabled>Ambil Foto</button>
+            <button type="button" class="primary-btn" id="uploadCaptureBtn" disabled>Upload ke Request</button>
+            <label class="ghost-btn file-fallback-btn">
+                Fallback File Kamera
+                <input type="file" id="fallbackCaptureInput" accept="image/*" capture="environment" hidden>
+            </label>
+        </div>
+
+        <div class="capture-helper">
+            <p>Catatan: halaman ini akan menolak upload kalau lokasi browser belum berhasil dibaca. Ini lebih kuat daripada upload biasa di Telegram karena kamera dan geolocation diminta di sesi yang sama.</p>
+            <div id="captureFeedback" class="capture-feedback"></div>
+        </div>
+    </article>
+
+    <article class="surface-card">
+        <div class="section-heading">
+            <h3>Ringkasan Request</h3>
+            <span class="pill">{{ capture_config.label }}</span>
+        </div>
+        <div class="detail-grid">
+            <div><span>Request ID</span><strong>{{ ops_entry.request_id }}</strong></div>
+            <div><span>Status</span><strong>{{ ops_entry.status }}</strong></div>
+            <div><span>Nama</span><strong>{{ ops_entry.nama_teknisi or "-" }}</strong></div>
+            <div><span>Keperluan</span><strong>{{ ops_entry.keperluan or "-" }}</strong></div>
+            <div><span>Plat</span><strong>{{ ops_entry.plat or "-" }}</strong></div>
+            <div><span>Metode</span><strong>{{ ops_entry.metode or "-" }}</strong></div>
+        </div>
+
+        <div class="capture-current-block">
+            <div class="eyebrow">Eviden Saat Ini</div>
+            <strong>{{ current_file_name or "Belum ada file" }}</strong>
+            {% if current_analysis %}
+            <pre class="capture-analysis">{{ current_analysis }}</pre>
+            {% else %}
+            <p class="support-copy">Belum ada hasil analisa untuk eviden ini.</p>
+            {% endif %}
+        </div>
+    </article>
+</section>
+
+<script>
+(() => {
+    const initBtn = document.getElementById("initCaptureBtn");
+    const captureBtn = document.getElementById("captureFrameBtn");
+    const uploadBtn = document.getElementById("uploadCaptureBtn");
+    const fallbackInput = document.getElementById("fallbackCaptureInput");
+    const video = document.getElementById("captureVideo");
+    const canvas = document.getElementById("captureCanvas");
+    const preview = document.getElementById("capturePreview");
+    const feedback = document.getElementById("captureFeedback");
+    const locationStatus = document.getElementById("locationStatus");
+    const locationDetail = document.getElementById("locationDetail");
+    const cameraStatus = document.getElementById("cameraStatus");
+    const cameraDetail = document.getElementById("cameraDetail");
+    const captureStatus = document.getElementById("captureStatus");
+    const captureDetail = document.getElementById("captureDetail");
+    const typedOdoInput = document.getElementById("typedOdoInput");
+
+    const requestId = {{ ops_entry.request_id|tojson }};
+    const captureKind = {{ capture_kind|tojson }};
+    const uploadUrl = {{ url_for("ops_capture_upload", request_id=ops_entry.request_id)|tojson }};
+    const redirectUrl = {{ url_for("ops_capture_page", request_id=ops_entry.request_id, kind=capture_kind, date=selected_date_value)|tojson }};
+    const requiresOdoInput = {{ capture_config.requires_odo_input|tojson }};
+
+    let mediaStream = null;
+    let currentBlob = null;
+    let currentLocation = null;
+
+    function setFeedback(message, type = "info") {
+        feedback.className = `capture-feedback ${type}`;
+        feedback.textContent = message;
+    }
+
+    function updateUploadState() {
+        const hasOdo = !requiresOdoInput || (typedOdoInput && typedOdoInput.value.trim() !== "");
+        uploadBtn.disabled = !(currentBlob && currentLocation && hasOdo);
+    }
+
+    function updatePreviewFromBlob(blob) {
+        currentBlob = blob;
+        const objectUrl = URL.createObjectURL(blob);
+        preview.src = objectUrl;
+        preview.hidden = false;
+        canvas.hidden = true;
+        captureStatus.textContent = "Foto siap diupload";
+        captureDetail.textContent = "Preview berasal dari kamera / file fallback sesi ini.";
+        updateUploadState();
+    }
+
+    function requestLocation() {
+        return new Promise((resolve, reject) => {
+            if (!navigator.geolocation) {
+                reject(new Error("Browser ini tidak mendukung geolocation."));
+                return;
+            }
+            navigator.geolocation.getCurrentPosition(
+                (position) => resolve(position),
+                (error) => reject(error),
+                { enableHighAccuracy: true, timeout: 20000, maximumAge: 0 }
+            );
+        });
+    }
+
+    async function enableSensors() {
+        setFeedback("Meminta izin lokasi dan kamera...", "info");
+        try {
+            const position = await requestLocation();
+            currentLocation = {
+                latitude: position.coords.latitude,
+                longitude: position.coords.longitude,
+                accuracy: position.coords.accuracy,
+            };
+            locationStatus.textContent = "Aktif";
+            locationDetail.textContent = `${position.coords.latitude.toFixed(6)}, ${position.coords.longitude.toFixed(6)} • akurasi ${Math.round(position.coords.accuracy)} m`;
+        } catch (error) {
+            locationStatus.textContent = "Gagal";
+            locationDetail.textContent = "Lokasi wajib diaktifkan untuk upload eviden OPS.";
+            setFeedback("Izin lokasi ditolak atau tidak tersedia. Aktifkan GPS lalu coba lagi.", "error");
+            updateUploadState();
+            return;
+        }
+
+        try {
+            mediaStream = await navigator.mediaDevices.getUserMedia({
+                video: {
+                    facingMode: { ideal: "environment" },
+                    width: { ideal: 1280 },
+                    height: { ideal: 720 }
+                },
+                audio: false
+            });
+            video.srcObject = mediaStream;
+            cameraStatus.textContent = "Aktif";
+            cameraDetail.textContent = "Kamera siap dipakai.";
+            captureBtn.disabled = false;
+            setFeedback("Kamera dan lokasi sudah aktif. Ambil foto sekarang.", "success");
+        } catch (error) {
+            cameraStatus.textContent = "Gagal";
+            cameraDetail.textContent = "Browser tidak bisa membuka kamera. Gunakan fallback file kamera.";
+            setFeedback("Kamera tidak bisa dibuka otomatis. Kamu masih bisa pakai tombol fallback file kamera.", "warn");
+        }
+        updateUploadState();
+    }
+
+    function captureFrame() {
+        if (!mediaStream) {
+            setFeedback("Kamera belum aktif.", "error");
+            return;
+        }
+        const width = video.videoWidth || 1280;
+        const height = video.videoHeight || 720;
+        canvas.width = width;
+        canvas.height = height;
+        const context = canvas.getContext("2d");
+        context.drawImage(video, 0, 0, width, height);
+        canvas.toBlob((blob) => {
+            if (!blob) {
+                setFeedback("Gagal membuat file foto dari kamera.", "error");
+                return;
+            }
+            updatePreviewFromBlob(blob);
+            setFeedback("Foto berhasil diambil. Sekarang upload ke request OPS.", "success");
+        }, "image/jpeg", 0.92);
+    }
+
+    async function uploadCapture() {
+        if (!currentLocation) {
+            setFeedback("Lokasi belum aktif. Aktifkan lokasi dulu.", "error");
+            return;
+        }
+        if (!currentBlob) {
+            setFeedback("Ambil foto dulu sebelum upload.", "error");
+            return;
+        }
+        if (requiresOdoInput && typedOdoInput && typedOdoInput.value.trim() === "") {
+            setFeedback("ODO sesudah wajib diisi sebelum upload.", "error");
+            return;
+        }
+
+        const formData = new FormData();
+        formData.append("kind", captureKind);
+        formData.append("latitude", String(currentLocation.latitude));
+        formData.append("longitude", String(currentLocation.longitude));
+        formData.append("accuracy", String(currentLocation.accuracy || ""));
+        formData.append("capture_file", new File([currentBlob], `${requestId}_${captureKind}_webcapture.jpg`, { type: currentBlob.type || "image/jpeg" }));
+        if (requiresOdoInput && typedOdoInput) {
+            formData.append("typed_odo", typedOdoInput.value.trim());
+        }
+
+        uploadBtn.disabled = true;
+        setFeedback("Mengupload eviden ke request OPS...", "info");
+
+        try {
+            const response = await fetch(uploadUrl, {
+                method: "POST",
+                body: formData,
+            });
+            const data = await response.json();
+            if (!response.ok || !data.ok) {
+                throw new Error(data.message || "Upload gagal.");
+            }
+            setFeedback(data.message || "Upload berhasil.", "success");
+            setTimeout(() => {
+                window.location.href = redirectUrl;
+            }, 900);
+        } catch (error) {
+            uploadBtn.disabled = false;
+            setFeedback(error.message || "Upload gagal.", "error");
+        }
+    }
+
+    initBtn.addEventListener("click", enableSensors);
+    captureBtn.addEventListener("click", captureFrame);
+    uploadBtn.addEventListener("click", uploadCapture);
+
+    if (fallbackInput) {
+        fallbackInput.addEventListener("change", () => {
+            const file = fallbackInput.files && fallbackInput.files[0];
+            if (!file) return;
+            currentBlob = file;
+            preview.src = URL.createObjectURL(file);
+            preview.hidden = false;
+            captureStatus.textContent = "File fallback siap";
+            captureDetail.textContent = "Browser memakai file kamera/fallback yang kamu pilih.";
+            setFeedback("File fallback sudah siap. Pastikan lokasi sudah aktif sebelum upload.", "warn");
+            updateUploadState();
+        });
+    }
+
+    if (typedOdoInput) {
+        typedOdoInput.addEventListener("input", updateUploadState);
+    }
+
+    window.setTimeout(() => {
+        enableSensors();
+    }, 250);
+})();
+</script>
+{% endblock %}

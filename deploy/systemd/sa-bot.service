@@ -1,0 +1,22 @@
+[Unit]
+Description=SA Palangkaraya Telegram Bot and Scheduler
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=__APP_USER__
+Group=__APP_USER__
+WorkingDirectory=/opt/sa-palangkaraya
+EnvironmentFile=/opt/sa-palangkaraya/.env
+Environment=PYTHONUNBUFFERED=1
+ExecStart=/opt/sa-palangkaraya/.venv/bin/python /opt/sa-palangkaraya/bot.py
+Restart=always
+RestartSec=8
+TimeoutStopSec=30
+KillSignal=SIGINT
+NoNewPrivileges=true
+PrivateTmp=true
+
+[Install]
+WantedBy=multi-user.target

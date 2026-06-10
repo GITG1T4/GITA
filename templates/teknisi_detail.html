@@ -60,6 +60,23 @@
     </article>
 </section>
 
+{% if profile.data_fields %}
+<section class="surface-card">
+    <div class="section-heading">
+        <h3>Detail DATA</h3>
+        <span class="pill">{{ profile.data_fields|length }} field</span>
+    </div>
+    <div class="data-field-grid">
+        {% for field in profile.data_fields %}
+        <div class="data-field">
+            <span>{{ field.label }}</span>
+            <strong>{{ field.value }}</strong>
+        </div>
+        {% endfor %}
+    </div>
+</section>
+{% endif %}
+
 <section class="surface-card">
     <div class="section-heading">
         <h3>Riwayat 7 Entri Terakhir</h3>

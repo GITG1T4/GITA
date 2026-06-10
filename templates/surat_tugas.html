@@ -1,0 +1,166 @@
+{% extends "base.html" %}
+
+{% block page_title %}Surat Tugas{% endblock %}
+
+{% block content %}
+<section class="hero-panel">
+    <div class="hero-copy">
+        <div class="hero-tags">
+            <span class="tag-chip">SURAT TUGAS</span>
+            <span class="tag-chip muted">PENUGASAN LAPANGAN</span>
+            <span class="tag-chip muted">{{ surat_tugas_overview.source or "Supabase" }}</span>
+        </div>
+        <div class="eyebrow">Distribusi Penugasan</div>
+        <h3>Pantau permintaan surat tugas harian, tujuan penugasan, dan sebaran personel dalam satu panel kerja.</h3>
+        <p>Halaman ini membaca data yang sama dengan flow <code>/surattugas</code> di bot Telegram, jadi owner dan approver bisa lihat request yang baru masuk tanpa membuka chat satu per satu.</p>
+        <form class="date-toolbar" method="get">
+            <label>
+                <span>Tanggal data</span>
+                <input type="date" name="date" value="{{ selected_date_value }}">
+            </label>
+            <button type="submit" class="primary-btn">Cek Data</button>
+            <a href="{{ url_for('surat_tugas_page') }}" class="ghost-btn">Reset</a>
+        </form>
+    </div>
+    <div class="hero-visual">
+        <div class="hero-screen compact-screen">
+            <div class="screen-row">
+                <span class="screen-label">Tanggal</span>
+                <strong>{{ surat_tugas_overview.date }}</strong>
+            </div>
+            <div class="screen-row">
+                <span class="screen-label">Request</span>
+                <strong>{{ surat_tugas_overview.total_requests }}</strong>
+            </div>
+            <div class="screen-row">
+                <span class="screen-label">Personel</span>
+                <strong>{{ surat_tugas_overview.total_personnel }}</strong>
+            </div>
+        </div>
+    </div>
+</section>
+
+<section class="card-grid four">
+    <article class="surface-card kpi-card">
+        <span class="eyebrow">Total Request</span>
+        <div class="big-number">{{ surat_tugas_overview.total_requests }}</div>
+        <p>Jumlah surat tugas yang dibuat pada tanggal aktif.</p>
+    </article>
+    <article class="surface-card kpi-card">
+        <span class="eyebrow">Total Personel</span>
+        <div class="big-number">{{ surat_tugas_overview.total_personnel }}</div>
+        <p>Akumulasi teknisi yang terlibat di seluruh surat tugas.</p>
+    </article>
+    <article class="surface-card kpi-card">
+        <span class="eyebrow">Tujuan Teratas</span>
+        <div class="big-number small">{{ surat_tugas_overview.top_destinations[0][0] if surat_tugas_overview.top_destinations else "-" }}</div>
+        <p>Kota tujuan yang paling sering muncul pada tanggal aktif.</p>
+    </article>
+    <article class="surface-card kpi-card alert-card">
+        <span class="eyebrow">Transport Dominan</span>
+        <div class="big-number small">{{ surat_tugas_overview.top_transport[0][0] if surat_tugas_overview.top_transport else "-" }}</div>
+        <p>Moda transportasi yang paling sering dipakai di surat tugas.</p>
+    </article>
+</section>
+
+<section class="panel-row">
+    <article class="surface-card wide">
+        <div class="section-heading">
+            <h3>Kota Tujuan Teratas</h3>
+            <span class="pill">Destination Mix</span>
+        </div>
+        <div class="mini-bars">
+            {% for label, value in surat_tugas_overview.top_destinations %}
+            <div class="mini-bar-row">
+                <span>{{ label }}</span>
+                <div class="mini-bar"><i style="width: {{ (value / surat_tugas_overview.total_requests * 100) if surat_tugas_overview.total_requests else 0 }}%"></i></div>
+                <strong>{{ value }}</strong>
+            </div>
+            {% else %}
+            <p class="support-copy">Belum ada data tujuan untuk tanggal ini.</p>
+            {% endfor %}
+        </div>
+    </article>
+
+    <article class="surface-card">
+        <div class="section-heading">
+            <h3>Transportasi</h3>
+            <span class="pill">Moda</span>
+        </div>
+        <div class="mini-bars">
+            {% for label, value in surat_tugas_overview.top_transport %}
+            <div class="mini-bar-row">
+                <span>{{ label }}</span>
+                <div class="mini-bar"><i style="width: {{ (value / surat_tugas_overview.total_requests * 100) if surat_tugas_overview.total_requests else 0 }}%"></i></div>
+                <strong>{{ value }}</strong>
+            </div>
+            {% else %}
+            <p class="support-copy">Belum ada data transportasi untuk tanggal ini.</p>
+            {% endfor %}
+        </div>
+    </article>
+</section>
+
+<section class="surface-card">
+    <div class="section-heading">
+        <h3>Surat Tugas Terbaru</h3>
+        <span class="pill">{{ surat_tugas_overview.latest_requests|length }} item</span>
+    </div>
+    <div class="table-wrap">
+        <table>
+            <thead>
+                <tr>
+                    <th>Request</th>
+                    <th>Waktu</th>
+                    <th>Requester</th>
+                    <th>Teknisi</th>
+                    <th>Perihal</th>
+                    <th>Lokasi</th>
+                    <th>Asal</th>
+                    <th>Tujuan</th>
+                    <th>Tanggal Berangkat</th>
+                    <th>Tanggal Kembali</th>
+                    <th>RIFO/TA</th>
+                    <th>Transport</th>
+                    <th>CC</th>
+                    <th>Aksi</th>
+                </tr>
+            </thead>
+            <tbody>
+                {% for row in surat_tugas_overview.latest_requests %}
+                <tr>
+                    <td>
+                        {% if row.request_id %}
+                        <a href="{{ url_for('surat_tugas_detail_page', request_id=row.request_id, date=selected_date_value) }}" class="text-link">{{ row.request_id }}</a>
+                        {% else %}
+                        Belum ada data
+                        {% endif %}
+                    </td>
+                    <td>{{ row.timestamp or "Belum ada data" }}</td>
+                    <td>{{ row.requester or "Belum ada data" }}</td>
+                    <td>{{ row.nama_teknisi or "Belum ada data" }}</td>
+                    <td>{{ row.perihal or "Belum ada data" }}</td>
+                    <td>{{ row.lokasi or "Belum ada data" }}</td>
+                    <td>{{ row.kota_asal or "Belum ada data" }}</td>
+                    <td>{{ row.kota_tujuan or "Belum ada data" }}</td>
+                    <td>{{ row.tanggal_mulai or "-" }}</td>
+                    <td>{{ row.tanggal_selesai or "-" }}</td>
+                    <td>{{ row.rifo_ta or "-" }}</td>
+                    <td>{{ row.transportasi or "-" }}</td>
+                    <td>{{ row.cc or "-" }}</td>
+                    <td>
+                        {% if row.request_id %}
+                        <a href="{{ url_for('surat_tugas_detail_page', request_id=row.request_id, date=selected_date_value) }}" class="ghost-btn slim-btn">Detail</a>
+                        {% else %}
+                        -
+                        {% endif %}
+                    </td>
+                </tr>
+                {% else %}
+                <tr><td colspan="14">Belum ada surat tugas pada tanggal ini.</td></tr>
+                {% endfor %}
+            </tbody>
+        </table>
+    </div>
+</section>
+{% endblock %}

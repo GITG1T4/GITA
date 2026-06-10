@@ -1,16 +1,32 @@
 from __future__ import annotations
 
+import asyncio
+import calendar
+import concurrent.futures
 import io
+import json
 import os
 import secrets
+import time
 from datetime import datetime, timedelta
+from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
+from urllib.parse import urlsplit
 
 from dotenv import load_dotenv
-from flask import Flask, abort, render_template, request, session
+from flask import Flask, abort, flash, jsonify, redirect, render_template, request, session, url_for
 from markupsafe import Markup
+from telegram import Bot as TelegramBot, InlineKeyboardButton, InlineKeyboardMarkup
+from werkzeug.security import check_password_hash
 
 import bot
+
+try:
+    import postgres_store
+except Exception as exc:
+    postgres_store = None
+    bot.logger.warning("Postgres store web tidak aktif: %s", exc)
 
 load_dotenv()
 
@@ -20,6 +36,24 @@ if not web_secret_key:
     web_secret_key = secrets.token_hex(32)
 app.config["SECRET_KEY"] = web_secret_key
 app.config["TEMPLATES_AUTO_RELOAD"] = True
+app.config["SESSION_COOKIE_HTTPONLY"] = True
+app.config["SESSION_COOKIE_SAMESITE"] = "Lax"
+app.config["SESSION_COOKIE_SECURE"] = os.getenv("WEB_SESSION_COOKIE_SECURE", "false").strip().lower() in {
+    "1",
+    "true",
+    "yes",
+    "on",
+}
+app.config["PERMANENT_SESSION_LIFETIME"] = timedelta(
+    hours=max(1, int(os.getenv("WEB_SESSION_HOURS", "12") or "12"))
+)
+
+WEB_AUTH_ENABLED = os.getenv("WEB_AUTH_ENABLED", "false").strip().lower() in {"1", "true", "yes", "on"}
+WEB_LOGIN_USERNAME = os.getenv("WEB_LOGIN_USERNAME", "").strip()
+WEB_LOGIN_PASSWORD = os.getenv("WEB_LOGIN_PASSWORD", "")
+WEB_LOGIN_PASSWORD_HASH = os.getenv("WEB_LOGIN_PASSWORD_HASH", "").strip()
+WEB_LOGIN_TITLE = os.getenv("WEB_LOGIN_TITLE", "SA Palangkaraya Control Center").strip()
+WEB_PUBLIC_ENDPOINTS = {"login", "health", "static"}
 
 AI_EXAMPLES = [
     "/ai siapa yang belum absen hari ini",
@@ -30,6 +64,451 @@ AI_EXAMPLES = [
     "/ai ringkas dokumen drive SOP LENSA",
 ]
 WEB_AI_UPLOAD_CONTEXTS: dict[str, list[dict[str, str]]] = {}
+WEB_APPROVAL_ACTOR = os.getenv("WEB_APPROVAL_ACTOR_LABEL", "WEB PANEL")
+WEB_APPROVAL_REJECT_REASON = os.getenv("WEB_APPROVAL_REJECT_REASON", "Ditolak via web approval.")
+WEB_DATA_TIMEOUT_SECONDS = max(1, int(os.getenv("WEB_DATA_TIMEOUT_SECONDS", "4") or "4"))
+WEB_DATA_CIRCUIT_BREAK_SECONDS = max(15, int(os.getenv("WEB_DATA_CIRCUIT_BREAK_SECONDS", "90") or "90"))
+WEB_DATA_EXECUTOR = concurrent.futures.ThreadPoolExecutor(max_workers=4, thread_name_prefix="web-data")
+WEB_DATA_DISABLED_UNTIL = 0.0
+WEB_ACTION_TIMEOUT_SECONDS = max(5, int(os.getenv("WEB_ACTION_TIMEOUT_SECONDS", "90") or "90"))
+WEB_ACTION_EXECUTOR = concurrent.futures.ThreadPoolExecutor(max_workers=2, thread_name_prefix="web-action")
+WEB_LOG_EXECUTOR = concurrent.futures.ThreadPoolExecutor(max_workers=1, thread_name_prefix="web-log")
+KPRO_ANALYSIS_CACHE_TTL_SECONDS = max(10, int(os.getenv("KPRO_ANALYSIS_CACHE_TTL_SECONDS", "90") or "90"))
+KPRO_ANALYSIS_CACHE: dict[tuple[Any, ...], tuple[float, dict[str, Any]]] = {}
+KPRO_DEFAULT_START_DATE = os.getenv("KPRO_DEFAULT_START_DATE", "2026-01-01").strip() or "2026-01-01"
+OPS_CAPTURE_ALLOWED_IMAGE_EXTENSIONS = {".jpg", ".jpeg", ".png", ".webp"}
+OPS_CAPTURE_KIND_CONFIG: dict[str, dict[str, Any]] = {
+    "plat": {
+        "label": "Evident Plat",
+        "field_name": "plat evident",
+        "analysis_field_name": "plat evident analysis",
+        "ai_kind": "PLAT",
+        "button_label": "Ambil Plat",
+        "requires_odo_input": False,
+        "allowed_statuses": {"", "DRAFT", "PENDING", "APPROVED"},
+        "helper_text": "Wajib lokasi aktif. Kamera akan dipakai untuk mengambil foto plat kendaraan langsung dari HP.",
+    },
+    "odo_sebelum": {
+        "label": "ODO Sebelum",
+        "field_name": "odo sebelum evident",
+        "analysis_field_name": "odo sebelum analysis",
+        "ai_kind": "ODO_SEBELUM",
+        "button_label": "Ambil ODO Sebelum",
+        "requires_odo_input": False,
+        "allowed_statuses": {"", "DRAFT", "PENDING", "APPROVED"},
+        "helper_text": "Gunakan kamera langsung dan pastikan angka odometer terlihat jelas.",
+    },
+    "odo_sesudah": {
+        "label": "ODO Sesudah",
+        "field_name": "odo sesudah evident",
+        "analysis_field_name": "odo sesudah analysis",
+        "ai_kind": "ODO_SESUDAH",
+        "button_label": "Ambil ODO Sesudah",
+        "requires_odo_input": True,
+        "allowed_statuses": {"APPROVED", "COMPLETED"},
+        "helper_text": "Isi angka ODO sesudah, lalu ambil foto langsung dengan kamera sambil lokasi aktif.",
+    },
+    "nota": {
+        "label": "Nota",
+        "field_name": "nota",
+        "analysis_field_name": "",
+        "ai_kind": "",
+        "button_label": "Ambil Nota",
+        "requires_odo_input": False,
+        "allowed_statuses": {"APPROVED", "COMPLETED"},
+        "helper_text": "Foto nota langsung dari kamera agar waktu pengambilan dan lokasi ikut tercatat dari sesi web.",
+    },
+}
+
+
+def web_auth_is_configured() -> bool:
+    return bool(WEB_LOGIN_USERNAME and (WEB_LOGIN_PASSWORD_HASH or WEB_LOGIN_PASSWORD))
+
+
+def is_safe_login_target(target: str) -> bool:
+    if not target:
+        return False
+    parsed = urlsplit(target)
+    return not parsed.scheme and not parsed.netloc and target.startswith("/")
+
+
+def verify_web_credentials(username: str, password: str) -> bool:
+    username_ok = secrets.compare_digest(username.strip(), WEB_LOGIN_USERNAME)
+    if not username_ok:
+        return False
+    if WEB_LOGIN_PASSWORD_HASH:
+        try:
+            return check_password_hash(WEB_LOGIN_PASSWORD_HASH, password)
+        except (TypeError, ValueError):
+            app.logger.error("WEB_LOGIN_PASSWORD_HASH tidak valid.")
+            return False
+    return secrets.compare_digest(password, WEB_LOGIN_PASSWORD)
+
+
+@app.before_request
+def require_web_login():
+    if not WEB_AUTH_ENABLED or request.endpoint in WEB_PUBLIC_ENDPOINTS:
+        return None
+    if not web_auth_is_configured():
+        app.logger.error("Web auth aktif tetapi username/password belum dikonfigurasi.")
+        return (
+            "Login web belum dikonfigurasi. Isi WEB_LOGIN_USERNAME dan "
+            "WEB_LOGIN_PASSWORD_HASH atau WEB_LOGIN_PASSWORD.",
+            503,
+        )
+    if session.get("web_authenticated") is True:
+        return None
+    return redirect(url_for("login", next=request.full_path.rstrip("?")))
+
+
+@app.route("/login", methods=["GET", "POST"])
+def login():
+    if not WEB_AUTH_ENABLED:
+        return redirect(url_for("dashboard"))
+    if not web_auth_is_configured():
+        return render_template(
+            "login.html",
+            app_title=WEB_LOGIN_TITLE,
+            login_error="Login belum dikonfigurasi oleh administrator.",
+            next_url="",
+        ), 503
+    if session.get("web_authenticated") is True:
+        return redirect(url_for("dashboard"))
+
+    next_url = request.values.get("next", "")
+    login_error = ""
+    if request.method == "POST":
+        username = request.form.get("username", "")
+        password = request.form.get("password", "")
+        if verify_web_credentials(username, password):
+            session.clear()
+            session.permanent = True
+            session["web_authenticated"] = True
+            session["web_username"] = WEB_LOGIN_USERNAME
+            session["web_login_at"] = datetime.now(bot.LOCAL_TIMEZONE).isoformat()
+            return redirect(next_url if is_safe_login_target(next_url) else url_for("dashboard"))
+        app.logger.warning("Percobaan login web gagal dari IP %s", request.remote_addr or "-")
+        login_error = "Username atau password tidak sesuai."
+
+    return render_template(
+        "login.html",
+        app_title=WEB_LOGIN_TITLE,
+        login_error=login_error,
+        next_url=next_url if is_safe_login_target(next_url) else "",
+    )
+
+
+@app.route("/logout", methods=["POST"])
+def logout():
+    session.clear()
+    flash("Sesi Anda sudah berakhir.", "success")
+    return redirect(url_for("login"))
+
+
+def safe_web_data(label: str, builder: Any, fallback: Any, warnings: list[str]) -> Any:
+    global WEB_DATA_DISABLED_UNTIL
+
+    now = time.monotonic()
+    if now < WEB_DATA_DISABLED_UNTIL:
+        remaining = int(WEB_DATA_DISABLED_UNTIL - now)
+        message = f"{label} dilewati sementara karena sumber data sedang lambat ({remaining}s)"
+        if message not in warnings:
+            warnings.append(message)
+        return fallback
+
+    future = WEB_DATA_EXECUTOR.submit(builder)
+    try:
+        return future.result(timeout=WEB_DATA_TIMEOUT_SECONDS)
+    except concurrent.futures.TimeoutError:
+        message = f"{label} timeout lebih dari {WEB_DATA_TIMEOUT_SECONDS} detik"
+        app.logger.warning(message)
+        warnings.append(message)
+        WEB_DATA_DISABLED_UNTIL = max(
+            WEB_DATA_DISABLED_UNTIL,
+            time.monotonic() + WEB_DATA_CIRCUIT_BREAK_SECONDS,
+        )
+        return fallback
+    except Exception as exc:
+        message = f"{label} belum tersedia: {exc}"
+        app.logger.warning(message, exc_info=True)
+        warnings.append(message)
+        WEB_DATA_DISABLED_UNTIL = max(
+            WEB_DATA_DISABLED_UNTIL,
+            time.monotonic() + WEB_DATA_CIRCUIT_BREAK_SECONDS,
+        )
+        return fallback
+
+
+def build_empty_absen_stats(target_date: datetime | None = None) -> dict[str, Any]:
+    target = target_date or bot.get_target_absen_date()
+    return {
+        "tanggal_absen": target.strftime("%d/%m/%Y"),
+        "semua_teknisi": [],
+        "hadir_set": set(),
+        "belum_absen_list": [],
+        "hadir_count": 0,
+        "belum_count": 0,
+        "tepat_waktu_count": 0,
+        "telat_count": 0,
+        "total_count": 0,
+        "persen_hadir": 0.0,
+        "persen_belum": 0.0,
+        "job_real_stats": [],
+        "technician_profiles": {},
+    }
+
+
+def web_db_read_enabled() -> bool:
+    return bool(postgres_store is not None and postgres_store.is_read_enabled())
+
+
+def is_late_attendance_row(row: dict[str, Any]) -> bool:
+    status_waktu = str(row.get("status_waktu") or "").upper()
+    status_absen = str(row.get("status_absen") or "").upper()
+    if "TERLAMBAT" in status_waktu or "TELAT" in status_waktu or "TELAT" in status_absen:
+        return True
+    input_time = row.get("input_time")
+    return bool(input_time and bot.is_late_submission(input_time.replace(tzinfo=None)))
+
+
+def build_db_technician_profiles(technicians: list[dict[str, Any]]) -> dict[str, dict[str, Any]]:
+    profiles: dict[str, dict[str, Any]] = {}
+    for technician in technicians:
+        name = str(technician.get("full_name") or "").strip()
+        if not name:
+            continue
+        raw_data = technician.get("raw") if isinstance(technician.get("raw"), dict) else {}
+        real_job = bot.normalize_real_job_label(str(technician.get("job_id_real") or ""))
+        profiles[name] = {
+            "nik": str(technician.get("nik") or ""),
+            "real_job": real_job,
+            "job_tactical": "",
+            "sto": str(technician.get("sto") or ""),
+            "service_area": str(technician.get("service_area") or ""),
+            "mitra": "",
+            "stream_default": str(technician.get("stream") or ""),
+            "telegram_username": str(technician.get("telegram_username") or ""),
+            "telegram_chat_id": str(technician.get("telegram_chat_id") or technician.get("chat_id") or technician.get("telegram_user_id") or ""),
+            "raw": raw_data,
+            "data_fields": build_technician_data_fields(raw_data),
+        }
+    return profiles
+
+
+def format_data_field_label(value: str) -> str:
+    text = str(value or "").strip().replace("_", " ")
+    return " ".join(word.upper() if word.isupper() else word.capitalize() for word in text.split())
+
+
+def build_technician_data_fields(raw_data: dict[str, Any]) -> list[dict[str, str]]:
+    if not isinstance(raw_data, dict):
+        return []
+
+    excluded_keys = {"last_attendance", "telegram_contact"}
+    source_columns = raw_data.get("_source_columns")
+    ordered_keys = [str(key) for key in source_columns if str(key) in raw_data] if isinstance(source_columns, list) else []
+    known_order = [
+        "nama teknisi",
+        "nama",
+        "nik",
+        "job id real",
+        "real job",
+        "job tactical",
+        "job_tactical",
+        "stream",
+        "sto",
+        "service area",
+        "sektor",
+        "telegram username",
+        "username",
+        "chat id",
+        "telegram user id",
+        "user id",
+    ]
+    for key in known_order:
+        if key in raw_data and key not in ordered_keys:
+            ordered_keys.append(key)
+    for key in raw_data:
+        if str(key).startswith("_") or key in ordered_keys:
+            continue
+        ordered_keys.append(str(key))
+
+    fields: list[dict[str, str]] = []
+    for key in ordered_keys:
+        if str(key).startswith("_") or str(key) in excluded_keys:
+            continue
+        value = raw_data.get(key)
+        if value in (None, ""):
+            continue
+        if isinstance(value, (dict, list)):
+            value_text = json.dumps(value, ensure_ascii=False)
+        else:
+            value_text = str(value)
+        fields.append(
+            {
+                "key": str(key),
+                "label": format_data_field_label(str(key)),
+                "value": value_text,
+            }
+        )
+    return fields
+
+
+def build_db_job_real_attendance_stats(
+    technicians: list[dict[str, Any]],
+    hadir_set: set[str],
+) -> list[dict[str, Any]]:
+    groups: dict[str, list[str]] = {}
+    for technician in technicians:
+        name = str(technician.get("full_name") or "").strip()
+        if not name:
+            continue
+        job_id_real = bot.normalize_real_job_label(str(technician.get("job_id_real") or "")) or "TIDAK DIKETAHUI"
+        groups.setdefault(job_id_real, []).append(name)
+
+    rows: list[dict[str, Any]] = []
+    for job_id_real, names in groups.items():
+        unique_names = list(dict.fromkeys(names))
+        total = len(unique_names)
+        hadir = sum(1 for name in unique_names if name in hadir_set)
+        belum = max(total - hadir, 0)
+        rows.append(
+            {
+                "job_id_real": job_id_real,
+                "total": total,
+                "hadir": hadir,
+                "belum": belum,
+                "persen_hadir": round((hadir / total) * 100, 1) if total else 0.0,
+                "persen_belum": round((belum / total) * 100, 1) if total else 0.0,
+            }
+        )
+    rows.sort(key=lambda item: item["job_id_real"])
+    return rows
+
+
+def build_db_absen_stats(target_date: datetime | None = None) -> dict[str, Any]:
+    if not web_db_read_enabled():
+        raise RuntimeError("DB read belum aktif")
+
+    target = target_date or bot.get_target_absen_date()
+    target_label = target.strftime("%d/%m/%Y")
+    technicians = postgres_store.fetch_technicians()
+    attendance_rows = postgres_store.fetch_attendance_for_date(target)
+    profiles = build_db_technician_profiles(technicians)
+    semua_teknisi = list(dict.fromkeys([str(item.get("full_name") or "").strip() for item in technicians if item.get("full_name")]))
+
+    present_by_name: dict[str, dict[str, Any]] = {}
+    for row in attendance_rows:
+        name = str(row.get("full_name") or "").strip()
+        if not name:
+            continue
+        present_by_name.setdefault(name, row)
+        if name not in semua_teknisi:
+            semua_teknisi.append(name)
+            profiles.setdefault(
+                name,
+                {
+                    "nik": str(row.get("nik") or ""),
+                    "real_job": bot.normalize_real_job_label(str(row.get("job_id_real") or "")),
+                    "job_tactical": "",
+                    "sto": "",
+                    "service_area": "",
+                    "mitra": "",
+                    "stream_default": str(row.get("stream") or ""),
+                    "telegram_username": str(row.get("telegram_username") or ""),
+                    "telegram_chat_id": str(row.get("chat_id") or row.get("telegram_user_id") or ""),
+                },
+            )
+
+    hadir_set = set(present_by_name)
+    total_count = len(semua_teknisi)
+    hadir_count = len(hadir_set)
+    belum_count = max(total_count - hadir_count, 0)
+    telat_count = sum(1 for row in present_by_name.values() if is_late_attendance_row(row))
+    tepat_waktu_count = max(hadir_count - telat_count, 0)
+    belum_absen_list = [name for name in semua_teknisi if name not in hadir_set]
+
+    return {
+        "tanggal_absen": target_label,
+        "semua_teknisi": semua_teknisi,
+        "hadir_set": hadir_set,
+        "belum_absen_list": belum_absen_list,
+        "hadir_count": hadir_count,
+        "belum_count": belum_count,
+        "tepat_waktu_count": tepat_waktu_count,
+        "telat_count": telat_count,
+        "total_count": total_count,
+        "persen_hadir": round((hadir_count / total_count) * 100, 1) if total_count else 0.0,
+        "persen_belum": round((belum_count / total_count) * 100, 1) if total_count else 0.0,
+        "job_real_stats": build_db_job_real_attendance_stats(technicians, hadir_set),
+        "technician_profiles": profiles,
+    }
+
+
+def build_web_absen_stats(target_date: datetime | None = None) -> dict[str, Any]:
+    if web_db_read_enabled():
+        return build_db_absen_stats(target_date)
+    return bot.build_absen_stats(target_date)
+
+
+def build_empty_ops_overview(target_date: datetime | None = None) -> dict[str, Any]:
+    selected_date = (target_date or bot.get_target_absen_date()).strftime("%d/%m/%Y")
+    return {
+        "date": selected_date,
+        "total_requests": 0,
+        "total_nominal": "Rp 0",
+        "total_approved": "Rp 0",
+        "status_counts": {"PENDING": 0, "APPROVED": 0, "COMPLETED": 0, "REJECTED": 0},
+        "status_chart": [
+            {"label": "Pending", "value": 0},
+            {"label": "Approved", "value": 0},
+            {"label": "Completed", "value": 0},
+            {"label": "Rejected", "value": 0},
+        ],
+        "top_methods": [],
+        "top_purposes": [],
+        "latest_requests": [],
+        "source": "Supabase",
+    }
+
+
+def build_empty_surat_tugas_overview(target_date: datetime | None = None) -> dict[str, Any]:
+    selected_date = (target_date or bot.get_target_absen_date()).strftime("%d/%m/%Y")
+    return {
+        "date": selected_date,
+        "total_requests": 0,
+        "total_personnel": 0,
+        "latest_requests": [],
+        "top_destinations": [],
+        "top_transport": [],
+        "source": "Supabase",
+    }
+
+
+def build_empty_approval_overview() -> dict[str, Any]:
+    return {
+        "pending_accounts": [],
+        "pending_ops": [],
+        "pending_account_count": 0,
+        "pending_ops_count": 0,
+        "total_pending": 0,
+    }
+
+
+def build_empty_jadwal_kehadiran_overview(target_month: datetime) -> dict[str, Any]:
+    month_label = f"{bot.SURAT_TUGAS_MONTH_NAMES[target_month.month]} {target_month.year}"
+    return {
+        "month_value": target_month.strftime("%Y-%m"),
+        "month_label": month_label,
+        "group_sections": [],
+        "global_totals": {"total": 0, "hadir": 0, "cuti": 0, "izin": 0, "libur": 0, "lainnya": 0},
+        "global_percent": 0.0,
+        "group_count": 0,
+        "sheet_headers": bot.JADWAL_KEHADIRAN_HEADERS,
+        "entry_count": 0,
+        "skipped_rows": 0,
+        "sheet_name": bot.JADWAL_KEHADIRAN_WORKSHEET_NAME,
+    }
 
 
 def parse_selected_date(raw_value: str | None) -> datetime | None:
@@ -42,6 +521,17 @@ def parse_selected_date(raw_value: str | None) -> datetime | None:
     return parsed.replace(tzinfo=bot.LOCAL_TIMEZONE)
 
 
+def parse_selected_month(raw_value: str | None) -> datetime:
+    if raw_value:
+        try:
+            parsed = datetime.strptime(raw_value, "%Y-%m")
+            return parsed.replace(day=1, tzinfo=bot.LOCAL_TIMEZONE)
+        except ValueError:
+            pass
+    now = datetime.now(bot.LOCAL_TIMEZONE)
+    return now.replace(day=1, hour=0, minute=0, second=0, microsecond=0)
+
+
 def build_page_context(selected_date: datetime | None = None) -> dict[str, Any]:
     target_date = selected_date or bot.get_target_absen_date()
     return {
@@ -49,6 +539,7 @@ def build_page_context(selected_date: datetime | None = None) -> dict[str, Any]:
         "target_date": target_date,
         "target_label": target_date.strftime("%d/%m/%Y"),
         "selected_date_value": target_date.strftime("%Y-%m-%d"),
+        "selected_month_value": target_date.strftime("%Y-%m"),
         "app_title": "Web Control Center Absen Lensa",
         "real_ai_enabled": bot.is_real_ai_enabled(),
         "real_ai_model": bot.get_live_ai_model(),
@@ -57,14 +548,777 @@ def build_page_context(selected_date: datetime | None = None) -> dict[str, Any]:
     }
 
 
+def run_async_task(coro: Any) -> Any:
+    try:
+        return asyncio.run(coro)
+    except RuntimeError:
+        loop = asyncio.new_event_loop()
+        try:
+            return loop.run_until_complete(coro)
+        finally:
+            loop.close()
+
+
+def run_telegram_task(task_factory: Any) -> None:
+    if not bot.TOKEN:
+        return
+
+    async def runner() -> None:
+        telegram_bot = TelegramBot(token=bot.TOKEN)
+        try:
+            await telegram_bot.initialize()
+            await task_factory(telegram_bot)
+        finally:
+            try:
+                await telegram_bot.shutdown()
+            except Exception:
+                pass
+
+    run_async_task(runner())
+
+
+def build_work_order_assignment_message(assignment: dict[str, Any]) -> str:
+    lines = [
+        "+++++++++++++++++++++++++++++++",
+        "WORK ORDER ASSIGNMENT",
+        "+++++++++++++++++++++++++++++++",
+        f"Service Area   : {assignment.get('service_area') or '-'}",
+        f"Sector         : {assignment.get('sector') or '-'}",
+        f"Team           : {assignment.get('main_technician_name') or '-'}"
+        + (f" / {assignment.get('partner_technician_name')}" if assignment.get("partner_technician_name") else ""),
+        f"Target Date    : {assignment.get('target_date') or '-'}",
+        "+++++++++++++++++++++++++++++++",
+        "DETAIL",
+        "+++++++++++++++++++++++++++++++",
+        f"Order Code     : {assignment.get('order_code') or '-'}",
+        f"Wonum          : {assignment.get('wonum') or '-'}",
+        f"Workzone       : {assignment.get('sto2') or '-'}",
+        f"AREA           : {assignment.get('area') or '-'}",
+        f"Order Date     : {assignment.get('order_date') or '-'}",
+        f"Booking Date   : {assignment.get('booking_date') or '-'}",
+        f"Segment        : {assignment.get('crm_type') or '-'}",
+        f"Service No     : {assignment.get('service_no') or '-'}",
+        f"Customer Name  : {assignment.get('customer_name') or '-'}",
+        f"Contact Phone  : {assignment.get('contact_phone') or '-'}",
+        f"Notes          : {assignment.get('customer_address') or '-'}",
+    ]
+    note = str(assignment.get("note") or "").strip()
+    if note:
+        lines.extend(["", f"Catatan Assign : {note}"])
+    lines.extend(["", "Silakan update progress melalui tombol di bawah."])
+    return "\n".join(lines)
+
+
+def build_work_order_update_keyboard(assignment_id: int) -> InlineKeyboardMarkup:
+    return InlineKeyboardMarkup(
+        [
+            [
+                InlineKeyboardButton("Progress", callback_data=f"wo:update:{assignment_id}:PROGRESS"),
+                InlineKeyboardButton("Done AHR", callback_data=f"wo:update:{assignment_id}:AHR_DONE"),
+            ],
+            [
+                InlineKeyboardButton("Antrian", callback_data=f"wo:update:{assignment_id}:QUEUE"),
+                InlineKeyboardButton("Kendala", callback_data=f"wo:update:{assignment_id}:BLOCKED"),
+            ],
+            [
+                InlineKeyboardButton("Konfig", callback_data=f"wo:update:{assignment_id}:CONFIG"),
+                InlineKeyboardButton("PS", callback_data=f"wo:update:{assignment_id}:PS"),
+            ],
+        ]
+    )
+
+
+def send_work_order_assignment_notification(assignment_id: int) -> dict[str, Any]:
+    if postgres_store is None:
+        return {"sent": 0, "skipped": 0, "error": "Postgres store tidak aktif"}
+    assignment = postgres_store.get_work_order_assignment(assignment_id)
+    if not assignment:
+        return {"sent": 0, "skipped": 0, "error": "Assignment tidak ditemukan"}
+
+    sent = 0
+    skipped = 0
+    recipients = [
+        assignment.get("main_technician_chat_id"),
+        assignment.get("partner_technician_chat_id"),
+    ]
+    message = build_work_order_assignment_message(assignment)
+    keyboard = build_work_order_update_keyboard(int(assignment_id))
+
+    async def notify(telegram_bot: TelegramBot) -> None:
+        nonlocal sent, skipped
+        for raw_chat_id in recipients:
+            chat_id = str(raw_chat_id or "").strip()
+            if not chat_id:
+                skipped += 1
+                continue
+            await telegram_bot.send_message(chat_id=chat_id, text=message, reply_markup=keyboard)
+            sent += 1
+
+    run_telegram_task(notify)
+    if sent:
+        postgres_store.mark_work_order_assignment_sent(assignment_id)
+    return {"sent": sent, "skipped": skipped, "error": ""}
+
+
+def log_web_action(command_name: str, status: str = "SUCCESS", detail: str = "") -> None:
+    def write_log() -> None:
+        try:
+            if postgres_store is None or not postgres_store.is_write_enabled():
+                return
+            postgres_store.insert_bot_log(
+                {
+                    "timestamp": datetime.now(bot.LOCAL_TIMEZONE).strftime("%d/%m/%Y %H:%M:%S"),
+                    "command": command_name,
+                    "message": "web action",
+                    "status": status,
+                    "detail": detail[:250],
+                    "chat_type": "web",
+                    "raw": {"source": "web_app"},
+                }
+            )
+        except Exception:
+            app.logger.warning("Gagal menulis LOG web untuk %s", command_name, exc_info=True)
+
+    try:
+        WEB_LOG_EXECUTOR.submit(write_log)
+    except RuntimeError:
+        try:
+            write_log()
+        except Exception:
+            app.logger.warning("Gagal antre LOG web untuk %s", command_name, exc_info=True)
+
+
+def plain_report(value: Any) -> str:
+    return bot.strip_html_report(str(value or "")).strip()
+
+
+def format_watchdog_results(results: list[dict[str, str]]) -> str:
+    lines = ["STATUS SESSION AUTO UPDATE", ""]
+    for result in results:
+        status_label = "AKTIF" if result.get("status") == "success" else "PERLU LOGIN"
+        lines.append(f"{status_label} - {result.get('name', '-')}")
+        lines.append(f"Detail: {result.get('message') or '-'}")
+        if result.get("current_url"):
+            lines.append(f"URL: {result['current_url']}")
+        lines.append("")
+    return "\n".join(lines).strip()
+
+
+def build_integration_status_report() -> str:
+    recent_run_lines: list[str] = []
+    if web_db_read_enabled():
+        try:
+            recent_runs = postgres_store.fetch_integration_runs(limit=8)
+            if recent_runs:
+                recent_run_lines.extend(["", "RUN SUPABASE TERAKHIR"])
+                for row in recent_runs:
+                    recent_run_lines.append(
+                        "- {time} | {integration} | {status} | rows {rows_written}".format(
+                            time=row.get("run_time_text") or "-",
+                            integration=row.get("integration") or "-",
+                            status=row.get("status") or "-",
+                            rows_written=row.get("rows_written") if row.get("rows_written") is not None else "-",
+                        )
+                    )
+            else:
+                recent_run_lines.extend(["", "RUN SUPABASE TERAKHIR", "- Belum ada run integrasi tercatat."])
+        except Exception as exc:
+            recent_run_lines.extend(["", "RUN SUPABASE TERAKHIR", f"- Belum bisa dibaca: {exc}"])
+    else:
+        recent_run_lines.extend(["", "RUN SUPABASE TERAKHIR", "- Database read belum aktif."])
+
+    lines = [
+        "STATUS INTEGRASI BOT",
+        "",
+        "B.I.M.A / WFM",
+        f"- Session login berjalan: {'YA' if bot.BIMA_LOGIN_SESSIONS else 'TIDAK'}",
+        f"- Folder session: {bot.WFM_USER_DATA_DIR}",
+        f"- Browser: {bot.WFM_BROWSER}",
+        f"- Login visible: {'YA' if not bot.WFM_LOGIN_HEADLESS else 'TIDAK'}",
+        f"- Download visible: {'YA' if not bot.WFM_HEADLESS else 'TIDAK'}",
+        "",
+        "KPRO / KRO",
+        f"- Session login berjalan: {'YA' if bot.KPRO_LOGIN_SESSIONS else 'TIDAK'}",
+        f"- Session tersimpan: {'YA' if bot.KPRO_STORAGE_STATE_PATH.exists() else 'TIDAK'}",
+        f"- Browser: {bot.KPRO_BROWSER}",
+        f"- Visible: {'YA' if not bot.KPRO_HEADLESS else 'TIDAK'}",
+        f"- Copy ENDSTATED sync: {'AKTIF' if bot.KPRO_COPY_ENDSTATED_SYNC_ENABLED else 'OFF'}",
+        "",
+        "TACTICAL",
+        f"- Session login berjalan: {'YA' if bot.TACTICAL_LOGIN_SESSIONS else 'TIDAK'}",
+        f"- Session tersimpan: {'YA' if bot.TACTICAL_STORAGE_STATE_PATH.exists() else 'TIDAK'}",
+        f"- Browser: {bot.TACTICAL_BROWSER}",
+        f"- Headless: {'YA' if bot.TACTICAL_HEADLESS else 'TIDAK'}",
+        "",
+        "AI",
+        f"- Provider aktif: {bot.get_live_ai_provider_label()}",
+        f"- Model: {bot.get_live_ai_model()}",
+        f"- Base URL: {bot.get_live_ai_base_url()}",
+    ]
+    lines.extend(recent_run_lines)
+    return "\n".join(lines)
+
+
+def build_log_status_report() -> str:
+    if postgres_store is None:
+        return "LOG SUPABASE\n\n- postgres_store belum bisa diimport oleh web."
+    if not postgres_store.is_write_enabled():
+        return "LOG SUPABASE\n\n- DB_WRITE_ENABLED belum aktif atau DATABASE_URL belum tersedia."
+
+    test_detail = f"Web command center test {datetime.now(bot.LOCAL_TIMEZONE).strftime('%d/%m/%Y %H:%M:%S')}"
+    postgres_store.insert_bot_log(
+        {
+            "timestamp": datetime.now(bot.LOCAL_TIMEZONE).strftime("%d/%m/%Y %H:%M:%S"),
+            "command": "/web-log-test",
+            "message": "Command Center direct Supabase log test",
+            "status": "SUCCESS",
+            "detail": test_detail,
+            "chat_type": "web",
+            "raw": {"source": "web_command_center"},
+        }
+    )
+    recent_logs = postgres_store.fetch_bot_logs(command="/web-log-test", limit=5) if postgres_store.is_read_enabled() else []
+    latest = recent_logs[0].get("log_time_text", "-") if recent_logs else "-"
+    return "\n".join(
+        [
+            "LOG SUPABASE",
+            "",
+            "- Test insert langsung ke tabel bot_logs berhasil.",
+            f"- Log test terbaca: {len(recent_logs)} baris terbaru.",
+            f"- Waktu terbaru: {latest}",
+            "- Google Sheets tidak disentuh oleh test ini.",
+        ]
+    )
+
+
+def send_group_reminder_from_web() -> str:
+    run_telegram_task(lambda telegram_bot: bot.send_group_reminder(SimpleNamespace(bot=telegram_bot)))
+    return "Reminder absen dikirim ke grup atau fallback reminder dikirim bila Google Sheets lambat."
+
+
+def send_final_report_from_web() -> str:
+    run_telegram_task(lambda telegram_bot: bot.send_group_final_report(SimpleNamespace(bot=telegram_bot)))
+    return "Laporan akhir absen dikirim ke grup."
+
+
+def build_command_actions() -> list[dict[str, Any]]:
+    return [
+        {
+            "key": "belum_absen",
+            "label": "Laporan Belum Absen",
+            "category": "Absensi",
+            "description": "Sama seperti /belumabsen, membaca teknisi yang belum absen untuk tanggal aktif.",
+            "danger": False,
+        },
+        {
+            "key": "rekap_absen",
+            "label": "Rekap Absen",
+            "category": "Absensi",
+            "description": "Sama seperti /rekapabsen, termasuk sinkron REKAP seperlunya.",
+            "danger": False,
+        },
+        {
+            "key": "rekap_telat",
+            "label": "Rekap Telat",
+            "category": "Absensi",
+            "description": "Ranking teknisi yang paling sering terlambat.",
+            "danger": False,
+        },
+        {
+            "key": "reminder_preview",
+            "label": "Preview Reminder",
+            "category": "Absensi",
+            "description": "Membentuk isi reminder tanpa mengirim ke Telegram.",
+            "danger": False,
+        },
+        {
+            "key": "send_reminder",
+            "label": "Kirim Reminder Grup",
+            "category": "Telegram",
+            "description": "Mengirim reminder absen ke grup Telegram utama.",
+            "danger": True,
+        },
+        {
+            "key": "final_report_preview",
+            "label": "Preview Laporan Akhir",
+            "category": "Absensi",
+            "description": "Membentuk laporan akhir jam 14.00 tanpa mengirim.",
+            "danger": False,
+        },
+        {
+            "key": "send_final_report",
+            "label": "Kirim Laporan Akhir",
+            "category": "Telegram",
+            "description": "Mengirim laporan akhir absen ke grup Telegram utama.",
+            "danger": True,
+        },
+        {
+            "key": "sync_rekap",
+            "label": "Sinkron REKAP",
+            "category": "Supabase",
+            "description": "Membuat snapshot REKAP Supabase. Export Sheet hanya berjalan jika backup diaktifkan.",
+            "danger": True,
+        },
+        {
+            "key": "group_status",
+            "label": "Status Per Grup",
+            "category": "Absensi",
+            "description": "Ringkasan hadir/belum per JOB ID REAL.",
+            "danger": False,
+        },
+        {
+            "key": "leaderboard",
+            "label": "Leaderboard",
+            "category": "Absensi",
+            "description": "Leaderboard performa absen dari fungsi bot.",
+            "danger": False,
+        },
+        {
+            "key": "ops_rekap",
+            "label": "Rekap OPS/SBB",
+            "category": "OPS",
+            "description": "Sama seperti /rekapops atau /rekapsbb untuk tanggal aktif.",
+            "danger": False,
+        },
+        {
+            "key": "pending_approval",
+            "label": "Pending Approval",
+            "category": "Approval",
+            "description": "Daftar akun dan OPS yang menunggu approval.",
+            "danger": False,
+        },
+        {
+            "key": "session_status",
+            "label": "Cek Session Live",
+            "category": "Integrasi",
+            "description": "Mengecek Tactical, B.I.M.A/WFM, dan KPRO seperti /sessionstatus.",
+            "danger": False,
+        },
+        {
+            "key": "integration_status",
+            "label": "Status Integrasi",
+            "category": "Integrasi",
+            "description": "Status konfigurasi session, browser, AI, dan sync berat.",
+            "danger": False,
+        },
+        {
+            "key": "ai_diag",
+            "label": "Diagnosa AI",
+            "category": "AI",
+            "description": "Sama seperti /aidiag.",
+            "danger": False,
+        },
+        {
+            "key": "log_test",
+            "label": "Tes LOG Supabase",
+            "category": "Supabase",
+            "description": "Insert dan baca satu baris test langsung dari tabel bot_logs.",
+            "danger": False,
+        },
+    ]
+
+
+def build_command_result(action_key: str, target_date: datetime) -> dict[str, str]:
+    if action_key == "belum_absen":
+        output = bot.build_pretty_belum_absen_message(target_date)
+    elif action_key == "rekap_absen":
+        output = bot.build_pretty_rekap_absen_message(target_date)
+    elif action_key == "rekap_telat":
+        output = bot.build_pretty_rekap_telat_message(bot.sheet_call("row_values", 1))
+    elif action_key == "reminder_preview":
+        output = bot.build_pretty_reminder_message(target_date)
+    elif action_key == "send_reminder":
+        output = send_group_reminder_from_web()
+    elif action_key == "final_report_preview":
+        output = bot.build_pretty_final_report_intro(target_date)
+    elif action_key == "send_final_report":
+        output = send_final_report_from_web()
+    elif action_key == "sync_rekap":
+        bot.sync_absent_to_rekap(target_date)
+        output = f"Snapshot REKAP Supabase diperbarui untuk {target_date.strftime('%d/%m/%Y')}."
+    elif action_key == "group_status":
+        output = bot.build_group_status_report(target_date)
+    elif action_key == "leaderboard":
+        output = bot.build_leaderboard_message()
+    elif action_key == "ops_rekap":
+        output = bot.build_sbb_recap_message(target_date.strftime("%d/%m/%Y"))
+    elif action_key == "pending_approval":
+        account_entries = bot.get_pending_approval_entries()
+        ops_entries = bot.get_pending_ops_approval_entries()
+        output = (
+            bot.build_pending_approval_list_message(account_entries)
+            + "\n\n"
+            + bot.report_section("PENDING OPS", f"Total pending OPS: {len(ops_entries)}")
+        )
+    elif action_key == "session_status":
+        output = format_watchdog_results(run_async_task(bot.run_session_watchdog_checks()))
+    elif action_key == "integration_status":
+        output = build_integration_status_report()
+    elif action_key == "ai_diag":
+        output = bot.build_ai_diagnostic_message()
+    elif action_key == "log_test":
+        output = build_log_status_report()
+    else:
+        raise ValueError("Aksi web tidak dikenal.")
+
+    return {
+        "status": "SUCCESS",
+        "output": plain_report(output),
+        "finished_at": datetime.now(bot.LOCAL_TIMEZONE).strftime("%d/%m/%Y %H:%M:%S"),
+    }
+
+
+def run_command_action(action_key: str, target_date: datetime) -> dict[str, str]:
+    future = WEB_ACTION_EXECUTOR.submit(build_command_result, action_key, target_date)
+    try:
+        return future.result(timeout=WEB_ACTION_TIMEOUT_SECONDS)
+    except concurrent.futures.TimeoutError:
+        return {
+            "status": "TIMEOUT",
+            "output": (
+                f"Aksi belum selesai dalam {WEB_ACTION_TIMEOUT_SECONDS} detik. "
+                "Database, Google Sheets fallback, atau browser automation sedang lambat. Coba refresh beberapa saat lagi."
+            ),
+            "finished_at": datetime.now(bot.LOCAL_TIMEZONE).strftime("%d/%m/%Y %H:%M:%S"),
+        }
+    except Exception as exc:
+        app.logger.exception("Command center action failed: %s", action_key)
+        return {
+            "status": "ERROR",
+            "output": str(exc),
+            "finished_at": datetime.now(bot.LOCAL_TIMEZONE).strftime("%d/%m/%Y %H:%M:%S"),
+        }
+
+
+def build_approval_overview() -> dict[str, Any]:
+    pending_accounts = bot.get_pending_approval_entries()
+    pending_ops = bot.get_pending_ops_approval_entries()
+    return {
+        "pending_accounts": pending_accounts,
+        "pending_ops": pending_ops,
+        "pending_account_count": len(pending_accounts),
+        "pending_ops_count": len(pending_ops),
+        "total_pending": len(pending_accounts) + len(pending_ops),
+    }
+
+
+def build_empty_log_monitor_overview(limit: int = 200) -> dict[str, Any]:
+    return {
+        "summary": {
+            "total": 0,
+            "success": 0,
+            "error": 0,
+            "hit": 0,
+            "since_hours": 24,
+        },
+        "bot_logs": [],
+        "integration_runs": [],
+        "limit": limit,
+        "database_ok": False,
+    }
+
+
+def build_log_monitor_overview(
+    *,
+    limit: int = 200,
+    command_filter: str = "",
+    status_filter: str = "",
+    integration_filter: str = "",
+) -> dict[str, Any]:
+    if not web_db_read_enabled():
+        return build_empty_log_monitor_overview(limit)
+
+    return {
+        "summary": postgres_store.get_bot_log_summary(since_hours=24),
+        "bot_logs": postgres_store.fetch_bot_logs(
+            command=command_filter,
+            status=status_filter,
+            limit=limit,
+        ),
+        "integration_runs": postgres_store.fetch_integration_runs(
+            integration=integration_filter,
+            status=status_filter,
+            limit=limit,
+        ),
+        "limit": limit,
+        "database_ok": True,
+    }
+
+
+def build_integration_detail_overview(
+    run_id: int,
+    *,
+    limit: int = 100,
+    page_number: int = 1,
+    search: str = "",
+) -> dict[str, Any]:
+    if not web_db_read_enabled():
+        raise RuntimeError("DB read belum aktif")
+
+    run = postgres_store.get_integration_run(run_id)
+    if run is None:
+        raise LookupError(f"Integration run {run_id} tidak ditemukan")
+
+    safe_limit = max(25, min(int(limit), 500))
+    safe_page = max(1, int(page_number))
+    offset = (safe_page - 1) * safe_limit
+    result = postgres_store.fetch_integration_data_rows(
+        run_id,
+        limit=safe_limit,
+        offset=offset,
+        search=search,
+    )
+    rows = result.get("rows", [])
+
+    columns: list[str] = []
+    for row in rows:
+        raw_object = row.get("raw_object")
+        if isinstance(raw_object, dict) and raw_object:
+            for key in raw_object.keys():
+                text_key = str(key)
+                if text_key not in columns:
+                    columns.append(text_key)
+        elif isinstance(row.get("raw_values"), list):
+            for index in range(len(row["raw_values"])):
+                text_key = f"Kolom {index + 1}"
+                if text_key not in columns:
+                    columns.append(text_key)
+
+    display_rows: list[dict[str, Any]] = []
+    for row in rows:
+        raw_object = row.get("raw_object") if isinstance(row.get("raw_object"), dict) else {}
+        raw_values = row.get("raw_values") if isinstance(row.get("raw_values"), list) else []
+        cells: list[str] = []
+        for index, column in enumerate(columns):
+            if raw_object:
+                value = raw_object.get(column, "")
+            else:
+                value = raw_values[index] if index < len(raw_values) else ""
+            if isinstance(value, (dict, list)):
+                value = json.dumps(value, ensure_ascii=False)
+            cells.append(str(value or ""))
+        display_rows.append(
+            {
+                "row_number": row.get("row_number"),
+                "cells": cells,
+                "row_hash": row.get("row_hash"),
+                "imported_at_text": row.get("imported_at_text"),
+            }
+        )
+
+    total = int(result.get("total") or 0)
+    has_previous = offset > 0
+    has_next = offset + safe_limit < total
+    return {
+        "run": run,
+        "columns": columns,
+        "rows": display_rows,
+        "total": total,
+        "limit": safe_limit,
+        "page_number": safe_page,
+        "search": search,
+        "has_previous": has_previous,
+        "has_next": has_next,
+        "previous_page": max(1, safe_page - 1),
+        "next_page": safe_page + 1,
+        "showing_from": offset + 1 if total else 0,
+        "showing_to": min(offset + len(display_rows), total),
+    }
+
+
+def build_kpro_analysis_web_overview(
+    *,
+    limit: int = 100,
+    page_number: int = 1,
+    search: str = "",
+    branch: str | list[str] = "",
+    service_area: str | list[str] = "",
+    sto2: str | list[str] = "",
+    tgl_re: str | list[str] = "",
+    tgl_re_start: str | list[str] = "",
+    tgl_re_end: str | list[str] = "",
+    validation: str | list[str] = "",
+    crm_type: str | list[str] = "",
+) -> dict[str, Any]:
+    if not web_db_read_enabled():
+        raise RuntimeError("DB read belum aktif")
+
+    safe_limit = max(25, min(int(limit), 500))
+    safe_page = max(1, int(page_number))
+    def _cache_values(value: str | list[str]) -> tuple[str, ...]:
+        values = value if isinstance(value, list) else [value]
+        return tuple(str(item or "").strip() for item in values if str(item or "").strip())
+
+    cache_key = (
+        safe_limit,
+        safe_page,
+        str(search or "").strip(),
+        _cache_values(branch),
+        _cache_values(service_area),
+        _cache_values(sto2),
+        _cache_values(tgl_re),
+        _cache_values(tgl_re_start),
+        _cache_values(tgl_re_end),
+        _cache_values(validation),
+        _cache_values(crm_type),
+    )
+    cached = KPRO_ANALYSIS_CACHE.get(cache_key)
+    if cached and time.monotonic() - cached[0] <= KPRO_ANALYSIS_CACHE_TTL_SECONDS:
+        return cached[1]
+
+    offset = (safe_page - 1) * safe_limit
+    overview = postgres_store.fetch_kpro_analysis_overview(
+        limit=safe_limit,
+        offset=offset,
+        search=search,
+        branch=branch,
+        service_area=service_area,
+        sto2=sto2,
+        tgl_re=tgl_re,
+        tgl_re_start=tgl_re_start,
+        tgl_re_end=tgl_re_end,
+        validation=validation,
+        crm_type=crm_type,
+    )
+    total = int(overview.get("total") or 0)
+    summary = overview.get("summary") or {}
+    summary_total = max(1, int(summary.get("total") or 0))
+    summary["complete_percent"] = round((int(summary.get("complete_total") or 0) / summary_total) * 100, 1)
+    summary["kendala_percent"] = round((int(summary.get("kendala_total") or 0) / summary_total) * 100, 1)
+    summary["new_sales_percent"] = round((int(summary.get("new_sales_total") or 0) / summary_total) * 100, 1)
+    rows = overview.get("rows") or []
+    result = {
+        "run": overview.get("run"),
+        "summary": summary,
+        "groups": overview.get("groups") or {},
+        "filter_options": overview.get("filter_options") or {},
+        "filters": overview.get("filters") or {},
+        "rows": rows,
+        "total": total,
+        "limit": safe_limit,
+        "page_number": safe_page,
+        "search": search,
+        "has_previous": safe_page > 1,
+        "has_next": offset + safe_limit < total,
+        "previous_page": max(1, safe_page - 1),
+        "next_page": safe_page + 1,
+        "showing_from": offset + 1 if total else 0,
+        "showing_to": min(offset + len(rows), total),
+    }
+    KPRO_ANALYSIS_CACHE[cache_key] = (time.monotonic(), result)
+    if len(KPRO_ANALYSIS_CACHE) > 30:
+        oldest_key = min(KPRO_ANALYSIS_CACHE, key=lambda key: KPRO_ANALYSIS_CACHE[key][0])
+        KPRO_ANALYSIS_CACHE.pop(oldest_key, None)
+    return result
+
+
+def get_ops_capture_kind(raw_kind: str | None) -> str:
+    kind = str(raw_kind or "").strip().lower()
+    return kind if kind in OPS_CAPTURE_KIND_CONFIG else "plat"
+
+
+def build_browser_location_line(latitude: float, longitude: float, accuracy: float | None = None) -> str:
+    coordinate_text = f"{latitude:.6f}, {longitude:.6f}"
+    if accuracy is not None and accuracy > 0:
+        return f"lokasi browser: {coordinate_text} (akurasi {accuracy:.0f} m)"
+    return f"lokasi browser: {coordinate_text}"
+
+
+def append_browser_location_to_analysis(
+    raw_analysis: str,
+    latitude: float,
+    longitude: float,
+    accuracy: float | None = None,
+) -> str:
+    base = str(raw_analysis or "").replace("\r\n", "\n").replace("\r", "\n").strip()
+    location_line = build_browser_location_line(latitude, longitude, accuracy)
+    if not base:
+        return location_line
+    return f"{base}\n{location_line}"
+
+
+def save_ops_capture_upload(request_id: str, kind: str, upload_file: Any) -> tuple[str, str]:
+    original_name = str(getattr(upload_file, "filename", "") or "").strip()
+    extension = os.path.splitext(original_name)[1].lower() or ".jpg"
+    if extension not in OPS_CAPTURE_ALLOWED_IMAGE_EXTENSIONS:
+        extension = ".jpg"
+
+    filename = (
+        f"{bot.slugify_file_part(request_id, 60)}_"
+        f"{bot.slugify_file_part(kind, 30)}_"
+        f"webcapture{extension}"
+    )
+    target_path = bot.get_sbb_file_dir() / filename
+    upload_file.save(target_path)
+    return filename, str(target_path.resolve())
+
+
+def build_ops_capture_entry_summary(entry: dict[str, Any]) -> dict[str, str]:
+    return {
+        "request_id": str(entry.get("request id", "")).strip(),
+        "status": str(entry.get("status", "")).strip() or "PENDING",
+        "nama_teknisi": str(entry.get("nama teknisi", "")).strip(),
+        "keperluan": str(entry.get("keperluan", "")).strip(),
+        "plat": str(entry.get("plat", "")).strip(),
+        "jenis": str(entry.get("jenis", "")).strip(),
+        "odo_sebelum": str(entry.get("odo sebelum", "")).strip(),
+        "odo_sesudah": str(entry.get("odo sesudah", "")).strip(),
+        "metode": str(entry.get("metode", "")).strip(),
+    }
+
+
+async def notify_pending_account_approved_web(
+    telegram_bot: TelegramBot,
+    pending_entry: dict[str, str],
+    matched_name: str,
+) -> None:
+    chat_id = str(pending_entry.get("chat_id", "")).strip()
+    if not chat_id:
+        return
+    await telegram_bot.send_message(
+        chat_id=chat_id,
+        text=(
+            f"{bot.report_title('✅ AKUN TELEGRAM DI-APPROVE')}\n\n"
+            f"{bot.REPORT_SEPARATOR}\n"
+            f"👤 Nama teknisi: {bot.escape(matched_name)}\n"
+            f"🆔 NIK: {bot.escape(pending_entry.get('nik', '-'))}\n\n"
+            "Akun Telegram Anda sudah dihubungkan ke data teknisi.\n"
+            "Silakan gunakan /isi untuk melakukan absen."
+        ),
+        parse_mode="HTML",
+    )
+
+
+async def notify_pending_account_rejected_web(
+    telegram_bot: TelegramBot,
+    pending_entry: dict[str, str],
+    reason: str,
+) -> None:
+    chat_id = str(pending_entry.get("chat_id", "")).strip()
+    if not chat_id:
+        return
+    await telegram_bot.send_message(
+        chat_id=chat_id,
+        text=(
+            f"{bot.report_title('❌ PENGAJUAN AKUN BELUM DISETUJUI')}\n\n"
+            f"{bot.REPORT_SEPARATOR}\n"
+            f"🆔 NIK: {bot.escape(pending_entry.get('nik', '-'))}\n"
+            f"📋 Alasan: {bot.escape(reason)}\n\n"
+            "Silakan hubungi owner/admin lalu coba lagi bila data sudah benar."
+        ),
+        parse_mode="HTML",
+    )
+
+
 def build_group_overview(stats: dict[str, Any]) -> list[dict[str, Any]]:
     overview: dict[str, dict[str, Any]] = {
         group_name: {"name": group_name, "total": 0, "present": 0, "absent": 0, "percent": 0.0}
         for group_name in bot.REPORT_GROUP_ORDER
     }
+    profile_map = stats.get("technician_profiles") or {}
 
     for nama in stats["semua_teknisi"]:
-        profile = bot.get_teknisi_profile(nama)
+        profile = profile_map.get(nama) or bot.get_teknisi_profile(nama)
         group_name = bot.map_real_job_to_report_group(profile.get("real_job", ""))
         if not group_name:
             continue
@@ -85,6 +1339,9 @@ def build_group_overview(stats: dict[str, Any]) -> list[dict[str, Any]]:
 
 
 def build_attendance_trend(target_date: datetime | None = None, days: int = 14) -> list[dict[str, Any]]:
+    if web_db_read_enabled():
+        return build_db_attendance_trend(target_date, days)
+
     end_date = (target_date or bot.get_target_absen_date()).date()
     start_date = end_date - timedelta(days=days - 1)
     headers = bot.sheet_call("row_values", 1)
@@ -135,6 +1392,57 @@ def build_attendance_trend(target_date: datetime | None = None, days: int = 14) 
     return series
 
 
+def build_db_attendance_trend(target_date: datetime | None = None, days: int = 14) -> list[dict[str, Any]]:
+    end_date = (target_date or bot.get_target_absen_date()).date()
+    start_date = end_date - timedelta(days=days - 1)
+    technicians = postgres_store.fetch_technicians()
+    total_teknisi = len(technicians)
+    all_rows = postgres_store.fetch_attendance_between_dates(start_date, end_date)
+
+    attendance_by_day: dict[str, dict[str, dict[str, Any]]] = {}
+    for row in all_rows:
+        attendance_date = row.get("attendance_date")
+        full_name = str(row.get("full_name") or "").strip()
+        if not attendance_date or not full_name:
+            continue
+        tanggal_label = attendance_date.strftime("%d/%m/%Y")
+        normalized_name = str(row.get("normalized_name") or postgres_store.normalize_name(full_name))
+        day_entries = attendance_by_day.setdefault(tanggal_label, {})
+        previous = day_entries.get(normalized_name)
+        current_time = row.get("input_time")
+        previous_time = previous.get("input_time") if previous else None
+        if previous is None:
+            day_entries[normalized_name] = row
+        elif current_time and previous_time and current_time < previous_time:
+            day_entries[normalized_name] = row
+        elif current_time and previous_time is None:
+            day_entries[normalized_name] = row
+
+    series: list[dict[str, Any]] = []
+    for offset in range(days):
+        current_date = start_date + timedelta(days=offset)
+        tanggal_label = current_date.strftime("%d/%m/%Y")
+        entries = attendance_by_day.get(tanggal_label, {})
+        hadir = len(entries)
+        telat = sum(1 for row in entries.values() if is_late_attendance_row(row))
+        tepat = max(hadir - telat, 0)
+        belum = max(total_teknisi - hadir, 0)
+        percent = round((hadir / total_teknisi) * 100, 1) if total_teknisi else 0.0
+        series.append(
+            {
+                "date": tanggal_label,
+                "short_label": current_date.strftime("%d/%m"),
+                "hadir": hadir,
+                "belum": belum,
+                "telat": telat,
+                "tepat": tepat,
+                "percent": percent,
+                "total": total_teknisi,
+            }
+        )
+    return series
+
+
 def build_attendance_heatmap(target_date: datetime | None = None, days: int = 35) -> list[dict[str, Any]]:
     trend = build_attendance_trend(target_date, days)
     heatmap: list[dict[str, Any]] = []
@@ -163,9 +1471,280 @@ def build_attendance_heatmap(target_date: datetime | None = None, days: int = 35
     return heatmap
 
 
+def build_web_late_ranking(target_date: datetime | None = None, limit: int = 10) -> list[tuple[str, int]]:
+    if not web_db_read_enabled():
+        return bot.build_late_ranking(bot.sheet_call("row_values", 1))[:limit]
+
+    end_date = (target_date or bot.get_target_absen_date()).date()
+    start_date = datetime(2020, 1, 1).date()
+    rows = postgres_store.fetch_attendance_between_dates(start_date, end_date)
+    late_dates_by_name: dict[str, set[str]] = {}
+    display_name_by_key: dict[str, str] = {}
+    for row in rows:
+        if not is_late_attendance_row(row):
+            continue
+        full_name = str(row.get("full_name") or "").strip()
+        attendance_date = row.get("attendance_date")
+        if not full_name or not attendance_date:
+            continue
+        normalized_name = str(row.get("normalized_name") or postgres_store.normalize_name(full_name))
+        display_name_by_key.setdefault(normalized_name, full_name)
+        late_dates_by_name.setdefault(normalized_name, set()).add(attendance_date.strftime("%Y-%m-%d"))
+
+    ranking = [
+        (display_name_by_key.get(normalized_name, normalized_name), len(dates))
+        for normalized_name, dates in late_dates_by_name.items()
+    ]
+    ranking.sort(key=lambda item: (-item[1], item[0]))
+    return ranking[:limit]
+
+
+def summarize_ops_entries(selected_date: str, filtered_rows: list[dict[str, Any]]) -> dict[str, Any]:
+    filtered_rows.sort(key=lambda item: item["parsed_timestamp"], reverse=True)
+
+    status_counts = {"PENDING": 0, "APPROVED": 0, "COMPLETED": 0, "REJECTED": 0}
+    method_counts: dict[str, int] = {}
+    purpose_counts: dict[str, int] = {}
+    total_nominal = 0
+    total_approved = 0
+    for item in filtered_rows:
+        status_counts[item["status"]] = status_counts.get(item["status"], 0) + 1
+        total_nominal += item["nominal"] or 0
+        total_approved += item["approved"] or 0
+        metode = item["metode"] or "LAINNYA"
+        method_counts[metode] = method_counts.get(metode, 0) + 1
+        for purpose in [segment.strip().upper() for segment in str(item["keperluan"]).split(",") if segment.strip()]:
+            purpose_counts[purpose] = purpose_counts.get(purpose, 0) + 1
+
+    top_methods = sorted(method_counts.items(), key=lambda pair: (-pair[1], pair[0]))[:5]
+    top_purposes = sorted(purpose_counts.items(), key=lambda pair: (-pair[1], pair[0]))[:5]
+    return {
+        "date": selected_date,
+        "total_requests": len(filtered_rows),
+        "total_nominal": bot.format_rupiah(total_nominal),
+        "total_approved": bot.format_rupiah(total_approved),
+        "status_counts": status_counts,
+        "status_chart": [
+            {"label": label.title(), "value": value}
+            for label, value in status_counts.items()
+        ],
+        "top_methods": top_methods,
+        "top_purposes": top_purposes,
+        "latest_requests": filtered_rows[:50],
+        "source": "Supabase" if web_db_read_enabled() else "Google Sheets",
+    }
+
+
+def build_ops_overview_from_db(target_date: datetime | None = None) -> dict[str, Any]:
+    target = target_date or bot.get_target_absen_date()
+    selected_date = target.strftime("%d/%m/%Y")
+    fallback_timestamp = datetime.min.replace(tzinfo=bot.LOCAL_TIMEZONE)
+    db_rows = postgres_store.fetch_ops_requests(target_date=target.date(), limit=2000)
+    filtered_rows: list[dict[str, Any]] = []
+    for row in db_rows:
+        payload = bot.build_ops_payload_from_db_row(row)
+        timestamp_value = payload.get("timestamp", "")
+        filtered_rows.append(
+            {
+                "request_id": payload.get("request_id", ""),
+                "timestamp": timestamp_value,
+                "parsed_timestamp": bot.parse_sheet_timestamp(timestamp_value) or fallback_timestamp,
+                "nama_teknisi": payload.get("nama_teknisi", ""),
+                "keperluan": payload.get("keperluan", ""),
+                "nominal": bot.parse_positive_integer(payload.get("nominal", "")) or 0,
+                "approved": bot.parse_positive_integer(payload.get("nominal_approved", "")) or 0,
+                "metode": payload.get("metode", ""),
+                "status": (payload.get("status") or "PENDING").upper(),
+                "plat": payload.get("plat", ""),
+                "approved_by": payload.get("approved_by", ""),
+            }
+        )
+    return summarize_ops_entries(selected_date, filtered_rows)
+
+
+def summarize_surat_tugas_entries(selected_date: str, filtered_rows: list[dict[str, Any]]) -> dict[str, Any]:
+    filtered_rows.sort(key=lambda item: item["parsed_timestamp"], reverse=True)
+
+    destination_counts: dict[str, int] = {}
+    transport_counts: dict[str, int] = {}
+    total_personnel = 0
+    for item in filtered_rows:
+        total_personnel += item["jumlah_teknisi"] or 0
+        destination = item["kota_tujuan"] or "TANPA TUJUAN"
+        transport = item["transportasi"] or "LAINNYA"
+        destination_counts[destination] = destination_counts.get(destination, 0) + 1
+        transport_counts[transport] = transport_counts.get(transport, 0) + 1
+
+    top_destinations = sorted(destination_counts.items(), key=lambda pair: (-pair[1], pair[0]))[:5]
+    top_transport = sorted(transport_counts.items(), key=lambda pair: (-pair[1], pair[0]))[:5]
+    return {
+        "date": selected_date,
+        "total_requests": len(filtered_rows),
+        "total_personnel": total_personnel,
+        "latest_requests": filtered_rows[:50],
+        "top_destinations": top_destinations,
+        "top_transport": top_transport,
+        "source": "Supabase" if web_db_read_enabled() else "Google Sheets",
+    }
+
+
+def build_surat_tugas_overview_from_db(target_date: datetime | None = None) -> dict[str, Any]:
+    target = target_date or bot.get_target_absen_date()
+    selected_date = target.strftime("%d/%m/%Y")
+    fallback_timestamp = datetime.min.replace(tzinfo=bot.LOCAL_TIMEZONE)
+    db_rows = postgres_store.fetch_surat_tugas_requests(target_date=target.date(), limit=2000)
+    filtered_rows: list[dict[str, Any]] = []
+    for row in db_rows:
+        payload = bot.build_surat_tugas_payload_from_db_row(row)
+        timestamp_value = payload.get("TIMESTAMP", "")
+        filtered_rows.append(
+            {
+                "request_id": payload.get("REQUEST ID", ""),
+                "timestamp": timestamp_value,
+                "parsed_timestamp": bot.parse_sheet_timestamp(timestamp_value) or fallback_timestamp,
+                "nama_teknisi": payload.get("NAMA TEKNISI", ""),
+                "jumlah_teknisi": bot.parse_positive_integer(payload.get("JUMLAH TEKNISI", "")) or 0,
+                "perihal": payload.get("PERIHAL PEKERJAAN", ""),
+                "lokasi": payload.get("DI LOKASI", ""),
+                "kota_asal": payload.get("KOTA ASAL", ""),
+                "kota_tujuan": payload.get("KOTA TUJUAN", ""),
+                "tanggal_mulai": payload.get("TANGGAL MULAI", ""),
+                "tanggal_selesai": payload.get("TANGGAL SELESAI", ""),
+                "rifo_ta": payload.get("RIFO /TA", ""),
+                "penginapan": payload.get("PENGINAPAN", ""),
+                "transportasi": payload.get("TRANSPORTASI", ""),
+                "cc": payload.get("CC", ""),
+                "requester": payload.get("REQUESTER FULL NAME", "") or payload.get("REQUESTER USERNAME", ""),
+            }
+        )
+    return summarize_surat_tugas_entries(selected_date, filtered_rows)
+
+
+def build_ops_detail_overview(request_id: str) -> dict[str, Any] | None:
+    if not web_db_read_enabled():
+        return None
+
+    row = postgres_store.get_ops_request(request_id)
+    if not row:
+        return None
+
+    payload = bot.build_ops_payload_from_db_row(row)
+    events = []
+    try:
+        events = postgres_store.fetch_ops_request_events(payload.get("request_id") or request_id, limit=100)
+    except Exception as exc:
+        bot.logger.warning("Gagal membaca event OPS dari Supabase", exc_info=exc)
+
+    def amount(key: str) -> str:
+        value = bot.parse_positive_integer(payload.get(key, ""))
+        return bot.format_rupiah(value or 0)
+
+    evidence_fields = [
+        ("Plat", "plat_evident", "plat_evident_analysis"),
+        ("ODO Sebelum", "odo_sebelum_evident", "odo_sebelum_analysis"),
+        ("Bukti Transfer", "bukti_tf", ""),
+        ("ODO Sesudah", "odo_sesudah_evident", "odo_sesudah_analysis"),
+        ("Nota", "nota", ""),
+    ]
+    evidences = [
+        {
+            "label": label,
+            "path": payload.get(path_key, ""),
+            "analysis": payload.get(analysis_key, "") if analysis_key else "",
+        }
+        for label, path_key, analysis_key in evidence_fields
+        if payload.get(path_key, "") or (analysis_key and payload.get(analysis_key, ""))
+    ]
+    formatted_events = []
+    for event in events:
+        event_time = event.get("event_time")
+        formatted_events.append(
+            {
+                "time": event_time.strftime("%d/%m/%Y %H:%M:%S") if hasattr(event_time, "strftime") else "",
+                "type": str(event.get("event_type") or "").upper(),
+                "actor": str(event.get("actor_full_name") or event.get("actor_username") or event.get("actor_user_id") or ""),
+                "detail": str(event.get("detail") or ""),
+            }
+        )
+    return {
+        "request_id": payload.get("request_id") or request_id,
+        "status": payload.get("status") or "PENDING",
+        "timestamp": payload.get("timestamp", ""),
+        "tanggal": payload.get("tanggal", ""),
+        "nama_teknisi": payload.get("nama_teknisi", ""),
+        "jumlah_teknisi": payload.get("jumlah_teknisi", ""),
+        "nik": payload.get("nik", ""),
+        "keperluan": payload.get("keperluan", ""),
+        "detail_keperluan": payload.get("detail_keperluan", ""),
+        "tujuan": payload.get("tujuan", ""),
+        "nominal": amount("nominal"),
+        "nominal_approved": amount("nominal_approved"),
+        "metode": payload.get("metode", ""),
+        "no_rek": payload.get("no_rek", ""),
+        "plat": payload.get("plat", ""),
+        "jenis": payload.get("jenis", ""),
+        "odo_sebelum": payload.get("odo_sebelum", ""),
+        "odo_sesudah": payload.get("odo_sesudah", ""),
+        "requester": payload.get("requester_full_name") or payload.get("requester_username") or payload.get("requester_chat_id"),
+        "requester_chat_id": payload.get("requester_chat_id", ""),
+        "sto": payload.get("sto", ""),
+        "service_area": payload.get("service_area", ""),
+        "job_id_real": payload.get("job_id_real", ""),
+        "approved_by": payload.get("approved_by", ""),
+        "approved_at": payload.get("approved_at", ""),
+        "completed_at": payload.get("completed_at", ""),
+        "catatan_owner": payload.get("catatan_owner", ""),
+        "evidences": evidences,
+        "events": formatted_events,
+        "raw_payload": row.get("raw_payload") if isinstance(row.get("raw_payload"), dict) else {},
+    }
+
+
+def build_surat_tugas_detail_overview(request_id: str) -> dict[str, Any] | None:
+    if not web_db_read_enabled():
+        return None
+
+    row = postgres_store.get_surat_tugas_request(request_id)
+    if not row:
+        return None
+
+    payload = bot.build_surat_tugas_payload_from_db_row(row)
+    tanggal_berangkat = payload.get("TANGGAL BERANGKAT") or payload.get("TANGGAL MULAI", "")
+    tanggal_kembali = payload.get("TANGGAL KEMBALI") or payload.get("TANGGAL SELESAI", "")
+    return {
+        "request_id": payload.get("REQUEST ID") or request_id,
+        "timestamp": payload.get("TIMESTAMP", ""),
+        "tanggal_input": payload.get("TANGGAL INPUT", ""),
+        "nama_teknisi": payload.get("NAMA TEKNISI", ""),
+        "nik": payload.get("NIK", ""),
+        "jumlah_teknisi": payload.get("JUMLAH TEKNISI", ""),
+        "perihal": payload.get("PERIHAL PEKERJAAN", ""),
+        "lokasi": payload.get("DI LOKASI", ""),
+        "kota_asal": payload.get("KOTA ASAL", ""),
+        "kota_tujuan": payload.get("KOTA TUJUAN", ""),
+        "tanggal_berangkat": tanggal_berangkat,
+        "tanggal_kembali": tanggal_kembali,
+        "tanggal_mulai": payload.get("TANGGAL MULAI", ""),
+        "tanggal_selesai": payload.get("TANGGAL SELESAI", ""),
+        "rifo_ta": payload.get("RIFO /TA", ""),
+        "penginapan": payload.get("PENGINAPAN", ""),
+        "transportasi": payload.get("TRANSPORTASI", ""),
+        "cc": payload.get("CC", ""),
+        "requester": payload.get("REQUESTER FULL NAME") or payload.get("REQUESTER USERNAME") or payload.get("REQUESTER CHAT ID"),
+        "requester_username": payload.get("REQUESTER USERNAME", ""),
+        "requester_chat_id": payload.get("REQUESTER CHAT ID", ""),
+        "formatted_message": payload.get("FORMAT HASIL", ""),
+        "status": str(row.get("status") or "CREATED").upper(),
+        "raw_payload": row.get("raw_payload") if isinstance(row.get("raw_payload"), dict) else {},
+    }
+
+
 def build_ops_overview(target_date: datetime | None = None) -> dict[str, Any]:
     selected_date = (target_date or bot.get_target_absen_date()).strftime("%d/%m/%Y")
     fallback_timestamp = datetime.min.replace(tzinfo=bot.LOCAL_TIMEZONE)
+    if web_db_read_enabled():
+        return build_ops_overview_from_db(target_date)
+
     headers, all_rows = bot.get_sbb_headers_and_rows()
     tanggal_column = bot.find_form_column_index(headers, "tanggal", "date")
     timestamp_column = bot.find_form_column_index(headers, "timestamp", "waktu", "datetime")
@@ -201,41 +1780,319 @@ def build_ops_overview(target_date: datetime | None = None) -> dict[str, Any]:
             }
         )
 
-    filtered_rows.sort(key=lambda item: item["parsed_timestamp"], reverse=True)
+    return summarize_ops_entries(selected_date, filtered_rows)
 
-    status_counts = {"PENDING": 0, "APPROVED": 0, "COMPLETED": 0, "REJECTED": 0}
-    method_counts: dict[str, int] = {}
-    purpose_counts: dict[str, int] = {}
-    total_nominal = 0
-    total_approved = 0
-    for item in filtered_rows:
-        status_counts[item["status"]] = status_counts.get(item["status"], 0) + 1
-        total_nominal += item["nominal"] or 0
-        total_approved += item["approved"] or 0
-        metode = item["metode"] or "LAINNYA"
-        method_counts[metode] = method_counts.get(metode, 0) + 1
-        for purpose in [segment.strip().upper() for segment in str(item["keperluan"]).split(",") if segment.strip()]:
-            purpose_counts[purpose] = purpose_counts.get(purpose, 0) + 1
 
-    top_methods = sorted(method_counts.items(), key=lambda pair: (-pair[1], pair[0]))[:5]
-    top_purposes = sorted(purpose_counts.items(), key=lambda pair: (-pair[1], pair[0]))[:5]
+def build_surat_tugas_overview(target_date: datetime | None = None) -> dict[str, Any]:
+    selected_date = (target_date or bot.get_target_absen_date()).strftime("%d/%m/%Y")
+    fallback_timestamp = datetime.min.replace(tzinfo=bot.LOCAL_TIMEZONE)
+    if web_db_read_enabled():
+        return build_surat_tugas_overview_from_db(target_date)
+
+    headers, all_rows = bot.get_surat_tugas_headers_and_rows()
+    tanggal_input_column = bot.find_form_column_index(headers, "tanggal input", "tanggal", "date")
+    timestamp_column = bot.find_form_column_index(headers, "timestamp", "waktu", "datetime")
+    request_id_column = bot.find_form_column_index(headers, "request id", "id request", "id")
+    nama_column = bot.find_form_column_index(headers, "nama teknisi", "nama")
+    jumlah_column = bot.find_form_column_index(headers, "jumlah teknisi", "jumlah")
+    perihal_column = bot.find_form_column_index(headers, "perihal pekerjaan", "perihal")
+    lokasi_column = bot.find_form_column_index(headers, "di lokasi", "lokasi")
+    asal_column = bot.find_form_column_index(headers, "kota asal")
+    tujuan_column = bot.find_form_column_index(headers, "kota tujuan")
+    mulai_column = bot.find_form_column_index(headers, "tanggal mulai")
+    selesai_column = bot.find_form_column_index(headers, "tanggal selesai")
+    rifo_column = bot.find_form_column_index(headers, "rifo /ta", "rifo/ta", "rifo ta")
+    penginapan_column = bot.find_form_column_index(headers, "penginapan")
+    transportasi_column = bot.find_form_column_index(headers, "transportasi")
+    cc_column = bot.find_form_column_index(headers, "cc")
+    requester_column = bot.find_form_column_index(headers, "requester full name", "requester")
+
+    filtered_rows: list[dict[str, Any]] = []
+    for row in all_rows[1:]:
+        tanggal = row[tanggal_input_column - 1].strip() if tanggal_input_column and len(row) >= tanggal_input_column else ""
+        if tanggal != selected_date:
+            continue
+        timestamp_value = row[timestamp_column - 1].strip() if timestamp_column and len(row) >= timestamp_column else ""
+        jumlah_teknisi = bot.parse_positive_integer(row[jumlah_column - 1]) if jumlah_column and len(row) >= jumlah_column else 0
+        filtered_rows.append(
+            {
+                "request_id": row[request_id_column - 1].strip() if request_id_column and len(row) >= request_id_column else "",
+                "timestamp": timestamp_value,
+                "parsed_timestamp": bot.parse_sheet_timestamp(timestamp_value) or fallback_timestamp,
+                "nama_teknisi": row[nama_column - 1].strip() if nama_column and len(row) >= nama_column else "",
+                "jumlah_teknisi": jumlah_teknisi or 0,
+                "perihal": row[perihal_column - 1].strip() if perihal_column and len(row) >= perihal_column else "",
+                "lokasi": row[lokasi_column - 1].strip() if lokasi_column and len(row) >= lokasi_column else "",
+                "kota_asal": row[asal_column - 1].strip() if asal_column and len(row) >= asal_column else "",
+                "kota_tujuan": row[tujuan_column - 1].strip() if tujuan_column and len(row) >= tujuan_column else "",
+                "tanggal_mulai": row[mulai_column - 1].strip() if mulai_column and len(row) >= mulai_column else "",
+                "tanggal_selesai": row[selesai_column - 1].strip() if selesai_column and len(row) >= selesai_column else "",
+                "rifo_ta": row[rifo_column - 1].strip() if rifo_column and len(row) >= rifo_column else "",
+                "penginapan": row[penginapan_column - 1].strip() if penginapan_column and len(row) >= penginapan_column else "",
+                "transportasi": row[transportasi_column - 1].strip() if transportasi_column and len(row) >= transportasi_column else "",
+                "cc": row[cc_column - 1].strip() if cc_column and len(row) >= cc_column else "",
+                "requester": row[requester_column - 1].strip() if requester_column and len(row) >= requester_column else "",
+            }
+        )
+
+    return summarize_surat_tugas_entries(selected_date, filtered_rows)
+
+
+def build_jadwal_kehadiran_overview(target_month: datetime) -> dict[str, Any]:
+    headers, all_rows = bot.get_jadwal_kehadiran_headers_and_rows(target_month)
+    timestamp_column = bot.find_form_column_index(headers, "timestamp input", "timestamp", "waktu")
+    tanggal_column = bot.find_form_column_index(headers, "tanggal", "date")
+    group_column = bot.find_form_column_index(headers, "group", "grup")
+    nama_column = bot.find_form_column_index(headers, "nama teknisi", "nama")
+    nik_column = bot.find_form_column_index(headers, "nik")
+    status_column = bot.find_form_column_index(headers, "status")
+    input_by_column = bot.find_form_column_index(headers, "input by", "input")
+
+    fallback_timestamp = datetime.min.replace(tzinfo=bot.LOCAL_TIMEZONE)
+    deduped_entries: dict[tuple[str, str, str], dict[str, Any]] = {}
+    skipped_rows = 0
+
+    for row in all_rows[1:]:
+        tanggal_value = row[tanggal_column - 1].strip() if tanggal_column and len(row) >= tanggal_column else ""
+        parsed_date = bot.parse_surat_tugas_date(tanggal_value)
+        if parsed_date is None or parsed_date.year != target_month.year or parsed_date.month != target_month.month:
+            if tanggal_value.strip():
+                skipped_rows += 1
+            continue
+
+        group_name = (
+            row[group_column - 1].strip().upper()
+            if group_column and len(row) >= group_column
+            else ""
+        )
+        if not group_name:
+            skipped_rows += 1
+            continue
+
+        nama = row[nama_column - 1].strip() if nama_column and len(row) >= nama_column else ""
+        nik = row[nik_column - 1].strip() if nik_column and len(row) >= nik_column else ""
+        person_key = nik or nama.upper()
+        if not person_key:
+            skipped_rows += 1
+            continue
+
+        timestamp_value = row[timestamp_column - 1].strip() if timestamp_column and len(row) >= timestamp_column else ""
+        parsed_timestamp = bot.parse_sheet_timestamp(timestamp_value) or fallback_timestamp
+        status = bot.normalize_jadwal_status(row[status_column - 1].strip() if status_column and len(row) >= status_column else "")
+        if not status:
+            skipped_rows += 1
+            continue
+
+        dedupe_key = (parsed_date.strftime("%Y-%m-%d"), group_name, person_key)
+        previous = deduped_entries.get(dedupe_key)
+        if previous is None or parsed_timestamp >= previous["parsed_timestamp"]:
+            deduped_entries[dedupe_key] = {
+                "date": parsed_date,
+                "group": group_name,
+                "nama": nama,
+                "nik": nik,
+                "status": status,
+                "input_by": row[input_by_column - 1].strip() if input_by_column and len(row) >= input_by_column else "",
+                "parsed_timestamp": parsed_timestamp,
+            }
+
+    per_group_daily: dict[str, dict[str, dict[str, Any]]] = {}
+    for entry in deduped_entries.values():
+        group_name = entry["group"]
+        date_key = entry["date"].strftime("%Y-%m-%d")
+        bucket = per_group_daily.setdefault(group_name, {}).setdefault(
+            date_key,
+            {
+                "date": entry["date"],
+                "total": 0,
+                "hadir": 0,
+                "cuti": 0,
+                "izin": 0,
+                "libur": 0,
+                "lainnya": 0,
+            },
+        )
+        bucket["total"] += 1
+        if entry["status"] == "HADIR":
+            bucket["hadir"] += 1
+        elif entry["status"] == "CUTI":
+            bucket["cuti"] += 1
+        elif entry["status"] == "IZIN":
+            bucket["izin"] += 1
+        elif entry["status"] == "LIBUR":
+            bucket["libur"] += 1
+        else:
+            bucket["lainnya"] += 1
+
+    known_groups = list(bot.JADWAL_GROUP_ORDER)
+    extra_groups = sorted(group for group in per_group_daily if group not in known_groups)
+    group_order = known_groups + extra_groups
+
+    days_in_month = calendar.monthrange(target_month.year, target_month.month)[1]
+    group_sections: list[dict[str, Any]] = []
+    global_totals = {"total": 0, "hadir": 0, "cuti": 0, "izin": 0, "libur": 0, "lainnya": 0}
+
+    for group_name in group_order:
+        daily_map = per_group_daily.get(group_name, {})
+        daily_rows: list[dict[str, Any]] = []
+        monthly_totals = {"total": 0, "hadir": 0, "cuti": 0, "izin": 0, "libur": 0, "lainnya": 0, "active_days": 0}
+
+        for day in range(1, days_in_month + 1):
+            current_date = target_month.replace(day=day)
+            date_key = current_date.strftime("%Y-%m-%d")
+            counts = daily_map.get(
+                date_key,
+                {"date": current_date, "total": 0, "hadir": 0, "cuti": 0, "izin": 0, "libur": 0, "lainnya": 0},
+            )
+            hadir_percent = round((counts["hadir"] / counts["total"]) * 100, 1) if counts["total"] else 0.0
+            if counts["total"]:
+                monthly_totals["active_days"] += 1
+            daily_rows.append(
+                {
+                    "date": current_date.strftime("%d/%m/%Y"),
+                    "day_label": current_date.strftime("%d %b"),
+                    "weekday": current_date.strftime("%a"),
+                    "total": counts["total"],
+                    "hadir": counts["hadir"],
+                    "cuti": counts["cuti"],
+                    "izin": counts["izin"],
+                    "libur": counts["libur"],
+                    "lainnya": counts["lainnya"],
+                    "hadir_percent": hadir_percent,
+                }
+            )
+            for key in ("total", "hadir", "cuti", "izin", "libur", "lainnya"):
+                monthly_totals[key] += counts[key]
+
+        monthly_percent = round((monthly_totals["hadir"] / monthly_totals["total"]) * 100, 1) if monthly_totals["total"] else 0.0
+        for key in global_totals:
+            global_totals[key] += monthly_totals[key]
+        group_sections.append(
+            {
+                "name": group_name,
+                "daily_rows": daily_rows,
+                "monthly_totals": monthly_totals,
+                "monthly_percent": monthly_percent,
+            }
+        )
+
+    global_percent = round((global_totals["hadir"] / global_totals["total"]) * 100, 1) if global_totals["total"] else 0.0
+    month_label = f"{bot.SURAT_TUGAS_MONTH_NAMES[target_month.month]} {target_month.year}"
     return {
-        "date": selected_date,
-        "total_requests": len(filtered_rows),
-        "total_nominal": bot.format_rupiah(total_nominal),
-        "total_approved": bot.format_rupiah(total_approved),
-        "status_counts": status_counts,
-        "status_chart": [
-            {"label": label.title(), "value": value}
-            for label, value in status_counts.items()
-        ],
-        "top_methods": top_methods,
-        "top_purposes": top_purposes,
-        "latest_requests": filtered_rows[:6],
+        "month_value": target_month.strftime("%Y-%m"),
+        "month_label": month_label,
+        "group_sections": group_sections,
+        "global_totals": global_totals,
+        "global_percent": global_percent,
+        "group_count": len(group_sections),
+        "sheet_headers": bot.JADWAL_KEHADIRAN_HEADERS,
+        "entry_count": len(deduped_entries),
+        "skipped_rows": skipped_rows,
+        "sheet_name": bot.JADWAL_KEHADIRAN_WORKSHEET_NAME,
     }
 
 
+def db_attendance_to_web_entry(row: dict[str, Any]) -> dict[str, str]:
+    if not row:
+        return {}
+    return {
+        "timestamp": str(row.get("input_time_text") or ""),
+        "tanggal_absen": str(row.get("attendance_date_text") or ""),
+        "keterangan": str(row.get("keterangan") or ""),
+        "stream": str(row.get("stream") or ""),
+        "status_absen": str(row.get("status_absen") or ""),
+        "freetext": "",
+        "evident": str(row.get("evident_drive_url") or row.get("evident_file_name") or ""),
+    }
+
+
+def get_db_teknisi_profile(nama: str) -> dict[str, Any]:
+    target_key = postgres_store.normalize_name(nama)
+    for technician in postgres_store.fetch_technicians():
+        full_name = str(technician.get("full_name") or "").strip()
+        if postgres_store.normalize_name(full_name) != target_key:
+            continue
+        return build_db_technician_profiles([technician]).get(full_name, {})
+    return {}
+
+
+def get_web_teknisi_profile(nama: str) -> dict[str, Any]:
+    if web_db_read_enabled():
+        return get_db_teknisi_profile(nama)
+    return bot.get_teknisi_profile(nama)
+
+
+def get_web_teknisi_names() -> list[str]:
+    if web_db_read_enabled():
+        return [
+            str(technician.get("full_name") or "").strip()
+            for technician in postgres_store.fetch_technicians()
+            if str(technician.get("full_name") or "").strip()
+        ]
+    return bot.get_teknisi_options()
+
+
+def get_web_latest_absen_for_teknisi(nama: str) -> dict[str, str]:
+    if web_db_read_enabled():
+        rows = postgres_store.fetch_recent_attendance_for_name(nama, 1)
+        return db_attendance_to_web_entry(rows[0]) if rows else {}
+    return bot.get_latest_absen_for_teknisi(nama)
+
+
+def build_db_teknisi_rows(target_date: datetime | None = None) -> list[dict[str, Any]]:
+    target = target_date or bot.get_target_absen_date()
+    stats = build_db_absen_stats(target)
+    technicians = postgres_store.fetch_technicians()
+    today_rows = postgres_store.fetch_attendance_for_date(target)
+    latest_rows = postgres_store.fetch_latest_attendance()
+    today_by_name = {
+        str(row.get("normalized_name") or postgres_store.normalize_name(row.get("full_name"))): row
+        for row in today_rows
+        if row.get("full_name")
+    }
+    latest_by_name = {
+        str(row.get("normalized_name") or postgres_store.normalize_name(row.get("full_name"))): row
+        for row in latest_rows
+        if row.get("full_name")
+    }
+    profile_map = build_db_technician_profiles(technicians)
+    rows: list[dict[str, Any]] = []
+
+    for nama in stats["semua_teknisi"]:
+        normalized_name = postgres_store.normalize_name(nama)
+        profile = profile_map.get(nama) or {}
+        today_attendance = today_by_name.get(normalized_name)
+        latest = today_attendance or latest_by_name.get(normalized_name) or {}
+        latest_entry = db_attendance_to_web_entry(latest)
+        real_job = profile.get("real_job") or bot.normalize_real_job_label(str(latest.get("job_id_real") or ""))
+        group_name = bot.map_real_job_to_report_group(real_job) or real_job or "-"
+        is_present_today = nama in stats["hadir_set"]
+        rows.append(
+            {
+                "nama": nama,
+                "nik": profile.get("nik", "") or str(latest.get("nik") or ""),
+                "real_job": real_job,
+                "group_name": group_name,
+                "sto": profile.get("sto", ""),
+                "username": profile.get("telegram_username", "") or str(latest.get("telegram_username") or ""),
+                "chat_id": profile.get("telegram_chat_id", "") or str(latest.get("telegram_user_id") or ""),
+                "is_present_today": is_present_today,
+                "status_today": "SUDAH ABSEN" if is_present_today else "BELUM ABSEN",
+                "latest_timestamp": latest_entry.get("timestamp", ""),
+                "latest_keterangan": latest_entry.get("keterangan", ""),
+                "latest_status_absen": latest_entry.get("status_absen", ""),
+                "latest_stream": latest_entry.get("stream", ""),
+            }
+        )
+
+    rows.sort(key=lambda item: (item["status_today"] != "BELUM ABSEN", item["nama"]))
+    return rows
+
+
 def build_teknisi_rows(target_date: datetime | None = None) -> list[dict[str, Any]]:
+    if web_db_read_enabled():
+        return build_db_teknisi_rows(target_date)
+
     stats = bot.build_absen_stats(target_date)
     target_label = stats["tanggal_absen"]
     rows: list[dict[str, Any]] = []
@@ -245,7 +2102,7 @@ def build_teknisi_rows(target_date: datetime | None = None) -> list[dict[str, An
         latest = bot.get_latest_absen_for_teknisi(nama)
         is_present_today = nama in stats["hadir_set"]
         latest_for_today = latest if latest.get("tanggal_absen") == target_label else {}
-        group_name = bot.map_real_job_to_report_group(profile.get("real_job", "")) or "-"
+        group_name = bot.map_real_job_to_report_group(profile.get("real_job", "")) or profile.get("real_job", "") or "-"
         rows.append(
             {
                 "nama": nama,
@@ -269,6 +2126,12 @@ def build_teknisi_rows(target_date: datetime | None = None) -> list[dict[str, An
 
 
 def build_recent_attendance(nama: str, limit: int = 7) -> list[dict[str, str]]:
+    if web_db_read_enabled():
+        return [
+            db_attendance_to_web_entry(row)
+            for row in postgres_store.fetch_recent_attendance_for_name(nama, limit)
+        ]
+
     headers = bot.sheet_call("row_values", 1)
     all_rows = bot.sheet_call("get_all_values")
     nama_column = bot.get_nama_teknisi_column_index(headers)
@@ -356,15 +2219,354 @@ def extract_uploaded_file_text(uploaded_file: Any, max_chars: int = 12000) -> st
     return ""
 
 
+def approve_pending_account_web_action(identifier: str) -> tuple[bool, str]:
+    pending_entry = bot.find_pending_approval_entry(identifier)
+    if pending_entry is None:
+        return False, "Request akun pending tidak ditemukan."
+
+    if bot.db_write_available() and postgres_store is not None:
+        technician = postgres_store.get_technician_by_nik(pending_entry["nik"])
+        if technician is None:
+            return False, f"NIK {pending_entry['nik']} tidak ditemukan di Supabase technicians."
+
+        existing_chat = postgres_store.get_technician_by_chat_id(pending_entry.get("chat_id", ""))
+        if (
+            existing_chat
+            and bot.normalize_nik_key(str(existing_chat.get("nik") or "")) != bot.normalize_nik_key(pending_entry["nik"])
+        ):
+            return False, f"Chat ID pending ini sudah terhubung ke {existing_chat.get('full_name', '-') or '-'}."
+
+        if not postgres_store.update_technician_contact_by_nik(
+            pending_entry["nik"],
+            pending_entry.get("username", ""),
+            pending_entry.get("chat_id", ""),
+        ):
+            return False, "Kontak teknisi belum berhasil diupdate di Supabase."
+        postgres_store.resolve_pending_account_approval(
+            pending_entry.get("key") or pending_entry["nik"],
+            "APPROVED",
+            actor_full_name=WEB_APPROVAL_ACTOR,
+        )
+        matched_name = str(technician.get("full_name") or "").strip() or pending_entry["nik"]
+        if bot.DATA_CONTACT_SYNC_ENABLED:
+            try:
+                bot.update_data_telegram_contact_for_teknisi(
+                    matched_name,
+                    pending_entry.get("username", ""),
+                    pending_entry.get("chat_id", ""),
+                )
+            except Exception:
+                app.logger.warning("Approval web DB sukses, sync DATA Sheet gagal", exc_info=True)
+    else:
+        headers = bot.data_sheet_call("row_values", 1)
+        all_rows = bot.data_sheet_call("get_all_values")
+        target_row_index = bot.find_data_row_index_by_nik(pending_entry["nik"], headers, all_rows)
+        if target_row_index is None:
+            return False, f"NIK {pending_entry['nik']} tidak ditemukan di master teknisi."
+
+        existing_chat_row = bot.find_data_row_index_by_chat_id(pending_entry.get("chat_id", ""), headers, all_rows)
+        if existing_chat_row is not None and existing_chat_row != target_row_index:
+            return False, "Chat ID pending ini sudah terhubung ke teknisi lain."
+
+        bot.update_data_contact_row(
+            target_row_index,
+            headers,
+            pending_entry.get("username", ""),
+            pending_entry.get("chat_id", ""),
+        )
+        matched_name = bot.find_teknisi_by_nik(pending_entry["nik"]) or pending_entry["nik"]
+
+    log_web_action("/approveakun", detail=f"{pending_entry['nik']} | {pending_entry.get('chat_id', '')}")
+    run_telegram_task(lambda telegram_bot: notify_pending_account_approved_web(telegram_bot, pending_entry, matched_name))
+    return True, f"Akun NIK {pending_entry['nik']} berhasil di-approve."
+
+
+def reject_pending_account_web_action(identifier: str) -> tuple[bool, str]:
+    pending_entry = bot.find_pending_approval_entry(identifier)
+    if pending_entry is None:
+        return False, "Request akun pending tidak ditemukan."
+
+    reason = WEB_APPROVAL_REJECT_REASON
+    if bot.db_write_available() and postgres_store is not None:
+        postgres_store.resolve_pending_account_approval(
+            pending_entry.get("key") or pending_entry["nik"],
+            "REJECTED",
+            reason=reason,
+            actor_full_name=WEB_APPROVAL_ACTOR,
+        )
+    log_web_action("/rejectakun", detail=f"{pending_entry['nik']} | {reason}")
+    run_telegram_task(lambda telegram_bot: notify_pending_account_rejected_web(telegram_bot, pending_entry, reason))
+    return True, f"Pengajuan akun NIK {pending_entry['nik']} berhasil ditolak."
+
+
+def approve_ops_web_action(request_id: str) -> tuple[bool, str]:
+    normalized_request_id = request_id.strip().upper()
+    entry = bot.get_sbb_request_entry(normalized_request_id)
+    if entry is None:
+        return False, "Request OPS tidak ditemukan."
+    if str(entry.get("status", "")).upper() not in {"", "PENDING"}:
+        return False, f"Request {normalized_request_id} tidak bisa di-approve karena status saat ini {entry.get('status', '-')}."
+
+    nominal_approved = bot.parse_positive_integer(str(entry.get("nominal", ""))) or 0
+    approved_by = WEB_APPROVAL_ACTOR
+    now_text = datetime.now(bot.LOCAL_TIMEZONE).strftime("%d/%m/%Y %H:%M:%S")
+    bot.update_sbb_row_fields(
+        normalized_request_id,
+        {
+            "status": "APPROVED",
+            "nominal approved": str(nominal_approved),
+            "approved by": approved_by,
+            "approved at": now_text,
+            "catatan owner": "Approved via web panel.",
+        },
+    )
+    updated_entry = bot.get_sbb_request_entry(normalized_request_id) or entry
+    log_web_action("/approveops", detail=f"{normalized_request_id} | {bot.format_rupiah(nominal_approved)}")
+
+    async def notify_ops(telegram_bot: TelegramBot) -> None:
+        await bot.send_ops_notifications_to_participants(
+            telegram_bot,
+            "✅ REQUEST OPS DI-APPROVE",
+            updated_entry,
+            extra_lines=[
+                f"💰 Nominal approved: {bot.escape(bot.format_rupiah(nominal_approved))}",
+                f"✅ Approval by: {bot.escape(bot.format_display_value(approved_by, 'Belum tercatat'))}",
+                "Dana operasional sudah di-approve.",
+                "Setelah selesai, silakan kirim /opsselesai untuk input ODO sesudah dan nota.",
+            ],
+            include_reply_markup=bot.build_sbb_requester_inline_keyboard(normalized_request_id),
+        )
+        await bot.send_ops_notifications_to_targets(
+            telegram_bot,
+            "✅ REQUEST OPS DI-APPROVE",
+            updated_entry,
+            extra_lines=[
+                f"💰 Nominal approved: {bot.escape(bot.format_rupiah(nominal_approved))}",
+                f"✅ Approval by: {bot.escape(bot.format_display_value(approved_by, 'Belum tercatat'))}",
+                "📢 Status: APPROVED",
+            ],
+            include_odo_before_evident=True,
+            include_bukti_tf_for_full_targets=False,
+        )
+
+    run_telegram_task(notify_ops)
+    return True, f"Request OPS {normalized_request_id} berhasil di-approve."
+
+
+def reject_ops_web_action(request_id: str) -> tuple[bool, str]:
+    normalized_request_id = request_id.strip().upper()
+    entry = bot.get_sbb_request_entry(normalized_request_id)
+    if entry is None:
+        return False, "Request OPS tidak ditemukan."
+    if str(entry.get("status", "")).upper() not in {"", "PENDING"}:
+        return False, f"Request {normalized_request_id} tidak bisa di-reject karena status saat ini {entry.get('status', '-')}."
+
+    reason = WEB_APPROVAL_REJECT_REASON
+    approved_by = WEB_APPROVAL_ACTOR
+    now_text = datetime.now(bot.LOCAL_TIMEZONE).strftime("%d/%m/%Y %H:%M:%S")
+    bot.update_sbb_row_fields(
+        normalized_request_id,
+        {
+            "status": "REJECTED",
+            "catatan owner": reason,
+            "approved by": approved_by,
+            "approved at": now_text,
+        },
+    )
+    updated_entry = bot.get_sbb_request_entry(normalized_request_id) or entry
+    log_web_action("/rejectops", detail=f"{normalized_request_id} | {reason}")
+
+    async def notify_ops(telegram_bot: TelegramBot) -> None:
+        await bot.send_ops_notifications_to_participants(
+            telegram_bot,
+            "❌ REQUEST OPS DITOLAK",
+            updated_entry,
+            extra_lines=[
+                f"📋 Alasan: {bot.escape(reason)}",
+                "📢 Status: REJECTED",
+            ],
+        )
+        await bot.send_ops_notifications_to_targets(
+            telegram_bot,
+            "❌ REQUEST OPS DITOLAK",
+            updated_entry,
+            extra_lines=[
+                f"📋 Alasan: {bot.escape(reason)}",
+                "📢 Status: REJECTED",
+            ],
+            include_odo_before_evident=True,
+        )
+
+    run_telegram_task(notify_ops)
+    return True, f"Request OPS {normalized_request_id} berhasil ditolak."
+
+
+def build_ops_capture_page_data(request_id: str, kind: str) -> tuple[dict[str, Any] | None, dict[str, Any], str]:
+    normalized_request_id = request_id.strip().upper()
+    entry = bot.get_sbb_request_entry(normalized_request_id)
+    capture_kind = get_ops_capture_kind(kind)
+    capture_config = OPS_CAPTURE_KIND_CONFIG[capture_kind]
+
+    if entry is None:
+        return None, capture_config, "Request OPS tidak ditemukan."
+
+    current_status = str(entry.get("status", "")).strip().upper()
+    if current_status not in capture_config["allowed_statuses"]:
+        allowed_label = ", ".join(sorted(status or "PENDING" for status in capture_config["allowed_statuses"]))
+        return None, capture_config, (
+            f"Capture {capture_config['label']} hanya tersedia untuk status: {allowed_label}. "
+            f"Status request saat ini: {current_status or 'PENDING'}."
+        )
+
+    return entry, capture_config, ""
+
+
+def upload_ops_capture_web_action(request_id: str, kind: str) -> tuple[bool, str, dict[str, Any] | None]:
+    entry, capture_config, error_message = build_ops_capture_page_data(request_id, kind)
+    if entry is None:
+        return False, error_message, None
+
+    upload_file = request.files.get("capture_file")
+    if upload_file is None or not str(getattr(upload_file, "filename", "") or "").strip():
+        return False, "File capture belum diterima.", None
+
+    try:
+        latitude = float(str(request.form.get("latitude", "")).strip())
+        longitude = float(str(request.form.get("longitude", "")).strip())
+    except ValueError:
+        return False, "Lokasi browser wajib tersedia sebelum upload.", None
+
+    accuracy_raw = str(request.form.get("accuracy", "")).strip()
+    try:
+        accuracy = float(accuracy_raw) if accuracy_raw else None
+    except ValueError:
+        accuracy = None
+
+    typed_odo: int | None = None
+    if capture_config["requires_odo_input"]:
+        typed_odo = bot.parse_positive_integer(str(request.form.get("typed_odo", "")).strip())
+        if typed_odo is None:
+            return False, "ODO sesudah wajib diisi dengan angka yang valid.", None
+
+    filename, file_path = save_ops_capture_upload(str(entry.get("request id", "")).strip(), kind, upload_file)
+
+    updates: dict[str, str] = {
+        capture_config["field_name"]: file_path,
+    }
+    extra_response: dict[str, Any] = {
+        "filename": filename,
+        "file_path": file_path,
+    }
+
+    if capture_config["analysis_field_name"]:
+        request_date_text = str(entry.get("tanggal", "")).strip()
+        if not request_date_text:
+            timestamp_text = str(entry.get("timestamp", "")).strip()
+            parsed_timestamp = bot.parse_sheet_timestamp(timestamp_text)
+            if parsed_timestamp:
+                request_date_text = parsed_timestamp.strftime("%d/%m/%Y")
+        if not request_date_text:
+            request_date_text = datetime.now(bot.LOCAL_TIMEZONE).strftime("%d/%m/%Y")
+
+        analysis_text = bot.analyze_ops_evidence(
+            file_path=file_path,
+            image_kind=capture_config["ai_kind"],
+            request_date_text=request_date_text,
+            typed_odo=typed_odo,
+            is_document=True,
+            vehicle_type=str(entry.get("jenis", "")).strip(),
+            detail_nominal=str(entry.get("detail nominal", "")).strip(),
+            odo_before_reference=bot.parse_positive_integer(str(entry.get("odo sebelum", "")).strip()),
+        )
+        analysis_text = append_browser_location_to_analysis(analysis_text, latitude, longitude, accuracy)
+        updates[capture_config["analysis_field_name"]] = analysis_text
+        extra_response["analysis"] = analysis_text
+
+    if kind == "odo_sesudah" and typed_odo is not None:
+        updates["odo sesudah"] = str(typed_odo)
+
+    bot.update_sbb_row_fields(str(entry.get("request id", "")).strip(), updates)
+    log_web_action(
+        "/ops-web-capture",
+        detail=(
+            f"{str(entry.get('request id', '')).strip()} | {kind} | "
+            f"{latitude:.6f},{longitude:.6f}"
+        ),
+    )
+
+    success_message = (
+        f"{capture_config['label']} berhasil diupload. "
+        f"Lokasi browser terekam di {latitude:.6f}, {longitude:.6f}."
+    )
+    return True, success_message, extra_response
+
+
 @app.route("/")
 def dashboard() -> str:
     selected_date = parse_selected_date(request.args.get("date"))
     page = build_page_context(selected_date)
-    stats = bot.build_absen_stats(page["target_date"])
-    top_late = bot.build_late_ranking(bot.sheet_call("row_values", 1))[:10]
-    trend = build_attendance_trend(page["target_date"], 14)
-    heatmap = build_attendance_heatmap(page["target_date"], 35)
-    ops_overview = build_ops_overview(page["target_date"])
+    data_warnings: list[str] = []
+    if web_db_read_enabled():
+        try:
+            stats = build_web_absen_stats(page["target_date"])
+            top_late = build_web_late_ranking(page["target_date"])[:10]
+            trend = build_attendance_trend(page["target_date"], 14)
+            heatmap = build_attendance_heatmap(page["target_date"], 35)
+        except Exception as exc:
+            app.logger.warning("Data Supabase dashboard belum tersedia: %s", exc, exc_info=True)
+            data_warnings.append(f"Data Supabase dashboard belum tersedia: {exc}")
+            stats = build_empty_absen_stats(page["target_date"])
+            top_late = []
+            trend = []
+            heatmap = []
+    else:
+        stats = safe_web_data(
+            "Data absensi dashboard",
+            lambda: bot.build_absen_stats(page["target_date"]),
+            build_empty_absen_stats(page["target_date"]),
+            data_warnings,
+        )
+        if data_warnings:
+            top_late = []
+            trend = []
+            heatmap = []
+        else:
+            top_late = safe_web_data(
+                "Ranking telat",
+                lambda: build_web_late_ranking(page["target_date"])[:10],
+                [],
+                data_warnings,
+            )
+            trend = safe_web_data(
+                "Tren kehadiran",
+                lambda: build_attendance_trend(page["target_date"], 14),
+                [],
+                data_warnings,
+            )
+            heatmap = safe_web_data(
+                "Heatmap kehadiran",
+                lambda: build_attendance_heatmap(page["target_date"], 35),
+                [],
+                data_warnings,
+            )
+    ops_overview = safe_web_data(
+        "Ringkasan OPS",
+        lambda: build_ops_overview(page["target_date"]),
+        build_empty_ops_overview(page["target_date"]),
+        data_warnings,
+    )
+    surat_tugas_overview = safe_web_data(
+        "Ringkasan surat tugas",
+        lambda: build_surat_tugas_overview(page["target_date"]),
+        build_empty_surat_tugas_overview(page["target_date"]),
+        data_warnings,
+    )
+    approval_overview = safe_web_data(
+        "Ringkasan approval",
+        build_approval_overview,
+        build_empty_approval_overview(),
+        data_warnings,
+    )
     return render_template(
         "dashboard.html",
         **page,
@@ -374,6 +2576,9 @@ def dashboard() -> str:
         attendance_trend=trend,
         attendance_heatmap=heatmap,
         ops_overview=ops_overview,
+        surat_tugas_overview=surat_tugas_overview,
+        approval_overview=approval_overview,
+        data_warnings=data_warnings,
     )
 
 
@@ -381,7 +2586,21 @@ def dashboard() -> str:
 def teknisi_list() -> str:
     selected_date = parse_selected_date(request.args.get("date"))
     page = build_page_context(selected_date)
-    rows = build_teknisi_rows(page["target_date"])
+    data_warnings: list[str] = []
+    if web_db_read_enabled():
+        try:
+            rows = build_teknisi_rows(page["target_date"])
+        except Exception as exc:
+            app.logger.warning("Daftar teknisi Supabase belum tersedia: %s", exc, exc_info=True)
+            data_warnings.append(f"Daftar teknisi Supabase belum tersedia: {exc}")
+            rows = []
+    else:
+        rows = safe_web_data(
+            "Daftar teknisi",
+            lambda: build_teknisi_rows(page["target_date"]),
+            [],
+            data_warnings,
+        )
     query = request.args.get("q", "").strip().lower()
     status_filter = request.args.get("status", "all").strip().lower()
     group_filter = request.args.get("group", "all").strip().upper()
@@ -418,6 +2637,7 @@ def teknisi_list() -> str:
         group_filter=group_filter,
         sto_filter=sto_filter,
         total_rows=len(filtered),
+        data_warnings=data_warnings,
     )
 
 
@@ -425,14 +2645,56 @@ def teknisi_list() -> str:
 def teknisi_detail(nama: str) -> str:
     selected_date = parse_selected_date(request.args.get("date"))
     page = build_page_context(selected_date)
-    known_names = set(bot.get_teknisi_options())
+    data_warnings: list[str] = []
+    if web_db_read_enabled():
+        try:
+            known_names = set(get_web_teknisi_names())
+        except Exception as exc:
+            app.logger.warning("Master teknisi Supabase belum tersedia: %s", exc, exc_info=True)
+            data_warnings.append(f"Master teknisi Supabase belum tersedia: {exc}")
+            known_names = set()
+    else:
+        known_names = set(
+            safe_web_data(
+                "Master teknisi",
+                bot.get_teknisi_options,
+                [],
+                data_warnings,
+            )
+        )
     if nama not in known_names:
         abort(404)
 
-    profile = bot.get_teknisi_profile(nama)
-    latest = bot.get_latest_absen_for_teknisi(nama)
-    recent_entries = build_recent_attendance(nama)
-    stats = bot.build_absen_stats(page["target_date"])
+    if web_db_read_enabled():
+        profile = get_web_teknisi_profile(nama)
+        latest = get_web_latest_absen_for_teknisi(nama)
+        recent_entries = build_recent_attendance(nama)
+        stats = build_web_absen_stats(page["target_date"])
+    else:
+        profile = safe_web_data(
+            "Profil teknisi",
+            lambda: bot.get_teknisi_profile(nama),
+            {},
+            data_warnings,
+        )
+        latest = safe_web_data(
+            "Absen terbaru teknisi",
+            lambda: bot.get_latest_absen_for_teknisi(nama),
+            {},
+            data_warnings,
+        )
+        recent_entries = safe_web_data(
+            "Riwayat teknisi",
+            lambda: build_recent_attendance(nama),
+            [],
+            data_warnings,
+        )
+        stats = safe_web_data(
+            "Status absen teknisi",
+            lambda: bot.build_absen_stats(page["target_date"]),
+            build_empty_absen_stats(page["target_date"]),
+            data_warnings,
+        )
     current_status = "SUDAH ABSEN" if nama in stats["hadir_set"] else "BELUM ABSEN"
     return render_template(
         "teknisi_detail.html",
@@ -442,6 +2704,7 @@ def teknisi_detail(nama: str) -> str:
         latest=latest,
         recent_entries=recent_entries,
         current_status=current_status,
+        data_warnings=data_warnings,
     )
 
 
@@ -449,12 +2712,780 @@ def teknisi_detail(nama: str) -> str:
 def ops_page() -> str:
     selected_date = parse_selected_date(request.args.get("date"))
     page = build_page_context(selected_date)
-    ops_overview = build_ops_overview(page["target_date"])
+    data_warnings: list[str] = []
+    ops_overview = safe_web_data(
+        "Ringkasan OPS",
+        lambda: build_ops_overview(page["target_date"]),
+        build_empty_ops_overview(page["target_date"]),
+        data_warnings,
+    )
+    approval_overview = safe_web_data(
+        "Ringkasan approval",
+        build_approval_overview,
+        build_empty_approval_overview(),
+        data_warnings,
+    )
     return render_template(
         "ops.html",
         **page,
         ops_overview=ops_overview,
+        approval_overview=approval_overview,
+        data_warnings=data_warnings,
     )
+
+
+@app.route("/ops/<path:request_id>")
+def ops_detail_page(request_id: str) -> str:
+    page = build_page_context(parse_selected_date(request.args.get("date")))
+    data_warnings: list[str] = []
+    detail = safe_web_data(
+        "Detail OPS",
+        lambda: build_ops_detail_overview(request_id),
+        None,
+        data_warnings,
+    )
+    if detail is None:
+        abort(404)
+    return render_template(
+        "ops_detail.html",
+        **page,
+        ops_detail=detail,
+        data_warnings=data_warnings,
+    )
+
+
+@app.route("/ops/capture/<path:request_id>")
+def ops_capture_page(request_id: str) -> str:
+    selected_date = parse_selected_date(request.args.get("date"))
+    page = build_page_context(selected_date)
+    capture_kind = get_ops_capture_kind(request.args.get("kind"))
+    entry, capture_config, error_message = build_ops_capture_page_data(request_id, capture_kind)
+    if entry is None:
+        flash(error_message, "error")
+        return redirect(url_for("ops_page", date=page["selected_date_value"]))
+
+    current_file_path = str(entry.get(capture_config["field_name"], "")).strip()
+    current_analysis = (
+        str(entry.get(capture_config["analysis_field_name"], "")).strip()
+        if capture_config["analysis_field_name"]
+        else ""
+    )
+    capture_tabs = [
+        {
+            "kind": key,
+            "label": config["button_label"],
+            "enabled": str(entry.get("status", "")).strip().upper() in config["allowed_statuses"],
+        }
+        for key, config in OPS_CAPTURE_KIND_CONFIG.items()
+    ]
+    return render_template(
+        "ops_capture.html",
+        **page,
+        ops_entry=build_ops_capture_entry_summary(entry),
+        capture_kind=capture_kind,
+        capture_config=capture_config,
+        capture_tabs=capture_tabs,
+        current_file_name=bot.get_attachment_display_name(current_file_path) if current_file_path else "",
+        current_analysis=current_analysis,
+    )
+
+
+@app.route("/ops/capture/<path:request_id>/upload", methods=["POST"])
+def ops_capture_upload(request_id: str):
+    capture_kind = get_ops_capture_kind(request.form.get("kind"))
+    success, message, payload = upload_ops_capture_web_action(request_id, capture_kind)
+    response_payload = {
+        "ok": success,
+        "message": message,
+        "kind": capture_kind,
+        "request_id": request_id.strip().upper(),
+    }
+    if payload:
+        response_payload.update(payload)
+    return jsonify(response_payload), (200 if success else 400)
+
+
+@app.route("/approval")
+def approval_page() -> str:
+    page = build_page_context(parse_selected_date(request.args.get("date")))
+    data_warnings: list[str] = []
+    approval_overview = safe_web_data(
+        "Ringkasan approval",
+        build_approval_overview,
+        build_empty_approval_overview(),
+        data_warnings,
+    )
+    return render_template(
+        "approval.html",
+        **page,
+        approval_overview=approval_overview,
+        data_warnings=data_warnings,
+    )
+
+
+@app.route("/approval/account/<path:identifier>/approve", methods=["POST"])
+def approval_account_approve(identifier: str):
+    success, message = approve_pending_account_web_action(identifier)
+    flash(message, "success" if success else "error")
+    return redirect(url_for("approval_page"))
+
+
+@app.route("/approval/account/<path:identifier>/reject", methods=["POST"])
+def approval_account_reject(identifier: str):
+    success, message = reject_pending_account_web_action(identifier)
+    flash(message, "warn" if success else "error")
+    return redirect(url_for("approval_page"))
+
+
+@app.route("/approval/ops/<path:request_id>/approve", methods=["POST"])
+def approval_ops_approve(request_id: str):
+    success, message = approve_ops_web_action(request_id)
+    flash(message, "success" if success else "error")
+    return redirect(url_for("approval_page"))
+
+
+@app.route("/approval/ops/<path:request_id>/reject", methods=["POST"])
+def approval_ops_reject(request_id: str):
+    success, message = reject_ops_web_action(request_id)
+    flash(message, "warn" if success else "error")
+    return redirect(url_for("approval_page"))
+
+
+@app.route("/surattugas")
+def surat_tugas_page() -> str:
+    selected_date = parse_selected_date(request.args.get("date"))
+    page = build_page_context(selected_date)
+    data_warnings: list[str] = []
+    surat_tugas_overview = safe_web_data(
+        "Ringkasan surat tugas",
+        lambda: build_surat_tugas_overview(page["target_date"]),
+        build_empty_surat_tugas_overview(page["target_date"]),
+        data_warnings,
+    )
+    return render_template(
+        "surat_tugas.html",
+        **page,
+        surat_tugas_overview=surat_tugas_overview,
+        data_warnings=data_warnings,
+    )
+
+
+@app.route("/surattugas/<path:request_id>")
+def surat_tugas_detail_page(request_id: str) -> str:
+    page = build_page_context(parse_selected_date(request.args.get("date")))
+    data_warnings: list[str] = []
+    detail = safe_web_data(
+        "Detail surat tugas",
+        lambda: build_surat_tugas_detail_overview(request_id),
+        None,
+        data_warnings,
+    )
+    if detail is None:
+        abort(404)
+    return render_template(
+        "surat_tugas_detail.html",
+        **page,
+        surat_tugas_detail=detail,
+        data_warnings=data_warnings,
+    )
+
+
+@app.route("/jadwal-kehadiran")
+@app.route("/jadwal")
+def jadwal_kehadiran_page() -> str:
+    selected_month = parse_selected_month(request.args.get("month"))
+    page = build_page_context(selected_month)
+    data_warnings: list[str] = []
+    jadwal_overview = safe_web_data(
+        "Jadwal kehadiran",
+        lambda: build_jadwal_kehadiran_overview(selected_month),
+        build_empty_jadwal_kehadiran_overview(selected_month),
+        data_warnings,
+    )
+    return render_template(
+        "jadwal_kehadiran.html",
+        **page,
+        jadwal_overview=jadwal_overview,
+        data_warnings=data_warnings,
+    )
+
+
+@app.route("/command-center", methods=["GET", "POST"])
+@app.route("/commands", methods=["GET", "POST"])
+def command_center_page() -> str:
+    selected_date = parse_selected_date(request.values.get("date"))
+    page = build_page_context(selected_date)
+    actions = build_command_actions()
+    action_map = {item["key"]: item for item in actions}
+    selected_action = request.values.get("action", "").strip()
+    result: dict[str, str] | None = None
+    data_warnings: list[str] = []
+
+    if request.method == "POST":
+        action = action_map.get(selected_action)
+        if action is None:
+            result = {
+                "status": "ERROR",
+                "output": "Aksi tidak dikenal.",
+                "finished_at": datetime.now(bot.LOCAL_TIMEZONE).strftime("%d/%m/%Y %H:%M:%S"),
+            }
+        elif action.get("danger") and request.form.get("confirm") != "1":
+            result = {
+                "status": "NEED_CONFIRMATION",
+                "output": "Centang konfirmasi sebelum menjalankan aksi yang mengirim pesan atau mengubah data.",
+                "finished_at": datetime.now(bot.LOCAL_TIMEZONE).strftime("%d/%m/%Y %H:%M:%S"),
+            }
+        else:
+            result = run_command_action(selected_action, page["target_date"])
+            log_web_action(
+                f"/web-{selected_action}",
+                status=result["status"],
+                detail=result["output"][:220],
+            )
+
+    return render_template(
+        "command_center.html",
+        **page,
+        actions=actions,
+        selected_action=selected_action,
+        result=result,
+        action_timeout_seconds=WEB_ACTION_TIMEOUT_SECONDS,
+        data_warnings=data_warnings,
+    )
+
+
+@app.route("/logs")
+@app.route("/log-monitor")
+def log_monitor_page() -> str:
+    page = build_page_context(parse_selected_date(request.args.get("date")))
+    try:
+        limit = int(request.args.get("limit", "200") or "200")
+    except ValueError:
+        limit = 200
+    limit = max(25, min(limit, 500))
+    command_filter = request.args.get("command", "").strip()
+    status_filter = request.args.get("status", "").strip()
+    integration_filter = request.args.get("integration", "").strip()
+    data_warnings: list[str] = []
+    log_overview = safe_web_data(
+        "Log monitor",
+        lambda: build_log_monitor_overview(
+            limit=limit,
+            command_filter=command_filter,
+            status_filter=status_filter,
+            integration_filter=integration_filter,
+        ),
+        build_empty_log_monitor_overview(limit),
+        data_warnings,
+    )
+    return render_template(
+        "logs.html",
+        **page,
+        log_overview=log_overview,
+        data_warnings=data_warnings,
+        command_filter=command_filter,
+        status_filter=status_filter,
+        integration_filter=integration_filter,
+        limit=limit,
+    )
+
+
+@app.route("/integrations/<int:run_id>")
+@app.route("/logs/integration/<int:run_id>")
+def integration_detail_page(run_id: int) -> str:
+    page = build_page_context(parse_selected_date(request.args.get("date")))
+    try:
+        limit = int(request.args.get("limit", "100") or "100")
+    except ValueError:
+        limit = 100
+    try:
+        page_number = int(request.args.get("page", "1") or "1")
+    except ValueError:
+        page_number = 1
+    main_search = request.args.get("main_q", "").strip()
+    detail_search = request.args.get("detail_q", request.args.get("q", "")).strip()
+    data_warnings: list[str] = []
+    try:
+        detail_overview = safe_web_data(
+            "Detail integrasi",
+            lambda: build_integration_detail_overview(
+                run_id,
+                limit=limit,
+                page_number=page_number,
+                search=search,
+            ),
+            None,
+            data_warnings,
+        )
+    except LookupError:
+        abort(404)
+
+    if detail_overview is None:
+        detail_overview = {
+            "run": {"id": run_id, "integration": "-", "command": "-", "status": "ERROR"},
+            "columns": [],
+            "rows": [],
+            "total": 0,
+            "limit": max(25, min(limit, 500)),
+            "page_number": max(1, page_number),
+            "search": search,
+            "has_previous": False,
+            "has_next": False,
+            "previous_page": 1,
+            "next_page": 1,
+            "showing_from": 0,
+            "showing_to": 0,
+        }
+
+    return render_template(
+        "integration_detail.html",
+        **page,
+        detail_overview=detail_overview,
+        data_warnings=data_warnings,
+    )
+
+
+@app.route("/kpro-analysis")
+@app.route("/kpro")
+def kpro_analysis_page() -> str:
+    page = build_page_context(parse_selected_date(request.args.get("date")))
+    today_value = datetime.now(bot.LOCAL_TIMEZONE).strftime("%Y-%m-%d")
+    start_default = KPRO_DEFAULT_START_DATE
+    end_default = today_value
+    try:
+        limit = int(request.args.get("limit", "100") or "100")
+    except ValueError:
+        limit = 100
+    try:
+        page_number = int(request.args.get("page", "1") or "1")
+    except ValueError:
+        page_number = 1
+    def _selected_values(name: str, fallback: str = "") -> list[str]:
+        values = [value.strip() for value in request.args.getlist(name) if value.strip()]
+        if not values and fallback:
+            values = [value.strip() for value in request.args.getlist(fallback) if value.strip()]
+        return values
+
+    def _selected_date(name: str, fallback: str = "", default: str = "") -> list[str]:
+        values = _selected_values(name, fallback)
+        if values:
+            return [values[0]]
+        return [default] if default else []
+
+    def _has_any_params(names: tuple[str, ...]) -> bool:
+        return any(name in request.args for name in names)
+
+    main_search = request.args.get("main_q", "").strip()
+    detail_search = request.args.get("detail_q", request.args.get("q", "")).strip()
+    reset_group = request.args.get("reset_group", "").strip().lower()
+    main_branch = _selected_values("main_branch")
+    main_service_area = _selected_values("main_service_area", "service_area")
+    main_sto2 = _selected_values("main_sto2", "sto2")
+    main_tgl_re_start = _selected_date("main_tgl_re_start", "tgl_re_start", start_default)
+    main_tgl_re_end = _selected_date("main_tgl_re_end", "main_tgl_re", end_default)
+    main_validation = _selected_values("main_validation", "validation")
+    main_crm_type = _selected_values("main_crm_type")
+    daily_branch = _selected_values("daily_branch")
+    daily_service_area = _selected_values("daily_service_area")
+    daily_sto2 = _selected_values("daily_sto2")
+    daily_tgl_re_start = _selected_date("daily_tgl_re_start", "", start_default)
+    daily_tgl_re_end = _selected_date("daily_tgl_re_end", "daily_tgl_re", end_default)
+    daily_validation = _selected_values("daily_validation")
+    daily_crm_type = _selected_values("daily_crm_type")
+    detail_branch = _selected_values("detail_branch")
+    detail_service_area = _selected_values("detail_service_area")
+    detail_sto2 = _selected_values("detail_sto2")
+    detail_tgl_re_start = _selected_date("detail_tgl_re_start", "", start_default)
+    detail_tgl_re_end = _selected_date("detail_tgl_re_end", "detail_tgl_re", end_default)
+    detail_validation = _selected_values("detail_validation")
+    detail_crm_type = _selected_values("detail_crm_type")
+    kendala_branch = _selected_values("kendala_branch")
+    kendala_service_area = _selected_values("kendala_service_area")
+    kendala_sto2 = _selected_values("kendala_sto2")
+    kendala_validation = _selected_values("kendala_validation") or ["WORKFAIL", "CANCLWORK"]
+    kendala_crm_type = _selected_values("kendala_crm_type") or ["NEW SALES"]
+    kendala_date = _selected_date("kendala_date", "", today_value)
+    daily_params_present = _has_any_params(
+        (
+            "daily_branch",
+            "daily_service_area",
+            "daily_sto2",
+            "daily_tgl_re",
+            "daily_tgl_re_start",
+            "daily_tgl_re_end",
+            "daily_validation",
+            "daily_crm_type",
+        )
+    )
+    detail_params_present = _has_any_params(
+        (
+            "detail_q",
+            "q",
+            "detail_branch",
+            "detail_service_area",
+            "detail_sto2",
+            "detail_tgl_re",
+            "detail_tgl_re_start",
+            "detail_tgl_re_end",
+            "detail_validation",
+            "detail_crm_type",
+            "page",
+        )
+    )
+    # Tabel 3 has its own slicers. Do not inherit the main KPRO filters here,
+    # otherwise changing the top section silently changes Daily PS/RE results.
+    if not detail_params_present:
+        detail_search = main_search
+        detail_branch = list(main_branch)
+        detail_service_area = list(main_service_area)
+        detail_sto2 = list(main_sto2)
+        detail_tgl_re_start = list(main_tgl_re_start)
+        detail_tgl_re_end = list(main_tgl_re_end)
+        detail_validation = list(main_validation)
+        detail_crm_type = list(main_crm_type)
+    if reset_group == "main":
+        main_search = ""
+        main_branch = []
+        main_service_area = []
+        main_sto2 = []
+        main_tgl_re_start = [start_default]
+        main_tgl_re_end = [end_default]
+        main_validation = []
+        main_crm_type = []
+    elif reset_group == "daily":
+        daily_branch = []
+        daily_service_area = []
+        daily_sto2 = []
+        daily_tgl_re_start = [start_default]
+        daily_tgl_re_end = [end_default]
+        daily_validation = []
+        daily_crm_type = []
+    elif reset_group == "detail":
+        detail_search = ""
+        detail_branch = []
+        detail_service_area = []
+        detail_sto2 = []
+        detail_tgl_re_start = [start_default]
+        detail_tgl_re_end = [end_default]
+        detail_validation = []
+        detail_crm_type = []
+    elif reset_group == "kendala":
+        kendala_branch = []
+        kendala_service_area = []
+        kendala_sto2 = []
+        kendala_validation = ["WORKFAIL", "CANCLWORK"]
+        kendala_crm_type = ["NEW SALES"]
+        kendala_date = [today_value]
+    data_warnings: list[str] = []
+    try:
+        overview = build_kpro_analysis_web_overview(
+            limit=limit,
+            page_number=1,
+            search=main_search,
+            branch=main_branch,
+            service_area=main_service_area,
+            sto2=main_sto2,
+            tgl_re_start=main_tgl_re_start,
+            tgl_re_end=main_tgl_re_end,
+            validation=main_validation,
+            crm_type=main_crm_type,
+        )
+        if (
+            not daily_params_present
+            and not main_search
+            and daily_branch == main_branch
+            and daily_service_area == main_service_area
+            and daily_sto2 == main_sto2
+            and daily_tgl_re_start == main_tgl_re_start
+            and daily_tgl_re_end == main_tgl_re_end
+            and daily_validation == main_validation
+            and daily_crm_type == main_crm_type
+        ):
+            daily_overview = overview
+        else:
+            daily_overview = build_kpro_analysis_web_overview(
+                limit=25,
+                page_number=1,
+                search="",
+                branch=daily_branch,
+                service_area=daily_service_area,
+                sto2=daily_sto2,
+                tgl_re_start=daily_tgl_re_start,
+                tgl_re_end=daily_tgl_re_end,
+                validation=daily_validation,
+                crm_type=daily_crm_type,
+            )
+        if (
+            not detail_params_present
+            and page_number == 1
+            and detail_search == main_search
+            and detail_branch == main_branch
+            and detail_service_area == main_service_area
+            and detail_sto2 == main_sto2
+            and detail_tgl_re_start == main_tgl_re_start
+            and detail_tgl_re_end == main_tgl_re_end
+            and detail_validation == main_validation
+            and detail_crm_type == main_crm_type
+        ):
+            detail_overview = overview
+        else:
+            detail_overview = build_kpro_analysis_web_overview(
+                limit=limit,
+                page_number=page_number,
+                search=detail_search,
+                branch=detail_branch,
+                service_area=detail_service_area,
+                sto2=detail_sto2,
+                tgl_re_start=detail_tgl_re_start,
+                tgl_re_end=detail_tgl_re_end,
+                validation=detail_validation,
+                crm_type=detail_crm_type,
+            )
+        kendala_overview = postgres_store.fetch_kpro_kendala_overview(
+            branch=kendala_branch,
+            service_area=kendala_service_area,
+            sto2=kendala_sto2,
+            validation=kendala_validation,
+            crm_type=kendala_crm_type,
+            report_date=kendala_date[0] if kendala_date else today_value,
+        )
+    except Exception as exc:
+        app.logger.warning("Analisa KPRO belum tersedia", exc_info=True)
+        data_warnings.append(f"Analisa KPRO belum tersedia: {exc}")
+        overview = {
+            "run": None,
+            "summary": {},
+            "groups": {},
+            "filter_options": {},
+            "filters": {
+                "branch": main_branch,
+                "service_area": main_service_area,
+                "sto2": main_sto2,
+                "tgl_re": main_tgl_re_end,
+                "tgl_re_start": main_tgl_re_start,
+                "tgl_re_end": main_tgl_re_end,
+                "validation": main_validation,
+                "crm_type": main_crm_type,
+            },
+            "rows": [],
+            "total": 0,
+            "limit": max(25, min(limit, 500)),
+            "page_number": max(1, page_number),
+            "search": detail_search,
+            "has_previous": False,
+            "has_next": False,
+            "previous_page": 1,
+            "next_page": 1,
+            "showing_from": 0,
+            "showing_to": 0,
+        }
+        daily_overview = overview
+        detail_overview = overview
+        kendala_overview = {
+            "summary": {},
+            "groups": {"kendala_by_area": []},
+            "filters": {
+                "branch": kendala_branch,
+                "service_area": kendala_service_area,
+                "sto2": kendala_sto2,
+                "validation": kendala_validation,
+                "crm_type": kendala_crm_type,
+                "report_date": kendala_date,
+            },
+        }
+    kpro_filter_state = {
+        "main": {
+            "main_q": [main_search] if main_search else [],
+            "main_branch": main_branch,
+            "main_service_area": main_service_area,
+            "main_sto2": main_sto2,
+            "main_validation": main_validation,
+            "main_crm_type": main_crm_type,
+            "main_tgl_re_start": main_tgl_re_start,
+            "main_tgl_re_end": main_tgl_re_end,
+        },
+        "daily": {
+            "daily_branch": daily_branch,
+            "daily_service_area": daily_service_area,
+            "daily_sto2": daily_sto2,
+            "daily_validation": daily_validation,
+            "daily_crm_type": daily_crm_type,
+            "daily_tgl_re_start": daily_tgl_re_start,
+            "daily_tgl_re_end": daily_tgl_re_end,
+        },
+        "detail": {
+            "detail_q": [detail_search] if detail_search else [],
+            "detail_branch": detail_branch,
+            "detail_service_area": detail_service_area,
+            "detail_sto2": detail_sto2,
+            "detail_validation": detail_validation,
+            "detail_crm_type": detail_crm_type,
+            "detail_tgl_re_start": detail_tgl_re_start,
+            "detail_tgl_re_end": detail_tgl_re_end,
+        },
+        "kendala": {
+            "kendala_branch": kendala_branch,
+            "kendala_service_area": kendala_service_area,
+            "kendala_sto2": kendala_sto2,
+            "kendala_validation": kendala_validation,
+            "kendala_crm_type": kendala_crm_type,
+            "kendala_date": kendala_date,
+        },
+    }
+    return render_template(
+        "kpro_analysis.html",
+        **page,
+        kpro_overview=overview,
+        daily_overview=daily_overview,
+        detail_overview=detail_overview,
+        kendala_overview=kendala_overview,
+        data_warnings=data_warnings,
+        kpro_filter_state=kpro_filter_state,
+        kpro_default_start_date=start_default,
+        kpro_default_end_date=end_default,
+    )
+
+
+@app.route("/work-orders")
+@app.route("/dispatch")
+def work_orders_page() -> str:
+    page = build_page_context(parse_selected_date(request.args.get("date")))
+    today_value = datetime.now(bot.LOCAL_TIMEZONE).strftime("%Y-%m-%d")
+    search = request.args.get("q", "").strip()
+    start_date = request.args.get("start_date", today_value).strip() or today_value
+    end_date = request.args.get("end_date", today_value).strip() or today_value
+    branch = [value.strip() for value in request.args.getlist("branch") if value.strip()]
+    service_area = [value.strip() for value in request.args.getlist("service_area") if value.strip()]
+    sto2 = [value.strip() for value in request.args.getlist("sto2") if value.strip()]
+    assignment_status = [value.strip() for value in request.args.getlist("assignment_status") if value.strip()]
+    technician_id = request.args.get("technician_id", "").strip()
+    try:
+        limit = max(10, min(int(request.args.get("limit", "100") or "100"), 500))
+    except ValueError:
+        limit = 100
+    try:
+        page_number = max(1, int(request.args.get("page", "1") or "1"))
+    except ValueError:
+        page_number = 1
+    offset = (page_number - 1) * limit
+    warnings: list[str] = []
+    try:
+        work_orders = postgres_store.fetch_work_orders(
+            search=search,
+            start_date=start_date,
+            end_date=end_date,
+            branch=branch,
+            service_area=service_area,
+            sto2=sto2,
+            assignment_status=assignment_status,
+            technician_id=int(technician_id) if technician_id.isdigit() else None,
+            limit=limit,
+            offset=offset,
+        )
+        filter_options = postgres_store.fetch_work_order_filter_options()
+        technicians = postgres_store.fetch_active_technicians()
+    except Exception as exc:
+        app.logger.warning("Work order queue belum tersedia", exc_info=True)
+        warnings.append(f"Work order queue belum tersedia: {exc}")
+        work_orders = {"rows": [], "total": 0, "summary": {}, "limit": limit, "offset": offset}
+        filter_options = {}
+        technicians = []
+    total = int(work_orders.get("total") or 0)
+    return render_template(
+        "work_orders.html",
+        **page,
+        work_orders=work_orders,
+        filter_options=filter_options,
+        technicians=technicians,
+        data_warnings=warnings,
+        filters={
+            "q": search,
+            "start_date": start_date,
+            "end_date": end_date,
+            "branch": branch,
+            "service_area": service_area,
+            "sto2": sto2,
+            "assignment_status": assignment_status,
+            "technician_id": technician_id,
+            "limit": limit,
+        },
+        page_number=page_number,
+        has_previous=page_number > 1,
+        has_next=offset + len(work_orders.get("rows") or []) < total,
+    )
+
+
+@app.route("/work-orders/sync", methods=["POST"])
+def work_orders_sync() -> Any:
+    try:
+        result = postgres_store.sync_work_orders_from_sources()
+        flash(
+            f"Sync WO selesai: KPRO {result.get('kpro_upserted', 0)} row, "
+            f"WFM/BIMA {result.get('wfm_upserted', 0)} row.",
+            "success",
+        )
+        log_web_action("WORK_ORDER_SYNC", "SUCCESS", json.dumps(result, ensure_ascii=False))
+    except Exception as exc:
+        app.logger.exception("Sync work order gagal")
+        flash(f"Sync WO gagal: {str(exc)[:300]}", "error")
+        log_web_action("WORK_ORDER_SYNC", "ERROR", str(exc)[:500])
+    return redirect(url_for("work_orders_page"))
+
+
+@app.route("/work-orders/<int:work_order_id>")
+def work_order_detail_page(work_order_id: int) -> str:
+    page = build_page_context(parse_selected_date(request.args.get("date")))
+    detail = postgres_store.get_work_order_detail(work_order_id)
+    if not detail:
+        abort(404)
+    technicians = postgres_store.fetch_active_technicians()
+    return render_template(
+        "work_order_detail.html",
+        **page,
+        work_order=detail,
+        technicians=technicians,
+        data_warnings=[],
+    )
+
+
+@app.route("/work-orders/<int:work_order_id>/assign", methods=["POST"])
+def work_order_assign(work_order_id: int) -> Any:
+    main_technician_id = request.form.get("main_technician_id", "").strip()
+    partner_technician_id = request.form.get("partner_technician_id", "").strip()
+    if not main_technician_id.isdigit():
+        flash("Pilih teknisi utama terlebih dahulu.", "error")
+        return redirect(url_for("work_order_detail_page", work_order_id=work_order_id))
+    try:
+        assignment = postgres_store.create_work_order_assignment(
+            work_order_id,
+            main_technician_id=int(main_technician_id),
+            partner_technician_id=int(partner_technician_id) if partner_technician_id.isdigit() else None,
+            assigned_by=WEB_APPROVAL_ACTOR,
+            priority=request.form.get("priority", "NORMAL"),
+            target_date=request.form.get("target_date", ""),
+            note=request.form.get("note", ""),
+        )
+        notify_result = send_work_order_assignment_notification(int(assignment["id"]))
+        if notify_result.get("sent"):
+            flash(
+                f"WO berhasil di-assign dan dikirim ke {notify_result['sent']} akun Telegram.",
+                "success",
+            )
+        else:
+            flash(
+                "WO berhasil di-assign, tetapi chat ID teknisi belum tersedia atau Telegram belum bisa dikirimi pesan.",
+                "warn",
+            )
+        log_web_action(
+            "WORK_ORDER_ASSIGN",
+            "SUCCESS",
+            f"work_order_id={work_order_id}; assignment_id={assignment['id']}; sent={notify_result.get('sent', 0)}",
+        )
+    except Exception as exc:
+        app.logger.exception("Assign work order gagal")
+        flash(f"Assign WO gagal: {str(exc)[:300]}", "error")
+        log_web_action("WORK_ORDER_ASSIGN", "ERROR", str(exc)[:500])
+    return redirect(url_for("work_order_detail_page", work_order_id=work_order_id))
 
 
 @app.route("/ai", methods=["GET", "POST"])
@@ -519,8 +3550,42 @@ def ai_page() -> str:
 
 
 @app.route("/health")
-def health() -> dict[str, str]:
-    return {"status": "ok", "time": datetime.now(bot.LOCAL_TIMEZONE).isoformat()}
+def health():
+    database = {"ok": False, "configured": False}
+    if postgres_store is not None:
+        try:
+            database = postgres_store.health_check()
+        except Exception as exc:
+            database = {"ok": False, "configured": True, "error": str(exc)}
+
+    google_sheets: dict[str, Any] = {
+        "optional": True,
+        "read_fallback_enabled": bot.GSHEET_READ_FALLBACK_ENABLED,
+        "write_backup_enabled": bot.GSHEET_WRITE_BACKUP_ENABLED,
+        "checked": False,
+        "ok": None,
+    }
+    if request.args.get("check_google") == "1":
+        try:
+            bot.get_google_worksheet(bot.WORKSHEET_NAME)
+            google_sheets.update({"checked": True, "ok": True})
+        except Exception as exc:
+            google_sheets.update({"checked": True, "ok": False, "error": str(exc)})
+
+    payload = {
+        "status": "ok",
+        "timestamp": datetime.now(bot.LOCAL_TIMEZONE).isoformat(),
+        "app": "ok",
+        "database": database,
+        "google_sheets": google_sheets,
+        "bot_config": {
+            "telegram_token_configured": bool(bot.TOKEN),
+            "group_chat_configured": bool(bot.GROUP_CHAT_ID),
+            "owner_chat_configured": bool(bot.OWNER_CHAT_ID),
+        },
+    }
+    status_code = 200 if database.get("ok") else 503
+    return jsonify(payload), status_code
 
 
 if __name__ == "__main__":

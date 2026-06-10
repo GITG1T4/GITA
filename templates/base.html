@@ -4,7 +4,7 @@
     <meta charset="utf-8">
     <meta name="viewport" content="width=device-width, initial-scale=1">
     <title>{{ app_title }}</title>
-    <link rel="stylesheet" href="{{ url_for('static', filename='web.css') }}">
+    <link rel="stylesheet" href="{{ url_for('static', filename='web.css', v='20260609-login2') }}">
 </head>
 <body>
     <div class="ambient ambient-one"></div>
@@ -24,7 +24,14 @@
             <nav class="nav">
                 <a href="{{ url_for('dashboard', date=selected_date_value) }}" class="nav-link {% if request.endpoint == 'dashboard' %}active{% endif %}">Dashboard</a>
                 <a href="{{ url_for('teknisi_list', date=selected_date_value) }}" class="nav-link {% if request.endpoint == 'teknisi_list' %}active{% endif %}">Teknisi</a>
+                <a href="{{ url_for('jadwal_kehadiran_page', month=selected_month_value) }}" class="nav-link {% if request.endpoint == 'jadwal_kehadiran_page' %}active{% endif %}">Jadwal Kehadiran</a>
                 <a href="{{ url_for('ops_page', date=selected_date_value) }}" class="nav-link {% if request.endpoint == 'ops_page' %}active{% endif %}">OPS Panel</a>
+                <a href="{{ url_for('approval_page', date=selected_date_value) }}" class="nav-link {% if request.endpoint == 'approval_page' %}active{% endif %}">Approval Center</a>
+                <a href="{{ url_for('surat_tugas_page', date=selected_date_value) }}" class="nav-link {% if request.endpoint == 'surat_tugas_page' %}active{% endif %}">Surat Tugas</a>
+                <a href="{{ url_for('kpro_analysis_page', date=selected_date_value) }}" class="nav-link {% if request.endpoint == 'kpro_analysis_page' %}active{% endif %}">KPRO Analysis</a>
+                <a href="{{ url_for('work_orders_page', date=selected_date_value) }}" class="nav-link {% if request.endpoint in ['work_orders_page', 'work_order_detail_page'] %}active{% endif %}">WO Dispatch</a>
+                <a href="{{ url_for('command_center_page', date=selected_date_value) }}" class="nav-link {% if request.endpoint == 'command_center_page' %}active{% endif %}">Command Center</a>
+                <a href="{{ url_for('log_monitor_page', date=selected_date_value) }}" class="nav-link {% if request.endpoint in ['log_monitor_page', 'integration_detail_page'] %}active{% endif %}">Log Monitor</a>
                 <a href="{{ url_for('ai_page', date=selected_date_value) }}" class="nav-link {% if request.endpoint == 'ai_page' %}active{% endif %}">AI Center</a>
             </nav>
 
@@ -42,6 +49,16 @@
                     <div><span>Model</span><strong>{{ real_ai_model }}</strong></div>
                 </div>
             </div>
+
+            {% if session.get("web_authenticated") %}
+                <form method="post" action="{{ url_for('logout') }}" class="logout-form">
+                    <div class="logout-identity">
+                        <span class="eyebrow">Login sebagai</span>
+                        <strong>{{ session.get("web_username", "operator") }}</strong>
+                    </div>
+                    <button type="submit" class="ghost-btn logout-btn">Keluar</button>
+                </form>
+            {% endif %}
         </aside>
 
         <main class="main-content">
@@ -74,6 +91,27 @@
                     </div>
                 </div>
             </header>
+
+            {% with messages = get_flashed_messages(with_categories=true) %}
+                {% if messages %}
+                    <section class="flash-stack">
+                        {% for category, message in messages %}
+                            <div class="alert {{ category }}">{{ message }}</div>
+                        {% endfor %}
+                    </section>
+                {% endif %}
+            {% endwith %}
+
+            {% if data_warnings %}
+                <section class="flash-stack">
+                    <div class="alert warn">
+                        Data utama sedang lambat, halaman ditampilkan dengan cache/fallback agar web tetap responsif.
+                        {% for warning in data_warnings[:3] %}
+                            <div>{{ warning }}</div>
+                        {% endfor %}
+                    </div>
+                </section>
+            {% endif %}
 
             {% block content %}{% endblock %}
         </main>

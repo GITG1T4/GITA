@@ -1,0 +1,4598 @@
+from __future__ import annotations
+
+import json
+import logging
+import os
+import re
+import hashlib
+import time
+from datetime import date, datetime, timedelta
+from pathlib import Path
+from typing import Any
+
+import psycopg
+from psycopg import sql
+
+
+ROOT = Path(__file__).resolve().parent
+logger = logging.getLogger(__name__)
+
+
+def _env_value(name: str, default: str = "") -> str:
+    value = os.getenv(name)
+    if value is not None:
+        return value.strip()
+
+    env_path = ROOT / ".env"
+    if env_path.exists():
+        for raw_line in env_path.read_text(encoding="utf-8", errors="replace").splitlines():
+            if not raw_line or raw_line.lstrip().startswith("#") or "=" not in raw_line:
+                continue
+            key, raw_value = raw_line.split("=", 1)
+            if key.strip() == name:
+                return raw_value.strip().strip("'\"")
+    return default
+
+
+def _env_bool(name: str, default: bool = False) -> bool:
+    value = _env_value(name)
+    if value == "":
+        return default
+    return value.lower() in {"1", "true", "yes", "y", "on"}
+
+
+def _env_int(name: str, default: int) -> int:
+    value = _env_value(name)
+    if value == "":
+        return default
+    try:
+        return int(value)
+    except ValueError:
+        return default
+
+
+def _schema_name() -> str:
+    schema = _env_value("DB_SCHEMA", "bot_sa") or "bot_sa"
+    if not re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", schema):
+        raise ValueError("DB_SCHEMA tidak valid")
+    return schema
+
+
+def is_write_enabled() -> bool:
+    return bool(
+        _env_value("DATABASE_URL")
+        and (_env_bool("DB_WRITE_ENABLED") or _env_bool("DB_DUAL_WRITE_ENABLED"))
+    )
+
+
+def is_read_enabled() -> bool:
+    return bool(_env_value("DATABASE_URL") and _env_bool("DB_READ_ENABLED"))
+
+
+def _connect() -> psycopg.Connection:
+    database_url = _env_value("DATABASE_URL")
+    if not database_url:
+        raise RuntimeError("DATABASE_URL belum diisi")
+    connect_timeout = max(1, _env_int("DB_CONNECT_TIMEOUT_SECONDS", 5))
+    statement_timeout = max(1000, _env_int("DB_STATEMENT_TIMEOUT_SECONDS", 15000))
+    retry_count = max(1, _env_int("DB_CONNECT_RETRY_COUNT", 3))
+    retry_delay = max(0.2, _env_int("DB_CONNECT_RETRY_DELAY_MS", 800) / 1000)
+    last_error: Exception | None = None
+    for attempt in range(retry_count):
+        try:
+            return psycopg.connect(
+                database_url,
+                connect_timeout=connect_timeout,
+                sslmode="require",
+                options=f"-c statement_timeout={statement_timeout}",
+            )
+        except psycopg.OperationalError as exc:
+            last_error = exc
+            if attempt >= retry_count - 1:
+                break
+            time.sleep(retry_delay * (attempt + 1))
+    if last_error is not None:
+        raise last_error
+    raise RuntimeError("Koneksi database gagal")
+
+
+def get_connection() -> psycopg.Connection:
+    return _connect()
+
+
+def run_migrations(migrations_dir: str | Path | None = None) -> list[str]:
+    if not _env_value("DATABASE_URL"):
+        raise RuntimeError("DATABASE_URL belum diisi")
+
+    migration_roots: list[Path] = []
+    if migrations_dir is not None:
+        migration_roots.append(Path(migrations_dir))
+    else:
+        migration_roots.extend([ROOT / "migrations" / "supabase", ROOT / "migrations"])
+
+    migration_files: list[Path] = []
+    seen: set[Path] = set()
+    for root in migration_roots:
+        if not root.exists():
+            continue
+        for migration_file in sorted(root.glob("*.sql")):
+            resolved = migration_file.resolve()
+            if resolved in seen:
+                continue
+            seen.add(resolved)
+            migration_files.append(migration_file)
+
+    if not migration_files:
+        raise RuntimeError("Tidak ada file migration SQL")
+
+    applied: list[str] = []
+    with _connect() as conn:
+        with conn.cursor() as cur:
+            schema = _schema_name()
+            cur.execute(sql.SQL("create schema if not exists {}").format(sql.Identifier(schema)))
+            cur.execute(
+                sql.SQL(
+                    """
+                    create table if not exists {}.schema_migrations (
+                        version text primary key,
+                        applied_at timestamptz not null default now()
+                    )
+                    """
+                ).format(sql.Identifier(schema))
+            )
+            cur.execute(sql.SQL("select version from {}.schema_migrations").format(sql.Identifier(schema)))
+            existing_versions = {str(row[0]) for row in cur.fetchall()}
+            for migration_file in migration_files:
+                version = migration_file.stem
+                if version in existing_versions:
+                    continue
+                cur.execute(migration_file.read_text(encoding="utf-8"))
+                cur.execute(
+                    sql.SQL("insert into {}.schema_migrations (version) values (%s) on conflict do nothing").format(
+                        sql.Identifier(schema)
+                    ),
+                    (version,),
+                )
+                existing_versions.add(version)
+                applied.append(migration_file.name)
+    return applied
+
+
+def normalize_name(value: Any) -> str:
+    text = str(value or "").strip().upper()
+    return re.sub(r"\s+", " ", text)
+
+
+def normalize_nik(value: Any) -> str:
+    text = str(value or "").strip()
+    return re.sub(r"\D+", "", text)
+
+
+def _parse_local_datetime(value: Any) -> datetime | None:
+    text = str(value or "").strip()
+    if not text:
+        return None
+    for fmt in ("%d/%m/%Y %H:%M:%S", "%d/%m/%Y %H:%M", "%Y-%m-%d %H:%M:%S", "%d/%m/%Y", "%Y-%m-%d"):
+        try:
+            return datetime.strptime(text, fmt)
+        except ValueError:
+            continue
+    return None
+
+
+def _parse_kpro_date(value: Any) -> date | None:
+    parsed = _parse_local_datetime(value)
+    return parsed.date() if parsed else None
+
+
+def _parse_local_date(value: Any):
+    text = str(value or "").strip()
+    if not text:
+        return None
+    for fmt in ("%d/%m/%Y", "%Y-%m-%d"):
+        try:
+            return datetime.strptime(text, fmt).date()
+        except ValueError:
+            continue
+    parsed_dt = _parse_local_datetime(text)
+    return parsed_dt.date() if parsed_dt else None
+
+
+def _date_only(value: Any) -> date:
+    if isinstance(value, datetime):
+        return value.date()
+    if isinstance(value, date):
+        return value
+    parsed = _parse_local_date(value)
+    if parsed is None:
+        raise ValueError(f"Tanggal tidak valid: {value!r}")
+    return parsed
+
+
+def _json_dump(value: Any) -> str:
+    return json.dumps(value or {}, ensure_ascii=False, default=str)
+
+
+def _int_or_none(value: Any) -> int | None:
+    if value in (None, ""):
+        return None
+    digits = re.sub(r"\D+", "", str(value))
+    if not digits:
+        return None
+    try:
+        return int(digits)
+    except ValueError:
+        return None
+
+
+def _decimal_or_none(value: Any) -> int | None:
+    return _int_or_none(value)
+
+
+def _first_value(payload: dict[str, Any], *keys: str) -> str:
+    lowered = {str(key).strip().lower(): value for key, value in payload.items()}
+    for key in keys:
+        value = lowered.get(key.lower())
+        if value not in (None, ""):
+            return str(value).strip()
+    return ""
+
+
+def _payload_request_time(payload: dict[str, Any]) -> datetime:
+    return (
+        _parse_local_datetime(
+            _first_value(payload, "timestamp", "request_time", "request time", "waktu")
+        )
+        or datetime.now()
+    )
+
+
+def _payload_request_date(payload: dict[str, Any]) -> date | None:
+    return _parse_local_date(_first_value(payload, "tanggal", "request_date", "request date", "tanggal input"))
+
+
+def _month_range(year: int, month: int) -> tuple[date, date]:
+    start = date(int(year), int(month), 1)
+    if start.month == 12:
+        end = date(start.year + 1, 1, 1)
+    else:
+        end = date(start.year, start.month + 1, 1)
+    return start, end
+
+
+def _get_or_create_technician_id(
+    cur: psycopg.Cursor,
+    schema: str,
+    *,
+    full_name: str,
+    normalized_name: str,
+    nik: str,
+    job_id_real: str,
+    stream: str,
+    sto: str,
+    telegram_username: str,
+    telegram_user_id: str,
+    raw: dict[str, Any],
+) -> int | None:
+    if not normalized_name:
+        return None
+
+    cur.execute(
+        sql.SQL("select id from {}.technicians where normalized_name = %s").format(
+            sql.Identifier(schema)
+        ),
+        (normalized_name,),
+    )
+    row = cur.fetchone()
+    if row:
+        technician_id = row[0]
+        cur.execute(
+            sql.SQL(
+                """
+                update {}.technicians
+                set nik = coalesce(nullif(%s, ''), nik),
+                    full_name = coalesce(nullif(%s, ''), full_name),
+                    job_id_real = coalesce(nullif(%s, ''), job_id_real),
+                    stream = coalesce(nullif(%s, ''), stream),
+                    sto = coalesce(nullif(%s, ''), sto),
+                    telegram_username = coalesce(nullif(%s, ''), telegram_username),
+                    telegram_user_id = coalesce(nullif(%s, ''), telegram_user_id),
+                    telegram_chat_id = coalesce(nullif(%s, ''), telegram_chat_id),
+                    chat_id = coalesce(nullif(%s, ''), chat_id),
+                    raw = raw || %s::jsonb
+                where id = %s
+                """
+            ).format(sql.Identifier(schema)),
+            (
+                nik,
+                full_name,
+                job_id_real,
+                stream,
+                sto,
+                telegram_username,
+                telegram_user_id,
+                telegram_user_id,
+                telegram_user_id,
+                _json_dump(raw),
+                technician_id,
+            ),
+        )
+        return technician_id
+
+    cur.execute(
+        sql.SQL(
+            """
+            insert into {}.technicians (
+                nik, full_name, normalized_name, telegram_username, telegram_user_id,
+                telegram_chat_id, chat_id, job_id_real, stream, sto, active, source, raw
+            )
+            values (
+                nullif(%s, ''), %s, %s, nullif(%s, ''), nullif(%s, ''),
+                nullif(%s, ''), nullif(%s, ''), nullif(%s, ''), nullif(%s, ''), nullif(%s, ''),
+                true, 'bot_dual_write', %s::jsonb
+            )
+            returning id
+            """
+        ).format(sql.Identifier(schema)),
+        (
+            nik,
+            full_name,
+            normalized_name,
+            telegram_username,
+            telegram_user_id,
+            telegram_user_id,
+            telegram_user_id,
+            job_id_real,
+            stream,
+            sto,
+            _json_dump(raw),
+        ),
+    )
+    return cur.fetchone()[0]
+
+
+def insert_attendance(
+    form_data: dict[str, Any],
+    *,
+    source_sheet_row: int | None = None,
+    raw_row: dict[str, Any] | None = None,
+) -> bool:
+    if not is_write_enabled():
+        return False
+
+    schema = _schema_name()
+    full_name = str(form_data.get("nama_teknisi") or form_data.get("full_name") or "").strip()
+    normalized_name = normalize_name(full_name)
+    attendance_date = _parse_local_date(form_data.get("tanggal_absen"))
+    if not full_name or attendance_date is None:
+        raise ValueError("Data absen tidak lengkap untuk disimpan ke Postgres")
+
+    input_time = _parse_local_datetime(form_data.get("waktu_input"))
+    nik = str(form_data.get("nik") or "").strip()
+    job_id_real = str(form_data.get("real_job") or form_data.get("job_id_real") or "").strip()
+    stream = str(form_data.get("stream") or "").strip()
+    sto = str(form_data.get("sto") or "").strip()
+    telegram_username = str(form_data.get("telegram_user") or "").strip()
+    telegram_user_id = str(form_data.get("telegram_id") or "").strip()
+    raw_payload = {"form_data": form_data, "raw_row": raw_row or {}}
+    status_waktu = str(form_data.get("status_waktu") or "").strip()
+    status_absen = str(form_data.get("status_absen") or "").strip()
+    is_late = "TELAT" in status_waktu.upper() or "TERLAMBAT" in status_waktu.upper() or "TELAT" in status_absen.upper()
+    evident_file_name = str(form_data.get("evident_file_name") or "").strip()
+    evident_path = str(form_data.get("evident_path") or "").strip()
+    total_telat_text = str(form_data.get("jumlah_telat") or "0").strip() or "0"
+    try:
+        total_telat = int(total_telat_text)
+    except ValueError:
+        total_telat = 0
+
+    with _connect() as conn:
+        with conn.cursor() as cur:
+            technician_id = _get_or_create_technician_id(
+                cur,
+                schema,
+                full_name=full_name,
+                normalized_name=normalized_name,
+                nik=nik,
+                job_id_real=job_id_real,
+                stream=stream,
+                sto=sto,
+                telegram_username=telegram_username,
+                telegram_user_id=telegram_user_id,
+                raw={"last_attendance": form_data},
+            )
+            cur.execute(
+                sql.SQL(
+                    """
+                    select id
+                    from {}.attendance
+                    where attendance_date = %s and normalized_name = %s
+                    order by id desc
+                    limit 1
+                    """
+                ).format(sql.Identifier(schema)),
+                (attendance_date, normalized_name),
+            )
+            existing = cur.fetchone()
+            if existing:
+                attendance_id = existing[0]
+                cur.execute(
+                    sql.SQL(
+                        """
+                        update {}.attendance
+                        set input_time = coalesce(%s, input_time),
+                            input_timestamp = coalesce(%s, input_timestamp, input_time),
+                            technician_id = coalesce(%s, technician_id),
+                            nik = coalesce(nullif(%s, ''), nik),
+                            full_name = %s,
+                            keterangan = nullif(%s, ''),
+                            stream = nullif(%s, ''),
+                            job_id_real = nullif(%s, ''),
+                            status_waktu = nullif(%s, ''),
+                            status_absen = nullif(%s, ''),
+                            is_late = %s,
+                            total_telat = %s,
+                            evident_file_name = coalesce(nullif(%s, ''), evident_file_name),
+                            evident_filename = coalesce(nullif(%s, ''), evident_filename, evident_file_name),
+                            evident_path = coalesce(nullif(%s, ''), evident_path),
+                            telegram_user_id = coalesce(nullif(%s, ''), telegram_user_id),
+                            telegram_username = coalesce(nullif(%s, ''), telegram_username),
+                            chat_id = coalesce(nullif(%s, ''), chat_id),
+                            raw = raw || %s::jsonb,
+                            raw_payload = raw_payload || %s::jsonb,
+                            updated_at = now()
+                        where id = %s
+                        """
+                    ).format(sql.Identifier(schema)),
+                    (
+                        input_time,
+                        input_time,
+                        technician_id,
+                        nik,
+                        full_name,
+                        str(form_data.get("keterangan") or "").strip(),
+                        stream,
+                        job_id_real,
+                        status_waktu,
+                        status_absen,
+                        is_late,
+                        total_telat,
+                        evident_file_name,
+                        evident_file_name,
+                        evident_path,
+                        telegram_user_id,
+                        telegram_username,
+                        telegram_user_id,
+                        _json_dump(raw_payload),
+                        _json_dump(raw_payload),
+                        attendance_id,
+                    ),
+                )
+            else:
+                cur.execute(
+                    sql.SQL(
+                        """
+                        insert into {}.attendance (
+                            attendance_date, input_time, input_timestamp, technician_id, nik, full_name,
+                            normalized_name, keterangan, stream, job_id_real, status_waktu,
+                            status_absen, is_late, total_telat, evident_file_name, evident_filename,
+                            evident_path, telegram_user_id, telegram_username, chat_id, source,
+                            source_sheet_row, raw, raw_payload
+                        )
+                        values (
+                            %s, %s, %s, %s, nullif(%s, ''), %s, %s, nullif(%s, ''),
+                            nullif(%s, ''), nullif(%s, ''), nullif(%s, ''),
+                            nullif(%s, ''), %s, %s, nullif(%s, ''), nullif(%s, ''),
+                            nullif(%s, ''), nullif(%s, ''), nullif(%s, ''), nullif(%s, ''),
+                            'bot_dual_write', %s, %s::jsonb, %s::jsonb
+                        )
+                        returning id
+                        """
+                    ).format(sql.Identifier(schema)),
+                    (
+                        attendance_date,
+                        input_time,
+                        input_time,
+                        technician_id,
+                        nik,
+                        full_name,
+                        normalized_name,
+                        str(form_data.get("keterangan") or "").strip(),
+                        stream,
+                        job_id_real,
+                        status_waktu,
+                        status_absen,
+                        is_late,
+                        total_telat,
+                        evident_file_name,
+                        evident_file_name,
+                        evident_path,
+                        telegram_user_id,
+                        telegram_username,
+                        telegram_user_id,
+                        source_sheet_row,
+                        _json_dump(raw_payload),
+                        _json_dump(raw_payload),
+                    ),
+                )
+                attendance_id = cur.fetchone()[0]
+
+            if evident_file_name or evident_path:
+                cur.execute(
+                    sql.SQL(
+                        """
+                        insert into {}.attendance_files (
+                            attendance_id, file_name, file_path, analysis
+                        )
+                        values (%s, nullif(%s, ''), nullif(%s, ''), %s::jsonb)
+                        """
+                    ).format(sql.Identifier(schema)),
+                    (
+                        attendance_id,
+                        evident_file_name,
+                        evident_path,
+                        _json_dump({"file_unique_id": form_data.get("evident_unique_id", "")}),
+                    ),
+                )
+    return True
+
+
+def insert_bot_log(payload: dict[str, Any]) -> bool:
+    if not is_write_enabled():
+        return False
+
+    schema = _schema_name()
+    log_time = _parse_local_datetime(payload.get("timestamp")) or datetime.now()
+    with _connect() as conn:
+        with conn.cursor() as cur:
+            cur.execute(
+                sql.SQL(
+                    """
+                    insert into {}.bot_logs (
+                        log_time, command, message, status, detail, user_id,
+                        username, full_name, chat_id, chat_type, raw
+                    )
+                    values (
+                        %s, nullif(%s, ''), nullif(%s, ''), nullif(%s, ''),
+                        nullif(%s, ''), nullif(%s, ''), nullif(%s, ''),
+                        nullif(%s, ''), nullif(%s, ''), nullif(%s, ''), %s::jsonb
+                    )
+                    """
+                ).format(sql.Identifier(schema)),
+                (
+                    log_time,
+                    str(payload.get("command") or ""),
+                    str(payload.get("message") or ""),
+                    str(payload.get("status") or ""),
+                    str(payload.get("detail") or ""),
+                    str(payload.get("user_id") or ""),
+                    str(payload.get("username") or ""),
+                    str(payload.get("full_name") or ""),
+                    str(payload.get("chat_id") or ""),
+                    str(payload.get("chat_type") or ""),
+                    _json_dump(payload),
+                ),
+            )
+    return True
+
+
+def fetch_bot_logs(
+    *,
+    command: str = "",
+    status: str = "",
+    limit: int = 200,
+    since_hours: int | None = None,
+) -> list[dict[str, Any]]:
+    if not is_read_enabled():
+        return []
+
+    schema = _schema_name()
+    clauses: list[sql.SQL] = []
+    params: list[Any] = []
+    command_text = str(command or "").strip()
+    status_text = str(status or "").strip().upper()
+    if command_text:
+        clauses.append(sql.SQL("command ilike %s"))
+        params.append(f"%{command_text}%")
+    if status_text:
+        clauses.append(sql.SQL("upper(coalesce(status, '')) = %s"))
+        params.append(status_text)
+    if since_hours is not None:
+        clauses.append(sql.SQL("log_time >= %s"))
+        params.append(datetime.now() - timedelta(hours=max(1, int(since_hours))))
+    where_sql = sql.SQL(" where ") + sql.SQL(" and ").join(clauses) if clauses else sql.SQL("")
+    params.append(max(1, min(int(limit), 1000)))
+
+    with _connect() as conn:
+        with conn.cursor() as cur:
+            cur.execute(
+                sql.SQL(
+                    """
+                    select id, log_time, command, message, status, detail, user_id,
+                           username, full_name, chat_id, chat_type, raw, created_at
+                    from {}.bot_logs
+                    {where_sql}
+                    order by log_time desc, id desc
+                    limit %s
+                    """
+                ).format(sql.Identifier(schema), where_sql=where_sql),
+                params,
+            )
+            columns = [desc.name for desc in cur.description]
+            rows = [dict(zip(columns, row)) for row in cur.fetchall()]
+            for row in rows:
+                log_time = row.get("log_time")
+                row["log_time_text"] = log_time.strftime("%d/%m/%Y %H:%M:%S") if log_time else ""
+            return rows
+
+
+def get_bot_log_summary(*, since_hours: int = 24) -> dict[str, Any]:
+    if not is_read_enabled():
+        return {
+            "total": 0,
+            "success": 0,
+            "error": 0,
+            "hit": 0,
+            "since_hours": since_hours,
+        }
+
+    schema = _schema_name()
+    started_at = datetime.now() - timedelta(hours=max(1, int(since_hours)))
+    with _connect() as conn:
+        with conn.cursor() as cur:
+            cur.execute(
+                sql.SQL(
+                    """
+                    select count(*),
+                           count(*) filter (where upper(coalesce(status, '')) = 'SUCCESS'),
+                           count(*) filter (where upper(coalesce(status, '')) in ('ERROR', 'FAILED', 'TIMEOUT')),
+                           count(*) filter (where upper(coalesce(status, '')) = 'HIT')
+                    from {}.bot_logs
+                    where log_time >= %s
+                    """
+                ).format(sql.Identifier(schema)),
+                (started_at,),
+            )
+            row = cur.fetchone() or (0, 0, 0, 0)
+            return {
+                "total": int(row[0] or 0),
+                "success": int(row[1] or 0),
+                "error": int(row[2] or 0),
+                "hit": int(row[3] or 0),
+                "since_hours": since_hours,
+            }
+
+
+def update_technician_contact(full_name: str, username: str = "", chat_id: str = "") -> bool:
+    if not is_write_enabled():
+        return False
+
+    normalized_name = normalize_name(full_name)
+    if not normalized_name or (not username and not chat_id):
+        return False
+
+    schema = _schema_name()
+    with _connect() as conn:
+        with conn.cursor() as cur:
+            cur.execute(
+                sql.SQL(
+                    """
+                    update {}.technicians
+                    set telegram_username = coalesce(nullif(%s, ''), telegram_username),
+                        telegram_user_id = coalesce(nullif(%s, ''), telegram_user_id),
+                        telegram_chat_id = coalesce(nullif(%s, ''), telegram_chat_id),
+                        chat_id = coalesce(nullif(%s, ''), chat_id),
+                        raw = raw || %s::jsonb
+                    where normalized_name = %s
+                    """
+                ).format(sql.Identifier(schema)),
+                (
+                    username.strip().lstrip("@"),
+                    chat_id.strip(),
+                    chat_id.strip(),
+                    chat_id.strip(),
+                    _json_dump({"telegram_contact": {"username": username, "chat_id": chat_id}}),
+                    normalized_name,
+                ),
+            )
+            return cur.rowcount > 0
+
+
+def get_technician_by_nik(nik: str) -> dict[str, Any] | None:
+    if not is_read_enabled():
+        return None
+
+    clean_nik = normalize_nik(nik)
+    if not clean_nik:
+        return None
+
+    schema = _schema_name()
+    with _connect() as conn:
+        with conn.cursor() as cur:
+            cur.execute(
+                sql.SQL(
+                    """
+                    select id, nik, full_name, normalized_name, telegram_username,
+                           telegram_user_id, telegram_chat_id, chat_id, job_id_real,
+                           job_tactical, stream, sto, service_area, sektor, mitra, active, raw
+                    from {}.technicians
+                    where regexp_replace(coalesce(nik, ''), '\\D+', '', 'g') = %s
+                    order by active desc, id
+                    limit 1
+                    """
+                ).format(sql.Identifier(schema)),
+                (clean_nik,),
+            )
+            row = cur.fetchone()
+            if not row:
+                return None
+            columns = [desc.name for desc in cur.description]
+            return dict(zip(columns, row))
+
+
+def get_technician_by_chat_id(chat_id: str) -> dict[str, Any] | None:
+    if not is_read_enabled():
+        return None
+
+    clean_chat_id = str(chat_id or "").strip()
+    if not clean_chat_id:
+        return None
+
+    schema = _schema_name()
+    with _connect() as conn:
+        with conn.cursor() as cur:
+            cur.execute(
+                sql.SQL(
+                    """
+                    select id, nik, full_name, normalized_name, telegram_username,
+                           telegram_user_id, telegram_chat_id, chat_id, job_id_real,
+                           job_tactical, stream, sto, service_area, sektor, mitra, active, raw
+                    from {}.technicians
+                    where telegram_chat_id = %s
+                       or chat_id = %s
+                       or telegram_user_id = %s
+                    order by active desc, id
+                    limit 1
+                    """
+                ).format(sql.Identifier(schema)),
+                (clean_chat_id, clean_chat_id, clean_chat_id),
+            )
+            row = cur.fetchone()
+            if not row:
+                return None
+            columns = [desc.name for desc in cur.description]
+            return dict(zip(columns, row))
+
+
+def update_technician_contact_by_nik(nik: str, username: str = "", chat_id: str = "") -> bool:
+    if not is_write_enabled():
+        return False
+
+    clean_nik = normalize_nik(nik)
+    if not clean_nik or (not username and not chat_id):
+        return False
+
+    schema = _schema_name()
+    clean_username = str(username or "").strip().lstrip("@")
+    clean_chat_id = str(chat_id or "").strip()
+    with _connect() as conn:
+        with conn.cursor() as cur:
+            cur.execute(
+                sql.SQL(
+                    """
+                    update {}.technicians
+                    set telegram_username = coalesce(nullif(%s, ''), telegram_username),
+                        telegram_user_id = coalesce(nullif(%s, ''), telegram_user_id),
+                        telegram_chat_id = coalesce(nullif(%s, ''), telegram_chat_id),
+                        chat_id = coalesce(nullif(%s, ''), chat_id),
+                        raw = raw || %s::jsonb
+                    where regexp_replace(coalesce(nik, ''), '\\D+', '', 'g') = %s
+                    """
+                ).format(sql.Identifier(schema)),
+                (
+                    clean_username,
+                    clean_chat_id,
+                    clean_chat_id,
+                    clean_chat_id,
+                    _json_dump({"telegram_contact": {"username": clean_username, "chat_id": clean_chat_id}}),
+                    clean_nik,
+                ),
+            )
+            return cur.rowcount > 0
+
+
+def _approval_key(nik: Any = "", chat_id: Any = "") -> str:
+    clean_chat_id = str(chat_id or "").strip()
+    if clean_chat_id:
+        return f"chat:{clean_chat_id}"
+    clean_nik = normalize_nik(nik)
+    if clean_nik:
+        return f"nik:{clean_nik}"
+    return ""
+
+
+def upsert_pending_account_approval(payload: dict[str, Any]) -> bool:
+    if not is_write_enabled():
+        return False
+
+    nik = str(payload.get("nik") or payload.get("NIK") or "").strip()
+    if not normalize_nik(nik):
+        raise ValueError("NIK pending approval tidak valid")
+
+    schema = _schema_name()
+    chat_id = str(
+        payload.get("telegram_chat_id")
+        or payload.get("chat_id")
+        or payload.get("user_id")
+        or ""
+    ).strip()
+    username = str(payload.get("telegram_username") or payload.get("username") or "").strip().lstrip("@")
+    approval_key = str(payload.get("approval_key") or _approval_key(nik, chat_id)).strip()
+    requested_at = _parse_local_datetime(payload.get("requested_at") or payload.get("timestamp")) or datetime.now()
+
+    with _connect() as conn:
+        with conn.cursor() as cur:
+            cur.execute(
+                sql.SQL(
+                    """
+                    insert into {}.pending_account_approvals (
+                        approval_key, nik, sto, service_area, telegram_username,
+                        telegram_chat_id, full_name, status, requested_at, raw_payload
+                    )
+                    values (
+                        nullif(%s, ''), %s, nullif(%s, ''), nullif(%s, ''),
+                        nullif(%s, ''), nullif(%s, ''), nullif(%s, ''), %s, %s, %s::jsonb
+                    )
+                    on conflict (approval_key) where approval_key is not null and btrim(approval_key) <> ''
+                    do update set
+                        nik = excluded.nik,
+                        sto = coalesce(excluded.sto, pending_account_approvals.sto),
+                        service_area = coalesce(excluded.service_area, pending_account_approvals.service_area),
+                        telegram_username = coalesce(excluded.telegram_username, pending_account_approvals.telegram_username),
+                        telegram_chat_id = coalesce(excluded.telegram_chat_id, pending_account_approvals.telegram_chat_id),
+                        full_name = coalesce(excluded.full_name, pending_account_approvals.full_name),
+                        status = case
+                            when pending_account_approvals.status in ('APPROVED', 'REJECTED') then pending_account_approvals.status
+                            else excluded.status
+                        end,
+                        requested_at = least(pending_account_approvals.requested_at, excluded.requested_at),
+                        raw_payload = pending_account_approvals.raw_payload || excluded.raw_payload,
+                        updated_at = now()
+                    """
+                ).format(sql.Identifier(schema)),
+                (
+                    approval_key,
+                    nik,
+                    str(payload.get("sto") or ""),
+                    str(payload.get("service_area") or payload.get("service area") or ""),
+                    username,
+                    chat_id,
+                    str(payload.get("full_name") or payload.get("requester_full_name") or ""),
+                    str(payload.get("status") or "PENDING").strip().upper() or "PENDING",
+                    requested_at,
+                    _json_dump(payload),
+                ),
+            )
+    return True
+
+
+def fetch_pending_account_approvals(limit: int = 200) -> list[dict[str, Any]]:
+    if not is_read_enabled():
+        return []
+
+    schema = _schema_name()
+    with _connect() as conn:
+        with conn.cursor() as cur:
+            cur.execute(
+                sql.SQL(
+                    """
+                    select *
+                    from {}.pending_account_approvals
+                    where upper(coalesce(status, 'PENDING')) = 'PENDING'
+                    order by requested_at desc, id desc
+                    limit %s
+                    """
+                ).format(sql.Identifier(schema)),
+                (max(1, int(limit)),),
+            )
+            columns = [desc.name for desc in cur.description]
+            return [dict(zip(columns, row)) for row in cur.fetchall()]
+
+
+def get_pending_account_approval(identifier: str) -> dict[str, Any] | None:
+    if not is_read_enabled():
+        return None
+
+    lookup = str(identifier or "").strip()
+    clean_nik = normalize_nik(lookup)
+    schema = _schema_name()
+    with _connect() as conn:
+        with conn.cursor() as cur:
+            cur.execute(
+                sql.SQL(
+                    """
+                    select *
+                    from {}.pending_account_approvals
+                    where upper(coalesce(status, 'PENDING')) = 'PENDING'
+                      and (
+                        approval_key = %s
+                        or telegram_chat_id = %s
+                        or regexp_replace(coalesce(nik, ''), '\\D+', '', 'g') = %s
+                      )
+                    order by requested_at desc, id desc
+                    limit 1
+                    """
+                ).format(sql.Identifier(schema)),
+                (lookup, lookup, clean_nik),
+            )
+            row = cur.fetchone()
+            if not row:
+                return None
+            columns = [desc.name for desc in cur.description]
+            return dict(zip(columns, row))
+
+
+def resolve_pending_account_approval(
+    identifier: str,
+    status: str,
+    *,
+    reason: str = "",
+    actor_user_id: str = "",
+    actor_username: str = "",
+    actor_full_name: str = "",
+) -> bool:
+    if not is_write_enabled():
+        return False
+
+    lookup = str(identifier or "").strip()
+    clean_nik = normalize_nik(lookup)
+    clean_status = str(status or "").strip().upper()
+    if clean_status not in {"APPROVED", "REJECTED"}:
+        raise ValueError("Status resolve pending approval tidak valid")
+
+    schema = _schema_name()
+    with _connect() as conn:
+        with conn.cursor() as cur:
+            cur.execute(
+                sql.SQL(
+                    """
+                    update {}.pending_account_approvals
+                    set status = %s,
+                        resolved_at = now(),
+                        resolved_by_user_id = nullif(%s, ''),
+                        resolved_by_username = nullif(%s, ''),
+                        resolved_by_full_name = nullif(%s, ''),
+                        reason = nullif(%s, ''),
+                        raw_payload = raw_payload || %s::jsonb
+                    where upper(coalesce(status, 'PENDING')) = 'PENDING'
+                      and (
+                        approval_key = %s
+                        or telegram_chat_id = %s
+                        or regexp_replace(coalesce(nik, ''), '\\D+', '', 'g') = %s
+                      )
+                    """
+                ).format(sql.Identifier(schema)),
+                (
+                    clean_status,
+                    str(actor_user_id or ""),
+                    str(actor_username or "").lstrip("@"),
+                    str(actor_full_name or ""),
+                    reason,
+                    _json_dump(
+                        {
+                            "resolved": {
+                                "status": clean_status,
+                                "reason": reason,
+                                "actor_user_id": actor_user_id,
+                                "actor_username": actor_username,
+                                "actor_full_name": actor_full_name,
+                            }
+                        }
+                    ),
+                    lookup,
+                    lookup,
+                    clean_nik,
+                ),
+            )
+            return cur.rowcount > 0
+
+
+def fetch_technicians(active_only: bool = True) -> list[dict[str, Any]]:
+    if not is_read_enabled():
+        return []
+
+    schema = _schema_name()
+    where_clause = "where active is true" if active_only else ""
+    with _connect() as conn:
+        with conn.cursor() as cur:
+            cur.execute(
+                sql.SQL(
+                    """
+                    select id, nik, full_name, normalized_name, telegram_username,
+                           telegram_user_id, telegram_chat_id, chat_id, job_id_real,
+                           job_tactical, stream, sto, service_area, sektor, mitra, active, raw
+                    from {}.technicians
+                    {where_clause}
+                    order by full_name
+                    """
+                ).format(
+                    sql.Identifier(schema),
+                    where_clause=sql.SQL(where_clause),
+                )
+            )
+            columns = [desc.name for desc in cur.description]
+            return [dict(zip(columns, row)) for row in cur.fetchall()]
+
+
+def _attendance_row_to_dict(columns: list[str], row: tuple[Any, ...]) -> dict[str, Any]:
+    payload = dict(zip(columns, row))
+    if payload.get("input_time") is None and payload.get("input_timestamp") is not None:
+        payload["input_time"] = payload["input_timestamp"]
+    if not payload.get("evident_file_name") and payload.get("evident_filename"):
+        payload["evident_file_name"] = payload["evident_filename"]
+    if payload.get("input_time") is not None:
+        payload["input_time_text"] = payload["input_time"].strftime("%d/%m/%Y %H:%M:%S")
+    else:
+        payload["input_time_text"] = ""
+    if payload.get("attendance_date") is not None:
+        payload["attendance_date_text"] = payload["attendance_date"].strftime("%d/%m/%Y")
+    else:
+        payload["attendance_date_text"] = ""
+    return payload
+
+
+def fetch_attendance_for_date(target_date: Any) -> list[dict[str, Any]]:
+    if not is_read_enabled():
+        return []
+
+    schema = _schema_name()
+    target = _date_only(target_date)
+    with _connect() as conn:
+        with conn.cursor() as cur:
+            cur.execute(
+                sql.SQL(
+                    """
+                    select id, attendance_date, input_time, input_timestamp, technician_id, nik, full_name,
+                           normalized_name, keterangan, stream, job_id_real, status_waktu,
+                           status_absen, is_late, total_telat, evident_file_name, evident_filename,
+                           evident_path, evident_drive_url, telegram_user_id, telegram_username,
+                           chat_id, chat_type, source, source_sheet_row, raw_payload
+                    from {}.attendance
+                    where attendance_date = %s
+                    order by input_time desc nulls last, id desc
+                    """
+                ).format(sql.Identifier(schema)),
+                (target,),
+            )
+            columns = [desc.name for desc in cur.description]
+            return [_attendance_row_to_dict(columns, row) for row in cur.fetchall()]
+
+
+def fetch_attendance_between_dates(start_date: Any, end_date: Any) -> list[dict[str, Any]]:
+    if not is_read_enabled():
+        return []
+
+    schema = _schema_name()
+    start = _date_only(start_date)
+    end = _date_only(end_date)
+    with _connect() as conn:
+        with conn.cursor() as cur:
+            cur.execute(
+                sql.SQL(
+                    """
+                    select id, attendance_date, input_time, input_timestamp, technician_id, nik, full_name,
+                           normalized_name, keterangan, stream, job_id_real, status_waktu,
+                           status_absen, is_late, total_telat, evident_file_name, evident_filename,
+                           evident_path, evident_drive_url, telegram_user_id, telegram_username,
+                           chat_id, chat_type, source, source_sheet_row, raw_payload
+                    from {}.attendance
+                    where attendance_date between %s and %s
+                    order by attendance_date desc, input_time desc nulls last, id desc
+                    """
+                ).format(sql.Identifier(schema)),
+                (start, end),
+            )
+            columns = [desc.name for desc in cur.description]
+            return [_attendance_row_to_dict(columns, row) for row in cur.fetchall()]
+
+
+def fetch_latest_attendance() -> list[dict[str, Any]]:
+    if not is_read_enabled():
+        return []
+
+    schema = _schema_name()
+    with _connect() as conn:
+        with conn.cursor() as cur:
+            cur.execute(
+                sql.SQL(
+                    """
+                    select distinct on (coalesce(nullif(normalized_name, ''), full_name))
+                           id, attendance_date, input_time, input_timestamp, technician_id, nik, full_name,
+                           normalized_name, keterangan, stream, job_id_real, status_waktu,
+                           status_absen, is_late, total_telat, evident_file_name, evident_filename,
+                           evident_path, evident_drive_url, telegram_user_id, telegram_username,
+                           chat_id, chat_type, source, source_sheet_row, raw_payload
+                    from {}.attendance
+                    order by coalesce(nullif(normalized_name, ''), full_name),
+                             input_time desc nulls last, id desc
+                    """
+                ).format(sql.Identifier(schema))
+            )
+            columns = [desc.name for desc in cur.description]
+            return [_attendance_row_to_dict(columns, row) for row in cur.fetchall()]
+
+
+def fetch_recent_attendance_for_name(full_name: str, limit: int = 7) -> list[dict[str, Any]]:
+    if not is_read_enabled():
+        return []
+
+    schema = _schema_name()
+    normalized_name = normalize_name(full_name)
+    with _connect() as conn:
+        with conn.cursor() as cur:
+            cur.execute(
+                sql.SQL(
+                    """
+                    select id, attendance_date, input_time, input_timestamp, technician_id, nik, full_name,
+                           normalized_name, keterangan, stream, job_id_real, status_waktu,
+                           status_absen, is_late, total_telat, evident_file_name, evident_filename,
+                           evident_path, evident_drive_url, telegram_user_id, telegram_username,
+                           chat_id, chat_type, source, source_sheet_row, raw_payload
+                    from {}.attendance
+                    where normalized_name = %s
+                    order by input_time desc nulls last, id desc
+                    limit %s
+                    """
+                ).format(sql.Identifier(schema)),
+                (normalized_name, max(1, int(limit))),
+            )
+            columns = [desc.name for desc in cur.description]
+            return [_attendance_row_to_dict(columns, row) for row in cur.fetchall()]
+
+
+def fetch_active_technicians() -> list[dict[str, Any]]:
+    return fetch_technicians(active_only=True)
+
+
+def get_technician_by_name(full_name: str) -> dict[str, Any] | None:
+    if not is_read_enabled():
+        return None
+
+    schema = _schema_name()
+    normalized_name = normalize_name(full_name)
+    with _connect() as conn:
+        with conn.cursor() as cur:
+            cur.execute(
+                sql.SQL(
+                    """
+                    select id, nik, full_name, normalized_name, telegram_username,
+                           telegram_user_id, telegram_chat_id, chat_id, job_id_real,
+                           job_tactical, stream, sto, service_area, sektor, mitra, active, raw
+                    from {}.technicians
+                    where normalized_name = %s
+                    limit 1
+                    """
+                ).format(sql.Identifier(schema)),
+                (normalized_name,),
+            )
+            row = cur.fetchone()
+            if not row:
+                return None
+            columns = [desc.name for desc in cur.description]
+            return dict(zip(columns, row))
+
+
+def get_technician_by_telegram_identity(chat_id: str = "", username: str = "") -> list[dict[str, Any]]:
+    if not is_read_enabled():
+        return []
+
+    normalized_chat_id = str(chat_id or "").strip()
+    normalized_username = str(username or "").strip().lstrip("@").lower()
+    if not normalized_chat_id and not normalized_username:
+        return []
+
+    schema = _schema_name()
+    with _connect() as conn:
+        with conn.cursor() as cur:
+            cur.execute(
+                sql.SQL(
+                    """
+                    select id, nik, full_name, normalized_name, telegram_username,
+                           telegram_user_id, telegram_chat_id, chat_id, job_id_real,
+                           job_tactical, stream, sto, service_area, sektor, mitra, active, raw
+                    from {}.technicians
+                    where active is true
+                      and (
+                        (%s <> '' and (telegram_chat_id = %s or telegram_user_id = %s or chat_id = %s))
+                        or
+                        (%s <> '' and lower(regexp_replace(coalesce(telegram_username, ''), '^@', '')) = %s)
+                      )
+                    order by full_name
+                    """
+                ).format(sql.Identifier(schema)),
+                (
+                    normalized_chat_id,
+                    normalized_chat_id,
+                    normalized_chat_id,
+                    normalized_chat_id,
+                    normalized_username,
+                    normalized_username,
+                ),
+            )
+            columns = [desc.name for desc in cur.description]
+            return [dict(zip(columns, row)) for row in cur.fetchall()]
+
+
+def upsert_technician(payload: dict[str, Any]) -> int | None:
+    if not is_write_enabled():
+        return None
+
+    full_name = str(payload.get("full_name") or payload.get("nama_teknisi") or payload.get("nama teknisi") or "").strip()
+    if not full_name:
+        raise ValueError("full_name teknisi wajib diisi")
+
+    normalized_name = normalize_name(payload.get("normalized_name") or full_name)
+    schema = _schema_name()
+    nik = str(payload.get("nik") or "").strip()
+    telegram_username = str(payload.get("telegram_username") or payload.get("username") or "").strip().lstrip("@")
+    telegram_chat_id = str(payload.get("telegram_chat_id") or payload.get("telegram_user_id") or payload.get("chat_id") or "").strip()
+    raw_payload = payload.get("raw") if isinstance(payload.get("raw"), dict) else payload
+    active = bool(payload.get("active", True))
+
+    with _connect() as conn:
+        with conn.cursor() as cur:
+            cur.execute(
+                sql.SQL(
+                    """
+                    insert into {}.technicians (
+                        nik, full_name, normalized_name, telegram_username, telegram_user_id,
+                        telegram_chat_id, chat_id, job_id_real, job_tactical, stream, sto,
+                        service_area, mitra, active, source, raw
+                    )
+                    values (
+                        nullif(%s, ''), %s, %s, nullif(%s, ''), nullif(%s, ''),
+                        nullif(%s, ''), nullif(%s, ''), nullif(%s, ''), nullif(%s, ''),
+                        nullif(%s, ''), nullif(%s, ''), nullif(%s, ''), nullif(%s, ''),
+                        %s, 'upsert', %s::jsonb
+                    )
+                    on conflict (normalized_name) where normalized_name is not null and btrim(normalized_name) <> ''
+                    do update set
+                        nik = coalesce(excluded.nik, {}.technicians.nik),
+                        full_name = excluded.full_name,
+                        telegram_username = coalesce(excluded.telegram_username, {}.technicians.telegram_username),
+                        telegram_user_id = coalesce(excluded.telegram_user_id, {}.technicians.telegram_user_id),
+                        telegram_chat_id = coalesce(excluded.telegram_chat_id, {}.technicians.telegram_chat_id),
+                        chat_id = coalesce(excluded.chat_id, {}.technicians.chat_id),
+                        job_id_real = coalesce(excluded.job_id_real, {}.technicians.job_id_real),
+                        job_tactical = coalesce(excluded.job_tactical, {}.technicians.job_tactical),
+                        stream = coalesce(excluded.stream, {}.technicians.stream),
+                        sto = coalesce(excluded.sto, {}.technicians.sto),
+                        service_area = coalesce(excluded.service_area, {}.technicians.service_area),
+                        mitra = coalesce(excluded.mitra, {}.technicians.mitra),
+                        active = excluded.active,
+                        raw = {}.technicians.raw || excluded.raw,
+                        updated_at = now()
+                    returning id
+                    """
+                ).format(
+                    sql.Identifier(schema),
+                    sql.Identifier(schema),
+                    sql.Identifier(schema),
+                    sql.Identifier(schema),
+                    sql.Identifier(schema),
+                    sql.Identifier(schema),
+                    sql.Identifier(schema),
+                    sql.Identifier(schema),
+                    sql.Identifier(schema),
+                    sql.Identifier(schema),
+                    sql.Identifier(schema),
+                    sql.Identifier(schema),
+                    sql.Identifier(schema),
+                ),
+                (
+                    nik,
+                    full_name,
+                    normalized_name,
+                    telegram_username,
+                    telegram_chat_id,
+                    telegram_chat_id,
+                    telegram_chat_id,
+                    str(payload.get("job_id_real") or payload.get("real_job") or payload.get("job id real") or "").strip(),
+                    str(payload.get("job_tactical") or payload.get("job tactical") or "").strip(),
+                    str(payload.get("stream") or "").strip(),
+                    str(payload.get("sto") or "").strip(),
+                    str(payload.get("service_area") or payload.get("service area") or "").strip(),
+                    str(payload.get("mitra") or "").strip(),
+                    active,
+                    _json_dump(raw_payload),
+                ),
+            )
+            row = cur.fetchone()
+            return int(row[0]) if row else None
+
+
+def get_attendance_by_date(target_date: Any) -> list[dict[str, Any]]:
+    return fetch_attendance_for_date(target_date)
+
+
+def get_attendance_summary(target_date: Any) -> dict[str, Any]:
+    technicians = fetch_active_technicians()
+    attendance_rows = fetch_attendance_for_date(target_date)
+    present_by_name: dict[str, dict[str, Any]] = {}
+    for row in attendance_rows:
+        normalized = str(row.get("normalized_name") or normalize_name(row.get("full_name"))).strip()
+        if normalized and normalized not in present_by_name:
+            present_by_name[normalized] = row
+
+    total = len(technicians)
+    present_count = len(present_by_name)
+    absent = [item for item in technicians if str(item.get("normalized_name") or "") not in present_by_name]
+    late_count = sum(
+        1
+        for row in present_by_name.values()
+        if bool(row.get("is_late"))
+        or "TELAT" in str(row.get("status_waktu") or row.get("status_absen") or "").upper()
+        or "TERLAMBAT" in str(row.get("status_waktu") or "").upper()
+    )
+    on_time_count = max(present_count - late_count, 0)
+
+    group_totals: dict[str, dict[str, int]] = {}
+    for item in technicians:
+        group = str(item.get("job_id_real") or item.get("stream") or "TIDAK DIKETAHUI").strip() or "TIDAK DIKETAHUI"
+        bucket = group_totals.setdefault(group, {"total": 0, "present": 0, "late": 0})
+        bucket["total"] += 1
+        normalized = str(item.get("normalized_name") or "")
+        if normalized in present_by_name:
+            bucket["present"] += 1
+            if present_by_name[normalized].get("is_late"):
+                bucket["late"] += 1
+
+    return {
+        "date": _date_only(target_date),
+        "total": total,
+        "present": present_count,
+        "absent": len(absent),
+        "on_time": on_time_count,
+        "late": late_count,
+        "present_percent": round((present_count / total) * 100, 1) if total else 0.0,
+        "absent_percent": round((len(absent) / total) * 100, 1) if total else 0.0,
+        "groups": group_totals,
+    }
+
+
+def get_absent_technicians(target_date: Any) -> list[dict[str, Any]]:
+    technicians = fetch_active_technicians()
+    attendance_rows = fetch_attendance_for_date(target_date)
+    present_names = {
+        str(row.get("normalized_name") or normalize_name(row.get("full_name"))).strip()
+        for row in attendance_rows
+        if row.get("full_name") or row.get("normalized_name")
+    }
+    return [
+        item
+        for item in technicians
+        if str(item.get("normalized_name") or "").strip() not in present_names
+    ]
+
+
+def insert_attendance_file(payload: dict[str, Any]) -> bool:
+    if not is_write_enabled():
+        return False
+
+    schema = _schema_name()
+    with _connect() as conn:
+        with conn.cursor() as cur:
+            cur.execute(
+                sql.SQL(
+                    """
+                    insert into {}.attendance_files (
+                        attendance_id, file_name, file_path, mime_type,
+                        drive_file_id, drive_url, analysis
+                    )
+                    values (%s, nullif(%s, ''), nullif(%s, ''), nullif(%s, ''),
+                            nullif(%s, ''), nullif(%s, ''), %s::jsonb)
+                    """
+                ).format(sql.Identifier(schema)),
+                (
+                    payload.get("attendance_id"),
+                    str(payload.get("file_name") or payload.get("evident_filename") or ""),
+                    str(payload.get("file_path") or payload.get("evident_path") or ""),
+                    str(payload.get("mime_type") or ""),
+                    str(payload.get("drive_file_id") or ""),
+                    str(payload.get("drive_url") or ""),
+                    _json_dump(payload.get("analysis") if isinstance(payload.get("analysis"), dict) else payload),
+                ),
+            )
+    return True
+
+
+def insert_integration_run(payload: dict[str, Any]) -> int | None:
+    if not is_write_enabled():
+        return None
+
+    schema = _schema_name()
+    run_time = _parse_local_datetime(payload.get("run_time")) or datetime.now()
+    with _connect() as conn:
+        with conn.cursor() as cur:
+            cur.execute(
+                sql.SQL(
+                    """
+                    insert into {}.integration_runs (
+                        run_time, integration, command, status, detail, file_name,
+                        file_path, rows_read, rows_written, run_key, source, filters,
+                        artifact_path, screenshot_path, sync_targets, raw
+                    )
+                    values (%s, nullif(%s, ''), nullif(%s, ''), nullif(%s, ''),
+                            nullif(%s, ''), nullif(%s, ''), nullif(%s, ''),
+                            %s, %s, nullif(%s, ''), nullif(%s, ''), %s::jsonb,
+                            nullif(%s, ''), nullif(%s, ''), %s::jsonb, %s::jsonb)
+                    on conflict (run_key) where run_key is not null and btrim(run_key) <> ''
+                    do update set
+                        run_time = excluded.run_time,
+                        integration = excluded.integration,
+                        command = excluded.command,
+                        status = excluded.status,
+                        detail = excluded.detail,
+                        file_name = excluded.file_name,
+                        file_path = excluded.file_path,
+                        rows_read = excluded.rows_read,
+                        rows_written = excluded.rows_written,
+                        source = excluded.source,
+                        filters = excluded.filters,
+                        artifact_path = excluded.artifact_path,
+                        screenshot_path = excluded.screenshot_path,
+                        sync_targets = excluded.sync_targets,
+                        raw = integration_runs.raw || excluded.raw
+                    returning id
+                    """
+                ).format(sql.Identifier(schema)),
+                (
+                    run_time,
+                    str(payload.get("integration") or payload.get("service") or ""),
+                    str(payload.get("command") or ""),
+                    str(payload.get("status") or ""),
+                    str(payload.get("detail") or payload.get("message") or ""),
+                    str(payload.get("file_name") or ""),
+                    str(payload.get("file_path") or ""),
+                    payload.get("rows_read"),
+                    payload.get("rows_written"),
+                    str(payload.get("run_key") or ""),
+                    str(payload.get("source") or ""),
+                    _json_dump(payload.get("filters") if isinstance(payload.get("filters"), dict) else {}),
+                    str(payload.get("artifact_path") or ""),
+                    str(payload.get("screenshot_path") or ""),
+                    _json_dump(payload.get("sync_targets") if isinstance(payload.get("sync_targets"), list) else []),
+                    _json_dump(payload),
+                ),
+            )
+            row = cur.fetchone()
+            return int(row[0]) if row else None
+
+
+def fetch_integration_runs(
+    *,
+    integration: str = "",
+    status: str = "",
+    limit: int = 100,
+) -> list[dict[str, Any]]:
+    if not is_read_enabled():
+        return []
+
+    schema = _schema_name()
+    clauses: list[sql.SQL] = []
+    params: list[Any] = []
+    integration_text = str(integration or "").strip()
+    status_text = str(status or "").strip().upper()
+    if integration_text:
+        clauses.append(sql.SQL("integration ilike %s"))
+        params.append(f"%{integration_text}%")
+    if status_text:
+        clauses.append(sql.SQL("upper(coalesce(status, '')) = %s"))
+        params.append(status_text)
+    where_sql = sql.SQL(" where ") + sql.SQL(" and ").join(clauses) if clauses else sql.SQL("")
+    params.append(max(1, min(int(limit), 1000)))
+
+    with _connect() as conn:
+        with conn.cursor() as cur:
+            cur.execute(
+                sql.SQL(
+                    """
+                    select id, run_time, integration, command, status, detail,
+                           file_name, file_path, rows_read, rows_written,
+                           run_key, source, filters, artifact_path,
+                           screenshot_path, sync_targets, raw, created_at
+                    from {}.integration_runs
+                    {where_sql}
+                    order by run_time desc, id desc
+                    limit %s
+                    """
+                ).format(sql.Identifier(schema), where_sql=where_sql),
+                params,
+            )
+            columns = [desc.name for desc in cur.description]
+            rows = [dict(zip(columns, row)) for row in cur.fetchall()]
+            for row in rows:
+                run_time = row.get("run_time")
+                row["run_time_text"] = run_time.strftime("%d/%m/%Y %H:%M:%S") if run_time else ""
+            return rows
+
+
+def fetch_latest_integration_runs() -> dict[str, dict[str, Any]]:
+    latest: dict[str, dict[str, Any]] = {}
+    for row in fetch_integration_runs(limit=200):
+        key = str(row.get("integration") or "").strip().upper()
+        if key and key not in latest:
+            latest[key] = row
+    return latest
+
+
+def get_integration_run(run_id: int) -> dict[str, Any] | None:
+    if not is_read_enabled():
+        return None
+
+    schema = _schema_name()
+    with _connect() as conn:
+        with conn.cursor() as cur:
+            cur.execute(
+                sql.SQL(
+                    """
+                    select id, run_time, integration, command, status, detail,
+                           file_name, file_path, rows_read, rows_written,
+                           run_key, source, filters, artifact_path,
+                           screenshot_path, sync_targets, raw, created_at
+                    from {}.integration_runs
+                    where id = %s
+                    limit 1
+                    """
+                ).format(sql.Identifier(schema)),
+                (int(run_id),),
+            )
+            row = cur.fetchone()
+            if not row:
+                return None
+            columns = [desc.name for desc in cur.description]
+            result = dict(zip(columns, row))
+            run_time = result.get("run_time")
+            result["run_time_text"] = run_time.strftime("%d/%m/%Y %H:%M:%S") if run_time else ""
+            return result
+
+
+def fetch_integration_data_rows(
+    run_id: int,
+    *,
+    limit: int = 100,
+    offset: int = 0,
+    search: str = "",
+) -> dict[str, Any]:
+    if not is_read_enabled():
+        return {"rows": [], "total": 0, "limit": limit, "offset": offset}
+
+    schema = _schema_name()
+    max_rows = max(1, min(int(limit), 500))
+    start_offset = max(0, int(offset))
+    clauses = [sql.SQL("run_id = %s")]
+    params: list[Any] = [int(run_id)]
+    search_text = str(search or "").strip()
+    if search_text:
+        clauses.append(sql.SQL("(raw_object::text ilike %s or raw_values::text ilike %s)"))
+        params.extend([f"%{search_text}%", f"%{search_text}%"])
+    where_sql = sql.SQL(" where ") + sql.SQL(" and ").join(clauses)
+
+    with _connect() as conn:
+        with conn.cursor() as cur:
+            cur.execute(
+                sql.SQL("select count(*) from {}.integration_data_rows {where_sql}").format(
+                    sql.Identifier(schema),
+                    where_sql=where_sql,
+                ),
+                params,
+            )
+            total = int(cur.fetchone()[0])
+            cur.execute(
+                sql.SQL(
+                    """
+                    select id, run_id, integration, source, row_number,
+                           raw_values, raw_object, row_hash, imported_at
+                    from {}.integration_data_rows
+                    {where_sql}
+                    order by row_number asc
+                    limit %s offset %s
+                    """
+                ).format(sql.Identifier(schema), where_sql=where_sql),
+                [*params, max_rows, start_offset],
+            )
+            columns = [desc.name for desc in cur.description]
+            rows = [dict(zip(columns, row)) for row in cur.fetchall()]
+            for row in rows:
+                imported_at = row.get("imported_at")
+                row["imported_at_text"] = imported_at.strftime("%d/%m/%Y %H:%M:%S") if imported_at else ""
+            return {"rows": rows, "total": total, "limit": max_rows, "offset": start_offset}
+
+
+KPRO_PROCESSED_CTE = """
+with base as (
+    select
+        rows.id,
+        rows.run_id,
+        rows.row_number,
+        rows.raw_object,
+        nullif(rows.raw_object->>'STO', '') as sto2,
+        nullif(rows.raw_object->>'DISTRICT_TIF', '') as service_area,
+        coalesce(nullif(rows.raw_object->>'REGIONAL BARU', ''), nullif(rows.raw_object->>'REGIONAL_TIF', '')) as branch,
+        coalesce(nullif(rows.raw_object->>'DATEL BARU', ''), nullif(rows.raw_object->>'DATEL LAMA', '')) as sub_branch,
+        nullif(rows.raw_object->>'STATUS', '') as status,
+        nullif(rows.raw_object->>'ERRORCODE', '') as errorcode,
+        nullif(rows.raw_object->>'SUBERRORCODE', '') as suberrorcode,
+        nullif(rows.raw_object->>'STATUS_TASK', '') as status_task,
+        nullif(rows.raw_object->>'STATUS_ODP', '') as status_odp,
+        nullif(rows.raw_object->>'SCORDERNO', '') as scorderno,
+        nullif(rows.raw_object->>'PRODUCT', '') as product,
+        nullif(rows.raw_object->>'PACKAGE_NAME', '') as package_name,
+        nullif(rows.raw_object->>'ODP_NAME', '') as odp,
+        nullif(rows.raw_object->>'WONUM', '') as wonum,
+        nullif(rows.raw_object->>'CHIEF_CODE', '') as technician_nik,
+        nullif(rows.raw_object->>'CHIEF_NAME', '') as technician_name,
+        nullif(rows.raw_object->>'CUSTOMER_NAME', '') as customer_name,
+        case
+            when coalesce(rows.raw_object->>'DATECREATED', '') ~ '^\\d{4}-\\d{2}-\\d{2}'
+            then (rows.raw_object->>'DATECREATED')::timestamp
+            else null
+        end as datecreated_ts,
+        case
+            when coalesce(rows.raw_object->>'TGL_PI_AKHIR', '') ~ '^\\d{4}-\\d{2}-\\d{2}'
+            then (rows.raw_object->>'TGL_PI_AKHIR')::timestamp
+            when coalesce(rows.raw_object->>'TGL_PI_AWAL', '') ~ '^\\d{4}-\\d{2}-\\d{2}'
+            then (rows.raw_object->>'TGL_PI_AWAL')::timestamp
+            else null
+        end as tgl_pi_ts,
+        case
+            when coalesce(rows.raw_object->>'TGL_MANJA', '') ~ '^\\d{4}-\\d{2}-\\d{2}'
+            then (rows.raw_object->>'TGL_MANJA')::timestamp
+            else null
+        end as tgl_manja_ts,
+        case
+            when coalesce(rows.raw_object->>'STATUSDATE', '') ~ '^\\d{4}-\\d{2}-\\d{2}'
+            then (rows.raw_object->>'STATUSDATE')::timestamp
+            else null
+        end as statusdate_ts,
+        sto_map.service_area as mapped_service_area,
+        sto_map.branch as mapped_branch,
+        sto_map.sub_branch as mapped_sub_branch,
+        odc_map.area as mapped_area
+    from {schema}.integration_data_rows rows
+    left join {schema}.kpro_sto_mapping sto_map
+        on upper(nullif(rows.raw_object->>'STO', '')) = sto_map.sto2
+    left join {schema}.kpro_odc_area_mapping odc_map
+        on upper(
+            case
+                when coalesce(rows.raw_object->>'ODP_NAME', '') = '' then ''
+                else replace(split_part(split_part(rows.raw_object->>'ODP_NAME', ' ', 1), '/', 1), 'ODP-', 'ODC-')
+            end
+        ) = odc_map.odc
+    where rows.run_id = %s
+),
+processed as (
+    select
+        id,
+        run_id,
+        row_number,
+        raw_object,
+        sto2,
+        coalesce(mapped_service_area, service_area, '-') as service_area,
+        coalesce(mapped_branch, branch, '-') as branch,
+        coalesce(mapped_sub_branch, sub_branch, '-') as sub_branch,
+        coalesce(
+            mapped_area,
+            nullif(raw_object->>'TERRITORY_TIF', ''),
+            nullif(raw_object->>'DISTRICT BARU', ''),
+            nullif(raw_object->>'DISTRICT LAMA', ''),
+            '-'
+        ) as area,
+        status,
+        errorcode,
+        suberrorcode,
+        status_task,
+        status_odp,
+        scorderno,
+        product,
+        package_name,
+        odp,
+        wonum,
+        technician_nik,
+        technician_name,
+        customer_name,
+        datecreated_ts,
+        tgl_pi_ts,
+        tgl_manja_ts,
+        statusdate_ts,
+        case
+            when status = 'WORKFAIL' then coalesce(errorcode, status)
+            else coalesce(status, '-')
+        end as new_status,
+        case
+            when status = 'STARTWORK' and coalesce(status_odp, '') = '' and coalesce(status_task, '') = '' then 'ODP VALIDASI'
+            else coalesce(status, '-')
+        end as validation,
+        case
+            when status = 'COMPWORK' then 'COMPLETE'
+            when status in ('CANCLWORK', 'WORKFAIL') then coalesce(errorcode, 'KENDALA')
+            when status = 'STARTWORK' and coalesce(status_odp, '') = '' and coalesce(status_task, '') = '' then 'ODP VALIDASI'
+            else coalesce(status, '-')
+        end as status_progress,
+        case
+            when status = 'COMPWORK' then 'COMPLETED PS HI'
+            when coalesce(errorcode, '') ilike '%%PELANGGAN%%' then 'KENDALA PELANGGAN'
+            when coalesce(errorcode, '') ilike '%%TEKNIK%%' then 'KENDALA TEKNIK'
+            when status in ('CANCLWORK', 'WORKFAIL') then 'KENDALA LAINNYA'
+            when status in ('STARTWORK', 'APPOINTMENT') then 'ANTRIAN PROGRES'
+            else coalesce(status, '-')
+        end as grouping,
+        case
+            when tgl_manja_ts is null then '-'
+            when tgl_manja_ts::date = current_date then 'MANJA HI'
+            when tgl_manja_ts::date = current_date + 1 then 'MANJA +'
+            when tgl_manja_ts::date = current_date + 2 then 'MANJA ++'
+            when tgl_manja_ts::date < current_date then 'LEWAT MANJA'
+            else 'MANJA +++'
+        end as histori_manja,
+        case
+            when datecreated_ts is null then '-'
+            when now() - datecreated_ts <= interval '1 day' then '0-1 Hari'
+            when now() - datecreated_ts <= interval '3 day' then '1-3 Hari'
+            when now() - datecreated_ts <= interval '7 day' then '4-7 Hari'
+            else '> 7 Hari'
+        end as umur_re,
+        case
+            when datecreated_ts is null then '-'
+            when extract(hour from datecreated_ts) <= 10 then 'RE PAGI'
+            when extract(hour from datecreated_ts) <= 15 then 'RE SIANG'
+            when extract(hour from datecreated_ts) <= 21 then 'RE SORE'
+            else 'RE PAGI'
+        end as jam_re,
+        case
+            when substring(coalesce(scorderno, '') from '-([^_]+)_') is not null
+            then substring(coalesce(scorderno, '') from '-([^_]+)_')
+            else ''
+        end as sc_order,
+        case
+            when left(coalesce(substring(coalesce(scorderno, '') from '-([^_]+)_'), ''), 2) = 'AO'
+                 and upper(coalesce(product, '')) = 'INDIHOME' then 'NEW SALES'
+            when left(coalesce(substring(coalesce(scorderno, '') from '-([^_]+)_'), ''), 3) = 'PDA' then 'PDA'
+            when left(coalesce(substring(coalesce(scorderno, '') from '-([^_]+)_'), ''), 2) = 'MO' then 'MODIFY'
+            when left(coalesce(substring(coalesce(scorderno, '') from '-([^_]+)_'), ''), 2) = 'AO'
+                 and upper(coalesce(product, '')) = 'ORBIT' then 'ORBIT'
+            else 'DEACTIVE'
+        end as transaksi,
+        case
+            when coalesce(odp, '') = '' then ''
+            else split_part(odp, ' ', 1)
+        end as odp_clean
+    from base
+)
+"""
+
+
+KPRO_HISTORY_PROCESSED_CTE = """
+with processed as (
+    select
+        id,
+        run_id,
+        row_number,
+        raw_object,
+        coalesce(nullif(sto2, ''), '-') as sto2,
+        coalesce(nullif(service_area, ''), '-') as service_area,
+        coalesce(nullif(branch, ''), '-') as branch,
+        coalesce(nullif(sub_branch, ''), '-') as sub_branch,
+        coalesce(nullif(area, ''), '-') as area,
+        nullif(status, '') as status,
+        nullif(errorcode, '') as errorcode,
+        nullif(suberrorcode, '') as suberrorcode,
+        nullif(raw_object->>'STATUS_TASK', '') as status_task,
+        nullif(raw_object->>'STATUS_ODP', '') as status_odp,
+        nullif(sc_order, '') as scorderno,
+        nullif(product, '') as product,
+        nullif(raw_object->>'PACKAGE_NAME', '') as package_name,
+        nullif(odp, '') as odp,
+        nullif(wonum, '') as wonum,
+        nullif(raw_object->>'CHIEF_CODE', '') as technician_nik,
+        nullif(technician_name, '') as technician_name,
+        nullif(raw_object->>'CUSTOMER_NAME', '') as customer_name,
+        tgl_re::timestamp as datecreated_ts,
+        tgl_update::timestamp as tgl_pi_ts,
+        tgl_manja::timestamp as tgl_manja_ts,
+        tgl_update::timestamp as statusdate_ts,
+        case
+            when status = 'WORKFAIL' then coalesce(nullif(errorcode, ''), status)
+            else coalesce(nullif(status, ''), '-')
+        end as new_status,
+        coalesce(nullif(status, ''), '-') as validation,
+        coalesce(nullif(raw_object->>'STATUS PROGRES', ''), nullif(raw_object->>'STATUS PROGRESS', ''),
+            case
+                when status = 'COMPWORK' then 'COMPLETE'
+                when status in ('CANCLWORK', 'WORKFAIL') then coalesce(nullif(errorcode, ''), 'KENDALA')
+                else coalesce(nullif(status, ''), '-')
+            end
+        ) as status_progress,
+        coalesce(nullif(raw_object->>'GROUPING', ''), nullif(group_status, ''),
+            case
+                when status = 'COMPWORK' then 'COMPLETED PS HI'
+                when coalesce(errorcode, '') ilike '%%PELANGGAN%%' then 'KENDALA PELANGGAN'
+                when coalesce(errorcode, '') ilike '%%TEKNIK%%' then 'KENDALA TEKNIK'
+                when status in ('CANCLWORK', 'WORKFAIL') then 'KENDALA LAINNYA'
+                when status in ('STARTWORK', 'APPOINTMENT') then 'ANTRIAN PROGRES'
+                else coalesce(nullif(status, ''), '-')
+            end
+        ) as grouping,
+        coalesce(nullif(histori_manja, ''),
+            case
+                when tgl_manja is null then '-'
+                when tgl_manja = current_date then 'MANJA HI'
+                when tgl_manja = current_date + 1 then 'MANJA +'
+                when tgl_manja = current_date + 2 then 'MANJA ++'
+                when tgl_manja < current_date then 'LEWAT MANJA'
+                else 'MANJA +++'
+            end
+        ) as histori_manja,
+        coalesce(nullif(raw_object->>'UMUR RE', ''),
+            case
+                when tgl_re is null then '-'
+                when current_date - tgl_re <= 1 then '0-1 Hari'
+                when current_date - tgl_re <= 3 then '1-3 Hari'
+                when current_date - tgl_re <= 7 then '4-7 Hari'
+                else '> 7 Hari'
+            end
+        ) as umur_re,
+        coalesce(nullif(raw_object->>'JAM RE', ''),
+            case
+                when tgl_re is null then '-'
+                else 'RE PAGI'
+            end
+        ) as jam_re,
+        coalesce(nullif(sc_order, ''), nullif(raw_object->>'SC ORDER', ''), '') as sc_order,
+        coalesce(nullif(transaksi, ''), '-') as transaksi,
+        case
+            when coalesce(odp, '') = '' then ''
+            else split_part(odp, ' ', 1)
+        end as odp_clean
+    from {schema}.kpro_endstated_branch_rows
+    where source = 'gsheet:ENDSTATED_BRANCH'
+)
+"""
+
+
+def _first_non_empty(raw: dict[str, Any], *keys: str) -> str:
+    for key in keys:
+        value = str(raw.get(key) or "").strip()
+        if value:
+            return value
+    return ""
+
+
+def _normalize_kpro_header(value: Any, index: int) -> str:
+    text = str(value or "").strip()
+    return text or f"column_{index}"
+
+
+def _build_kpro_raw_objects(values: list[list[Any]], *, max_rows: int | None = None) -> list[tuple[int, dict[str, Any]]]:
+    rows = values or []
+    if not rows:
+        return []
+    headers = [_normalize_kpro_header(cell, index) for index, cell in enumerate(rows[0], start=1)]
+    data_rows = rows[1:]
+    if max_rows is not None:
+        data_rows = data_rows[: max(0, int(max_rows))]
+    objects: list[tuple[int, dict[str, Any]]] = []
+    for row_number, raw_row in enumerate(data_rows, start=2):
+        row_values = [str(cell or "") for cell in raw_row]
+        padded = row_values + [""] * max(0, len(headers) - len(row_values))
+        raw_object = {
+            headers[index]: padded[index]
+            for index in range(min(len(headers), len(padded)))
+        }
+        if any(str(value or "").strip() for value in raw_object.values()):
+            objects.append((row_number, raw_object))
+    return objects
+
+
+def upsert_kpro_endstated_branch_rows(
+    values: list[list[Any]],
+    *,
+    run_id: int | None = None,
+    source: str = "",
+    max_rows: int | None = None,
+    replace_source_snapshot: bool = False,
+) -> int:
+    if not is_write_enabled():
+        return 0
+
+    raw_rows = _build_kpro_raw_objects(values, max_rows=max_rows)
+    if not raw_rows:
+        return 0
+
+    schema = _schema_name()
+    sto_service_map: dict[str, str] = {}
+    try:
+        with _connect() as conn:
+            with conn.cursor() as cur:
+                cur.execute(sql.SQL("select sto2, service_area from {}.kpro_sto_mapping").format(sql.Identifier(schema)))
+                sto_service_map = {
+                    str(row[0] or "").strip().upper(): str(row[1] or "").strip()
+                    for row in cur.fetchall()
+                    if str(row[0] or "").strip() and str(row[1] or "").strip()
+                }
+    except Exception:
+        sto_service_map = {}
+
+    normalized: list[tuple[Any, ...]] = []
+    for row_number, raw in raw_rows:
+        wonum = _first_non_empty(raw, "WONUM", "WO NUM", "WO")
+        sc_order = _first_non_empty(raw, "SC ORDER", "SCORDERNO", "SC_ORDER")
+        row_key = wonum or sc_order
+        if not row_key:
+            row_key_source = json.dumps(raw, ensure_ascii=False, sort_keys=True)
+            row_key = hashlib.md5(row_key_source.encode("utf-8")).hexdigest()
+
+        branch = _first_non_empty(raw, "BRANCH", "REGIONAL BARU", "REGIONAL_TIF")
+        sub_branch = _first_non_empty(raw, "SUB BRANCH", "DATEL BARU", "DATEL LAMA")
+        sto2 = _first_non_empty(raw, "STO2", "STO")
+        raw_service_area = _first_non_empty(raw, "SERVICE AREA", "DISTRICT_TIF")
+        service_area = sto_service_map.get(sto2.upper()) or raw_service_area
+        if not service_area:
+            sub_upper = sub_branch.upper()
+            if sub_upper == "BARITO KAPUAS":
+                service_area = "SA MUARA TEWEH"
+            elif sub_upper == "PALANGKARAYA":
+                service_area = "SA PALANGKARAYA"
+        normalized.append(
+            (
+                row_key,
+                int(run_id) if run_id else None,
+                source or None,
+                int(row_number),
+                branch or None,
+                sub_branch or None,
+                service_area or None,
+                sto2 or None,
+                _first_non_empty(raw, "AREA", "TERRITORY_TIF", "DISTRICT BARU", "DISTRICT LAMA") or None,
+                _first_non_empty(raw, "TRANSAKSI", "CRM TYPE") or None,
+                wonum or None,
+                sc_order or None,
+                _first_non_empty(raw, "ODP", "ODP_NAME") or None,
+                _first_non_empty(raw, "STATUS") or None,
+                _first_non_empty(raw, "ERRORCODE") or None,
+                _first_non_empty(raw, "SUBERRORCODE") or None,
+                _first_non_empty(raw, "GROUP STATUS") or None,
+                _first_non_empty(raw, "HISTORI MANJA") or None,
+                _first_non_empty(raw, "PRODUCT") or None,
+                _first_non_empty(raw, "CHIEF_NAME", "TEKNISI", "NAMA TEKNISI", "NAMA TEAM") or None,
+                _parse_kpro_date(_first_non_empty(raw, "TGL RE", "DATECREATED")),
+                _parse_kpro_date(_first_non_empty(raw, "TGL UPDATE", "TGL_PI_AKHIR", "TGL_PI_AWAL", "STATUSDATE")),
+                _parse_kpro_date(_first_non_empty(raw, "TGL MANJA", "TGL_MANJA")),
+                _json_dump(raw),
+            )
+        )
+
+    with _connect() as conn:
+        with conn.cursor() as cur:
+            cur.execute(
+                "select set_config('statement_timeout', %s, true)",
+                (str(max(_env_int("DB_BULK_STATEMENT_TIMEOUT_SECONDS", 180000), 180000)),),
+            )
+            if replace_source_snapshot and source:
+                cur.execute(
+                    sql.SQL("delete from {}.kpro_endstated_branch_rows where source = %s").format(
+                        sql.Identifier(schema)
+                    ),
+                    (source,),
+                )
+            cur.executemany(
+                sql.SQL(
+                    """
+                    insert into {}.kpro_endstated_branch_rows (
+                        row_key, run_id, source, row_number, branch, sub_branch, service_area, sto2,
+                        area, transaksi, wonum, sc_order, odp, status, errorcode, suberrorcode,
+                        group_status, histori_manja, product, technician_name,
+                        tgl_re, tgl_update, tgl_manja, raw_object
+                    )
+                    values (
+                        %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s,
+                        %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s
+                    )
+                    on conflict (row_key) do update set
+                        run_id = coalesce(excluded.run_id, {}.kpro_endstated_branch_rows.run_id),
+                        source = coalesce(excluded.source, {}.kpro_endstated_branch_rows.source),
+                        row_number = coalesce(excluded.row_number, {}.kpro_endstated_branch_rows.row_number),
+                        branch = coalesce(excluded.branch, {}.kpro_endstated_branch_rows.branch),
+                        sub_branch = coalesce(excluded.sub_branch, {}.kpro_endstated_branch_rows.sub_branch),
+                        service_area = coalesce(excluded.service_area, {}.kpro_endstated_branch_rows.service_area),
+                        sto2 = coalesce(excluded.sto2, {}.kpro_endstated_branch_rows.sto2),
+                        area = coalesce(excluded.area, {}.kpro_endstated_branch_rows.area),
+                        transaksi = coalesce(excluded.transaksi, {}.kpro_endstated_branch_rows.transaksi),
+                        wonum = coalesce(excluded.wonum, {}.kpro_endstated_branch_rows.wonum),
+                        sc_order = coalesce(excluded.sc_order, {}.kpro_endstated_branch_rows.sc_order),
+                        odp = coalesce(excluded.odp, {}.kpro_endstated_branch_rows.odp),
+                        status = coalesce(excluded.status, {}.kpro_endstated_branch_rows.status),
+                        errorcode = coalesce(excluded.errorcode, {}.kpro_endstated_branch_rows.errorcode),
+                        suberrorcode = coalesce(excluded.suberrorcode, {}.kpro_endstated_branch_rows.suberrorcode),
+                        group_status = coalesce(excluded.group_status, {}.kpro_endstated_branch_rows.group_status),
+                        histori_manja = coalesce(excluded.histori_manja, {}.kpro_endstated_branch_rows.histori_manja),
+                        product = coalesce(excluded.product, {}.kpro_endstated_branch_rows.product),
+                        technician_name = coalesce(excluded.technician_name, {}.kpro_endstated_branch_rows.technician_name),
+                        tgl_re = coalesce(excluded.tgl_re, {}.kpro_endstated_branch_rows.tgl_re),
+                        tgl_update = coalesce(excluded.tgl_update, {}.kpro_endstated_branch_rows.tgl_update),
+                        tgl_manja = coalesce(excluded.tgl_manja, {}.kpro_endstated_branch_rows.tgl_manja),
+                        raw_object = excluded.raw_object,
+                        updated_at = now()
+                    """
+                ).format(*([sql.Identifier(schema)] * 25)),
+                normalized,
+            )
+    return len(normalized)
+
+
+def get_latest_success_integration_run(integration: str) -> dict[str, Any] | None:
+    rows = fetch_integration_runs(integration=integration, status="SUCCESS", limit=1)
+    return rows[0] if rows else None
+
+
+def _filter_values(value: str | list[str] | tuple[str, ...] | None) -> list[str]:
+    raw_values = value if isinstance(value, (list, tuple)) else [value]
+    cleaned: list[str] = []
+    seen: set[str] = set()
+    for raw_value in raw_values:
+        text = str(raw_value or "").strip()
+        if not text or text in seen:
+            continue
+        seen.add(text)
+        cleaned.append(text)
+    return cleaned
+
+
+def _merge_totals(rows: list[dict[str, Any]], numeric_keys: list[str], label_key: str = "service_area") -> list[dict[str, Any]]:
+    if not rows:
+        return rows
+    total_row: dict[str, Any] = {key: "" for key in rows[0].keys()}
+    total_row[label_key] = "TOTAL"
+    for key in numeric_keys:
+        total_row[key] = sum(int(row.get(key) or 0) for row in rows)
+    return [*rows, total_row]
+
+
+def fetch_kpro_kendala_overview(
+    *,
+    branch: str | list[str] | tuple[str, ...] = "",
+    service_area: str | list[str] | tuple[str, ...] = "",
+    sto2: str | list[str] | tuple[str, ...] = "",
+    validation: str | list[str] | tuple[str, ...] = ("WORKFAIL", "CANCLWORK"),
+    crm_type: str | list[str] | tuple[str, ...] = ("NEW SALES",),
+    report_date: str = "",
+) -> dict[str, Any]:
+    if not is_read_enabled():
+        return {"summary": {}, "groups": {"kendala_by_area": []}, "filters": {}}
+
+    schema = _schema_name()
+    branch_filter = _filter_values(branch)
+    service_area_filter = _filter_values(service_area)
+    sto2_filter = _filter_values(sto2)
+    validation_filter = _filter_values(validation) or ["WORKFAIL", "CANCLWORK"]
+    crm_type_filter = _filter_values(crm_type) or ["NEW SALES"]
+    selected_date = str(report_date or "").strip()
+
+    spatial_parts: list[sql.SQL] = []
+    spatial_params: list[Any] = []
+    if branch_filter:
+        spatial_parts.append(sql.SQL("coalesce(branch, '-') = any(%s)"))
+        spatial_params.append(branch_filter)
+    if service_area_filter:
+        spatial_parts.append(sql.SQL("coalesce(service_area, '-') = any(%s)"))
+        spatial_params.append(service_area_filter)
+    if sto2_filter:
+        spatial_parts.append(sql.SQL("coalesce(sto2, '-') = any(%s)"))
+        spatial_params.append(sto2_filter)
+
+    with _connect() as conn:
+        with conn.cursor() as cur:
+            cur.execute(
+                sql.SQL(
+                    "select exists(select 1 from {}.kpro_endstated_branch_rows "
+                    "where source = %s limit 1)"
+                ).format(sql.Identifier(schema)),
+                ("gsheet:ENDSTATED_BRANCH",),
+            )
+            if bool(cur.fetchone()[0]):
+                spatial_parts.append(sql.SQL("source = %s"))
+                spatial_params.append("gsheet:ENDSTATED_BRANCH")
+
+            spatial_clause = sql.SQL("")
+            if spatial_parts:
+                spatial_clause = sql.SQL(" where ") + sql.SQL(" and ").join(spatial_parts)
+            where_prefix = sql.SQL("and") if spatial_parts else sql.SQL("where")
+
+            cur.execute(
+                sql.SQL(
+                    """
+                    with kendala_source as (
+                        select
+                            coalesce(nullif(branch, ''), '-')::text as branch,
+                            coalesce(nullif(service_area, ''), '-')::text as service_area,
+                            coalesce(nullif(sto2, ''), '-')::text as sto2,
+                            upper(coalesce(nullif(suberrorcode, ''), '-'))::text as kendala,
+                            case
+                                when upper(coalesce(suberrorcode, '')) in
+                                    ('BATAL', 'SALAH TAGGING', 'DOUBLE INPUT', 'GANTI PAKET', 'PENDING', 'KENDALA IZIN')
+                                then 'KENDALA PELANGGAN'
+                                else 'KENDALA TEKNIK'
+                            end as kendala_group
+                        from {schema}.kpro_endstated_branch_rows
+                        {spatial_clause}
+                          {where_prefix} transaksi = any(%s)
+                          and status = any(%s)
+                          and tgl_update = coalesce(%s::date, current_date)
+                          and upper(coalesce(suberrorcode, '')) in (
+                              'KENDALA JALUR/RUTE TARIKAN', 'ODP JAUH', 'ODP FULL', 'CROSS JALAN',
+                              'TIANG', 'TIDAK ADA ODP', 'ODP BELUM GO LIVE', 'ODP RUSAK',
+                              'ODP RETI', 'KENDALA IKR/IKG', 'ODP LOSS',
+                              'BATAL', 'SALAH TAGGING', 'DOUBLE INPUT', 'GANTI PAKET', 'PENDING', 'KENDALA IZIN'
+                          )
+                    ),
+                    detail as (
+                        select
+                            branch,
+                            service_area,
+                            sto2,
+                            kendala_group,
+                            kendala,
+                            count(*)::int as total
+                        from kendala_source
+                        group by 1, 2, 3, 4, 5
+                        having count(*) > 0
+                    ),
+                    group_totals as (
+                        select
+                            branch,
+                            service_area,
+                            sto2,
+                            kendala_group,
+                            kendala_group as kendala,
+                            sum(total)::int as total,
+                            true as is_group_total,
+                            1 as sort_order
+                        from detail
+                        group by 1, 2, 3, 4
+                    ),
+                    rows as (
+                        select
+                            branch, service_area, sto2, kendala_group, kendala,
+                            total, false as is_group_total, 2 as sort_order
+                        from detail
+                        union all
+                        select * from group_totals
+                    )
+                    select
+                        branch, service_area, sto2, kendala_group, kendala,
+                        total, is_group_total
+                    from rows
+                    order by
+                        service_area,
+                        sto2,
+                        case kendala_group when 'KENDALA TEKNIK' then 1 when 'KENDALA PELANGGAN' then 2 else 3 end,
+                        sort_order,
+                        total desc,
+                        kendala
+                    """
+                ).format(
+                    schema=sql.Identifier(schema),
+                    spatial_clause=spatial_clause,
+                    where_prefix=where_prefix,
+                ),
+                [*spatial_params, crm_type_filter, validation_filter, selected_date or None],
+            )
+            columns = [desc.name for desc in cur.description]
+            rows = [dict(zip(columns, row)) for row in cur.fetchall()]
+
+            teknik_total = sum(
+                int(row.get("total") or 0)
+                for row in rows
+                if row.get("is_group_total") and row.get("kendala_group") == "KENDALA TEKNIK"
+            )
+            pelanggan_total = sum(
+                int(row.get("total") or 0)
+                for row in rows
+                if row.get("is_group_total") and row.get("kendala_group") == "KENDALA PELANGGAN"
+            )
+            kendala_total = teknik_total + pelanggan_total
+
+            # DASHBOARD REPORT!AT16 counts the current STARTWORK balance and
+            # intentionally has no date condition.
+            cur.execute(
+                sql.SQL(
+                    """
+                    select count(*)::int
+                    from {schema}.kpro_endstated_branch_rows
+                    {spatial_clause}
+                      {where_prefix} transaksi = any(%s)
+                      and status = 'STARTWORK'
+                    """
+                ).format(
+                    schema=sql.Identifier(schema),
+                    spatial_clause=spatial_clause,
+                    where_prefix=where_prefix,
+                ),
+                [*spatial_params, crm_type_filter],
+            )
+            order_base = int(cur.fetchone()[0] or 0)
+
+    return {
+        "summary": {
+            "kendala_teknik_total": teknik_total,
+            "kendala_pelanggan_total": pelanggan_total,
+            "kendala_total": kendala_total,
+            "kendala_order_base": order_base,
+            "kendala_order_percent": round(kendala_total / order_base * 100, 2)
+            if order_base
+            else 0,
+        },
+        "groups": {"kendala_by_area": rows},
+        "filters": {
+            "branch": branch_filter,
+            "service_area": service_area_filter,
+            "sto2": sto2_filter,
+            "validation": validation_filter,
+            "crm_type": crm_type_filter,
+            "report_date": [selected_date] if selected_date else [],
+        },
+    }
+
+
+def fetch_kpro_analysis_overview(
+    *,
+    run_id: int | None = None,
+    limit: int = 100,
+    offset: int = 0,
+    search: str = "",
+    branch: str | list[str] | tuple[str, ...] = "",
+    service_area: str | list[str] | tuple[str, ...] = "",
+    sto2: str | list[str] | tuple[str, ...] = "",
+    tgl_re: str | list[str] | tuple[str, ...] = "",
+    tgl_re_start: str | list[str] | tuple[str, ...] = "",
+    tgl_re_end: str | list[str] | tuple[str, ...] = "",
+    validation: str | list[str] | tuple[str, ...] = "",
+    crm_type: str | list[str] | tuple[str, ...] = "",
+) -> dict[str, Any]:
+    if not is_read_enabled():
+        return {"run": None, "summary": {}, "groups": {}, "rows": [], "total": 0}
+
+    schema = _schema_name()
+    run = get_integration_run(run_id) if run_id else get_latest_success_integration_run("KPRO")
+    safe_limit = max(25, min(int(limit), 500))
+    safe_offset = max(0, int(offset))
+    search_text = str(search or "").strip()
+    filter_parts: list[sql.SQL] = []
+    filter_params: list[Any] = []
+    non_date_filter_parts: list[sql.SQL] = []
+    non_date_filter_params: list[Any] = []
+    daily_history_filter_parts: list[sql.SQL] = []
+    daily_history_filter_params: list[Any] = []
+    kendala_history_filter_parts: list[sql.SQL] = []
+    kendala_history_filter_params: list[Any] = []
+    if search_text:
+        search_clause = sql.SQL(
+            "(raw_object::text ilike %s or coalesce(wonum, '') ilike %s or coalesce(technician_name, '') ilike %s or coalesce(technician_nik, '') ilike %s)"
+        )
+        history_search_clause = sql.SQL(
+            "(raw_object::text ilike %s or coalesce(wonum, '') ilike %s or coalesce(technician_name, '') ilike %s or coalesce(raw_object->>'CHIEF_CODE', '') ilike %s)"
+        )
+        search_params = [f"%{search_text}%", f"%{search_text}%", f"%{search_text}%", f"%{search_text}%"]
+        filter_parts.append(search_clause)
+        non_date_filter_parts.append(search_clause)
+        daily_history_filter_parts.append(history_search_clause)
+        filter_params.extend(search_params)
+        non_date_filter_params.extend(search_params)
+        daily_history_filter_params.extend(search_params)
+
+    branch_filter = _filter_values(branch)
+    service_area_filter = _filter_values(service_area)
+    sto2_filter = _filter_values(sto2)
+    tgl_re_filter = _filter_values(tgl_re)
+    tgl_re_start_filter = _filter_values(tgl_re_start)
+    tgl_re_end_filter = _filter_values(tgl_re_end)
+    validation_filter = _filter_values(validation)
+    crm_type_filter = _filter_values(crm_type)
+    start_date_filter = tgl_re_start_filter[0] if tgl_re_start_filter else ""
+    end_date_filter = tgl_re_end_filter[0] if tgl_re_end_filter else (tgl_re_filter[0] if tgl_re_filter else "")
+    if branch_filter:
+        clause = sql.SQL("coalesce(branch, '-') = any(%s)")
+        filter_parts.append(clause)
+        non_date_filter_parts.append(clause)
+        daily_history_filter_parts.append(clause)
+        kendala_history_filter_parts.append(clause)
+        filter_params.append(branch_filter)
+        non_date_filter_params.append(branch_filter)
+        daily_history_filter_params.append(branch_filter)
+        kendala_history_filter_params.append(branch_filter)
+    if service_area_filter:
+        clause = sql.SQL("coalesce(service_area, '-') = any(%s)")
+        filter_parts.append(clause)
+        non_date_filter_parts.append(clause)
+        daily_history_filter_parts.append(clause)
+        kendala_history_filter_parts.append(clause)
+        filter_params.append(service_area_filter)
+        non_date_filter_params.append(service_area_filter)
+        daily_history_filter_params.append(service_area_filter)
+        kendala_history_filter_params.append(service_area_filter)
+    if sto2_filter:
+        clause = sql.SQL("coalesce(sto2, '-') = any(%s)")
+        filter_parts.append(clause)
+        non_date_filter_parts.append(clause)
+        daily_history_filter_parts.append(clause)
+        kendala_history_filter_parts.append(clause)
+        filter_params.append(sto2_filter)
+        non_date_filter_params.append(sto2_filter)
+        daily_history_filter_params.append(sto2_filter)
+        kendala_history_filter_params.append(sto2_filter)
+    validation_upper = {item.upper() for item in validation_filter}
+    detail_date_column = "tgl_pi_ts" if validation_upper == {"COMPWORK"} else "datecreated_ts"
+    if start_date_filter:
+        filter_parts.append(sql.SQL("{}::date >= %s::date").format(sql.Identifier(detail_date_column)))
+        filter_params.append(start_date_filter)
+    if end_date_filter:
+        filter_parts.append(sql.SQL("{}::date <= %s::date").format(sql.Identifier(detail_date_column)))
+        filter_params.append(end_date_filter)
+    if validation_filter:
+        expanded_validation_filter = list(validation_filter)
+        if "STARTWORK" in {item.upper() for item in validation_filter} and "ODP VALIDASI" not in expanded_validation_filter:
+            expanded_validation_filter.append("ODP VALIDASI")
+        clause = sql.SQL("coalesce(validation, '-') = any(%s)")
+        filter_parts.append(clause)
+        non_date_filter_parts.append(clause)
+        filter_params.append(expanded_validation_filter)
+        non_date_filter_params.append(expanded_validation_filter)
+        daily_history_filter_parts.append(sql.SQL("coalesce(status, '-') = any(%s)"))
+        daily_history_filter_params.append(expanded_validation_filter)
+    if crm_type_filter:
+        clause = sql.SQL("coalesce(transaksi, '-') = any(%s)")
+        filter_parts.append(clause)
+        non_date_filter_parts.append(clause)
+        daily_history_filter_parts.append(clause)
+        filter_params.append(crm_type_filter)
+        non_date_filter_params.append(crm_type_filter)
+        daily_history_filter_params.append(crm_type_filter)
+
+    filter_clause = sql.SQL("")
+    if filter_parts:
+        filter_clause = sql.SQL(" where ") + sql.SQL(" and ").join(filter_parts)
+    non_date_filter_clause = sql.SQL("")
+    if non_date_filter_parts:
+        non_date_filter_clause = sql.SQL(" where ") + sql.SQL(" and ").join(non_date_filter_parts)
+    daily_history_filter_clause = sql.SQL("")
+    if daily_history_filter_parts:
+        daily_history_filter_clause = sql.SQL(" where ") + sql.SQL(" and ").join(daily_history_filter_parts)
+    kendala_history_filter_clause = sql.SQL("")
+    if kendala_history_filter_parts:
+        kendala_history_filter_clause = sql.SQL(" where ") + sql.SQL(" and ").join(kendala_history_filter_parts)
+
+    with _connect() as conn:
+        with conn.cursor() as cur:
+            cur.execute(
+                sql.SQL("select exists(select 1 from {}.kpro_endstated_branch_rows where source = %s limit 1)").format(
+                    sql.Identifier(schema)
+                ),
+                ("gsheet:ENDSTATED_BRANCH",),
+            )
+            use_history_source = bool(cur.fetchone()[0])
+            if not use_history_source and not run:
+                return {"run": None, "summary": {}, "groups": {}, "rows": [], "total": 0}
+            quoted_schema = '"' + schema.replace('"', '""') + '"'
+            if use_history_source:
+                cte = sql.SQL(KPRO_HISTORY_PROCESSED_CTE.replace("{schema}", quoted_schema))
+                cte_params: list[Any] = []
+                if daily_history_filter_parts:
+                    daily_history_filter_clause = daily_history_filter_clause + sql.SQL(" and source = %s")
+                else:
+                    daily_history_filter_clause = sql.SQL(" where source = %s")
+                daily_history_filter_params = [*daily_history_filter_params, "gsheet:ENDSTATED_BRANCH"]
+                if kendala_history_filter_parts:
+                    kendala_history_filter_clause = kendala_history_filter_clause + sql.SQL(" and source = %s")
+                else:
+                    kendala_history_filter_clause = sql.SQL(" where source = %s")
+                kendala_history_filter_params = [*kendala_history_filter_params, "gsheet:ENDSTATED_BRANCH"]
+            else:
+                cte = sql.SQL(KPRO_PROCESSED_CTE.replace("{schema}", quoted_schema))
+                cte_params = [int(run["id"])]
+            kendala_where_prefix = sql.SQL("and") if (use_history_source or kendala_history_filter_parts) else sql.SQL("where")
+            cur.execute(sql.SQL("drop table if exists kpro_processed_tmp"))
+            cur.execute(sql.SQL("drop table if exists kpro_filtered_tmp"))
+            cur.execute(
+                sql.SQL("create temp table kpro_processed_tmp on commit drop as ")
+                + cte
+                + sql.SQL("select * from processed"),
+                cte_params,
+            )
+            cur.execute(
+                sql.SQL("create temp table kpro_filtered_tmp on commit drop as select * from kpro_processed_tmp")
+                + filter_clause,
+                filter_params,
+            )
+            cur.execute(
+                sql.SQL("create temp table kpro_daily_filter_tmp on commit drop as select * from kpro_processed_tmp")
+                + non_date_filter_clause,
+                non_date_filter_params,
+            )
+            option_queries = {
+                "branches": "select distinct coalesce(branch, '-') as value from kpro_processed_tmp order by value",
+                "service_areas": "select distinct coalesce(service_area, '-') as value from kpro_processed_tmp order by value",
+                "tgl_re": """
+                    select distinct datecreated_ts::date::text as value
+                    from kpro_processed_tmp
+                    where datecreated_ts is not null
+                    order by value desc
+                    limit 60
+                """,
+                "validations": "select distinct coalesce(validation, '-') as value from kpro_processed_tmp order by value",
+                "crm_types": "select distinct coalesce(transaksi, '-') as value from kpro_processed_tmp order by value",
+            }
+            filter_options: dict[str, list[str]] = {}
+            for key, query_text in option_queries.items():
+                cur.execute(sql.SQL(query_text))
+                filter_options[key] = [str(row[0]) for row in cur.fetchall() if row and row[0] is not None]
+            sto_option_parts: list[sql.SQL] = []
+            sto_option_params: list[Any] = []
+            if branch_filter:
+                sto_option_parts.append(sql.SQL("coalesce(branch, '-') = any(%s)"))
+                sto_option_params.append(branch_filter)
+            if service_area_filter:
+                sto_option_parts.append(sql.SQL("coalesce(service_area, '-') = any(%s)"))
+                sto_option_params.append(service_area_filter)
+            sto_option_clause = sql.SQL("")
+            if sto_option_parts:
+                sto_option_clause = sql.SQL(" where ") + sql.SQL(" and ").join(sto_option_parts)
+            cur.execute(
+                sql.SQL("select distinct coalesce(sto2, '-') as value from kpro_processed_tmp")
+                + sto_option_clause
+                + sql.SQL(" order by value"),
+                sto_option_params,
+            )
+            filter_options["sto2"] = [str(row[0]) for row in cur.fetchall() if row and row[0] is not None]
+
+            cur.execute(
+                sql.SQL(
+                    """
+                    select
+                        count(*)::int as total,
+                        count(*) filter (where status = 'COMPWORK')::int as complete_total,
+                        count(*) filter (where status = 'STARTWORK')::int as startwork_total,
+                        count(*) filter (where histori_manja = 'LEWAT MANJA')::int as lewat_manja_total,
+                        count(*) filter (where transaksi = 'NEW SALES')::int as new_sales_total,
+                        count(*) filter (where status_progress ilike 'KENDALA%%')::int as kendala_total,
+                        count(*) filter (where grouping = 'ANTRIAN PROGRES')::int as antrian_total
+                    from kpro_filtered_tmp
+                    """
+                ),
+            )
+            summary_cols = [desc.name for desc in cur.description]
+            summary = dict(zip(summary_cols, cur.fetchone() or []))
+
+            group_queries = {
+                "by_sto": """
+                    select coalesce(sto2, '-') as label,
+                           coalesce(service_area, '-') as sub_label,
+                           count(*)::int as total,
+                           count(*) filter (where status = 'COMPWORK')::int as complete_total,
+                           count(*) filter (where histori_manja = 'LEWAT MANJA')::int as lewat_manja_total
+                    from filtered
+                    group by 1, 2
+                    order by total desc, label asc
+                    limit 30
+                """,
+                "by_histori_manja": """
+                    select histori_manja as label, count(*)::int as total
+                    from filtered
+                    group by 1
+                    order by total desc, label asc
+                """,
+                "by_jam_re": """
+                    select jam_re as label, count(*)::int as total
+                    from filtered
+                    group by 1
+                    order by case jam_re when 'RE PAGI' then 1 when 'RE SIANG' then 2 when 'RE SORE' then 3 else 4 end
+                """,
+                "by_transaksi": """
+                    select transaksi as label, count(*)::int as total
+                    from filtered
+                    group by 1
+                    order by total desc, label asc
+                """,
+                "by_status_progress": """
+                    select status_progress as label, grouping as sub_label, count(*)::int as total
+                    from filtered
+                    group by 1, 2
+                    order by total desc, label asc
+                    limit 30
+                """,
+                "pivot_histori_manja": """
+                    with detail as (
+                        select
+                            coalesce(nullif(branch, ''), '-') as branch,
+                            coalesce(nullif(service_area, ''), '-') as service_area,
+                            coalesce(nullif(sto2, ''), '-') as sto2,
+                            coalesce(nullif(area, ''), '-') as area,
+                            count(*) filter (where histori_manja = 'LEWAT MANJA')::int as lewat_manja,
+                            count(*) filter (where histori_manja = 'MANJA +')::int as manja_plus,
+                            count(*) filter (where histori_manja = 'MANJA ++')::int as manja_plus_plus,
+                            count(*) filter (where histori_manja = 'MANJA +++')::int as manja_plus_plus_plus,
+                            count(*) filter (where histori_manja = 'MANJA HI')::int as manja_hi,
+                            count(*)::int as total,
+                            false as is_total,
+                            'detail'::text as row_type,
+                            1 as sort_order
+                        from filtered
+                        group by 1, 2, 3, 4
+                    ),
+                    selection_total as (
+                        select
+                            branch,
+                            service_area || ' Total' as service_area,
+                            ''::text as sto2,
+                            ''::text as area,
+                            sum(lewat_manja)::int as lewat_manja,
+                            sum(manja_plus)::int as manja_plus,
+                            sum(manja_plus_plus)::int as manja_plus_plus,
+                            sum(manja_plus_plus_plus)::int as manja_plus_plus_plus,
+                            sum(manja_hi)::int as manja_hi,
+                            sum(total)::int as total,
+                            true as is_total,
+                            'selection_total'::text as row_type,
+                            2 as sort_order
+                        from detail
+                        group by branch, service_area
+                    ),
+                    branch_total as (
+                        select
+                            branch || ' Total' as branch,
+                            ''::text as service_area,
+                            ''::text as sto2,
+                            ''::text as area,
+                            sum(lewat_manja)::int as lewat_manja,
+                            sum(manja_plus)::int as manja_plus,
+                            sum(manja_plus_plus)::int as manja_plus_plus,
+                            sum(manja_plus_plus_plus)::int as manja_plus_plus_plus,
+                            sum(manja_hi)::int as manja_hi,
+                            sum(total)::int as total,
+                            true as is_total,
+                            'branch_total'::text as row_type,
+                            3 as sort_order
+                        from detail
+                        group by branch
+                    ),
+                    grand_total as (
+                        select
+                            'Grand Total'::text as branch,
+                            ''::text as service_area,
+                            ''::text as sto2,
+                            ''::text as area,
+                            sum(lewat_manja)::int as lewat_manja,
+                            sum(manja_plus)::int as manja_plus,
+                            sum(manja_plus_plus)::int as manja_plus_plus,
+                            sum(manja_plus_plus_plus)::int as manja_plus_plus_plus,
+                            sum(manja_hi)::int as manja_hi,
+                            sum(total)::int as total,
+                            true as is_total,
+                            'grand_total'::text as row_type,
+                            4 as sort_order
+                        from detail
+                    ),
+                    rows as (
+                        select * from detail
+                        union all select * from selection_total
+                        union all select * from branch_total
+                        union all select * from grand_total
+                    )
+                    select
+                        branch,
+                        service_area,
+                        sto2,
+                        area,
+                        lewat_manja,
+                        manja_plus,
+                        manja_plus_plus,
+                        manja_plus_plus_plus,
+                        manja_hi,
+                        total,
+                        is_total,
+                        row_type
+                    from rows
+                    order by
+                        case when row_type = 'grand_total' then chr(255) else coalesce(nullif(replace(branch, ' Total', ''), ''), chr(255)) end,
+                        coalesce(nullif(replace(service_area, ' Total', ''), ''), chr(255)),
+                        sort_order,
+                        sto2,
+                        area
+                    limit 1000
+                """,
+                "pivot_jam_re": """
+                    select
+                        coalesce(service_area, '-') as service_area,
+                        coalesce(sto2, '-') as sto2,
+                        coalesce(area, '-') as area,
+                        count(*) filter (where jam_re = 'RE PAGI')::int as re_pagi,
+                        count(*) filter (where jam_re = 'RE SIANG')::int as re_siang,
+                        count(*) filter (where jam_re = 'RE SORE')::int as re_sore,
+                        count(*)::int as total
+                    from filtered
+                    group by 1, 2, 3
+                    order by service_area asc, sto2 asc, area asc
+                    limit 200
+                """,
+                "top_sto_startwork": """
+                    select
+                        coalesce(sto2, '-') as label,
+                        count(*)::int as total
+                    from filtered
+                    where status = 'STARTWORK'
+                    group by 1
+                    order by total desc, label asc
+                    limit 3
+                """,
+                "top_ps_teknisi": """
+                    select
+                        nullif(technician_name, '') as label,
+                        count(*)::int as total
+                    from filtered
+                    where status = 'COMPWORK'
+                      and nullif(technician_name, '') is not null
+                    group by label
+                    order by total desc, label asc
+                    limit 3
+                """,
+            }
+            groups: dict[str, list[dict[str, Any]]] = {}
+            for key, query_text in group_queries.items():
+                cur.execute(sql.SQL(query_text.replace("from filtered", "from kpro_filtered_tmp")))
+                columns = [desc.name for desc in cur.description]
+                groups[key] = [dict(zip(columns, row)) for row in cur.fetchall()]
+
+            daily_start_date = start_date_filter or None
+            daily_end_date = end_date_filter or None
+            cur.execute(
+                sql.SQL(
+                    """
+                    with daily_source as (
+                        select
+                            coalesce(nullif(branch, ''), '-')::text as branch,
+                            coalesce(nullif(service_area, ''), '-')::text as service_area,
+                            coalesce(nullif(sto2, ''), '-')::text as sto2,
+                            coalesce(nullif(transaksi, ''), '-')::text as transaksi,
+                            coalesce(nullif(status, ''), '-')::text as status,
+                            tgl_re,
+                            tgl_update
+                        from {schema}.kpro_endstated_branch_rows
+                        {daily_history_filter_clause}
+                    ),
+                    daily_keys as (
+                        select distinct
+                            coalesce(nullif(branch, ''), '-')::text as branch,
+                            coalesce(nullif(service_area, ''), '-')::text as selection,
+                            coalesce(nullif(sto2, ''), '-')::text as sto2
+                        from daily_source
+                        where (
+                            transaksi = 'NEW SALES'
+                            and tgl_re >= coalesce(%s::date, current_date)
+                            and tgl_re <= coalesce(%s::date, current_date)
+                        )
+                        or (
+                            transaksi = 'NEW SALES'
+                            and status = 'COMPWORK'
+                            and tgl_update >= coalesce(%s::date, current_date)
+                            and tgl_update <= coalesce(%s::date, current_date)
+                        )
+                    ),
+                    re_agg as (
+                        select
+                            coalesce(nullif(branch, ''), '-')::text as branch,
+                            coalesce(nullif(service_area, ''), '-')::text as selection,
+                            coalesce(nullif(sto2, ''), '-')::text as sto2,
+                            count(*)::int as re_total
+                        from daily_source
+                        where transaksi = 'NEW SALES'
+                          and tgl_re >= coalesce(%s::date, current_date)
+                          and tgl_re <= coalesce(%s::date, current_date)
+                        group by 1, 2, 3
+                    ),
+                    ps_agg as (
+                        select
+                            coalesce(nullif(branch, ''), '-')::text as branch,
+                            coalesce(nullif(service_area, ''), '-')::text as selection,
+                            coalesce(nullif(sto2, ''), '-')::text as sto2,
+                            count(*)::int as ps_total
+                        from daily_source
+                        where transaksi = 'NEW SALES'
+                          and status = 'COMPWORK'
+                          and tgl_update >= coalesce(%s::date, current_date)
+                          and tgl_update <= coalesce(%s::date, current_date)
+                        group by 1, 2, 3
+                    ),
+                    detail as (
+                        select
+                            keys.branch,
+                            keys.selection,
+                            keys.sto2,
+                            coalesce(re_agg.re_total, 0)::int as re_total,
+                            coalesce(ps_agg.ps_total, 0)::int as ps_total
+                        from daily_keys keys
+                        left join re_agg
+                            on re_agg.branch = keys.branch
+                           and re_agg.selection = keys.selection
+                           and re_agg.sto2 = keys.sto2
+                        left join ps_agg
+                            on ps_agg.branch = keys.branch
+                           and ps_agg.selection = keys.selection
+                           and ps_agg.sto2 = keys.sto2
+                    ),
+                    detail_visible as (
+                        select *
+                        from detail
+                        where re_total > 0 or ps_total > 0
+                    ),
+                    rows as (
+                        select
+                            branch,
+                            selection,
+                            sto2,
+                            re_total,
+                            ps_total,
+                            false as is_total,
+                            'detail'::text as row_type,
+                            branch as sort_branch,
+                            selection as sort_selection,
+                            1 as sort_order
+                        from detail_visible
+                        union all
+                        select
+                            'TOTAL ' || selection,
+                            '',
+                            '',
+                            sum(re_total)::int,
+                            sum(ps_total)::int,
+                            true,
+                            'selection_total',
+                            branch,
+                            selection,
+                            2
+                        from detail_visible
+                        group by branch, selection
+                        union all
+                        select
+                            'BRANCH ' || branch,
+                            '',
+                            '',
+                            sum(re_total)::int,
+                            sum(ps_total)::int,
+                            true,
+                            'branch_total',
+                            branch,
+                            chr(255),
+                            3
+                        from detail_visible
+                        group by branch
+                        union all
+                        select
+                            'TOTAL FILTER',
+                            '',
+                            '',
+                            sum(re_total)::int,
+                            sum(ps_total)::int,
+                            true,
+                            'grand_total',
+                            chr(255),
+                            chr(255),
+                            4
+                        from detail_visible
+                    )
+                    select
+                        branch,
+                        selection,
+                        sto2,
+                        coalesce(re_total, 0)::int as re_total,
+                        coalesce(ps_total, 0)::int as ps_total,
+                        case
+                            when coalesce(re_total, 0) = 0 and coalesce(ps_total, 0) > 0 then 100.0
+                            when coalesce(re_total, 0) = 0 then 0.0
+                            else round((ps_total::numeric / nullif(re_total, 0)) * 100, 1)
+                        end as ach_percent,
+                        is_total,
+                        row_type
+                    from rows
+                    order by sort_branch, sort_selection, sort_order, sto2
+                    """
+                ).format(
+                    schema=sql.Identifier(schema),
+                    daily_history_filter_clause=daily_history_filter_clause,
+                ),
+                [
+                    *daily_history_filter_params,
+                    daily_start_date,
+                    daily_end_date,
+                    daily_start_date,
+                    daily_end_date,
+                    daily_start_date,
+                    daily_end_date,
+                    daily_start_date,
+                    daily_end_date,
+                ],
+            )
+            columns = [desc.name for desc in cur.description]
+            groups["daily_ps_re"] = [dict(zip(columns, row)) for row in cur.fetchall()]
+
+            cur.execute(
+                sql.SQL("select count(*)::int from kpro_filtered_tmp"),
+            )
+            total = int(cur.fetchone()[0])
+
+            cur.execute(
+                sql.SQL(
+                    """
+                    with kendala_source as (
+                        select
+                            coalesce(nullif(branch, ''), '-')::text as branch,
+                            coalesce(nullif(service_area, ''), '-')::text as service_area,
+                            coalesce(nullif(sto2, ''), '-')::text as sto2,
+                            upper(coalesce(nullif(suberrorcode, ''), '-'))::text as kendala,
+                            case
+                                when upper(coalesce(suberrorcode, '')) in
+                                    ('BATAL', 'SALAH TAGGING', 'DOUBLE INPUT', 'GANTI PAKET', 'PENDING', 'KENDALA IZIN')
+                                then 'KENDALA PELANGGAN'
+                                else 'KENDALA TEKNIK'
+                            end as kendala_group
+                        from {schema}.kpro_endstated_branch_rows
+                        {daily_history_filter_clause}
+                          {where_prefix} transaksi = 'NEW SALES'
+                          and status in ('WORKFAIL', 'CANCLWORK')
+                          and tgl_update = coalesce(%s::date, current_date)
+                          and upper(coalesce(suberrorcode, '')) in (
+                              'KENDALA JALUR/RUTE TARIKAN', 'ODP JAUH', 'ODP FULL', 'CROSS JALAN',
+                              'TIANG', 'TIDAK ADA ODP', 'ODP BELUM GO LIVE', 'ODP RUSAK',
+                              'ODP RETI', 'KENDALA IKR/IKG', 'ODP LOSS',
+                              'BATAL', 'SALAH TAGGING', 'DOUBLE INPUT', 'GANTI PAKET', 'PENDING', 'KENDALA IZIN'
+                          )
+                    ),
+                    detail as (
+                        select
+                            branch,
+                            service_area,
+                            sto2,
+                            kendala_group,
+                            kendala,
+                            count(*)::int as total
+                        from kendala_source
+                        group by 1, 2, 3, 4, 5
+                        having count(*) > 0
+                    ),
+                    group_totals as (
+                        select
+                            branch,
+                            service_area,
+                            sto2,
+                            kendala_group,
+                            kendala_group as kendala,
+                            sum(total)::int as total,
+                            true as is_group_total,
+                            1 as sort_order
+                        from detail
+                        group by 1, 2, 3, 4
+                    ),
+                    rows as (
+                        select
+                            branch,
+                            service_area,
+                            sto2,
+                            kendala_group,
+                            kendala,
+                            total,
+                            false as is_group_total,
+                            2 as sort_order
+                        from detail
+                        union all
+                        select * from group_totals
+                    )
+                    select
+                        branch,
+                        service_area,
+                        sto2,
+                        kendala_group,
+                        kendala,
+                        total,
+                        is_group_total
+                    from rows
+                    order by
+                        service_area,
+                        sto2,
+                        case kendala_group when 'KENDALA TEKNIK' then 1 when 'KENDALA PELANGGAN' then 2 else 3 end,
+                        sort_order,
+                        total desc,
+                        kendala
+                    """
+                ).format(
+                    schema=sql.Identifier(schema),
+                    daily_history_filter_clause=kendala_history_filter_clause,
+                    where_prefix=kendala_where_prefix,
+                ),
+                [*kendala_history_filter_params, daily_end_date],
+            )
+            columns = [desc.name for desc in cur.description]
+            groups["kendala_by_area"] = [dict(zip(columns, row)) for row in cur.fetchall()]
+            summary["kendala_teknik_total"] = sum(
+                int(row.get("total") or 0)
+                for row in groups["kendala_by_area"]
+                if row.get("is_group_total") and row.get("kendala_group") == "KENDALA TEKNIK"
+            )
+            summary["kendala_pelanggan_total"] = sum(
+                int(row.get("total") or 0)
+                for row in groups["kendala_by_area"]
+                if row.get("is_group_total") and row.get("kendala_group") == "KENDALA PELANGGAN"
+            )
+            summary["kendala_total"] = int(summary.get("kendala_teknik_total") or 0) + int(
+                summary.get("kendala_pelanggan_total") or 0
+            )
+            cur.execute(
+                sql.SQL(
+                    """
+                    select count(*)::int
+                    from {schema}.kpro_endstated_branch_rows
+                    {daily_history_filter_clause}
+                      {where_prefix} transaksi = 'NEW SALES'
+                      and status = 'STARTWORK'
+                    """
+                ).format(
+                    schema=sql.Identifier(schema),
+                    daily_history_filter_clause=kendala_history_filter_clause,
+                    where_prefix=kendala_where_prefix,
+                ),
+                kendala_history_filter_params,
+            )
+            kendala_order_base = int(cur.fetchone()[0] or 0)
+            summary["kendala_order_base"] = kendala_order_base
+            summary["kendala_order_percent"] = round(
+                (int(summary["kendala_total"] or 0) / kendala_order_base * 100), 2
+            ) if kendala_order_base else 0
+
+            cur.execute(
+                sql.SQL(
+                    """
+                    select row_number, wonum, sto2, service_area, area, sub_branch, technician_nik, technician_name,
+                           product, package_name, status, errorcode, suberrorcode,
+                           status_progress, grouping, validation, histori_manja, umur_re, jam_re,
+                           transaksi, sc_order, odp_clean, datecreated_ts, tgl_pi_ts, tgl_manja_ts,
+                           statusdate_ts
+                    from kpro_filtered_tmp
+                    """
+                )
+                + sql.SQL(" order by row_number asc limit %s offset %s"),
+                [safe_limit, safe_offset],
+            )
+            columns = [desc.name for desc in cur.description]
+            rows = [dict(zip(columns, row)) for row in cur.fetchall()]
+            for row in rows:
+                for key in ("datecreated_ts", "tgl_pi_ts", "tgl_manja_ts", "statusdate_ts"):
+                    value = row.get(key)
+                    row[f"{key}_text"] = value.strftime("%d/%m/%Y %H:%M") if value else ""
+            groups["pivot_jam_re"] = _merge_totals(
+                groups.get("pivot_jam_re", []),
+                ["re_pagi", "re_siang", "re_sore", "total"],
+            )
+            return {
+                "run": run,
+                "summary": summary,
+                "groups": groups,
+                "filter_options": filter_options,
+                "filters": {
+                    "branch": branch_filter,
+                    "service_area": service_area_filter,
+                    "sto2": sto2_filter,
+                    "tgl_re": tgl_re_filter,
+                    "tgl_re_start": [start_date_filter] if start_date_filter else [],
+                    "tgl_re_end": [end_date_filter] if end_date_filter else [],
+                    "validation": validation_filter,
+                    "crm_type": crm_type_filter,
+                },
+                "rows": rows,
+                "total": total,
+                "limit": safe_limit,
+                "offset": safe_offset,
+            }
+
+
+def replace_integration_data_rows(
+    run_id: int,
+    integration: str,
+    values: list[list[Any]],
+    *,
+    source: str = "",
+    max_rows: int | None = None,
+) -> int:
+    if not is_write_enabled() or not run_id:
+        return 0
+
+    schema = _schema_name()
+    normalized_rows = values or []
+    headers = [str(cell or "").strip() or f"column_{index}" for index, cell in enumerate(normalized_rows[0], start=1)] if normalized_rows else []
+    data_rows = normalized_rows[1:] if headers else normalized_rows
+    if max_rows is not None:
+        data_rows = data_rows[:max(0, int(max_rows))]
+
+    with _connect() as conn:
+        with conn.cursor() as cur:
+            bulk_timeout_ms = max(
+                _env_int("DB_STATEMENT_TIMEOUT_SECONDS", 15000),
+                _env_int("DB_BULK_STATEMENT_TIMEOUT_SECONDS", 180000),
+            )
+            chunk_size = max(1, _env_int("DB_BULK_COPY_CHUNK_SIZE", 1000))
+            cur.execute("select set_config('statement_timeout', %s, true)", (str(bulk_timeout_ms),))
+            cur.execute(
+                sql.SQL("delete from {}.integration_data_rows where run_id = %s").format(sql.Identifier(schema)),
+                (run_id,),
+            )
+            copy_sql = sql.SQL(
+                """
+                copy {}.integration_data_rows (
+                    run_id, integration, source, row_number,
+                    raw_values, raw_object, row_hash
+                )
+                from stdin
+                """
+            ).format(sql.Identifier(schema))
+            inserted = 0
+
+            def copy_chunk(chunk: list[tuple[int, list[Any]]]) -> None:
+                nonlocal inserted
+                with cur.copy(copy_sql) as copy:
+                    for row_number, raw_row in chunk:
+                        row_values = [str(cell or "") for cell in raw_row]
+                        padded = row_values + [""] * max(0, len(headers) - len(row_values))
+                        raw_object = {
+                            headers[index]: padded[index]
+                            for index in range(min(len(headers), len(padded)))
+                        } if headers else {}
+                        row_hash = json.dumps(row_values, ensure_ascii=False, sort_keys=False)
+                        row_hash = re.sub(r"\s+", " ", row_hash).strip()
+                        copy.write_row(
+                            (
+                                run_id,
+                                integration,
+                                source or None,
+                                row_number,
+                                _json_dump(row_values),
+                                _json_dump(raw_object),
+                                hashlib.md5(row_hash.encode("utf-8")).hexdigest(),
+                            )
+                        )
+                        inserted += 1
+
+            chunk: list[tuple[int, list[Any]]] = []
+            for row_number, raw_row in enumerate(data_rows, start=2 if headers else 1):
+                chunk.append((row_number, raw_row))
+                if len(chunk) >= chunk_size:
+                    copy_chunk(chunk)
+                    chunk = []
+            if chunk:
+                copy_chunk(chunk)
+    if str(integration or "").strip().upper() == "KPRO":
+        try:
+            upsert_kpro_endstated_branch_rows(
+                normalized_rows,
+                run_id=run_id,
+                source=source or "integration_data_rows",
+                max_rows=max_rows,
+            )
+        except Exception:
+            # Raw integration rows are still the primary audit trail; callers log
+            # the integration status and should not fail only because the analytic
+            # history table needs attention.
+            logger.warning("Gagal upsert histori KPRO endstated branch ke Supabase", exc_info=True)
+    return inserted
+
+
+def clear_previous_integration_runs(
+    integration: str,
+    *,
+    keep_run_id: int | None = None,
+) -> dict[str, int]:
+    if not is_write_enabled():
+        return {"enabled": 0, "runs_deleted": 0}
+
+    integration_text = str(integration or "").strip().upper()
+    if not integration_text:
+        return {"enabled": 1, "runs_deleted": 0}
+
+    schema = _schema_name()
+    with _connect() as conn:
+        with conn.cursor() as cur:
+            cur.execute("set transaction read write")
+            if keep_run_id:
+                cur.execute(
+                    sql.SQL(
+                        """
+                        delete from {}.integration_runs
+                        where upper(coalesce(integration, '')) = %s
+                          and id <> %s
+                        """
+                    ).format(sql.Identifier(schema)),
+                    (integration_text, int(keep_run_id)),
+                )
+            else:
+                cur.execute(
+                    sql.SQL(
+                        """
+                        delete from {}.integration_runs
+                        where upper(coalesce(integration, '')) = %s
+                        """
+                    ).format(sql.Identifier(schema)),
+                    (integration_text,),
+                )
+            return {"enabled": 1, "runs_deleted": int(cur.rowcount or 0)}
+
+
+def cleanup_integration_data_rows(
+    *,
+    retention_days: int = 2,
+    keep_latest_runs: int = 2,
+    integrations: list[str] | tuple[str, ...] | None = None,
+) -> dict[str, int]:
+    if not is_write_enabled():
+        return {"enabled": 0, "rows_deleted": 0, "runs_deleted": 0}
+
+    schema = _schema_name()
+    clean_integrations = [
+        str(item or "").strip().upper()
+        for item in (integrations or ("KPRO", "WFM", "BIMA"))
+        if str(item or "").strip()
+    ]
+    if not clean_integrations:
+        return {"enabled": 1, "rows_deleted": 0, "runs_deleted": 0}
+
+    safe_retention_days = max(0, int(retention_days))
+    safe_keep_latest_runs = max(0, int(keep_latest_runs))
+    chunk_size = max(100, min(_env_int("INTEGRATION_DATA_CLEANUP_CHUNK_SIZE", 5000), 50000))
+    with _connect() as conn:
+        with conn.cursor() as cur:
+            cur.execute("set transaction read write")
+            cur.execute(
+                "select set_config('statement_timeout', %s, true)",
+                (str(max(_env_int("DB_BULK_STATEMENT_TIMEOUT_SECONDS", 180000), 180000)),),
+            )
+            rows_deleted = 0
+            runs_deleted = 0
+            for integration in clean_integrations:
+                protected_run_ids: list[int] = []
+                if safe_keep_latest_runs:
+                    cur.execute(
+                        sql.SQL(
+                            """
+                            select id
+                            from {}.integration_runs
+                            where upper(coalesce(integration, '')) = %s
+                            order by run_time desc nulls last, id desc
+                            limit %s
+                            """
+                        ).format(sql.Identifier(schema)),
+                        (integration, safe_keep_latest_runs),
+                    )
+                    protected_run_ids = [int(row[0]) for row in cur.fetchall()]
+
+                row_params: list[Any] = [integration, safe_retention_days]
+                protected_sql = sql.SQL("")
+                if protected_run_ids:
+                    protected_sql = sql.SQL("and run_id <> all(%s)")
+                    row_params.append(protected_run_ids)
+                row_params.append(chunk_size)
+
+                while True:
+                    cur.execute(
+                        sql.SQL(
+                            """
+                            delete from {}.integration_data_rows
+                            where ctid in (
+                                select ctid
+                                from {}.integration_data_rows
+                                where upper(coalesce(integration, '')) = %s
+                                  and imported_at < now() - (%s::int * interval '1 day')
+                                  {protected_sql}
+                                limit %s
+                            )
+                            """
+                        ).format(
+                            sql.Identifier(schema),
+                            sql.Identifier(schema),
+                            protected_sql=protected_sql,
+                        ),
+                        row_params,
+                    )
+                    deleted_now = int(cur.rowcount or 0)
+                    rows_deleted += deleted_now
+                    if deleted_now < chunk_size:
+                        break
+
+                run_params: list[Any] = [integration, safe_retention_days]
+                run_protected_sql = sql.SQL("")
+                if protected_run_ids:
+                    run_protected_sql = sql.SQL("and runs.id <> all(%s)")
+                    run_params.append(protected_run_ids)
+                cur.execute(
+                    sql.SQL(
+                        """
+                        delete from {}.integration_runs runs
+                        where upper(coalesce(runs.integration, '')) = %s
+                          and runs.run_time < now() - (%s::int * interval '1 day')
+                          {run_protected_sql}
+                          and not exists (
+                              select 1
+                              from {}.integration_data_rows rows
+                              where rows.run_id = runs.id
+                          )
+                        """
+                    ).format(
+                        sql.Identifier(schema),
+                        sql.Identifier(schema),
+                        run_protected_sql=run_protected_sql,
+                    ),
+                    run_params,
+                )
+                runs_deleted += int(cur.rowcount or 0)
+
+    return {"enabled": 1, "rows_deleted": rows_deleted, "runs_deleted": runs_deleted}
+
+
+def upsert_ops_request(payload: dict[str, Any]) -> bool:
+    if not is_write_enabled():
+        return False
+
+    schema = _schema_name()
+    request_id = str(payload.get("request_id") or payload.get("request id") or "").strip()
+    request_type = str(payload.get("request_type") or payload.get("jenis") or "OPS").strip() or "OPS"
+    status = str(payload.get("status") or "PENDING").strip().upper() or "PENDING"
+    request_time = _payload_request_time(payload)
+    request_date = _payload_request_date(payload) or request_time.date()
+    with _connect() as conn:
+        with conn.cursor() as cur:
+            cur.execute(
+                sql.SQL(
+                    """
+                    insert into {}.ops_requests (
+                        request_id, request_time, request_date, request_type, status,
+                        requester_user_id, requester_username, requester_full_name,
+                        technician_names, technician_count, nik, purpose, purpose_detail,
+                        nominal, nominal_detail, destination, plate, plate_evidence_path,
+                        plate_evidence_analysis, vehicle_type, odo_before, odo_before_evidence_path,
+                        odo_before_analysis, payment_method, account_number, sto, service_area,
+                        job_id_real, nominal_approved, approved_by, approved_at,
+                        transfer_evidence_path, odo_after, odo_after_evidence_path,
+                        odo_after_analysis, receipt_path, completed_at, owner_note,
+                        payload, raw_payload
+                    )
+                    values (
+                        nullif(%s, ''), %s, %s, %s, %s,
+                        nullif(%s, ''), nullif(%s, ''), nullif(%s, ''),
+                        nullif(%s, ''), %s, nullif(%s, ''), nullif(%s, ''), nullif(%s, ''),
+                        %s, nullif(%s, ''), nullif(%s, ''), nullif(%s, ''), nullif(%s, ''),
+                        nullif(%s, ''), nullif(%s, ''), %s, nullif(%s, ''),
+                        nullif(%s, ''), nullif(%s, ''), nullif(%s, ''), nullif(%s, ''), nullif(%s, ''),
+                        nullif(%s, ''), %s, nullif(%s, ''), %s,
+                        nullif(%s, ''), %s, nullif(%s, ''),
+                        nullif(%s, ''), nullif(%s, ''), %s, nullif(%s, ''),
+                        %s::jsonb, %s::jsonb
+                    )
+                    on conflict (request_id) where request_id is not null and btrim(request_id) <> ''
+                    do update set
+                        request_time = excluded.request_time,
+                        request_date = excluded.request_date,
+                        request_type = excluded.request_type,
+                        status = excluded.status,
+                        requester_user_id = coalesce(excluded.requester_user_id, ops_requests.requester_user_id),
+                        requester_username = coalesce(excluded.requester_username, ops_requests.requester_username),
+                        requester_full_name = coalesce(excluded.requester_full_name, ops_requests.requester_full_name),
+                        technician_names = coalesce(excluded.technician_names, ops_requests.technician_names),
+                        technician_count = coalesce(excluded.technician_count, ops_requests.technician_count),
+                        nik = coalesce(excluded.nik, ops_requests.nik),
+                        purpose = coalesce(excluded.purpose, ops_requests.purpose),
+                        purpose_detail = coalesce(excluded.purpose_detail, ops_requests.purpose_detail),
+                        nominal = coalesce(excluded.nominal, ops_requests.nominal),
+                        nominal_detail = coalesce(excluded.nominal_detail, ops_requests.nominal_detail),
+                        destination = coalesce(excluded.destination, ops_requests.destination),
+                        plate = coalesce(excluded.plate, ops_requests.plate),
+                        plate_evidence_path = coalesce(excluded.plate_evidence_path, ops_requests.plate_evidence_path),
+                        plate_evidence_analysis = coalesce(excluded.plate_evidence_analysis, ops_requests.plate_evidence_analysis),
+                        vehicle_type = coalesce(excluded.vehicle_type, ops_requests.vehicle_type),
+                        odo_before = coalesce(excluded.odo_before, ops_requests.odo_before),
+                        odo_before_evidence_path = coalesce(excluded.odo_before_evidence_path, ops_requests.odo_before_evidence_path),
+                        odo_before_analysis = coalesce(excluded.odo_before_analysis, ops_requests.odo_before_analysis),
+                        payment_method = coalesce(excluded.payment_method, ops_requests.payment_method),
+                        account_number = coalesce(excluded.account_number, ops_requests.account_number),
+                        sto = coalesce(excluded.sto, ops_requests.sto),
+                        service_area = coalesce(excluded.service_area, ops_requests.service_area),
+                        job_id_real = coalesce(excluded.job_id_real, ops_requests.job_id_real),
+                        nominal_approved = coalesce(excluded.nominal_approved, ops_requests.nominal_approved),
+                        approved_by = coalesce(excluded.approved_by, ops_requests.approved_by),
+                        approved_at = coalesce(excluded.approved_at, ops_requests.approved_at),
+                        transfer_evidence_path = coalesce(excluded.transfer_evidence_path, ops_requests.transfer_evidence_path),
+                        odo_after = coalesce(excluded.odo_after, ops_requests.odo_after),
+                        odo_after_evidence_path = coalesce(excluded.odo_after_evidence_path, ops_requests.odo_after_evidence_path),
+                        odo_after_analysis = coalesce(excluded.odo_after_analysis, ops_requests.odo_after_analysis),
+                        receipt_path = coalesce(excluded.receipt_path, ops_requests.receipt_path),
+                        completed_at = coalesce(excluded.completed_at, ops_requests.completed_at),
+                        owner_note = coalesce(excluded.owner_note, ops_requests.owner_note),
+                        payload = ops_requests.payload || excluded.payload,
+                        raw_payload = ops_requests.raw_payload || excluded.raw_payload,
+                        updated_at = now()
+                    """
+                ).format(sql.Identifier(schema)),
+                (
+                    request_id,
+                    request_time,
+                    request_date,
+                    request_type,
+                    status,
+                    _first_value(payload, "requester_chat_id", "requester chat id", "requester user id", "requester_user_id", "chat id", "user_id"),
+                    _first_value(payload, "requester_username", "requester username", "username"),
+                    _first_value(payload, "requester_full_name", "requester full name", "full_name"),
+                    _first_value(payload, "nama_teknisi", "nama teknisi"),
+                    _int_or_none(_first_value(payload, "jumlah_teknisi", "jumlah teknisi")),
+                    _first_value(payload, "nik"),
+                    _first_value(payload, "keperluan"),
+                    _first_value(payload, "detail_keperluan", "detail keperluan"),
+                    _decimal_or_none(_first_value(payload, "nominal")),
+                    _first_value(payload, "detail_nominal", "detail nominal"),
+                    _first_value(payload, "tujuan"),
+                    _first_value(payload, "plat"),
+                    _first_value(payload, "plat_evident", "plat evident"),
+                    _first_value(payload, "plat_evident_analysis", "plat evident analysis"),
+                    _first_value(payload, "jenis"),
+                    _int_or_none(_first_value(payload, "odo_sebelum", "odo sebelum")),
+                    _first_value(payload, "odo_sebelum_evident", "odo sebelum evident"),
+                    _first_value(payload, "odo_sebelum_analysis", "odo sebelum analysis"),
+                    _first_value(payload, "metode"),
+                    _first_value(payload, "no_rek", "no rek"),
+                    _first_value(payload, "sto"),
+                    _first_value(payload, "service_area", "service area"),
+                    _first_value(payload, "job_id_real", "job id real"),
+                    _decimal_or_none(_first_value(payload, "nominal_approved", "nominal approved")),
+                    _first_value(payload, "approved_by", "approved by"),
+                    _parse_local_datetime(_first_value(payload, "approved_at", "approved at")),
+                    _first_value(payload, "bukti_tf", "bukti tf"),
+                    _int_or_none(_first_value(payload, "odo_sesudah", "odo sesudah")),
+                    _first_value(payload, "odo_sesudah_evident", "odo sesudah evident"),
+                    _first_value(payload, "odo_sesudah_analysis", "odo sesudah analysis"),
+                    _first_value(payload, "nota"),
+                    _parse_local_datetime(_first_value(payload, "completed_at", "completed at")),
+                    _first_value(payload, "catatan_owner", "catatan owner"),
+                    _json_dump(payload),
+                    _json_dump(payload),
+                ),
+            )
+    return True
+
+
+def fetch_pending_ops_requests(limit: int | None = None) -> list[dict[str, Any]]:
+    if not is_read_enabled():
+        return []
+
+    schema = _schema_name()
+    max_rows = max(1, int(limit or 100))
+    with _connect() as conn:
+        with conn.cursor() as cur:
+            cur.execute(
+                sql.SQL(
+                    """
+                    select id, request_id, request_time, request_type, status,
+                           requester_user_id, requester_username, requester_full_name, payload
+                    from {}.ops_requests
+                    where upper(coalesce(status, 'PENDING')) in ('', 'PENDING')
+                    order by request_time desc, id desc
+                    limit %s
+                    """
+                ).format(sql.Identifier(schema)),
+                (max_rows,),
+            )
+            columns = [desc.name for desc in cur.description]
+            return [dict(zip(columns, row)) for row in cur.fetchall()]
+
+
+def fetch_ops_requests(
+    *,
+    target_date: Any | None = None,
+    requester_chat_id: str = "",
+    status: str = "",
+    limit: int = 500,
+) -> list[dict[str, Any]]:
+    if not is_read_enabled():
+        return []
+
+    schema = _schema_name()
+    clauses: list[sql.SQL] = []
+    params: list[Any] = []
+    if target_date is not None:
+        clauses.append(sql.SQL("request_date = %s"))
+        params.append(_date_only(target_date))
+    if requester_chat_id:
+        clauses.append(sql.SQL("requester_user_id = %s"))
+        params.append(str(requester_chat_id).strip())
+    if status:
+        clauses.append(sql.SQL("upper(coalesce(status, '')) = %s"))
+        params.append(str(status).strip().upper())
+    where_sql = sql.SQL(" where ") + sql.SQL(" and ").join(clauses) if clauses else sql.SQL("")
+    params.append(max(1, int(limit)))
+
+    with _connect() as conn:
+        with conn.cursor() as cur:
+            cur.execute(
+                sql.SQL(
+                    """
+                    select *
+                    from {}.ops_requests
+                    {where_sql}
+                    order by request_time desc nulls last, id desc
+                    limit %s
+                    """
+                ).format(sql.Identifier(schema), where_sql=where_sql),
+                params,
+            )
+            columns = [desc.name for desc in cur.description]
+            return [dict(zip(columns, row)) for row in cur.fetchall()]
+
+
+def get_ops_request(request_id: str) -> dict[str, Any] | None:
+    if not is_read_enabled():
+        return None
+
+    schema = _schema_name()
+    with _connect() as conn:
+        with conn.cursor() as cur:
+            cur.execute(
+                sql.SQL(
+                    """
+                    select *
+                    from {}.ops_requests
+                    where upper(coalesce(request_id, '')) = %s
+                    limit 1
+                    """
+                ).format(sql.Identifier(schema)),
+                (str(request_id or "").strip().upper(),),
+            )
+            row = cur.fetchone()
+            if not row:
+                return None
+            columns = [desc.name for desc in cur.description]
+            return dict(zip(columns, row))
+
+
+def fetch_ops_request_events(request_id: str, limit: int = 100) -> list[dict[str, Any]]:
+    if not is_read_enabled():
+        return []
+
+    schema = _schema_name()
+    with _connect() as conn:
+        with conn.cursor() as cur:
+            cur.execute(
+                sql.SQL(
+                    """
+                    select *
+                    from {}.ops_request_events
+                    where upper(coalesce(request_id, '')) = %s
+                    order by event_time desc, id desc
+                    limit %s
+                    """
+                ).format(sql.Identifier(schema)),
+                (str(request_id or "").strip().upper(), max(1, int(limit))),
+            )
+            columns = [desc.name for desc in cur.description]
+            return [dict(zip(columns, row)) for row in cur.fetchall()]
+
+
+def update_ops_request_fields(request_id: str, updates: dict[str, Any]) -> bool:
+    if not is_write_enabled():
+        return False
+    existing = get_ops_request(request_id) if is_read_enabled() else None
+    payload: dict[str, Any] = {}
+    if existing:
+        for key in ("payload", "raw_payload"):
+            if isinstance(existing.get(key), dict):
+                payload.update(existing[key])
+    payload["request_id"] = str(request_id or "").strip().upper()
+    payload.update(updates or {})
+    return upsert_ops_request(payload)
+
+
+def count_ops_requests_with_prefix(prefix: str) -> int:
+    if not is_read_enabled():
+        return 0
+
+    schema = _schema_name()
+    with _connect() as conn:
+        with conn.cursor() as cur:
+            cur.execute(
+                sql.SQL(
+                    """
+                    select count(*)
+                    from {}.ops_requests
+                    where request_id like %s
+                    """
+                ).format(sql.Identifier(schema)),
+                (f"{prefix}%",),
+            )
+            return int(cur.fetchone()[0])
+
+
+def insert_ops_request_event(request_id: str, event_type: str, payload: dict[str, Any]) -> bool:
+    if not is_write_enabled():
+        return False
+
+    schema = _schema_name()
+    with _connect() as conn:
+        with conn.cursor() as cur:
+            cur.execute(
+                sql.SQL(
+                    """
+                    insert into {}.ops_request_events (
+                        request_id, event_type, actor_user_id, actor_username,
+                        actor_full_name, detail, payload
+                    )
+                    values (%s, %s, nullif(%s, ''), nullif(%s, ''),
+                            nullif(%s, ''), nullif(%s, ''), %s::jsonb)
+                    """
+                ).format(sql.Identifier(schema)),
+                (
+                    str(request_id or "").strip().upper(),
+                    str(event_type or "").strip(),
+                    str(payload.get("actor_user_id") or payload.get("user_id") or ""),
+                    str(payload.get("actor_username") or payload.get("username") or ""),
+                    str(payload.get("actor_full_name") or payload.get("full_name") or ""),
+                    str(payload.get("detail") or ""),
+                    _json_dump(payload),
+                ),
+            )
+    return True
+
+
+def upsert_surat_tugas_request(payload: dict[str, Any]) -> bool:
+    if not is_write_enabled():
+        return False
+
+    schema = _schema_name()
+    request_id = _first_value(payload, "request_id", "request id")
+    request_time = _payload_request_time(payload)
+    request_date = _payload_request_date(payload) or request_time.date()
+    with _connect() as conn:
+        with conn.cursor() as cur:
+            cur.execute(
+                sql.SQL(
+                    """
+                    insert into {}.surat_tugas_requests (
+                        request_id, request_time, request_date, technician_names, nik,
+                        technician_count, perihal_pekerjaan, lokasi, kota_asal, kota_tujuan,
+                        tanggal_mulai, tanggal_selesai, rifo_ta, penginapan, transportasi,
+                        cc, requester_username, requester_chat_id, requester_full_name,
+                        formatted_message, status, raw_payload
+                    )
+                    values (
+                        nullif(%s, ''), %s, %s, nullif(%s, ''), nullif(%s, ''),
+                        %s, nullif(%s, ''), nullif(%s, ''), nullif(%s, ''), nullif(%s, ''),
+                        nullif(%s, ''), nullif(%s, ''), nullif(%s, ''), nullif(%s, ''), nullif(%s, ''),
+                        nullif(%s, ''), nullif(%s, ''), nullif(%s, ''), nullif(%s, ''),
+                        nullif(%s, ''), %s, %s::jsonb
+                    )
+                    on conflict (request_id) where request_id is not null and btrim(request_id) <> ''
+                    do update set
+                        request_time = excluded.request_time,
+                        request_date = excluded.request_date,
+                        technician_names = excluded.technician_names,
+                        nik = excluded.nik,
+                        technician_count = excluded.technician_count,
+                        perihal_pekerjaan = excluded.perihal_pekerjaan,
+                        lokasi = excluded.lokasi,
+                        kota_asal = excluded.kota_asal,
+                        kota_tujuan = excluded.kota_tujuan,
+                        tanggal_mulai = excluded.tanggal_mulai,
+                        tanggal_selesai = excluded.tanggal_selesai,
+                        rifo_ta = excluded.rifo_ta,
+                        penginapan = excluded.penginapan,
+                        transportasi = excluded.transportasi,
+                        cc = excluded.cc,
+                        requester_username = excluded.requester_username,
+                        requester_chat_id = excluded.requester_chat_id,
+                        requester_full_name = excluded.requester_full_name,
+                        formatted_message = excluded.formatted_message,
+                        status = excluded.status,
+                        raw_payload = surat_tugas_requests.raw_payload || excluded.raw_payload,
+                        updated_at = now()
+                    """
+                ).format(sql.Identifier(schema)),
+                (
+                    request_id,
+                    request_time,
+                    request_date,
+                    _first_value(payload, "nama_teknisi", "nama teknisi"),
+                    _first_value(payload, "nik"),
+                    _int_or_none(_first_value(payload, "jumlah_teknisi", "jumlah teknisi")),
+                    _first_value(payload, "perihal_pekerjaan", "perihal pekerjaan"),
+                    _first_value(payload, "di_lokasi", "di lokasi", "lokasi"),
+                    _first_value(payload, "kota_asal", "kota asal"),
+                    _first_value(payload, "kota_tujuan", "kota tujuan"),
+                    _first_value(payload, "tanggal_mulai", "tanggal mulai"),
+                    _first_value(payload, "tanggal_selesai", "tanggal selesai"),
+                    _first_value(payload, "rifo_ta", "rifo /ta", "rifo ta"),
+                    _first_value(payload, "penginapan"),
+                    _first_value(payload, "transportasi"),
+                    _first_value(payload, "cc"),
+                    _first_value(payload, "requester_username", "requester username"),
+                    _first_value(payload, "requester_chat_id", "requester chat id"),
+                    _first_value(payload, "requester_full_name", "requester full name"),
+                    _first_value(payload, "format_hasil", "format hasil", "formatted_message"),
+                    str(payload.get("status") or "CREATED").strip().upper(),
+                    _json_dump(payload),
+                ),
+            )
+    return True
+
+
+def fetch_surat_tugas_requests(
+    *,
+    target_date: Any | None = None,
+    limit: int = 500,
+) -> list[dict[str, Any]]:
+    if not is_read_enabled():
+        return []
+
+    schema = _schema_name()
+    params: list[Any] = []
+    where_sql = sql.SQL("")
+    if target_date is not None:
+        where_sql = sql.SQL(" where request_date = %s")
+        params.append(_date_only(target_date))
+    params.append(max(1, int(limit)))
+
+    with _connect() as conn:
+        with conn.cursor() as cur:
+            cur.execute(
+                sql.SQL(
+                    """
+                    select *
+                    from {}.surat_tugas_requests
+                    {where_sql}
+                    order by request_time desc nulls last, id desc
+                    limit %s
+                    """
+                ).format(sql.Identifier(schema), where_sql=where_sql),
+                params,
+            )
+            columns = [desc.name for desc in cur.description]
+            return [dict(zip(columns, row)) for row in cur.fetchall()]
+
+
+def get_surat_tugas_request(request_id: str) -> dict[str, Any] | None:
+    if not is_read_enabled():
+        return None
+
+    schema = _schema_name()
+    with _connect() as conn:
+        with conn.cursor() as cur:
+            cur.execute(
+                sql.SQL(
+                    """
+                    select *
+                    from {}.surat_tugas_requests
+                    where upper(coalesce(request_id, '')) = %s
+                    limit 1
+                    """
+                ).format(sql.Identifier(schema)),
+                (str(request_id or "").strip().upper(),),
+            )
+            row = cur.fetchone()
+            if not row:
+                return None
+            columns = [desc.name for desc in cur.description]
+            return dict(zip(columns, row))
+
+
+def count_surat_tugas_requests_with_prefix(prefix: str) -> int:
+    if not is_read_enabled():
+        return 0
+
+    schema = _schema_name()
+    with _connect() as conn:
+        with conn.cursor() as cur:
+            cur.execute(
+                sql.SQL(
+                    """
+                    select count(*)
+                    from {}.surat_tugas_requests
+                    where request_id like %s
+                    """
+                ).format(sql.Identifier(schema)),
+                (f"{prefix}%",),
+            )
+            return int(cur.fetchone()[0])
+
+
+def upsert_jadwal_kehadiran_entry(payload: dict[str, Any]) -> bool:
+    if not is_write_enabled():
+        return False
+
+    schedule_date = _parse_local_date(_first_value(payload, "tanggal", "schedule_date", "schedule date", "date"))
+    if schedule_date is None:
+        raise ValueError("Tanggal jadwal kehadiran tidak valid")
+
+    full_name = _first_value(payload, "nama_teknisi", "nama teknisi", "full_name", "nama")
+    normalized_name = normalize_name(full_name)
+    nik = _first_value(payload, "nik")
+    group_name = _first_value(payload, "group", "grup", "group_name").upper()
+    status = _first_value(payload, "status").upper()
+    if not group_name or not status:
+        raise ValueError("Group/status jadwal kehadiran tidak lengkap")
+
+    person_key = normalize_nik(nik) or normalized_name
+    if not person_key:
+        raise ValueError("NIK/nama jadwal kehadiran tidak lengkap")
+    entry_key = str(payload.get("entry_key") or f"{schedule_date.isoformat()}|{group_name}|{person_key}").strip()
+    input_timestamp = _parse_local_datetime(_first_value(payload, "timestamp input", "timestamp", "input_timestamp", "waktu"))
+    schema = _schema_name()
+
+    with _connect() as conn:
+        with conn.cursor() as cur:
+            cur.execute(
+                sql.SQL(
+                    """
+                    insert into {}.jadwal_kehadiran_entries (
+                        entry_key, input_timestamp, month_label, schedule_date,
+                        group_name, full_name, normalized_name, nik, status, note,
+                        input_by, input_chat_id, raw_payload
+                    )
+                    values (
+                        nullif(%s, ''), %s, nullif(%s, ''), %s,
+                        %s, nullif(%s, ''), nullif(%s, ''), nullif(%s, ''), %s, nullif(%s, ''),
+                        nullif(%s, ''), nullif(%s, ''), %s::jsonb
+                    )
+                    on conflict (entry_key) where entry_key is not null and btrim(entry_key) <> ''
+                    do update set
+                        input_timestamp = coalesce(excluded.input_timestamp, jadwal_kehadiran_entries.input_timestamp),
+                        month_label = coalesce(excluded.month_label, jadwal_kehadiran_entries.month_label),
+                        schedule_date = excluded.schedule_date,
+                        group_name = excluded.group_name,
+                        full_name = coalesce(excluded.full_name, jadwal_kehadiran_entries.full_name),
+                        normalized_name = coalesce(excluded.normalized_name, jadwal_kehadiran_entries.normalized_name),
+                        nik = coalesce(excluded.nik, jadwal_kehadiran_entries.nik),
+                        status = excluded.status,
+                        note = coalesce(excluded.note, jadwal_kehadiran_entries.note),
+                        input_by = coalesce(excluded.input_by, jadwal_kehadiran_entries.input_by),
+                        input_chat_id = coalesce(excluded.input_chat_id, jadwal_kehadiran_entries.input_chat_id),
+                        raw_payload = jadwal_kehadiran_entries.raw_payload || excluded.raw_payload,
+                        updated_at = now()
+                    """
+                ).format(sql.Identifier(schema)),
+                (
+                    entry_key,
+                    input_timestamp,
+                    _first_value(payload, "bulan", "month_label", "month"),
+                    schedule_date,
+                    group_name,
+                    full_name,
+                    normalized_name,
+                    nik,
+                    status,
+                    _first_value(payload, "catatan", "note"),
+                    _first_value(payload, "input by", "input_by"),
+                    _first_value(payload, "input chat id", "input_chat_id"),
+                    _json_dump(payload),
+                ),
+            )
+    return True
+
+
+def fetch_jadwal_kehadiran_for_month(year: int, month: int) -> list[dict[str, Any]]:
+    if not is_read_enabled():
+        return []
+
+    start, end = _month_range(year, month)
+    schema = _schema_name()
+    with _connect() as conn:
+        with conn.cursor() as cur:
+            cur.execute(
+                sql.SQL(
+                    """
+                    select *
+                    from {}.jadwal_kehadiran_entries
+                    where schedule_date >= %s and schedule_date < %s
+                    order by schedule_date desc, group_name, full_name nulls last, id desc
+                    """
+                ).format(sql.Identifier(schema)),
+                (start, end),
+            )
+            columns = [desc.name for desc in cur.description]
+            return [dict(zip(columns, row)) for row in cur.fetchall()]
+
+
+def upsert_rekap_daily_snapshot(payload: dict[str, Any]) -> bool:
+    if not is_write_enabled():
+        return False
+
+    rekap_date = _parse_local_date(payload.get("rekap_date") or payload.get("date") or payload.get("tanggal_absen"))
+    if rekap_date is None:
+        raise ValueError("Tanggal rekap tidak valid")
+
+    schema = _schema_name()
+    with _connect() as conn:
+        with conn.cursor() as cur:
+            cur.execute("set transaction read write")
+            cur.execute(
+                sql.SQL(
+                    """
+                    insert into {}.rekap_daily_snapshots (
+                        rekap_date, total_technicians, present_count, absent_count,
+                        on_time_count, late_count, present_percent, absent_percent,
+                        job_real_stats, group_status_report, raw_payload, source
+                    )
+                    values (%s, %s, %s, %s, %s, %s, %s, %s, %s::jsonb, nullif(%s, ''), %s::jsonb, nullif(%s, ''))
+                    on conflict (rekap_date)
+                    do update set
+                        total_technicians = excluded.total_technicians,
+                        present_count = excluded.present_count,
+                        absent_count = excluded.absent_count,
+                        on_time_count = excluded.on_time_count,
+                        late_count = excluded.late_count,
+                        present_percent = excluded.present_percent,
+                        absent_percent = excluded.absent_percent,
+                        job_real_stats = excluded.job_real_stats,
+                        group_status_report = excluded.group_status_report,
+                        raw_payload = excluded.raw_payload,
+                        source = excluded.source,
+                        updated_at = now()
+                    """
+                ).format(sql.Identifier(schema)),
+                (
+                    rekap_date,
+                    int(payload.get("total_technicians") or payload.get("total_count") or 0),
+                    int(payload.get("present_count") or payload.get("hadir_count") or 0),
+                    int(payload.get("absent_count") or payload.get("belum_count") or 0),
+                    int(payload.get("on_time_count") or payload.get("tepat_waktu_count") or 0),
+                    int(payload.get("late_count") or payload.get("telat_count") or 0),
+                    payload.get("present_percent") or payload.get("persen_hadir") or 0,
+                    payload.get("absent_percent") or payload.get("persen_belum") or 0,
+                    _json_dump(payload.get("job_real_stats") if isinstance(payload.get("job_real_stats"), list) else []),
+                    str(payload.get("group_status_report") or ""),
+                    _json_dump(payload),
+                    str(payload.get("source") or ""),
+                ),
+            )
+    return True
+
+
+def fetch_rekap_daily_snapshot(target_date: Any) -> dict[str, Any] | None:
+    if not is_read_enabled():
+        return None
+
+    rekap_date = _date_only(target_date)
+    schema = _schema_name()
+    with _connect() as conn:
+        with conn.cursor() as cur:
+            cur.execute(
+                sql.SQL(
+                    """
+                    select *
+                    from {}.rekap_daily_snapshots
+                    where rekap_date = %s
+                    limit 1
+                    """
+                ).format(sql.Identifier(schema)),
+                (rekap_date,),
+            )
+            row = cur.fetchone()
+            if not row:
+                return None
+            columns = [desc.name for desc in cur.description]
+            return dict(zip(columns, row))
+
+
+def _parse_optional_date(value: Any) -> date | None:
+    text = str(value or "").strip()
+    if not text:
+        return None
+    try:
+        return _date_only(text)
+    except Exception:
+        return None
+
+
+def _work_order_status_label(status: str) -> str:
+    mapping = {
+        "ASSIGNED": "Assigned",
+        "PROGRESS": "Progress",
+        "AHR_DONE": "Done AHR",
+        "QUEUE": "Antrian",
+        "BLOCKED": "Kendala",
+        "CONFIG": "Konfig",
+        "PS": "PS",
+        "CANCELLED": "Cancelled",
+        "REASSIGNED": "Reassigned",
+    }
+    return mapping.get(str(status or "").upper(), str(status or "").strip() or "-")
+
+
+def sync_work_orders_from_sources(limit: int | None = None) -> dict[str, int]:
+    if not is_write_enabled():
+        return {"kpro_upserted": 0, "wfm_upserted": 0, "wfm_enriched": 0}
+
+    schema = _schema_name()
+    safe_limit = max(1, int(limit)) if limit else None
+    with _connect() as conn:
+        with conn.cursor() as cur:
+            cur.execute(
+                "select set_config('statement_timeout', %s, true)",
+                (str(max(_env_int("DB_BULK_STATEMENT_TIMEOUT_SECONDS", 180000), 180000)),),
+            )
+            cur.execute(
+                sql.SQL(
+                    """
+                    with source_rows as (
+                        select *
+                        from {schema}.kpro_endstated_branch_rows
+                        where coalesce(nullif(wonum, ''), nullif(sc_order, '')) is not null
+                        order by updated_at desc, id desc
+                        {limit_clause}
+                    ),
+                    prepared as (
+                        select
+                            coalesce(nullif(wonum, ''), nullif(sc_order, '')) as order_key,
+                            nullif(wonum, '') as wonum,
+                            nullif(sc_order, '') as sc_order,
+                            nullif(substring(coalesce(sc_order, '') from '-([^_]+)_'), '') as order_code,
+                            nullif(raw_object->>'SERVICENUM', '') as service_no,
+                            nullif(branch, '') as branch,
+                            nullif(service_area, '') as service_area,
+                            nullif(sto2, '') as sto2,
+                            nullif(area, '') as area,
+                            nullif(sto2, '') as workzone,
+                            nullif(raw_object->>'OWNERGROUP', '') as sector,
+                            nullif(product, '') as product,
+                            nullif(transaksi, '') as crm_type,
+                            nullif(raw_object->>'CRMORDERTYPE', '') as segment,
+                            nullif(status, '') as kpro_status,
+                            coalesce(nullif(raw_object->>'STATUS PROGRES', ''), nullif(raw_object->>'STATUS PROGRESS', ''),
+                                     case when status = 'COMPWORK' then 'COMPLETE' else nullif(status, '') end) as status_progress,
+                            nullif(group_status, '') as grouping,
+                            nullif(errorcode, '') as errorcode,
+                            nullif(suberrorcode, '') as suberrorcode,
+                            nullif(odp, '') as odp,
+                            nullif(raw_object->>'DATECREATED', '')::timestamp as order_date,
+                            nullif(raw_object->>'BOOKING DATE', '')::timestamp as booking_date,
+                            tgl_re,
+                            tgl_update,
+                            tgl_manja,
+                            nullif(raw_object->>'CUSTOMER_NAME', '') as customer_name,
+                            nullif(raw_object->>'NO_HP', '') as contact_phone,
+                            nullif(raw_object->>'CUSTOMER_ADDRESS', '') as customer_address,
+                            raw_object as kpro_raw,
+                            coalesce(source, 'kpro') as source
+                        from source_rows
+                    ),
+                    upserted as (
+                        insert into {schema}.work_orders (
+                            order_key, wonum, sc_order, order_code, service_no, branch, service_area,
+                            sto2, area, workzone, sector, product, crm_type, segment, kpro_status,
+                            status_progress, grouping, errorcode, suberrorcode, odp, order_date,
+                            booking_date, tgl_re, tgl_update, tgl_manja, customer_name, contact_phone,
+                            customer_address, kpro_raw, source, last_seen_at, updated_at
+                        )
+                        select
+                            order_key, wonum, sc_order, order_code, service_no, branch, service_area,
+                            sto2, area, workzone, sector, product, crm_type, segment, kpro_status,
+                            status_progress, grouping, errorcode, suberrorcode, odp, order_date,
+                            booking_date, tgl_re, tgl_update, tgl_manja, customer_name, contact_phone,
+                            customer_address, kpro_raw, source, now(), now()
+                        from prepared
+                        on conflict (order_key) do update set
+                            wonum = coalesce(excluded.wonum, {schema}.work_orders.wonum),
+                            sc_order = coalesce(excluded.sc_order, {schema}.work_orders.sc_order),
+                            order_code = coalesce(excluded.order_code, {schema}.work_orders.order_code),
+                            service_no = coalesce(excluded.service_no, {schema}.work_orders.service_no),
+                            branch = coalesce(excluded.branch, {schema}.work_orders.branch),
+                            service_area = coalesce(excluded.service_area, {schema}.work_orders.service_area),
+                            sto2 = coalesce(excluded.sto2, {schema}.work_orders.sto2),
+                            area = coalesce(excluded.area, {schema}.work_orders.area),
+                            workzone = coalesce(excluded.workzone, {schema}.work_orders.workzone),
+                            sector = coalesce(excluded.sector, {schema}.work_orders.sector),
+                            product = coalesce(excluded.product, {schema}.work_orders.product),
+                            crm_type = coalesce(excluded.crm_type, {schema}.work_orders.crm_type),
+                            segment = coalesce(excluded.segment, {schema}.work_orders.segment),
+                            kpro_status = coalesce(excluded.kpro_status, {schema}.work_orders.kpro_status),
+                            status_progress = coalesce(excluded.status_progress, {schema}.work_orders.status_progress),
+                            grouping = coalesce(excluded.grouping, {schema}.work_orders.grouping),
+                            errorcode = coalesce(excluded.errorcode, {schema}.work_orders.errorcode),
+                            suberrorcode = coalesce(excluded.suberrorcode, {schema}.work_orders.suberrorcode),
+                            odp = coalesce(excluded.odp, {schema}.work_orders.odp),
+                            order_date = coalesce(excluded.order_date, {schema}.work_orders.order_date),
+                            booking_date = coalesce(excluded.booking_date, {schema}.work_orders.booking_date),
+                            tgl_re = coalesce(excluded.tgl_re, {schema}.work_orders.tgl_re),
+                            tgl_update = coalesce(excluded.tgl_update, {schema}.work_orders.tgl_update),
+                            tgl_manja = coalesce(excluded.tgl_manja, {schema}.work_orders.tgl_manja),
+                            customer_name = coalesce(nullif(excluded.customer_name, ''), {schema}.work_orders.customer_name),
+                            contact_phone = coalesce(nullif(excluded.contact_phone, ''), {schema}.work_orders.contact_phone),
+                            customer_address = coalesce(nullif(excluded.customer_address, ''), {schema}.work_orders.customer_address),
+                            kpro_raw = excluded.kpro_raw,
+                            source = coalesce(excluded.source, {schema}.work_orders.source),
+                            last_seen_at = now(),
+                            updated_at = now()
+                        returning id
+                    )
+                    select count(*)::int from upserted
+                    """
+                ).format(
+                    schema=sql.Identifier(schema),
+                    limit_clause=sql.SQL("limit %s") if safe_limit else sql.SQL(""),
+                ),
+                ([safe_limit] if safe_limit else []),
+            )
+            kpro_upserted = int(cur.fetchone()[0] or 0)
+
+            cur.execute(
+                sql.SQL(
+                    """
+                    with latest_wfm as (
+                        select raw_object
+                        from {schema}.integration_data_rows
+                        where integration in ('WFM', 'BIMA')
+                          and raw_object ? 'Workorder'
+                        order by imported_at desc, row_number desc
+                        {limit_clause}
+                    ),
+                    prepared as (
+                        select
+                            nullif(raw_object->>'Workorder', '') as order_key,
+                            nullif(raw_object->>'Workorder', '') as wonum,
+                            nullif(raw_object->>'SC Order No/Track ID/CSRM No', '') as sc_order,
+                            nullif(substring(coalesce(raw_object->>'SC Order No/Track ID/CSRM No', '') from '-([^_]+)_'), '') as order_code,
+                            nullif(raw_object->>'Service No.', '') as service_no,
+                            nullif(raw_object->>'Workzone', '') as sto2,
+                            nullif(raw_object->>'Workzone', '') as workzone,
+                            nullif(raw_object->>'Owner Group', '') as sector,
+                            nullif(raw_object->>'Product Name', '') as product,
+                            nullif(raw_object->>'CRM Order Type', '') as crm_type,
+                            nullif(raw_object->>'CRM Order Type', '') as segment,
+                            nullif(raw_object->>'Status', '') as kpro_status,
+                            nullif(raw_object->>'Date Created', '')::timestamp as order_date,
+                            nullif(raw_object->>'Booking Date', '')::timestamp as booking_date,
+                            nullif(raw_object->>'Customer Name', '') as customer_name,
+                            nullif(raw_object->>'Contact Number', '') as contact_phone,
+                            nullif(raw_object->>'Address', '') as customer_address,
+                            raw_object as bima_raw
+                        from latest_wfm
+                        where nullif(raw_object->>'Workorder', '') is not null
+                    ),
+                    upserted as (
+                        insert into {schema}.work_orders (
+                            order_key, wonum, sc_order, order_code, service_no, sto2, workzone,
+                            sector, product, crm_type, segment, kpro_status, order_date, booking_date,
+                            customer_name, contact_phone, customer_address, bima_raw, source,
+                            last_seen_at, updated_at
+                        )
+                        select
+                            order_key, wonum, sc_order, order_code, service_no, sto2, workzone,
+                            sector, product, crm_type, segment, kpro_status, order_date, booking_date,
+                            customer_name, contact_phone, customer_address, bima_raw, 'wfm', now(), now()
+                        from prepared
+                        on conflict (order_key) do update set
+                            sc_order = coalesce(excluded.sc_order, {schema}.work_orders.sc_order),
+                            order_code = coalesce(excluded.order_code, {schema}.work_orders.order_code),
+                            service_no = coalesce(excluded.service_no, {schema}.work_orders.service_no),
+                            sto2 = coalesce(excluded.sto2, {schema}.work_orders.sto2),
+                            workzone = coalesce(excluded.workzone, {schema}.work_orders.workzone),
+                            sector = coalesce(excluded.sector, {schema}.work_orders.sector),
+                            product = coalesce(excluded.product, {schema}.work_orders.product),
+                            crm_type = coalesce(excluded.crm_type, {schema}.work_orders.crm_type),
+                            segment = coalesce(excluded.segment, {schema}.work_orders.segment),
+                            order_date = coalesce(excluded.order_date, {schema}.work_orders.order_date),
+                            booking_date = coalesce(excluded.booking_date, {schema}.work_orders.booking_date),
+                            customer_name = coalesce(nullif(excluded.customer_name, ''), {schema}.work_orders.customer_name),
+                            contact_phone = coalesce(nullif(excluded.contact_phone, ''), {schema}.work_orders.contact_phone),
+                            customer_address = coalesce(nullif(excluded.customer_address, ''), {schema}.work_orders.customer_address),
+                            bima_raw = excluded.bima_raw,
+                            last_seen_at = now(),
+                            updated_at = now()
+                        returning id
+                    )
+                    select count(*)::int from upserted
+                    """
+                ).format(
+                    schema=sql.Identifier(schema),
+                    limit_clause=sql.SQL("limit %s") if safe_limit else sql.SQL(""),
+                ),
+                ([safe_limit] if safe_limit else []),
+            )
+            wfm_upserted = int(cur.fetchone()[0] or 0)
+
+    return {"kpro_upserted": kpro_upserted, "wfm_upserted": wfm_upserted, "wfm_enriched": wfm_upserted}
+
+
+def fetch_work_order_filter_options() -> dict[str, list[str]]:
+    if not is_read_enabled():
+        return {}
+    schema = _schema_name()
+    queries = {
+        "branches": "select distinct coalesce(branch, '-') from {schema}.work_orders where branch is not null order by 1",
+        "service_areas": "select distinct coalesce(service_area, '-') from {schema}.work_orders where service_area is not null order by 1",
+        "sto2": "select distinct coalesce(sto2, '-') from {schema}.work_orders where sto2 is not null order by 1",
+        "statuses": "select distinct coalesce(status, 'UNASSIGNED') from {schema}.work_order_assignments union select 'UNASSIGNED' order by 1",
+    }
+    quoted = '"' + schema.replace('"', '""') + '"'
+    with _connect() as conn:
+        with conn.cursor() as cur:
+            result: dict[str, list[str]] = {}
+            for key, query_text in queries.items():
+                cur.execute(sql.SQL(query_text.replace("{schema}", quoted)))
+                result[key] = [str(row[0]) for row in cur.fetchall() if row and row[0]]
+            return result
+
+
+def fetch_work_orders(
+    *,
+    search: str = "",
+    start_date: Any = None,
+    end_date: Any = None,
+    branch: str | list[str] | tuple[str, ...] = "",
+    service_area: str | list[str] | tuple[str, ...] = "",
+    sto2: str | list[str] | tuple[str, ...] = "",
+    assignment_status: str | list[str] | tuple[str, ...] = "",
+    technician_id: int | None = None,
+    limit: int = 100,
+    offset: int = 0,
+) -> dict[str, Any]:
+    if not is_read_enabled():
+        return {"rows": [], "total": 0, "summary": {}}
+    schema = _schema_name()
+    safe_limit = max(10, min(int(limit), 500))
+    safe_offset = max(0, int(offset))
+    where_parts: list[sql.SQL] = []
+    params: list[Any] = []
+    search_text = str(search or "").strip()
+    if search_text:
+        where_parts.append(
+            sql.SQL(
+                "(wo.wonum ilike %s or wo.sc_order ilike %s or wo.order_code ilike %s or wo.service_no ilike %s "
+                "or wo.customer_name ilike %s or wo.customer_address ilike %s or a.main_technician_name ilike %s or a.partner_technician_name ilike %s)"
+            )
+        )
+        params.extend([f"%{search_text}%"] * 8)
+    start = _parse_optional_date(start_date)
+    end = _parse_optional_date(end_date)
+    if start:
+        where_parts.append(sql.SQL("coalesce(wo.tgl_re, wo.order_date::date, wo.tgl_update) >= %s"))
+        params.append(start)
+    if end:
+        where_parts.append(sql.SQL("coalesce(wo.tgl_re, wo.order_date::date, wo.tgl_update) <= %s"))
+        params.append(end)
+    for column, values in (
+        ("wo.branch", _filter_values(branch)),
+        ("wo.service_area", _filter_values(service_area)),
+        ("wo.sto2", _filter_values(sto2)),
+    ):
+        if values:
+            where_parts.append(sql.SQL("{} = any(%s)").format(sql.SQL(column)))
+            params.append(values)
+    status_filter = _filter_values(assignment_status)
+    if status_filter:
+        if "UNASSIGNED" in {item.upper() for item in status_filter}:
+            concrete = [item for item in status_filter if item.upper() != "UNASSIGNED"]
+            if concrete:
+                where_parts.append(sql.SQL("(a.id is null or a.status = any(%s))"))
+                params.append(concrete)
+            else:
+                where_parts.append(sql.SQL("a.id is null"))
+        else:
+            where_parts.append(sql.SQL("a.status = any(%s)"))
+            params.append(status_filter)
+    if technician_id:
+        where_parts.append(sql.SQL("(a.main_technician_id = %s or a.partner_technician_id = %s)"))
+        params.extend([int(technician_id), int(technician_id)])
+
+    where_clause = sql.SQL("")
+    if where_parts:
+        where_clause = sql.SQL(" where ") + sql.SQL(" and ").join(where_parts)
+
+    with _connect() as conn:
+        with conn.cursor() as cur:
+            base_query = sql.SQL(
+                """
+                from {schema}.work_orders wo
+                left join {schema}.work_order_assignments a
+                  on a.id = wo.latest_assignment_id and a.active is true
+                """
+            ).format(schema=sql.Identifier(schema))
+            cur.execute(sql.SQL("select count(*)::int ") + base_query + where_clause, params)
+            total = int(cur.fetchone()[0] or 0)
+            cur.execute(
+                sql.SQL(
+                    """
+                    select
+                        wo.id, wo.order_key, wo.wonum, wo.sc_order, wo.order_code, wo.service_no,
+                        wo.branch, wo.service_area, wo.sto2, wo.area, wo.workzone, wo.sector,
+                        wo.product, wo.crm_type, wo.segment, wo.kpro_status, wo.status_progress,
+                        wo.grouping, wo.errorcode, wo.suberrorcode, wo.odp, wo.order_date,
+                        wo.booking_date, wo.tgl_re, wo.tgl_update, wo.tgl_manja,
+                        wo.customer_name, wo.contact_phone, wo.customer_address,
+                        a.id as assignment_id, coalesce(a.status, 'UNASSIGNED') as assignment_status,
+                        a.main_technician_id, a.main_technician_name, a.main_technician_nik,
+                        a.partner_technician_id, a.partner_technician_name, a.partner_technician_nik,
+                        a.priority, a.target_date, a.note as assignment_note, a.created_at as assigned_at,
+                        (
+                            select u.status_label || coalesce(': ' || nullif(u.note, ''), '')
+                            from {schema}.work_order_updates u
+                            where u.work_order_id = wo.id
+                            order by u.created_at desc
+                            limit 1
+                        ) as latest_update
+                    """
+                ).format(schema=sql.Identifier(schema))
+                + base_query
+                + where_clause
+                + sql.SQL(" order by coalesce(wo.booking_date, wo.order_date, wo.updated_at) desc nulls last, wo.id desc limit %s offset %s"),
+                [*params, safe_limit, safe_offset],
+            )
+            columns = [desc.name for desc in cur.description]
+            rows = [dict(zip(columns, row)) for row in cur.fetchall()]
+            cur.execute(
+                sql.SQL(
+                    """
+                    select
+                        count(*)::int as total_orders,
+                        count(*) filter (where a.id is null)::int as unassigned,
+                        count(*) filter (where a.id is not null)::int as assigned,
+                        count(*) filter (where a.status = 'PROGRESS')::int as progress,
+                        count(*) filter (where a.status in ('BLOCKED', 'QUEUE'))::int as needs_followup,
+                        count(*) filter (where a.status = 'PS')::int as ps
+                    """
+                )
+                + base_query
+                + where_clause,
+                params,
+            )
+            summary_cols = [desc.name for desc in cur.description]
+            summary = dict(zip(summary_cols, cur.fetchone() or []))
+    return {"rows": rows, "total": total, "summary": summary, "limit": safe_limit, "offset": safe_offset}
+
+
+def get_work_order_detail(work_order_id: int) -> dict[str, Any] | None:
+    if not is_read_enabled():
+        return None
+    schema = _schema_name()
+    with _connect() as conn:
+        with conn.cursor() as cur:
+            cur.execute(sql.SQL("select * from {}.work_orders where id = %s").format(sql.Identifier(schema)), (int(work_order_id),))
+            row = cur.fetchone()
+            if not row:
+                return None
+            order = dict(zip([desc.name for desc in cur.description], row))
+            cur.execute(
+                sql.SQL("select * from {}.work_order_assignments where work_order_id = %s order by created_at desc, id desc").format(
+                    sql.Identifier(schema)
+                ),
+                (int(work_order_id),),
+            )
+            assignments = [dict(zip([desc.name for desc in cur.description], item)) for item in cur.fetchall()]
+            cur.execute(
+                sql.SQL("select * from {}.work_order_updates where work_order_id = %s order by created_at desc, id desc limit 100").format(
+                    sql.Identifier(schema)
+                ),
+                (int(work_order_id),),
+            )
+            updates = [dict(zip([desc.name for desc in cur.description], item)) for item in cur.fetchall()]
+            cur.execute(
+                sql.SQL("select * from {}.work_order_events where work_order_id = %s order by created_at desc, id desc limit 100").format(
+                    sql.Identifier(schema)
+                ),
+                (int(work_order_id),),
+            )
+            events = [dict(zip([desc.name for desc in cur.description], item)) for item in cur.fetchall()]
+            order["assignments"] = assignments
+            order["updates"] = updates
+            order["events"] = events
+            order["active_assignment"] = next((item for item in assignments if item.get("active")), None)
+            return order
+
+
+def get_work_order_assignment(assignment_id: int) -> dict[str, Any] | None:
+    if not is_read_enabled():
+        return None
+    schema = _schema_name()
+    with _connect() as conn:
+        with conn.cursor() as cur:
+            cur.execute(
+                sql.SQL(
+                    """
+                    select a.*, wo.wonum, wo.order_code, wo.sc_order, wo.service_no, wo.branch,
+                           wo.service_area, wo.sto2, wo.area, wo.sector, wo.product, wo.crm_type, wo.order_date,
+                           wo.booking_date, wo.customer_name, wo.contact_phone, wo.customer_address, wo.odp
+                    from {schema}.work_order_assignments a
+                    join {schema}.work_orders wo on wo.id = a.work_order_id
+                    where a.id = %s
+                    limit 1
+                    """
+                ).format(schema=sql.Identifier(schema)),
+                (int(assignment_id),),
+            )
+            row = cur.fetchone()
+            if not row:
+                return None
+            return dict(zip([desc.name for desc in cur.description], row))
+
+
+def create_work_order_assignment(
+    work_order_id: int,
+    *,
+    main_technician_id: int,
+    partner_technician_id: int | None = None,
+    assigned_by: str = "",
+    priority: str = "NORMAL",
+    target_date: Any = None,
+    note: str = "",
+) -> dict[str, Any]:
+    if not is_write_enabled():
+        raise RuntimeError("DB_WRITE_ENABLED belum aktif")
+    schema = _schema_name()
+    target = _parse_optional_date(target_date)
+    with _connect() as conn:
+        with conn.cursor() as cur:
+            cur.execute(sql.SQL("select id from {}.work_orders where id = %s").format(sql.Identifier(schema)), (int(work_order_id),))
+            if cur.fetchone() is None:
+                raise ValueError("Work order tidak ditemukan")
+            cur.execute(
+                sql.SQL(
+                    """
+                    select id, nik, full_name, telegram_chat_id, chat_id, telegram_user_id
+                    from {}.technicians
+                    where id = %s and active is true
+                    limit 1
+                    """
+                ).format(sql.Identifier(schema)),
+                (int(main_technician_id),),
+            )
+            main_row = cur.fetchone()
+            if not main_row:
+                raise ValueError("Teknisi utama tidak ditemukan atau tidak aktif")
+            main = dict(zip([desc.name for desc in cur.description], main_row))
+            partner: dict[str, Any] | None = None
+            if partner_technician_id:
+                cur.execute(
+                    sql.SQL(
+                        """
+                        select id, nik, full_name, telegram_chat_id, chat_id, telegram_user_id
+                        from {}.technicians
+                        where id = %s and active is true
+                        limit 1
+                        """
+                    ).format(sql.Identifier(schema)),
+                    (int(partner_technician_id),),
+                )
+                partner_row = cur.fetchone()
+                if not partner_row:
+                    raise ValueError("Partner tidak ditemukan atau tidak aktif")
+                partner = dict(zip([desc.name for desc in cur.description], partner_row))
+            cur.execute(
+                sql.SQL(
+                    """
+                    update {}.work_order_assignments
+                    set active = false,
+                        status = case when status = 'ASSIGNED' then 'REASSIGNED' else status end,
+                        closed_at = now(),
+                        updated_at = now()
+                    where work_order_id = %s and active is true
+                    """
+                ).format(sql.Identifier(schema)),
+                (int(work_order_id),),
+            )
+            cur.execute(
+                sql.SQL(
+                    """
+                    insert into {}.work_order_assignments (
+                        work_order_id, main_technician_id, partner_technician_id,
+                        main_technician_name, main_technician_nik, main_technician_chat_id,
+                        partner_technician_name, partner_technician_nik, partner_technician_chat_id,
+                        assigned_by, priority, target_date, note, status, active
+                    )
+                    values (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, 'ASSIGNED', true)
+                    returning *
+                    """
+                ).format(sql.Identifier(schema)),
+                (
+                    int(work_order_id),
+                    int(main["id"]),
+                    int(partner["id"]) if partner else None,
+                    main.get("full_name"),
+                    main.get("nik"),
+                    main.get("telegram_chat_id") or main.get("chat_id") or main.get("telegram_user_id"),
+                    partner.get("full_name") if partner else None,
+                    partner.get("nik") if partner else None,
+                    (partner.get("telegram_chat_id") or partner.get("chat_id") or partner.get("telegram_user_id")) if partner else None,
+                    str(assigned_by or "").strip() or "WEB",
+                    str(priority or "NORMAL").strip().upper(),
+                    target,
+                    str(note or "").strip() or None,
+                ),
+            )
+            assignment = dict(zip([desc.name for desc in cur.description], cur.fetchone()))
+            cur.execute(
+                sql.SQL("update {}.work_orders set latest_assignment_id = %s, updated_at = now() where id = %s").format(
+                    sql.Identifier(schema)
+                ),
+                (assignment["id"], int(work_order_id)),
+            )
+            cur.execute(
+                sql.SQL(
+                    """
+                    insert into {}.work_order_events (work_order_id, assignment_id, event_type, actor, detail, raw_payload)
+                    values (%s, %s, 'ASSIGNED', %s, %s, %s::jsonb)
+                    """
+                ).format(sql.Identifier(schema)),
+                (
+                    int(work_order_id),
+                    assignment["id"],
+                    str(assigned_by or "WEB"),
+                    f"Assigned to {assignment.get('main_technician_name') or '-'}",
+                    _json_dump({"partner": assignment.get("partner_technician_name"), "priority": assignment.get("priority")}),
+                ),
+            )
+            return assignment
+
+
+def mark_work_order_assignment_sent(assignment_id: int) -> bool:
+    if not is_write_enabled():
+        return False
+    schema = _schema_name()
+    with _connect() as conn:
+        with conn.cursor() as cur:
+            cur.execute(
+                sql.SQL("update {}.work_order_assignments set sent_at = now(), updated_at = now() where id = %s").format(
+                    sql.Identifier(schema)
+                ),
+                (int(assignment_id),),
+            )
+            return cur.rowcount > 0
+
+
+def insert_work_order_update(
+    assignment_id: int,
+    *,
+    status_code: str,
+    note: str = "",
+    telegram_chat_id: str = "",
+    telegram_message_id: str = "",
+    raw_payload: dict[str, Any] | None = None,
+) -> dict[str, Any]:
+    if not is_write_enabled():
+        raise RuntimeError("DB_WRITE_ENABLED belum aktif")
+    schema = _schema_name()
+    status = str(status_code or "").strip().upper()
+    if not status:
+        raise ValueError("Status update wajib diisi")
+    label = _work_order_status_label(status)
+    with _connect() as conn:
+        with conn.cursor() as cur:
+            cur.execute(sql.SQL("select * from {}.work_order_assignments where id = %s").format(sql.Identifier(schema)), (int(assignment_id),))
+            assignment_row = cur.fetchone()
+            if not assignment_row:
+                raise ValueError("Assignment tidak ditemukan")
+            assignment = dict(zip([desc.name for desc in cur.description], assignment_row))
+            cur.execute(
+                sql.SQL(
+                    """
+                    insert into {}.work_order_updates (
+                        work_order_id, assignment_id, technician_id, technician_name, technician_nik,
+                        status_code, status_label, note, telegram_chat_id, telegram_message_id, raw_payload
+                    )
+                    values (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s::jsonb)
+                    returning *
+                    """
+                ).format(sql.Identifier(schema)),
+                (
+                    assignment["work_order_id"],
+                    int(assignment_id),
+                    assignment.get("main_technician_id"),
+                    assignment.get("main_technician_name"),
+                    assignment.get("main_technician_nik"),
+                    status,
+                    label,
+                    str(note or "").strip() or None,
+                    str(telegram_chat_id or "").strip() or None,
+                    str(telegram_message_id or "").strip() or None,
+                    _json_dump(raw_payload or {}),
+                ),
+            )
+            update_row = dict(zip([desc.name for desc in cur.description], cur.fetchone()))
+            cur.execute(
+                sql.SQL(
+                    """
+                    update {}.work_order_assignments
+                    set status = %s,
+                        updated_at = now(),
+                        closed_at = case when %s in ('PS', 'CANCELLED') then now() else closed_at end
+                    where id = %s
+                    """
+                ).format(sql.Identifier(schema)),
+                (status, status, int(assignment_id)),
+            )
+            cur.execute(
+                sql.SQL(
+                    """
+                    insert into {}.work_order_events (work_order_id, assignment_id, event_type, actor, detail, raw_payload)
+                    values (%s, %s, 'TECH_UPDATE', %s, %s, %s::jsonb)
+                    """
+                ).format(sql.Identifier(schema)),
+                (
+                    assignment["work_order_id"],
+                    int(assignment_id),
+                    assignment.get("main_technician_name") or str(telegram_chat_id or ""),
+                    f"{label}: {str(note or '').strip()}".strip(),
+                    _json_dump(raw_payload or {}),
+                ),
+            )
+            return update_row
+
+
+def health_check() -> dict[str, Any]:
+    started = datetime.now()
+    result: dict[str, Any] = {
+        "ok": False,
+        "database_configured": bool(_env_value("DATABASE_URL")),
+        "read_enabled": is_read_enabled(),
+        "write_enabled": is_write_enabled(),
+        "schema": _schema_name(),
+        "checked_at": started.isoformat(),
+    }
+    if not result["database_configured"]:
+        result["error"] = "DATABASE_URL belum diisi"
+        return result
+
+    try:
+        with _connect() as conn:
+            with conn.cursor() as cur:
+                cur.execute("select 1")
+                cur.execute(
+                    """
+                    select count(*)
+                    from information_schema.tables
+                    where table_schema = %s
+                    """,
+                    (result["schema"],),
+                )
+                result["table_count"] = int(cur.fetchone()[0])
+                cur.execute(
+                    sql.SQL(
+                        """
+                        select count(*),
+                               count(*) filter (where nullif(btrim(coalesce(nik, '')), '') is null),
+                               count(*) filter (where nullif(btrim(coalesce(job_id_real, '')), '') is null),
+                               count(*) filter (where nullif(btrim(coalesce(telegram_chat_id, chat_id, telegram_user_id, '')), '') is null)
+                        from {}.technicians
+                        """
+                    ).format(sql.Identifier(result["schema"]))
+                )
+                totals = cur.fetchone()
+                result["technicians_total"] = int(totals[0])
+                result["technicians_without_nik"] = int(totals[1])
+                result["technicians_without_job_id_real"] = int(totals[2])
+                result["technicians_without_telegram_chat_id"] = int(totals[3])
+                cur.execute(
+                    sql.SQL(
+                        """
+                        select count(*)
+                        from (
+                            select normalized_name
+                            from {}.technicians
+                            where nullif(btrim(coalesce(normalized_name, '')), '') is not null
+                            group by normalized_name
+                            having count(*) > 1
+                        ) duplicate_names
+                        """
+                    ).format(sql.Identifier(result["schema"]))
+                )
+                result["duplicate_normalized_name"] = int(cur.fetchone()[0])
+        result["ok"] = True
+        result["latency_ms"] = int((datetime.now() - started).total_seconds() * 1000)
+    except Exception as exc:
+        result["error"] = str(exc)
+    return result

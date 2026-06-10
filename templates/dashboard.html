@@ -11,7 +11,7 @@
         </div>
         <div class="eyebrow">Ringkasan Harian</div>
         <h3>Command center absensi teknisi yang lebih cepat, lebih rapi, dan siap pantau lapangan.</h3>
-        <p>Semua metrik utama, progres per grup, heatmap kehadiran, dan OPS harian dibaca dari sumber data yang sama dengan bot Telegram, jadi operasional tetap satu napas.</p>
+        <p>Semua metrik utama, progres per grup, heatmap kehadiran, OPS, dan surat tugas harian dibaca dari sumber data yang sama dengan bot Telegram, jadi operasional tetap satu napas.</p>
         <form class="date-toolbar" method="get">
             <label>
                 <span>Tanggal data</span>
@@ -34,6 +34,10 @@
             <div class="screen-row">
                 <span class="screen-label">OPS Hari Ini</span>
                 <strong>{{ ops_overview.total_requests }} Request</strong>
+            </div>
+            <div class="screen-row">
+                <span class="screen-label">Surat Tugas</span>
+                <strong>{{ surat_tugas_overview.total_requests }} Draft</strong>
             </div>
             <div class="screen-grid">
                 <div class="metric-card">
@@ -158,6 +162,31 @@
 
 <section class="surface-card ops-highlight">
     <div class="section-heading">
+        <h3>Approval Snapshot</h3>
+        <a href="{{ url_for('approval_page', date=selected_date_value) }}" class="text-link">Buka approval center</a>
+    </div>
+    <div class="ops-kpi-grid">
+        <div class="ops-kpi">
+            <span>Total Pending</span>
+            <strong>{{ approval_overview.total_pending }}</strong>
+        </div>
+        <div class="ops-kpi">
+            <span>Akun Pending</span>
+            <strong>{{ approval_overview.pending_account_count }}</strong>
+        </div>
+        <div class="ops-kpi">
+            <span>OPS Pending</span>
+            <strong>{{ approval_overview.pending_ops_count }}</strong>
+        </div>
+        <div class="ops-kpi">
+            <span>Reminder Owner</span>
+            <strong>4 Jam</strong>
+        </div>
+    </div>
+</section>
+
+<section class="surface-card ops-highlight">
+    <div class="section-heading">
         <h3>OPS Harian</h3>
         <a href="{{ url_for('ops_page', date=selected_date_value) }}" class="text-link">Buka panel OPS</a>
     </div>
@@ -201,6 +230,57 @@
                 </tr>
                 {% else %}
                 <tr><td colspan="5">Belum ada request OPS pada tanggal ini.</td></tr>
+                {% endfor %}
+            </tbody>
+        </table>
+    </div>
+</section>
+
+<section class="surface-card ops-highlight">
+    <div class="section-heading">
+        <h3>Surat Tugas Harian</h3>
+        <a href="{{ url_for('surat_tugas_page', date=selected_date_value) }}" class="text-link">Buka panel surat tugas</a>
+    </div>
+    <div class="ops-kpi-grid">
+        <div class="ops-kpi">
+            <span>Total Request</span>
+            <strong>{{ surat_tugas_overview.total_requests }}</strong>
+        </div>
+        <div class="ops-kpi">
+            <span>Total Personel</span>
+            <strong>{{ surat_tugas_overview.total_personnel }}</strong>
+        </div>
+        <div class="ops-kpi">
+            <span>Tujuan Teratas</span>
+            <strong>{{ surat_tugas_overview.top_destinations[0][0] if surat_tugas_overview.top_destinations else "-" }}</strong>
+        </div>
+        <div class="ops-kpi">
+            <span>Transport Umum</span>
+            <strong>{{ surat_tugas_overview.top_transport[0][0] if surat_tugas_overview.top_transport else "-" }}</strong>
+        </div>
+    </div>
+    <div class="ops-mini-table">
+        <table>
+            <thead>
+                <tr>
+                    <th>Request</th>
+                    <th>Teknisi</th>
+                    <th>Perihal</th>
+                    <th>Tujuan</th>
+                    <th>Rentang Tugas</th>
+                </tr>
+            </thead>
+            <tbody>
+                {% for row in surat_tugas_overview.latest_requests %}
+                <tr>
+                    <td>{{ row.request_id or "Belum ada data" }}</td>
+                    <td>{{ row.nama_teknisi or "Belum ada data" }}</td>
+                    <td>{{ row.perihal or "Belum ada data" }}</td>
+                    <td>{{ row.kota_tujuan or "Belum ada data" }}</td>
+                    <td>{{ row.tanggal_mulai or "-" }} s/d {{ row.tanggal_selesai or "-" }}</td>
+                </tr>
+                {% else %}
+                <tr><td colspan="5">Belum ada surat tugas pada tanggal ini.</td></tr>
                 {% endfor %}
             </tbody>
         </table>
