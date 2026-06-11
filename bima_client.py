@@ -772,9 +772,8 @@ class BimaLoginSession:
         stable_hits = 0
         while time.monotonic() < deadline:
             state = await self._get_workorder_state()
-            ready = (
-                not bool(state.get("overlayVisible"))
-                and not bool(state.get("hasPlaceholder"))
+            data_ready = (
+                not bool(state.get("hasPlaceholder"))
                 and int(state.get("totalEntries", 0) or 0) > 0
                 and int(state.get("rowCount", 0) or 0) > 0
             )
@@ -783,9 +782,13 @@ class BimaLoginSession:
                 and state.get("rowCount") == last_state.get("rowCount")
                 and state.get("showingText") == last_state.get("showingText")
             )
-            if ready:
+            if data_ready:
                 stable_hits = stable_hits + 1 if same else 1
-                if stable_hits >= 2:
+                # Some WFM deployments leave #modalOverlay visible in CSS even
+                # after DataTables has finished rendering. Stable counts are a
+                # stronger completion signal than that stale overlay element.
+                required_hits = 3 if bool(state.get("overlayVisible")) else 2
+                if stable_hits >= required_hits:
                     return state
             else:
                 stable_hits = 0
