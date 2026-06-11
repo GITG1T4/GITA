@@ -10,10 +10,16 @@ sleep "${DELAY_SECONDS}"
 
 if [[ "${RESTART_BACKEND:-}" == "cpanel" || -x "${CPANEL_SERVICE_SCRIPT}" && ! -x /bin/systemctl ]]; then
     case "${MODE}" in
-        bot|otp|all)
+        bot|otp)
             exec "${CPANEL_SERVICE_SCRIPT}" restart "${MODE}"
             ;;
         web)
+            mkdir -p "${APP_DIR}/tmp"
+            touch "${APP_DIR}/tmp/restart.txt"
+            exit 0
+            ;;
+        all)
+            "${CPANEL_SERVICE_SCRIPT}" restart all
             mkdir -p "${APP_DIR}/tmp"
             touch "${APP_DIR}/tmp/restart.txt"
             exit 0
