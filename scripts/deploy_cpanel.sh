@@ -25,6 +25,7 @@ root_files=(
     "kpro_client.py"
     "tactical_client.py"
     "wfm_downloader.py"
+    "otp_relay.py"
     "requirements-cpanel.txt"
     ".env.cpanel.example"
     "WEB_GUIDE.md"
@@ -37,7 +38,7 @@ for file in "${root_files[@]}"; do
     fi
 done
 
-for directory in static templates migrations; do
+for directory in static templates migrations scripts; do
     if [[ -d "${directory}" ]]; then
         /bin/rm -rf "${DEPLOY_PATH:?}/${directory}"
         /bin/cp -a "${directory}" "${DEPLOY_PATH}/${directory}"
@@ -55,6 +56,11 @@ done
     "${DEPLOY_PATH}/postgres_store.py"
 
 /bin/mkdir -p "${DEPLOY_PATH}/tmp"
+/bin/mkdir -p "${DEPLOY_PATH}/run" "${DEPLOY_PATH}/logs"
+/bin/chmod 700 \
+    "${DEPLOY_PATH}/scripts/cpanel_service.sh" \
+    "${DEPLOY_PATH}/scripts/cpanel_watchdog.sh" \
+    "${DEPLOY_PATH}/scripts/restart_services.sh"
 /usr/bin/touch "${DEPLOY_PATH}/tmp/restart.txt"
 
 echo "Deployment selesai. File .env production dipertahankan."

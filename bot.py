@@ -4381,7 +4381,12 @@ def launch_restart_script(mode: str, delay_seconds: int = 5) -> None:
         )
         return
 
-    if os.name != "nt" and RESTART_BACKEND in {"auto", "linux", "systemd"}:
+    if os.name != "nt" and RESTART_BACKEND in {
+        "auto",
+        "linux",
+        "systemd",
+        "cpanel",
+    }:
         if not RESTART_SERVICES_LINUX_SCRIPT.exists():
             raise FileNotFoundError(
                 f"Script restart Linux tidak ditemukan: {RESTART_SERVICES_LINUX_SCRIPT}"

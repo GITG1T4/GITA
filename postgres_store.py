@@ -1980,11 +1980,15 @@ def upsert_kpro_endstated_branch_rows(
             )
             if replace_source_snapshot and source:
                 cur.execute(
-                    sql.SQL("delete from {}.kpro_endstated_branch_rows where source = %s").format(
-                        sql.Identifier(schema)
-                    ),
-                    (source,),
+                    """
+                    create temporary table kpro_snapshot_keys (
+                        row_key text primary key
+                    ) on commit drop
+                    """
                 )
+                with cur.copy("copy kpro_snapshot_keys (row_key) from stdin") as copy:
+                    for row in normalized:
+                        copy.write_row((row[0],))
             cur.executemany(
                 sql.SQL(
                     """
@@ -2023,10 +2027,26 @@ def upsert_kpro_endstated_branch_rows(
                         tgl_manja = coalesce(excluded.tgl_manja, {}.kpro_endstated_branch_rows.tgl_manja),
                         raw_object = excluded.raw_object,
                         updated_at = now()
+                    where excluded.raw_object is distinct from {}.kpro_endstated_branch_rows.raw_object
                     """
-                ).format(*([sql.Identifier(schema)] * 25)),
+                ).format(*([sql.Identifier(schema)] * 26)),
                 normalized,
             )
+            if replace_source_snapshot and source:
+                cur.execute(
+                    sql.SQL(
+                        """
+                        delete from {} stored
+                        where stored.source = %s
+                          and not exists (
+                              select 1
+                              from kpro_snapshot_keys current_snapshot
+                              where current_snapshot.row_key = stored.row_key
+                          )
+                        """
+                    ).format(sql.Identifier(schema)),
+                    (source,),
+                )
     return len(normalized)
 
 
@@ -3060,7 +3080,7 @@ def replace_integration_data_rows(
                                 integration,
                                 source or None,
                                 row_number,
-                                _json_dump(row_values),
+                                _json_dump([]),
                                 _json_dump(raw_object),
                                 hashlib.md5(row_hash.encode("utf-8")).hexdigest(),
                             )
@@ -4018,6 +4038,7 @@ def sync_work_orders_from_sources(limit: int | None = None) -> dict[str, int]:
                             source = coalesce(excluded.source, {schema}.work_orders.source),
                             last_seen_at = now(),
                             updated_at = now()
+                        where excluded.kpro_raw is distinct from {schema}.work_orders.kpro_raw
                         returning id
                     )
                     select count(*)::int from upserted
@@ -4094,6 +4115,7 @@ def sync_work_orders_from_sources(limit: int | None = None) -> dict[str, int]:
                             bima_raw = excluded.bima_raw,
                             last_seen_at = now(),
                             updated_at = now()
+                        where excluded.bima_raw is distinct from {schema}.work_orders.bima_raw
                         returning id
                     )
                     select count(*)::int from upserted
