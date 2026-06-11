@@ -154,6 +154,25 @@ async def process_kpro_job(telegram_bot: Bot, job: dict[str, Any]) -> dict[str, 
         )
 
     sync_line = bot_app.build_kpro_gsheet_caption_line(sync_result, sync_error)
+    report_sent = False
+    if not sync_error and sync_result and sync_result.get("enabled") is not False:
+        delay_seconds = max(
+            0,
+            int(os.getenv("KPRO_REPORT_AFTER_SYNC_DELAY_SECONDS", "20")),
+        )
+        if delay_seconds:
+            await asyncio.sleep(delay_seconds)
+        try:
+            report_sent = await bot_app.send_kpro_report_capture_to_targets(
+                telegram_bot,
+                source="KPRO_REMOTE_WORKER",
+            )
+        except Exception:
+            logger.warning(
+                "Sync KPRO berhasil, tetapi trigger laporan GDoc gagal",
+                exc_info=True,
+            )
+
     caption = (
         "📊 KPRO FULFILLMENT ENDSTATE - WORKER VPN\n"
         f"Antrean: #{job_id}\n"
@@ -196,6 +215,7 @@ async def process_kpro_job(telegram_bot: Bot, job: dict[str, Any]) -> dict[str, 
         "screenshot": result.screenshot_path.name,
         "download": result.download_path.name if result.download_path else "",
         "sync_error": sync_error or "",
+        "report_sent": report_sent,
         "finished_at": datetime.now().isoformat(),
     }
 

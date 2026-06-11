@@ -330,7 +330,7 @@ WFM_AUTO_DOWNLOAD_ENABLED = parse_env_bool("WFM_AUTO_DOWNLOAD_ENABLED", True)
 WFM_AUTO_DOWNLOAD_MINUTE = parse_env_int("WFM_AUTO_DOWNLOAD_MINUTE", 5)
 WFM_AUTO_DOWNLOAD_HOURS = parse_env_hour_tuple(
     "WFM_AUTO_DOWNLOAD_HOURS",
-    (6, 8, 10, 12, 14, 16, 18, 20, 22),
+    tuple(range(6, 22)),
 )
 WFM_AUTO_DOWNLOAD_TARGET_CHAT_IDS = tuple(
     chat_id.strip()
@@ -439,9 +439,9 @@ KPRO_REMOTE_WORKER_JOB_TYPE = (
 )
 KPRO_AUTO_UPDATE_HOURS = parse_env_hour_tuple(
     "KPRO_AUTO_UPDATE_HOURS",
-    (6, 8, 10, 12, 14, 16, 18, 20, 22),
+    tuple(range(6, 22)),
 )
-KPRO_AUTO_UPDATE_MINUTE = parse_env_int("KPRO_AUTO_UPDATE_MINUTE", 15)
+KPRO_AUTO_UPDATE_MINUTE = parse_env_int("KPRO_AUTO_UPDATE_MINUTE", 45)
 KPRO_AUTO_UPDATE_TARGET_CHAT_IDS = tuple(
     chat_id.strip()
     for chat_id in os.getenv("KPRO_AUTO_UPDATE_TARGET_CHAT_IDS", "").split(",")
@@ -450,7 +450,7 @@ KPRO_AUTO_UPDATE_TARGET_CHAT_IDS = tuple(
 KPRO_REPORT_CAPTURE_ENABLED = parse_env_bool("KPRO_REPORT_CAPTURE_ENABLED", True)
 KPRO_REPORT_CAPTURE_WATCH_ENABLED = parse_env_bool(
     "KPRO_REPORT_CAPTURE_WATCH_ENABLED",
-    False,
+    True,
 )
 KPRO_REPORT_CAPTURE_GSHEET_ID = os.getenv(
     "KPRO_REPORT_CAPTURE_GSHEET_ID",
@@ -15886,6 +15886,23 @@ async def send_wfm_auto_download(context: ContextTypes.DEFAULT_TYPE) -> None:
                     )
             except Exception as exc:
                 logger.warning("Gagal mengirim file WFM otomatis ke %s", chat_id, exc_info=exc)
+        if not sync_error:
+            try:
+                report_delay_seconds = max(
+                    0,
+                    parse_env_int("KPRO_REPORT_AFTER_SYNC_DELAY_SECONDS", 20),
+                )
+                if report_delay_seconds:
+                    await asyncio.sleep(report_delay_seconds)
+                await send_kpro_report_capture_to_targets(
+                    context.bot,
+                    source="AUTO_WFM_DOWNLOAD",
+                )
+            except Exception as exc:
+                logger.warning(
+                    "Sync WFM berhasil, tetapi trigger laporan GDoc gagal",
+                    exc_info=exc,
+                )
         await log_bot_usage(
             None,
             "AUTO_WFM_DOWNLOAD",
