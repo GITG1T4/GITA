@@ -24,6 +24,13 @@ from kpro_client import KproEndstateClient
 logging.basicConfig(
     format="%(asctime)s %(levelname)s %(name)s %(message)s",
     level=logging.INFO,
+    handlers=[
+        logging.StreamHandler(),
+        logging.FileHandler(
+            ROOT / os.getenv("KPRO_WORKER_LOG_FILE", "logs/kpro_worker.log"),
+            encoding="utf-8",
+        ),
+    ],
 )
 logger = logging.getLogger("kpro-worker")
 
@@ -40,10 +47,36 @@ WORKER_ID = os.getenv(
     f"{socket.gethostname()}-{os.getpid()}",
 ).strip()
 POLL_SECONDS = max(3, env_int("KPRO_WORKER_POLL_SECONDS", 10))
-RETRY_SECONDS = max(30, env_int("KPRO_WORKER_RETRY_SECONDS", 120))
+RETRY_SECONDS = max(30, env_int("KPRO_WORKER_RETRY_SECONDS", 300))
 STALE_MINUTES = max(10, env_int("KPRO_WORKER_STALE_MINUTES", 45))
 JOB_TYPE = os.getenv("KPRO_REMOTE_WORKER_JOB_TYPE", "KPRO_ENDSTATE").strip().upper()
 TOKEN = os.getenv("TELEGRAM_BOT_TOKEN", "").strip()
+WORKER_LOCK_HANDLE: Any = None
+
+
+def acquire_singleton_lock() -> None:
+    global WORKER_LOCK_HANDLE
+    lock_path = ROOT / "run" / "kpro_worker.lock"
+    lock_path.parent.mkdir(parents=True, exist_ok=True)
+    handle = lock_path.open("a+b")
+    try:
+        if os.name == "nt":
+            import msvcrt
+
+            handle.seek(0)
+            if handle.tell() == 0:
+                handle.write(b"0")
+                handle.flush()
+            handle.seek(0)
+            msvcrt.locking(handle.fileno(), msvcrt.LK_NBLCK, 1)
+        else:
+            import fcntl
+
+            fcntl.flock(handle.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except (OSError, IOError) as exc:
+        handle.close()
+        raise RuntimeError("KPRO worker lain sudah berjalan") from exc
+    WORKER_LOCK_HANDLE = handle
 
 
 async def send_message(telegram_bot: Bot, chat_id: str, text: str, thread_id: int | None = None) -> None:
@@ -235,6 +268,8 @@ async def run_worker() -> None:
 
 def main() -> None:
     try:
+        (ROOT / "logs").mkdir(parents=True, exist_ok=True)
+        acquire_singleton_lock()
         asyncio.run(run_worker())
     except KeyboardInterrupt:
         logger.info("KPRO worker dihentikan")

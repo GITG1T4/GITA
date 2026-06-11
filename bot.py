@@ -12291,6 +12291,7 @@ async def send_kpro_endstate_capture(
                     "requested_chat_id": chat_id,
                     "requested_message_id": message_id,
                     "requested_thread_id": thread_id,
+                    "max_attempts": 24,
                     "payload": {
                         "source": command_name,
                         "target_chat_ids": [chat_id] if chat_id else [],
@@ -15919,6 +15920,7 @@ async def send_kpro_auto_update(context: ContextTypes.DEFAULT_TYPE) -> None:
                     "priority": 50,
                     "dedupe_key": "KPRO_ENDSTATE_AUTO",
                     "requested_by": "AUTO_KPRO_UPDATE",
+                    "max_attempts": 24,
                     "payload": {
                         "source": "AUTO_KPRO_UPDATE",
                         "target_chat_ids": target_chat_ids,
