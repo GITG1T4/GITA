@@ -10488,7 +10488,7 @@ def build_menu_message() -> str:
             "/tacticalassurance - capture Summary Assurance Tactical (owner)",
             "/tacticalsummaryall - capture Provisioning + Assurance Tactical (owner)",
             "/tacticalstatus - cek session Tactical (owner)",
-            "/kprologin - login KPRO + captcha/OTP via bot (owner)",
+            "/kprologin - petunjuk login KPRO worker VPN lokal (owner)",
             "/kproendstate - capture Fulfillment Endstate KPRO (owner)",
             "/kprostatus - cek session KPRO (owner)",
             "/synckprosnapshot - sync ENDSTATED_BRANCH ke Supabase (owner)",
@@ -12452,6 +12452,27 @@ async def kpro_login_command(update: Update, context: ContextTypes.DEFAULT_TYPE)
     if update.effective_chat is None or update.effective_chat.type != "private":
         await update.message.reply_text(
             "🔒 Login KPRO hanya boleh dijalankan lewat chat private owner, bukan grup."
+        )
+        return ConversationHandler.END
+
+    if KPRO_REMOTE_WORKER_ENABLED:
+        await log_bot_usage(
+            update,
+            "/kprologin",
+            status="INFO",
+            detail="Login dialihkan ke worker VPN lokal",
+            bot=context.bot,
+        )
+        await update.message.reply_text(
+            "🔐 LOGIN KPRO MENGGUNAKAN WORKER VPN LOKAL\n\n"
+            "Domain KPRO hanya dapat dibuka dari jaringan Telkom/VPN laptop, "
+            "sehingga login tidak dijalankan dari server ArenHost.\n\n"
+            "Di laptop jalankan:\n"
+            "D:\\PROJECT BOT\\SA 1\\login_kpro_local.bat\n\n"
+            "Isi captcha dan OTP sampai muncul:\n"
+            "LOGIN KPRO BERHASIL\n\n"
+            "Setelah itu gunakan /kproendstate dari Telegram. "
+            "Perintah tersebut akan diteruskan otomatis ke worker laptop."
         )
         return ConversationHandler.END
 
