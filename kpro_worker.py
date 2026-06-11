@@ -15,12 +15,7 @@ from telegram.error import TelegramError
 
 ROOT = Path(__file__).resolve().parent
 load_dotenv(ROOT / ".env", encoding="utf-8-sig")
-
-import bot as bot_app
-import postgres_store
-from kpro_client import KproEndstateClient
-
-
+(ROOT / "logs").mkdir(parents=True, exist_ok=True)
 logging.basicConfig(
     format="%(asctime)s %(levelname)s %(name)s %(message)s",
     level=logging.INFO,
@@ -33,6 +28,10 @@ logging.basicConfig(
     ],
 )
 logger = logging.getLogger("kpro-worker")
+
+import bot as bot_app
+import postgres_store
+from kpro_client import KproEndstateClient
 
 
 def env_int(name: str, default: int) -> int:
