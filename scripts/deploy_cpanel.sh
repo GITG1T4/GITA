@@ -3,6 +3,7 @@ set -euo pipefail
 
 DEPLOY_PATH="/home/telkomak/public_html/apps_ta_palangkaraya"
 VENV_PATH="/home/telkomak/virtualenv/public_html/apps_ta_palangkaraya/3.11"
+PLAYWRIGHT_BROWSERS_PATH="${PLAYWRIGHT_BROWSERS_PATH:-/home/telkomak/.cache/ms-playwright}"
 
 if [[ ! -d "${DEPLOY_PATH}" ]]; then
     echo "Application root tidak ditemukan: ${DEPLOY_PATH}" >&2
@@ -48,6 +49,9 @@ done
 "${VENV_PATH}/bin/python" -m pip install \
     --disable-pip-version-check \
     -r "${DEPLOY_PATH}/requirements-cpanel.txt"
+
+PLAYWRIGHT_BROWSERS_PATH="${PLAYWRIGHT_BROWSERS_PATH}" \
+    "${VENV_PATH}/bin/python" -m playwright install chromium
 
 "${VENV_PATH}/bin/python" -m py_compile \
     "${DEPLOY_PATH}/passenger_wsgi.py" \
