@@ -1,5 +1,5 @@
 param(
-    [ValidateSet("bot", "web", "otp", "all")]
+    [ValidateSet("bot", "web", "otp", "kpro-worker", "all")]
     [string]$Mode = "all",
 
     [string]$ProjectDir = "",
@@ -94,6 +94,9 @@ if ($Mode -eq "web" -or $Mode -eq "all") {
 if ($Mode -eq "otp" -or $Mode -eq "all") {
     Stop-ServiceScript -ScriptName "otp_relay.py"
 }
+if ($Mode -eq "kpro-worker" -or $Mode -eq "all") {
+    Stop-ServiceScript -ScriptName "kpro_worker.py"
+}
 
 Start-Sleep -Seconds 2
 
@@ -102,6 +105,9 @@ if ($Mode -eq "web" -or $Mode -eq "all") {
 }
 if ($Mode -eq "otp" -or $Mode -eq "all") {
     Start-ServiceScript -ScriptName "otp_relay.py" -WindowTitle "SA OTP Relay"
+}
+if ($Mode -eq "kpro-worker" -or $Mode -eq "all") {
+    Start-ServiceScript -ScriptName "kpro_worker.py" -WindowTitle "SA KPRO VPN Worker"
 }
 if ($Mode -eq "bot" -or $Mode -eq "all") {
     Start-ServiceScript -ScriptName "bot.py" -WindowTitle "SA Bot"

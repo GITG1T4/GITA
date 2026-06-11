@@ -1,0 +1,247 @@
+from __future__ import annotations
+
+import asyncio
+import logging
+import os
+import socket
+import sys
+from datetime import datetime
+from pathlib import Path
+from typing import Any
+
+from dotenv import load_dotenv
+from telegram import Bot
+from telegram.error import TelegramError
+
+ROOT = Path(__file__).resolve().parent
+load_dotenv(ROOT / ".env", encoding="utf-8-sig")
+
+import bot as bot_app
+import postgres_store
+from kpro_client import KproEndstateClient
+
+
+logging.basicConfig(
+    format="%(asctime)s %(levelname)s %(name)s %(message)s",
+    level=logging.INFO,
+)
+logger = logging.getLogger("kpro-worker")
+
+
+def env_int(name: str, default: int) -> int:
+    try:
+        return int(os.getenv(name, str(default)) or default)
+    except ValueError:
+        return default
+
+
+WORKER_ID = os.getenv(
+    "KPRO_WORKER_ID",
+    f"{socket.gethostname()}-{os.getpid()}",
+).strip()
+POLL_SECONDS = max(3, env_int("KPRO_WORKER_POLL_SECONDS", 10))
+RETRY_SECONDS = max(30, env_int("KPRO_WORKER_RETRY_SECONDS", 120))
+STALE_MINUTES = max(10, env_int("KPRO_WORKER_STALE_MINUTES", 45))
+JOB_TYPE = os.getenv("KPRO_REMOTE_WORKER_JOB_TYPE", "KPRO_ENDSTATE").strip().upper()
+TOKEN = os.getenv("TELEGRAM_BOT_TOKEN", "").strip()
+
+
+async def send_message(telegram_bot: Bot, chat_id: str, text: str, thread_id: int | None = None) -> None:
+    kwargs: dict[str, Any] = {}
+    if thread_id:
+        kwargs["message_thread_id"] = int(thread_id)
+    await telegram_bot.send_message(chat_id=chat_id, text=text, **kwargs)
+
+
+def target_chat_ids(job: dict[str, Any]) -> list[str]:
+    payload = job.get("payload") if isinstance(job.get("payload"), dict) else {}
+    values = [str(item).strip() for item in payload.get("target_chat_ids", []) if str(item).strip()]
+    requested = str(job.get("requested_chat_id") or "").strip()
+    if requested and requested not in values:
+        values.insert(0, requested)
+    return values
+
+
+async def process_kpro_job(telegram_bot: Bot, job: dict[str, Any]) -> dict[str, Any]:
+    job_id = int(job["id"])
+    payload = job.get("payload") if isinstance(job.get("payload"), dict) else {}
+    chats = target_chat_ids(job)
+    thread_id = job.get("requested_thread_id")
+    for chat_id in chats:
+        try:
+            await send_message(
+                telegram_bot,
+                chat_id,
+                f"⏳ Worker VPN memproses KPRO antrean #{job_id}.",
+                thread_id if chat_id == str(job.get("requested_chat_id") or "") else None,
+            )
+        except TelegramError:
+            logger.warning("Gagal mengirim status awal ke %s", chat_id, exc_info=True)
+
+    client = KproEndstateClient(
+        login_url=bot_app.KPRO_LOGIN_URL,
+        endstate_url=bot_app.KPRO_ENDSTATE_URL,
+        storage_state_path=bot_app.KPRO_STORAGE_STATE_PATH,
+        screenshot_dir=bot_app.KPRO_SCREENSHOT_DIR,
+        browser_name=bot_app.KPRO_BROWSER,
+        headless=bot_app.KPRO_HEADLESS,
+        timeout_ms=bot_app.KPRO_PAGE_TIMEOUT_SECONDS * 1000,
+    )
+    result = await client.capture_endstate(
+        regional=str(payload.get("regional") or bot_app.KPRO_DEFAULT_REGIONAL),
+        witel=str(payload.get("witel") or bot_app.KPRO_DEFAULT_WITEL),
+        mode=str(payload.get("mode") or bot_app.KPRO_DEFAULT_MODE),
+        date_start=str(payload.get("date_start") or bot_app.KPRO_DEFAULT_DATE_START),
+        date_end=str(payload.get("date_end") or bot_app.KPRO_DEFAULT_DATE_END),
+        transaksi=str(payload.get("transaksi") or bot_app.KPRO_DEFAULT_TRANSAKSI),
+        product=str(payload.get("product") or bot_app.KPRO_DEFAULT_PRODUCT),
+    )
+    if result.status == "needs_login":
+        raise RuntimeError(
+            "Session KPRO lokal expired. Jalankan login KPRO di laptop untuk memperbarui session."
+        )
+    if result.status != "success" or not result.screenshot_path or not result.screenshot_path.exists():
+        raise RuntimeError(result.message or "Capture KPRO worker belum berhasil")
+
+    sync_result: dict[str, Any] | None = None
+    sync_error: str | None = None
+    if result.download_path and result.download_path.exists():
+        values = await asyncio.to_thread(bot_app.load_wfm_xlsx_values, result.download_path)
+        sync_result, sync_error = await bot_app.sync_kpro_values_to_gsheet_async(
+            values,
+            file_path=result.download_path,
+            screenshot_path=result.screenshot_path,
+        )
+    else:
+        sync_error = "File detail KPRO tidak berhasil diunduh."
+        await bot_app.record_kpro_no_download_async(
+            screenshot_path=result.screenshot_path,
+            source=str(payload.get("source") or "KPRO_REMOTE_WORKER"),
+            detail=sync_error,
+            table_values=result.table_values,
+        )
+
+    sync_line = bot_app.build_kpro_gsheet_caption_line(sync_result, sync_error)
+    caption = (
+        "📊 KPRO FULFILLMENT ENDSTATE - WORKER VPN\n"
+        f"Antrean: #{job_id}\n"
+        f"Regional: {payload.get('regional') or bot_app.KPRO_DEFAULT_REGIONAL}\n"
+        f"Witel: {payload.get('witel') or bot_app.KPRO_DEFAULT_WITEL}\n"
+        f"Periode: {payload.get('date_start') or bot_app.KPRO_DEFAULT_DATE_START} "
+        f"s/d {payload.get('date_end') or bot_app.KPRO_DEFAULT_DATE_END}"
+    )
+    if sync_line:
+        caption += f"\n{sync_line}"
+
+    for chat_id in chats:
+        kwargs: dict[str, Any] = {}
+        if thread_id and chat_id == str(job.get("requested_chat_id") or ""):
+            kwargs["message_thread_id"] = int(thread_id)
+        try:
+            with result.screenshot_path.open("rb") as photo:
+                await telegram_bot.send_photo(chat_id=chat_id, photo=photo, caption=caption, **kwargs)
+            if result.download_path and result.download_path.exists():
+                with result.download_path.open("rb") as document:
+                    await telegram_bot.send_document(
+                        chat_id=chat_id,
+                        document=document,
+                        filename=result.download_path.name,
+                        caption="📥 File detail KPRO dari worker VPN.",
+                        **kwargs,
+                    )
+            if sync_error:
+                await send_message(
+                    telegram_bot,
+                    chat_id,
+                    f"⚠️ Sinkronisasi KPRO belum lengkap: {sync_error[:500]}",
+                    kwargs.get("message_thread_id"),
+                )
+        except TelegramError:
+            logger.warning("Gagal mengirim hasil KPRO ke %s", chat_id, exc_info=True)
+
+    return {
+        "status": "SUCCESS",
+        "screenshot": result.screenshot_path.name,
+        "download": result.download_path.name if result.download_path else "",
+        "sync_error": sync_error or "",
+        "finished_at": datetime.now().isoformat(),
+    }
+
+
+async def run_worker() -> None:
+    if not TOKEN:
+        raise RuntimeError("TELEGRAM_BOT_TOKEN belum diisi")
+    if not postgres_store.is_write_enabled():
+        raise RuntimeError("DATABASE_URL/DB_WRITE_ENABLED belum aktif")
+
+    logger.info("KPRO worker aktif id=%s poll=%ss", WORKER_ID, POLL_SECONDS)
+    async with Bot(token=TOKEN) as telegram_bot:
+        last_recovery = 0.0
+        while True:
+            try:
+                now = asyncio.get_running_loop().time()
+                if now - last_recovery >= 300:
+                    recovered = await asyncio.to_thread(
+                        postgres_store.recover_stale_integration_jobs,
+                        stale_minutes=STALE_MINUTES,
+                    )
+                    if recovered:
+                        logger.warning("Memulihkan %s job worker yang stale", recovered)
+                    last_recovery = now
+
+                job = await asyncio.to_thread(
+                    postgres_store.claim_integration_job,
+                    WORKER_ID,
+                    job_types=[JOB_TYPE],
+                )
+                if not job:
+                    await asyncio.sleep(POLL_SECONDS)
+                    continue
+                logger.info("Memproses KPRO job #%s attempt=%s", job["id"], job["attempts"])
+                try:
+                    result = await process_kpro_job(telegram_bot, job)
+                    await asyncio.to_thread(
+                        postgres_store.complete_integration_job,
+                        int(job["id"]),
+                        WORKER_ID,
+                        result,
+                    )
+                except Exception as exc:
+                    logger.exception("KPRO job #%s gagal", job["id"])
+                    await asyncio.to_thread(
+                        postgres_store.fail_integration_job,
+                        int(job["id"]),
+                        WORKER_ID,
+                        str(exc),
+                        retry_delay_seconds=RETRY_SECONDS,
+                    )
+                    if int(job.get("attempts") or 0) >= int(job.get("max_attempts") or 3):
+                        for chat_id in target_chat_ids(job):
+                            try:
+                                await send_message(
+                                    telegram_bot,
+                                    chat_id,
+                                    f"❌ KPRO antrean #{job['id']} gagal.\n{str(exc)[:700]}",
+                                    job.get("requested_thread_id"),
+                                )
+                            except TelegramError:
+                                pass
+            except KeyboardInterrupt:
+                raise
+            except Exception:
+                logger.exception("Loop KPRO worker mengalami error")
+                await asyncio.sleep(RETRY_SECONDS)
+
+
+def main() -> None:
+    try:
+        asyncio.run(run_worker())
+    except KeyboardInterrupt:
+        logger.info("KPRO worker dihentikan")
+    except Exception as exc:
+        logger.exception("KPRO worker tidak dapat dimulai")
+        sys.exit(str(exc))
+
+
+if __name__ == "__main__":
+    main()

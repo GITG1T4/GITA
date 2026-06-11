@@ -1469,6 +1469,235 @@ def insert_integration_run(payload: dict[str, Any]) -> int | None:
             return int(row[0]) if row else None
 
 
+def enqueue_integration_job(payload: dict[str, Any]) -> dict[str, Any] | None:
+    if not is_write_enabled():
+        return None
+
+    schema = _schema_name()
+    job_type = str(payload.get("job_type") or "").strip().upper()
+    if not job_type:
+        raise ValueError("job_type wajib diisi")
+    dedupe_key = str(payload.get("dedupe_key") or "").strip()
+    with _connect() as conn:
+        with conn.cursor() as cur:
+            if dedupe_key:
+                cur.execute(
+                    sql.SQL(
+                        """
+                        select id, status, created_at
+                        from {}.integration_job_queue
+                        where dedupe_key = %s
+                          and status in ('PENDING', 'RUNNING')
+                        order by id desc
+                        limit 1
+                        """
+                    ).format(sql.Identifier(schema)),
+                    (dedupe_key,),
+                )
+                existing = cur.fetchone()
+                if existing:
+                    return {
+                        "id": int(existing[0]),
+                        "status": str(existing[1]),
+                        "created_at": existing[2],
+                        "existing": True,
+                    }
+
+            cur.execute(
+                sql.SQL(
+                    """
+                    insert into {}.integration_job_queue (
+                        job_type, status, priority, dedupe_key, requested_by,
+                        requested_chat_id, requested_message_id, requested_thread_id,
+                        payload, max_attempts, available_at
+                    )
+                    values (
+                        %s, 'PENDING', %s, nullif(%s, ''), nullif(%s, ''),
+                        nullif(%s, ''), nullif(%s, ''), %s, %s::jsonb, %s,
+                        coalesce(%s, now())
+                    )
+                    returning id, status, created_at
+                    """
+                ).format(sql.Identifier(schema)),
+                (
+                    job_type,
+                    int(payload.get("priority") or 100),
+                    dedupe_key,
+                    str(payload.get("requested_by") or ""),
+                    str(payload.get("requested_chat_id") or ""),
+                    str(payload.get("requested_message_id") or ""),
+                    payload.get("requested_thread_id"),
+                    _json_dump(payload.get("payload") if isinstance(payload.get("payload"), dict) else {}),
+                    max(1, int(payload.get("max_attempts") or 3)),
+                    payload.get("available_at"),
+                ),
+            )
+            row = cur.fetchone()
+            return {
+                "id": int(row[0]),
+                "status": str(row[1]),
+                "created_at": row[2],
+                "existing": False,
+            } if row else None
+
+
+def claim_integration_job(
+    worker_id: str,
+    *,
+    job_types: list[str] | tuple[str, ...],
+) -> dict[str, Any] | None:
+    if not is_write_enabled():
+        return None
+
+    clean_types = [str(item or "").strip().upper() for item in job_types if str(item or "").strip()]
+    if not clean_types:
+        return None
+    schema = _schema_name()
+    with _connect() as conn:
+        with conn.cursor() as cur:
+            cur.execute(
+                sql.SQL(
+                    """
+                    with candidate as (
+                        select id
+                        from {}.integration_job_queue
+                        where status = 'PENDING'
+                          and available_at <= now()
+                          and attempts < max_attempts
+                          and job_type = any(%s)
+                        order by priority asc, created_at asc, id asc
+                        for update skip locked
+                        limit 1
+                    )
+                    update {}.integration_job_queue jobs
+                    set status = 'RUNNING',
+                        worker_id = %s,
+                        attempts = jobs.attempts + 1,
+                        claimed_at = now(),
+                        heartbeat_at = now(),
+                        updated_at = now()
+                    from candidate
+                    where jobs.id = candidate.id
+                    returning jobs.*
+                    """
+                ).format(sql.Identifier(schema), sql.Identifier(schema)),
+                (clean_types, str(worker_id or "worker")),
+            )
+            row = cur.fetchone()
+            if not row:
+                return None
+            columns = [desc.name for desc in cur.description]
+            return dict(zip(columns, row))
+
+
+def heartbeat_integration_job(job_id: int, worker_id: str) -> bool:
+    if not is_write_enabled():
+        return False
+    schema = _schema_name()
+    with _connect() as conn:
+        with conn.cursor() as cur:
+            cur.execute(
+                sql.SQL(
+                    """
+                    update {}.integration_job_queue
+                    set heartbeat_at = now(), updated_at = now()
+                    where id = %s and worker_id = %s and status = 'RUNNING'
+                    """
+                ).format(sql.Identifier(schema)),
+                (int(job_id), str(worker_id)),
+            )
+            return bool(cur.rowcount)
+
+
+def complete_integration_job(job_id: int, worker_id: str, result: dict[str, Any] | None = None) -> bool:
+    if not is_write_enabled():
+        return False
+    schema = _schema_name()
+    with _connect() as conn:
+        with conn.cursor() as cur:
+            cur.execute(
+                sql.SQL(
+                    """
+                    update {}.integration_job_queue
+                    set status = 'SUCCESS',
+                        result = %s::jsonb,
+                        last_error = null,
+                        completed_at = now(),
+                        heartbeat_at = now(),
+                        updated_at = now()
+                    where id = %s and worker_id = %s and status = 'RUNNING'
+                    """
+                ).format(sql.Identifier(schema)),
+                (_json_dump(result or {}), int(job_id), str(worker_id)),
+            )
+            return bool(cur.rowcount)
+
+
+def fail_integration_job(
+    job_id: int,
+    worker_id: str,
+    error: str,
+    *,
+    retry_delay_seconds: int = 60,
+) -> bool:
+    if not is_write_enabled():
+        return False
+    schema = _schema_name()
+    with _connect() as conn:
+        with conn.cursor() as cur:
+            cur.execute(
+                sql.SQL(
+                    """
+                    update {}.integration_job_queue
+                    set status = case when attempts < max_attempts then 'PENDING' else 'ERROR' end,
+                        available_at = case
+                            when attempts < max_attempts
+                            then now() + (%s::int * interval '1 second')
+                            else available_at
+                        end,
+                        last_error = %s,
+                        worker_id = case when attempts < max_attempts then null else worker_id end,
+                        completed_at = case when attempts < max_attempts then null else now() end,
+                        updated_at = now()
+                    where id = %s and worker_id = %s and status = 'RUNNING'
+                    """
+                ).format(sql.Identifier(schema)),
+                (
+                    max(5, int(retry_delay_seconds)),
+                    str(error or "")[:2000],
+                    int(job_id),
+                    str(worker_id),
+                ),
+            )
+            return bool(cur.rowcount)
+
+
+def recover_stale_integration_jobs(*, stale_minutes: int = 30) -> int:
+    if not is_write_enabled():
+        return 0
+    schema = _schema_name()
+    with _connect() as conn:
+        with conn.cursor() as cur:
+            cur.execute(
+                sql.SQL(
+                    """
+                    update {}.integration_job_queue
+                    set status = case when attempts < max_attempts then 'PENDING' else 'ERROR' end,
+                        worker_id = null,
+                        available_at = now(),
+                        last_error = coalesce(last_error, '') || ' [worker heartbeat timeout]',
+                        completed_at = case when attempts < max_attempts then null else now() end,
+                        updated_at = now()
+                    where status = 'RUNNING'
+                      and coalesce(heartbeat_at, claimed_at, updated_at)
+                          < now() - (%s::int * interval '1 minute')
+                    """
+                ).format(sql.Identifier(schema)),
+                (max(5, int(stale_minutes)),),
+            )
+            return int(cur.rowcount or 0)
+
+
 def fetch_integration_runs(
     *,
     integration: str = "",

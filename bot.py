@@ -433,6 +433,10 @@ KPRO_ENDSTATED_BRANCH_DB_SYNC_FIRST_SECONDS = max(
 )
 KPRO_GSHEET_CHUNK_SIZE = parse_env_int("KPRO_GSHEET_CHUNK_SIZE", 1000)
 KPRO_AUTO_UPDATE_ENABLED = parse_env_bool("KPRO_AUTO_UPDATE_ENABLED", True)
+KPRO_REMOTE_WORKER_ENABLED = parse_env_bool("KPRO_REMOTE_WORKER_ENABLED", False)
+KPRO_REMOTE_WORKER_JOB_TYPE = (
+    os.getenv("KPRO_REMOTE_WORKER_JOB_TYPE", "KPRO_ENDSTATE").strip().upper() or "KPRO_ENDSTATE"
+)
 KPRO_AUTO_UPDATE_HOURS = parse_env_hour_tuple(
     "KPRO_AUTO_UPDATE_HOURS",
     (6, 8, 10, 12, 14, 16, 18, 20, 22),
@@ -12263,6 +12267,59 @@ async def send_kpro_endstate_capture(
         return False
 
     await log_bot_usage(update, command_name, bot=context.bot)
+    if KPRO_REMOTE_WORKER_ENABLED:
+        if postgres_store is None or not postgres_store.is_write_enabled():
+            await update.message.reply_text(
+                "❌ Worker KPRO lokal aktif, tetapi antrean Supabase belum tersedia."
+            )
+            return False
+        chat_id = str(update.effective_chat.id) if update.effective_chat else ""
+        message_id = str(update.message.message_id)
+        thread_id = getattr(update.message, "message_thread_id", None)
+        user = update.effective_user
+        requested_by = (
+            f"@{user.username}" if user and user.username else str(user.id if user else "")
+        )
+        try:
+            queued = await asyncio.to_thread(
+                postgres_store.enqueue_integration_job,
+                {
+                    "job_type": KPRO_REMOTE_WORKER_JOB_TYPE,
+                    "priority": 20,
+                    "dedupe_key": "KPRO_ENDSTATE_MANUAL",
+                    "requested_by": requested_by,
+                    "requested_chat_id": chat_id,
+                    "requested_message_id": message_id,
+                    "requested_thread_id": thread_id,
+                    "payload": {
+                        "source": command_name,
+                        "target_chat_ids": [chat_id] if chat_id else [],
+                        "regional": KPRO_DEFAULT_REGIONAL,
+                        "witel": KPRO_DEFAULT_WITEL,
+                        "mode": KPRO_DEFAULT_MODE,
+                        "date_start": KPRO_DEFAULT_DATE_START,
+                        "date_end": KPRO_DEFAULT_DATE_END,
+                        "transaksi": KPRO_DEFAULT_TRANSAKSI,
+                        "product": KPRO_DEFAULT_PRODUCT,
+                    },
+                },
+            )
+        except Exception as exc:
+            logger.exception("Gagal memasukkan tugas KPRO ke antrean worker", exc_info=exc)
+            await update.message.reply_text(f"❌ Gagal membuat antrean KPRO.\n{str(exc)[:500]}")
+            return False
+        if not queued:
+            await update.message.reply_text("❌ Antrean KPRO tidak berhasil dibuat.")
+            return False
+        queue_text = "sudah ada" if queued.get("existing") else "dibuat"
+        await update.message.reply_text(
+            "🖥️ KPRO dialihkan ke worker laptop VPN.\n"
+            f"Antrean #{queued['id']} {queue_text}.\n"
+            "Tugas akan berjalan otomatis saat laptop dan VPN aktif. "
+            "Hasil capture, file, Supabase, dan Google Sheet akan dikirim dari worker."
+        )
+        return True
+
     await update.message.reply_text(
         "⏳ Membuka KPRO Fulfillment Endstate.\n"
         f"Regional: {KPRO_DEFAULT_REGIONAL}\n"
@@ -15850,6 +15907,35 @@ async def send_wfm_auto_download(context: ContextTypes.DEFAULT_TYPE) -> None:
 
 async def send_kpro_auto_update(context: ContextTypes.DEFAULT_TYPE) -> None:
     target_chat_ids = build_kpro_target_chat_ids()
+    if KPRO_REMOTE_WORKER_ENABLED:
+        if postgres_store is None or not postgres_store.is_write_enabled():
+            logger.error("Auto KPRO remote tidak dapat enqueue karena database tidak aktif")
+            return
+        try:
+            queued = await asyncio.to_thread(
+                postgres_store.enqueue_integration_job,
+                {
+                    "job_type": KPRO_REMOTE_WORKER_JOB_TYPE,
+                    "priority": 50,
+                    "dedupe_key": "KPRO_ENDSTATE_AUTO",
+                    "requested_by": "AUTO_KPRO_UPDATE",
+                    "payload": {
+                        "source": "AUTO_KPRO_UPDATE",
+                        "target_chat_ids": target_chat_ids,
+                        "regional": KPRO_DEFAULT_REGIONAL,
+                        "witel": KPRO_DEFAULT_WITEL,
+                        "mode": KPRO_DEFAULT_MODE,
+                        "date_start": KPRO_DEFAULT_DATE_START,
+                        "date_end": KPRO_DEFAULT_DATE_END,
+                        "transaksi": KPRO_DEFAULT_TRANSAKSI,
+                        "product": KPRO_DEFAULT_PRODUCT,
+                    },
+                },
+            )
+            logger.info("Auto KPRO masuk antrean worker: %s", queued)
+        except Exception as exc:
+            logger.exception("Gagal enqueue auto KPRO worker", exc_info=exc)
+        return
 
     client = KproEndstateClient(
         login_url=KPRO_LOGIN_URL,
