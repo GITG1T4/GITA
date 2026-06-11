@@ -87,7 +87,17 @@ start_service() {
     nohup setsid flock -n "$(lock_file "${name}")" \
         "${PYTHON}" "${APP_DIR}/${script}" \
         >> "$(log_file "${name}")" 2>&1 < /dev/null &
-    local pid=$!
+    local wrapper_pid=$!
+    local pid="${wrapper_pid}"
+    for _ in 1 2 3 4 5 6 7 8 9 10; do
+        local child_pid
+        child_pid="$(pgrep -P "${wrapper_pid}" | tail -n 1 || true)"
+        if [[ -n "${child_pid}" ]]; then
+            pid="${child_pid}"
+            break
+        fi
+        sleep 0.1
+    done
     echo "${pid}" > "$(pid_file "${name}")"
     sleep 2
 
