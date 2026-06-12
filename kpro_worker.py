@@ -53,6 +53,10 @@ TOKEN = os.getenv("TELEGRAM_BOT_TOKEN", "").strip()
 WORKER_LOCK_HANDLE: Any = None
 
 
+class KproSessionExpiredError(RuntimeError):
+    """KPRO requires an interactive login and must not be retried automatically."""
+
+
 def acquire_singleton_lock() -> None:
     global WORKER_LOCK_HANDLE
     lock_path = ROOT / "run" / "kpro_worker.lock"
@@ -99,16 +103,17 @@ async def process_kpro_job(telegram_bot: Bot, job: dict[str, Any]) -> dict[str, 
     payload = job.get("payload") if isinstance(job.get("payload"), dict) else {}
     chats = target_chat_ids(job)
     thread_id = job.get("requested_thread_id")
-    for chat_id in chats:
-        try:
-            await send_message(
-                telegram_bot,
-                chat_id,
-                f"⏳ Worker VPN memproses KPRO antrean #{job_id}.",
-                thread_id if chat_id == str(job.get("requested_chat_id") or "") else None,
-            )
-        except TelegramError:
-            logger.warning("Gagal mengirim status awal ke %s", chat_id, exc_info=True)
+    if int(job.get("attempts") or 0) <= 1:
+        for chat_id in chats:
+            try:
+                await send_message(
+                    telegram_bot,
+                    chat_id,
+                    f"⏳ Worker VPN memproses KPRO antrean #{job_id}.",
+                    thread_id if chat_id == str(job.get("requested_chat_id") or "") else None,
+                )
+            except TelegramError:
+                logger.warning("Gagal mengirim status awal ke %s", chat_id, exc_info=True)
 
     client = KproEndstateClient(
         login_url=bot_app.KPRO_LOGIN_URL,
@@ -129,7 +134,7 @@ async def process_kpro_job(telegram_bot: Bot, job: dict[str, Any]) -> dict[str, 
         product=str(payload.get("product") or bot_app.KPRO_DEFAULT_PRODUCT),
     )
     if result.status == "needs_login":
-        raise RuntimeError(
+        raise KproSessionExpiredError(
             "Session KPRO lokal expired. Jalankan login KPRO di laptop untuk memperbarui session."
         )
     if result.status != "success" or not result.screenshot_path or not result.screenshot_path.exists():
@@ -258,6 +263,35 @@ async def run_worker() -> None:
                         WORKER_ID,
                         result,
                     )
+                except KproSessionExpiredError as exc:
+                    logger.warning("KPRO job #%s dihentikan: %s", job["id"], exc)
+                    await asyncio.to_thread(
+                        postgres_store.fail_integration_job,
+                        int(job["id"]),
+                        WORKER_ID,
+                        str(exc),
+                        retry_delay_seconds=RETRY_SECONDS,
+                        retryable=False,
+                    )
+                    payload = job.get("payload") if isinstance(job.get("payload"), dict) else {}
+                    if str(payload.get("source") or "").upper() != "AUTO_KPRO_UPDATE":
+                        for chat_id in target_chat_ids(job):
+                            try:
+                                await send_message(
+                                    telegram_bot,
+                                    chat_id,
+                                    "🔐 Session KPRO lokal sudah kedaluwarsa.\n"
+                                    "Retry otomatis dihentikan agar tidak spam.\n\n"
+                                    "Jalankan login_kpro_local.bat di laptop yang terhubung "
+                                    "VPN Telkom. Setelah login berhasil, kirim /kproendstate lagi.",
+                                    job.get("requested_thread_id"),
+                                )
+                            except TelegramError:
+                                logger.warning(
+                                    "Gagal mengirim instruksi login KPRO ke %s",
+                                    chat_id,
+                                    exc_info=True,
+                                )
                 except Exception as exc:
                     logger.exception("KPRO job #%s gagal", job["id"])
                     await asyncio.to_thread(

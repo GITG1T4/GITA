@@ -1639,6 +1639,7 @@ def fail_integration_job(
     error: str,
     *,
     retry_delay_seconds: int = 60,
+    retryable: bool = True,
 ) -> bool:
     if not is_write_enabled():
         return False
@@ -1649,22 +1650,35 @@ def fail_integration_job(
                 sql.SQL(
                     """
                     update {}.integration_job_queue
-                    set status = case when attempts < max_attempts then 'PENDING' else 'ERROR' end,
+                    set status = case
+                            when %s and attempts < max_attempts then 'PENDING'
+                            else 'ERROR'
+                        end,
                         available_at = case
-                            when attempts < max_attempts
+                            when %s and attempts < max_attempts
                             then now() + (%s::int * interval '1 second')
                             else available_at
                         end,
                         last_error = %s,
-                        worker_id = case when attempts < max_attempts then null else worker_id end,
-                        completed_at = case when attempts < max_attempts then null else now() end,
+                        worker_id = case
+                            when %s and attempts < max_attempts then null
+                            else worker_id
+                        end,
+                        completed_at = case
+                            when %s and attempts < max_attempts then null
+                            else now()
+                        end,
                         updated_at = now()
                     where id = %s and worker_id = %s and status = 'RUNNING'
                     """
                 ).format(sql.Identifier(schema)),
                 (
+                    bool(retryable),
+                    bool(retryable),
                     max(5, int(retry_delay_seconds)),
                     str(error or "")[:2000],
+                    bool(retryable),
+                    bool(retryable),
                     int(job_id),
                     str(worker_id),
                 ),
