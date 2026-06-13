@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import os
 import re
 import time
 from dataclasses import dataclass
@@ -1142,6 +1143,8 @@ class KproEndstateClient:
                     text: clean(target.textContent),
                     tag: clickable.tagName,
                     clickableText: clean(clickable.textContent || clickable.value || ''),
+                    href: clickable.getAttribute('href') || '',
+                    onclick: clickable.getAttribute('onclick') || '',
                 };
             };
             const tables = [...document.querySelectorAll('table')]
@@ -1233,7 +1236,43 @@ class KproEndstateClient:
             except Exception:
                 return False
 
-        timeout_ms = max(self.timeout_ms, 60_000)
+        async def direct_anchor_click(target: dict[str, Any]) -> bool:
+            href = str(target.get("href") or "").strip()
+            onclick = str(target.get("onclick") or "").strip()
+            text = str(target.get("clickableText") or target.get("text") or "").strip()
+            try:
+                return bool(
+                    await self.page.evaluate(
+                        """({href, onclick, text}) => {
+                            const clean = (value) => String(value || '').replace(/\\s+/g, ' ').trim();
+                            const links = [...document.querySelectorAll('a, button, [onclick], [role="button"]')];
+                            const target = links.find((el) => {
+                                if (href && el.getAttribute('href') === href) return true;
+                                if (onclick && el.getAttribute('onclick') === onclick) return true;
+                                return text && clean(el.textContent || el.value || '') === text;
+                            });
+                            if (!target) return false;
+                            target.scrollIntoView({ block: 'center', inline: 'center' });
+                            if (typeof target.click === 'function') {
+                                target.click();
+                                return true;
+                            }
+                            target.dispatchEvent(new MouseEvent('click', { bubbles: true }));
+                            return true;
+                        }""",
+                        {"href": href, "onclick": onclick, "text": text},
+                    )
+                )
+            except Exception:
+                return False
+
+        # A wrong/unclickable total cell must not block the worker for several
+        # minutes before trying the next click strategy.
+        try:
+            timeout_seconds = int(os.getenv("KPRO_DOWNLOAD_TIMEOUT_SECONDS", "30"))
+        except ValueError:
+            timeout_seconds = 30
+        timeout_ms = max(10_000, min(timeout_seconds, 90) * 1000)
         clicked_any = False
         for attempt in range(1, 4):
             target = await self._find_bottom_right_total_target()
@@ -1252,7 +1291,9 @@ class KproEndstateClient:
             try:
                 async with self.page.expect_download(timeout=timeout_ms) as download_info:
                     if attempt == 1:
-                        await self.page.mouse.click(x, y)
+                        clicked = await direct_anchor_click(target)
+                        if not clicked:
+                            await self.page.mouse.click(x, y)
                     elif attempt == 2:
                         await dom_click(x, y)
                     else:

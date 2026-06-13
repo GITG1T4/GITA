@@ -150,12 +150,9 @@ async def process_kpro_job(telegram_bot: Bot, job: dict[str, Any]) -> dict[str, 
             screenshot_path=result.screenshot_path,
         )
     else:
-        sync_error = "File detail KPRO tidak berhasil diunduh."
-        await bot_app.record_kpro_no_download_async(
-            screenshot_path=result.screenshot_path,
-            source=str(payload.get("source") or "KPRO_REMOTE_WORKER"),
-            detail=sync_error,
-            table_values=result.table_values,
+        raise RuntimeError(
+            "Capture KPRO tersedia, tetapi file detail XLS belum terunduh. "
+            "Job akan dicoba ulang agar hasil tidak ditandai sukses sebagian."
         )
 
     sync_line = bot_app.build_kpro_gsheet_caption_line(sync_result, sync_error)
@@ -193,10 +190,17 @@ async def process_kpro_job(telegram_bot: Bot, job: dict[str, Any]) -> dict[str, 
         kwargs: dict[str, Any] = {}
         if thread_id and chat_id == str(job.get("requested_chat_id") or ""):
             kwargs["message_thread_id"] = int(thread_id)
+        max_document_mb = max(1, env_int("KPRO_TELEGRAM_MAX_DOCUMENT_MB", 45))
+        document_size_mb = (
+            result.download_path.stat().st_size / (1024 * 1024)
+            if result.download_path and result.download_path.exists()
+            else 0.0
+        )
+        document_too_large = document_size_mb > max_document_mb
         try:
             with result.screenshot_path.open("rb") as photo:
                 await telegram_bot.send_photo(chat_id=chat_id, photo=photo, caption=caption, **kwargs)
-            if result.download_path and result.download_path.exists():
+            if result.download_path and result.download_path.exists() and not document_too_large:
                 with result.download_path.open("rb") as document:
                     await telegram_bot.send_document(
                         chat_id=chat_id,
@@ -205,6 +209,17 @@ async def process_kpro_job(telegram_bot: Bot, job: dict[str, Any]) -> dict[str, 
                         caption="📥 File detail KPRO dari worker VPN.",
                         **kwargs,
                     )
+            if document_too_large:
+                await send_message(
+                    telegram_bot,
+                    chat_id,
+                    (
+                        f"File detail KPRO berhasil diunduh ({document_size_mb:.1f} MB), "
+                        f"tetapi tidak diunggah ke Telegram karena melebihi batas "
+                        f"{max_document_mb} MB. Data tetap diproses ke Supabase."
+                    ),
+                    kwargs.get("message_thread_id"),
+                )
             if sync_error:
                 await send_message(
                     telegram_bot,

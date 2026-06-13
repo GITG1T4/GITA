@@ -13,6 +13,11 @@ load_dotenv(ROOT / ".env", encoding="utf-8-sig")
 from kpro_client import KproLoginSession
 
 
+def project_path(env_name: str, default: str) -> Path:
+    configured = Path(os.getenv(env_name, default).strip())
+    return configured if configured.is_absolute() else ROOT / configured
+
+
 async def run_login() -> int:
     username = os.getenv("KPRO_USERNAME", "").strip()
     password = os.getenv("KPRO_PASSWORD", "").strip()
@@ -29,10 +34,11 @@ async def run_login() -> int:
         ),
         username=username,
         password=password,
-        storage_state_path=Path(
-            os.getenv("KPRO_STORAGE_STATE", "sessions/kpro_storage_state.json")
+        storage_state_path=project_path(
+            "KPRO_STORAGE_STATE",
+            "sessions/kpro_storage_state.json",
         ),
-        screenshot_dir=Path(os.getenv("KPRO_SCREENSHOT_DIR", "downloads/kpro")),
+        screenshot_dir=project_path("KPRO_SCREENSHOT_DIR", "downloads/kpro"),
         browser_name=os.getenv("KPRO_BROWSER", "edge"),
         headless=False,
         timeout_ms=max(30, int(os.getenv("KPRO_PAGE_TIMEOUT_SECONDS", "120"))) * 1000,
@@ -41,7 +47,10 @@ async def run_login() -> int:
         result = await session.start()
         while True:
             if result.status == "success":
-                print("LOGIN KPRO BERHASIL. Session lokal sudah disimpan.")
+                print(
+                    "LOGIN KPRO BERHASIL. Session lokal sudah disimpan di:\n"
+                    f"{session.storage_state_path.resolve()}"
+                )
                 return 0
             if result.status == "captcha_required":
                 image_path = result.captcha_path or result.screenshot_path
