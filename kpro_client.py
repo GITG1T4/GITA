@@ -524,13 +524,19 @@ class KproEndstateClient:
     async def capture_endstate(
         self,
         *,
+        territory: str = "",
+        area: str = "",
         regional: str,
-        witel: str,
+        branch: str = "",
+        witel: str = "",
         mode: str,
         date_start: str,
         date_end: str,
         transaksi: str,
         product: str,
+        reseller: str = "",
+        tbg: str = "",
+        homepassid: str = "",
     ) -> KproCaptureResult:
         if not self.storage_state_path.exists():
             return KproCaptureResult("needs_login", "Session KPRO belum tersimpan. Jalankan /kprologin dulu.")
@@ -546,11 +552,19 @@ class KproEndstateClient:
                     current_url=self.page.url,
                 )
 
+            await self._set_select("Teritory", territory)
+            await self._set_select("Area", area)
             await self._set_select("Regional", regional)
-            await self._set_select("Witel", witel)
+            if branch:
+                await self._set_select("Branch", branch)
+            elif witel:
+                await self._set_select("Witel", witel)
             await self._set_select("Mode", mode)
             await self._set_select("Transaksi", transaksi)
             await self._set_select("Product", product)
+            await self._set_select("Reseller", reseller)
+            await self._set_select("TBG", tbg)
+            await self._set_select("HOMEPASSID", homepassid)
             # Some KPRO dropdowns refresh the form state and reset Start/End to
             # the current month. Date fields must be written last.
             await self._set_date("Start", date_start, index=0)
@@ -738,13 +752,13 @@ class KproEndstateClient:
             const selectByKproFallback = () => {
                 const selects = [...document.querySelectorAll('select')];
                 if (labelNorm.includes('regional')) {
-                    return selects.find((select) => [...select.options || []].some((opt) => norm(opt.textContent || opt.value).includes('regional 6')));
+                    return selects.find((select) => [...select.options || []].some((opt) => optionMatches(opt)));
                 }
-                if (labelNorm.includes('witel')) {
-                    return selects.find((select) => [...select.options || []].some((opt) => norm(opt.textContent || opt.value).includes('palangkaraya')));
+                if (labelNorm.includes('branch') || labelNorm.includes('witel')) {
+                    return selects.find((select) => [...select.options || []].some((opt) => optionMatches(opt)));
                 }
                 if (labelNorm.includes('mode')) {
-                    return selects.find((select) => [...select.options || []].some((opt) => norm(opt.textContent || opt.value) === 'datel'));
+                    return selects.find((select) => [...select.options || []].some((opt) => optionMatches(opt)));
                 }
                 if (labelNorm.includes('transaksi')) {
                     return selects.find((select) => [...select.options || []].some((opt) => ['create', 'modify', 'pda', 'modo'].includes(norm(opt.textContent || opt.value))));

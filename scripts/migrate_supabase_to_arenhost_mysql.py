@@ -214,8 +214,11 @@ def create_target_table(
         auto_increment = ""
         if column.get("is_identity") == "YES" and name in primary_key:
             auto_increment = " AUTO_INCREMENT"
+        column_type = mysql_type(column)
+        if name in primary_key and column_type == "LONGTEXT":
+            column_type = "VARCHAR(512)"
         definitions.append(
-            f"`{name}` {mysql_type(column)}{nullable}"
+            f"`{name}` {column_type}{nullable}"
             f"{mysql_default(column)}{auto_increment}"
         )
     if primary_key:

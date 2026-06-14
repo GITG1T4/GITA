@@ -3272,6 +3272,7 @@ def replace_integration_data_rows(
     *,
     source: str = "",
     max_rows: int | None = None,
+    replace_source_snapshot: bool = False,
 ) -> int:
     if not is_write_enabled() or not run_id:
         return 0
@@ -3346,6 +3347,7 @@ def replace_integration_data_rows(
                 run_id=run_id,
                 source=source or "integration_data_rows",
                 max_rows=max_rows,
+                replace_source_snapshot=replace_source_snapshot,
             )
         except Exception:
             # Raw integration rows are still the primary audit trail; callers log

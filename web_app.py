@@ -21,6 +21,7 @@ from telegram import Bot as TelegramBot, InlineKeyboardButton, InlineKeyboardMar
 from werkzeug.security import check_password_hash
 
 import bot
+from kpro_worker_api import init_kpro_worker_api
 
 try:
     import postgres_store
@@ -3586,6 +3587,10 @@ def health():
     }
     status_code = 200 if database.get("ok") else 503
     return jsonify(payload), status_code
+
+
+if postgres_store is not None:
+    WEB_PUBLIC_ENDPOINTS.update(init_kpro_worker_api(app, bot, postgres_store))
 
 
 if __name__ == "__main__":

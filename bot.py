@@ -57,11 +57,22 @@ except Exception:
     PdfReader = None
 
 try:
-    from PIL import Image, ImageDraw, ImageFont, ExifTags, ImageOps, UnidentifiedImageError
+    from PIL import (
+        Image,
+        ImageDraw,
+        ImageFilter,
+        ImageFont,
+        ImageStat,
+        ExifTags,
+        ImageOps,
+        UnidentifiedImageError,
+    )
 except Exception:
     Image = None
     ImageDraw = None
+    ImageFilter = None
     ImageFont = None
+    ImageStat = None
     ExifTags = None
     ImageOps = None
     UnidentifiedImageError = Exception
@@ -403,13 +414,19 @@ if not KPRO_STORAGE_STATE_PATH.is_absolute():
 KPRO_SCREENSHOT_DIR = Path(os.getenv("KPRO_SCREENSHOT_DIR", "downloads/kpro"))
 if not KPRO_SCREENSHOT_DIR.is_absolute():
     KPRO_SCREENSHOT_DIR = BOT_ROOT / KPRO_SCREENSHOT_DIR
-KPRO_DEFAULT_REGIONAL = os.getenv("KPRO_DEFAULT_REGIONAL", "REGIONAL 6")
-KPRO_DEFAULT_WITEL = os.getenv("KPRO_DEFAULT_WITEL", "PALANGKARAYA")
-KPRO_DEFAULT_MODE = os.getenv("KPRO_DEFAULT_MODE", "DATEL")
+KPRO_DEFAULT_TERRITORY = os.getenv("KPRO_DEFAULT_TERRITORY", "TIF")
+KPRO_DEFAULT_AREA = os.getenv("KPRO_DEFAULT_AREA", "AREA 4")
+KPRO_DEFAULT_REGIONAL = os.getenv("KPRO_DEFAULT_REGIONAL", "KALIMANTAN")
+KPRO_DEFAULT_BRANCH = os.getenv("KPRO_DEFAULT_BRANCH", "PALANGKARAYA")
+KPRO_DEFAULT_WITEL = os.getenv("KPRO_DEFAULT_WITEL", KPRO_DEFAULT_BRANCH)
+KPRO_DEFAULT_MODE = os.getenv("KPRO_DEFAULT_MODE", "ALL")
 KPRO_DEFAULT_DATE_START = os.getenv("KPRO_DEFAULT_DATE_START", "2026-01-01")
 KPRO_DEFAULT_DATE_END = os.getenv("KPRO_DEFAULT_DATE_END", "2027-01-01")
-KPRO_DEFAULT_TRANSAKSI = os.getenv("KPRO_DEFAULT_TRANSAKSI", "ALL")
-KPRO_DEFAULT_PRODUCT = os.getenv("KPRO_DEFAULT_PRODUCT", "ALL")
+KPRO_DEFAULT_TRANSAKSI = os.getenv("KPRO_DEFAULT_TRANSAKSI", "CREATE")
+KPRO_DEFAULT_PRODUCT = os.getenv("KPRO_DEFAULT_PRODUCT", "INDIHOME")
+KPRO_DEFAULT_RESELLER = os.getenv("KPRO_DEFAULT_RESELLER", "ALL")
+KPRO_DEFAULT_TBG = os.getenv("KPRO_DEFAULT_TBG", "ALL")
+KPRO_DEFAULT_HOMEPASSID = os.getenv("KPRO_DEFAULT_HOMEPASSID", "ALL")
 KPRO_SYNC_TO_GSHEET = parse_env_bool("KPRO_SYNC_TO_GSHEET", True)
 KPRO_GSHEET_ID = os.getenv("KPRO_GSHEET_ID", "1ut7CkTnKN7gNe3oQv8nRlGFZG1mqFSLjgcEtMcZcM90")
 KPRO_GSHEET_WORKSHEET = os.getenv("KPRO_GSHEET_WORKSHEET", "DOWNLOAD KPRO")
@@ -465,7 +482,7 @@ KPRO_REPORT_CAPTURE_TARGET_CHAT_IDS = tuple(
     for chat_id in os.getenv("KPRO_REPORT_CAPTURE_TARGET_CHAT_IDS", "-1003936924358").split(",")
     if chat_id.strip()
 )
-KPRO_REPORT_CAPTURE_MESSAGE_THREAD_ID = parse_env_int("KPRO_REPORT_CAPTURE_MESSAGE_THREAD_ID", 0)
+KPRO_REPORT_CAPTURE_MESSAGE_THREAD_ID = parse_env_int("KPRO_REPORT_CAPTURE_MESSAGE_THREAD_ID", 193)
 KPRO_REPORT_CAPTURE_DASHBOARD_SHEET = os.getenv("KPRO_REPORT_CAPTURE_DASHBOARD_SHEET", "DASHBOARD REPORT")
 KPRO_REPORT_CAPTURE_DASHBOARD_RANGE = os.getenv("KPRO_REPORT_CAPTURE_DASHBOARD_RANGE", "M9:AC45")
 KPRO_REPORT_CAPTURE_TEXT_SHEET = os.getenv("KPRO_REPORT_CAPTURE_TEXT_SHEET", "DASHBOARD REPORT")
@@ -629,6 +646,11 @@ OLLAMA_BASE_URL = os.getenv("OLLAMA_BASE_URL", "http://127.0.0.1:11434").rstrip(
 if OLLAMA_BASE_URL.endswith("/v1"):
     OLLAMA_BASE_URL = OLLAMA_BASE_URL[:-3].rstrip("/")
 OLLAMA_TIMEOUT_SECONDS = int(os.getenv("OLLAMA_TIMEOUT_SECONDS", "120") or "120")
+OPS_VISION_PROVIDER = os.getenv("OPS_VISION_PROVIDER", "auto").strip().lower() or "auto"
+OPS_VISION_OPENAI_MODEL = (
+    os.getenv("OPS_VISION_OPENAI_MODEL", OPENAI_MODEL).strip() or OPENAI_MODEL
+)
+OPS_VISION_OLLAMA_MODEL = os.getenv("OPS_VISION_OLLAMA_MODEL", "").strip()
 AI_PREVIOUS_RESPONSE_IDS: dict[str, str] = {}
 AI_MESSAGE_HISTORY: dict[str, list[dict[str, str]]] = {}
 LAST_AI_ERROR = ""
@@ -4234,6 +4256,10 @@ def persist_integration_values_to_db(
                 rows,
                 source=source,
                 max_rows=row_limit,
+                replace_source_snapshot=(
+                    str(integration or "").strip().upper() == "KPRO"
+                    and INTEGRATION_DB_REPLACE_LATEST_ENABLED
+                ),
             )
             postgres_store.insert_integration_run({**payload, "rows_written": written})
             if str(integration or "").strip().upper() in {"KPRO", "WFM", "BIMA"}:
@@ -4888,13 +4914,18 @@ async def sync_kpro_values_to_gsheet_async(
         file_path=file_path,
         screenshot_path=screenshot_path,
         filters={
+            "territory": KPRO_DEFAULT_TERRITORY,
+            "area": KPRO_DEFAULT_AREA,
             "regional": KPRO_DEFAULT_REGIONAL,
-            "witel": KPRO_DEFAULT_WITEL,
+            "branch": KPRO_DEFAULT_BRANCH,
             "mode": KPRO_DEFAULT_MODE,
             "date_start": KPRO_DEFAULT_DATE_START,
             "date_end": KPRO_DEFAULT_DATE_END,
             "transaksi": KPRO_DEFAULT_TRANSAKSI,
             "product": KPRO_DEFAULT_PRODUCT,
+            "reseller": KPRO_DEFAULT_RESELLER,
+            "tbg": KPRO_DEFAULT_TBG,
+            "homepassid": KPRO_DEFAULT_HOMEPASSID,
         },
         source="kpro_download",
     )
@@ -4936,13 +4967,18 @@ async def record_kpro_no_download_async(
         "source": source,
         "screenshot_path": str(screenshot_path.resolve()) if screenshot_path else "",
         "filters": {
+            "territory": KPRO_DEFAULT_TERRITORY,
+            "area": KPRO_DEFAULT_AREA,
             "regional": KPRO_DEFAULT_REGIONAL,
-            "witel": KPRO_DEFAULT_WITEL,
+            "branch": KPRO_DEFAULT_BRANCH,
             "mode": KPRO_DEFAULT_MODE,
             "date_start": KPRO_DEFAULT_DATE_START,
             "date_end": KPRO_DEFAULT_DATE_END,
             "transaksi": KPRO_DEFAULT_TRANSAKSI,
             "product": KPRO_DEFAULT_PRODUCT,
+            "reseller": KPRO_DEFAULT_RESELLER,
+            "tbg": KPRO_DEFAULT_TBG,
+            "homepassid": KPRO_DEFAULT_HOMEPASSID,
         },
     }
     try:
@@ -6580,7 +6616,137 @@ def get_total_nominal_from_amounts(amounts: dict[str, int]) -> int:
 
 def is_supported_ops_image(file_path: str) -> bool:
     suffix = Path(normalize_text(file_path)).suffix.lower()
-    return suffix in {".jpg", ".jpeg", ".png", ".webp", ".bmp"}
+    return suffix in {".jpg", ".jpeg", ".png", ".webp", ".bmp", ".gif", ".tif", ".tiff"}
+
+
+def prepare_ops_image_for_analysis(file_path: str) -> str:
+    normalized_path = normalize_text(file_path)
+    if not normalized_path or Image is None:
+        return normalized_path
+
+    path_obj = Path(normalized_path)
+    if not path_obj.exists():
+        return normalized_path
+
+    suffix = path_obj.suffix.lower()
+    if suffix not in {".gif", ".tif", ".tiff"}:
+        return normalized_path
+
+    target_path = path_obj.with_name(f"{path_obj.stem}.analysis.jpg")
+    try:
+        with Image.open(path_obj) as source:
+            source.seek(0)
+            frame = ImageOps.exif_transpose(source).convert("RGB") if ImageOps is not None else source.convert("RGB")
+            frame.save(target_path, format="JPEG", quality=95, optimize=True)
+        return str(target_path.resolve())
+    except Exception as exc:
+        logger.warning("Konversi eviden OPS untuk analisis gagal: %s", exc)
+        return normalized_path
+
+
+def analyze_ops_image_forensics(file_path: str) -> dict[str, Any]:
+    result: dict[str, Any] = {
+        "available": False,
+        "suspicion": "UNKNOWN",
+        "score_penalty": 0,
+        "notes": [],
+        "animated": False,
+        "frame_count": 1,
+    }
+    normalized_path = normalize_text(file_path)
+    if (
+        not normalized_path
+        or Image is None
+        or ImageFilter is None
+        or ImageStat is None
+        or not Path(normalized_path).exists()
+    ):
+        return result
+
+    try:
+        with Image.open(normalized_path) as source:
+            result["available"] = True
+            frame_count = max(1, int(getattr(source, "n_frames", 1) or 1))
+            result["frame_count"] = frame_count
+            result["animated"] = frame_count > 1
+            source.seek(0)
+            image = ImageOps.exif_transpose(source).convert("RGB") if ImageOps is not None else source.convert("RGB")
+
+        image.thumbnail((900, 900))
+        grayscale = ImageOps.grayscale(image) if ImageOps is not None else image.convert("L")
+        edge_map = grayscale.filter(ImageFilter.FIND_EDGES)
+        width, height = grayscale.size
+        if width < 80 or height < 80:
+            result["suspicion"] = "MEDIUM"
+            result["score_penalty"] = 10
+            result["notes"] = ["resolusi gambar terlalu kecil untuk validasi visual yang kuat"]
+            return result
+
+        edge_values: list[tuple[int, int, float]] = []
+        for grid_y in range(8):
+            for grid_x in range(8):
+                box = (
+                    grid_x * width // 8,
+                    grid_y * height // 8,
+                    (grid_x + 1) * width // 8,
+                    (grid_y + 1) * height // 8,
+                )
+                edge_mean = float(ImageStat.Stat(edge_map.crop(box)).mean[0])
+                edge_values.append((grid_x, grid_y, edge_mean))
+
+        central_values = [
+            value
+            for grid_x, grid_y, value in edge_values
+            if 1 <= grid_x <= 6 and 1 <= grid_y <= 6
+        ]
+        outer_values = [
+            value
+            for grid_x, grid_y, value in edge_values
+            if grid_x in {0, 7} or grid_y in {0, 7}
+        ]
+        global_edge = float(ImageStat.Stat(edge_map).mean[0])
+        central_low_ratio = (
+            sum(1 for value in central_values if value < 2.5) / len(central_values)
+            if central_values
+            else 0.0
+        )
+        outer_sharp_ratio = (
+            sum(1 for value in outer_values if value > 5.0) / len(outer_values)
+            if outer_values
+            else 0.0
+        )
+
+        notes: list[str] = []
+        suspicion = "LOW"
+        penalty = 0
+        if central_low_ratio >= 0.30 and outer_sharp_ratio >= 0.25 and global_edge >= 3.5:
+            suspicion = "HIGH"
+            penalty = 30
+            notes.append("area utama tampak ditutup atau diburamkan secara tidak wajar")
+        elif central_low_ratio >= 0.20 and global_edge >= 3.0:
+            suspicion = "MEDIUM"
+            penalty = 15
+            notes.append("ketajaman gambar tidak konsisten; ada area buram yang perlu ditinjau")
+
+        if Path(normalized_path).suffix.lower() == ".gif":
+            suspicion = "HIGH" if suspicion == "HIGH" else "MEDIUM"
+            penalty = max(penalty, 15)
+            notes.append("format GIF merupakan hasil ekspor/konversi, bukan foto kamera asli")
+
+        if result["animated"]:
+            suspicion = "HIGH" if suspicion == "HIGH" else "MEDIUM"
+            penalty = max(penalty, 15)
+            notes.append(f"file GIF/animasi memiliki {frame_count} frame; bukan foto kamera asli tunggal")
+
+        result["suspicion"] = suspicion
+        result["score_penalty"] = penalty
+        result["notes"] = notes
+        result["central_low_detail_ratio"] = round(central_low_ratio, 3)
+        result["global_edge"] = round(global_edge, 3)
+        return result
+    except Exception as exc:
+        logger.warning("Analisis forensik lokal eviden OPS gagal: %s", exc)
+        return result
 
 
 def parse_ops_datetime(value: str) -> datetime | None:
@@ -6777,11 +6943,26 @@ def image_file_to_base64(file_path: str) -> str:
     return base64.b64encode(Path(file_path).read_bytes()).decode("utf-8")
 
 
+def get_ops_vision_provider() -> str:
+    provider = OPS_VISION_PROVIDER
+    if provider == "openai":
+        return "openai" if OPENAI_API_KEY else ""
+    if provider == "ollama":
+        return "ollama" if OPS_VISION_OLLAMA_MODEL else ""
+    if provider in {"off", "disabled", "local"}:
+        return ""
+    if OPENAI_API_KEY:
+        return "openai"
+    if OPS_VISION_OLLAMA_MODEL:
+        return "ollama"
+    return ""
+
+
 def analyze_ops_image_with_live_ai(file_path: str, prompt: str) -> dict[str, Any]:
-    provider = get_live_ai_provider()
+    provider = get_ops_vision_provider()
     if not provider:
         return {}
-    normalized_path = normalize_text(file_path)
+    normalized_path = prepare_ops_image_for_analysis(file_path)
     if not normalized_path or not Path(normalized_path).exists() or not is_supported_ops_image(normalized_path):
         return {}
 
@@ -6793,7 +6974,7 @@ def analyze_ops_image_with_live_ai(file_path: str, prompt: str) -> dict[str, Any
             response = requests.post(
                 f"{OLLAMA_BASE_URL}/api/chat",
                 json={
-                    "model": OLLAMA_MODEL,
+                    "model": OPS_VISION_OLLAMA_MODEL,
                     "messages": [
                         {
                             "role": "user",
@@ -6819,7 +7000,7 @@ def analyze_ops_image_with_live_ai(file_path: str, prompt: str) -> dict[str, Any
             f"{OPENAI_API_BASE_URL}/responses",
             headers=headers,
             json={
-                "model": OPENAI_MODEL,
+                "model": OPS_VISION_OPENAI_MODEL,
                 "input": [
                     {
                         "role": "user",
@@ -6851,10 +7032,13 @@ def build_ops_vision_prompt(
             "Anda adalah validator eviden plat kendaraan untuk request operasional. "
             f"Tanggal pengajuan OPS: {request_date_text}. "
             "Periksa apakah foto benar-benar menampilkan plat kendaraan, apakah nomor plat terlihat jelas, "
-            "dan apakah ada indikasi visual hasil edit atau generate AI. "
+            "dan apakah ada indikasi manipulasi: blur mask, objek ditempel, clone/paint, overlay transparan, "
+            "tepi tidak konsisten, screenshot, kompresi lokal berbeda, hasil editor, atau generate AI. "
+            "Jika objek utama tertutup/diburamkan atau gambar bukan kendaraan/plat, nyatakan tidak valid. "
             "Jawab STRICT JSON tanpa markdown dengan format: "
             '{"contains_vehicle_plate":true,"plate_text":"","plate_visibility":"CLEAR|UNCLEAR|NOT_VISIBLE",'
-            '"confidence":"LOW|MEDIUM|HIGH","edited_or_generated_suspicion":"LOW|MEDIUM|HIGH","summary":""}'
+            '"confidence":"LOW|MEDIUM|HIGH","edited_or_generated_suspicion":"LOW|MEDIUM|HIGH",'
+            '"target_obscured":false,"tamper_evidence":[],"summary":""}'
         )
 
     expected_text = f"angka ODO input user adalah {typed_odo}" if typed_odo is not None else "tidak ada angka ODO input user"
@@ -6864,10 +7048,13 @@ def build_ops_vision_prompt(
         f"Tanggal pengajuan OPS: {request_date_text}. "
         f"Data pembanding: {expected_text}. "
         "Baca angka odometer jika terlihat, identifikasi apakah ini foto panel odometer yang wajar, "
-        "dan beri indikator jika gambar tampak hasil edit/generate AI dari visualnya. "
+        "dan periksa manipulasi visual: blur mask, objek ditempel, clone/paint, overlay transparan, "
+        "tepi tidak konsisten, screenshot, kompresi lokal berbeda, hasil editor, atau generate AI. "
+        "Jika angka/panel tertutup, diburamkan, atau gambar bukan panel odometer, nyatakan tidak valid. "
         "Jawab STRICT JSON tanpa markdown dengan format: "
         '{"odo_reading":"","confidence":"LOW|MEDIUM|HIGH","looks_like_odometer_panel":true,'
-        '"edited_or_generated_suspicion":"LOW|MEDIUM|HIGH","summary":"","visible_text":""}'
+        '"edited_or_generated_suspicion":"LOW|MEDIUM|HIGH","target_obscured":false,'
+        '"tamper_evidence":[],"summary":"","visible_text":""}'
     )
 
 
@@ -6953,16 +7140,30 @@ def build_plate_analysis_clarity_line(ai_result: dict[str, Any]) -> str:
     return text
 
 
-def build_plate_analysis_edit_line(metadata: dict[str, Any], ai_result: dict[str, Any]) -> str:
+def build_plate_analysis_edit_line(
+    metadata: dict[str, Any],
+    ai_result: dict[str, Any],
+    local_forensics: dict[str, Any],
+) -> str:
     suspicion = normalize_text(str(ai_result.get("edited_or_generated_suspicion", ""))).upper() if ai_result else ""
     if metadata.get("editor_detected"):
         software = normalize_text(str(metadata.get("software", "")))
         if software:
             return f"foto ada indikasi editan (software: {software})"
         return "foto ada indikasi editan"
+    local_suspicion = normalize_text(str(local_forensics.get("suspicion", ""))).upper()
+    local_notes = [normalize_text(str(note)) for note in local_forensics.get("notes", []) if normalize_text(str(note))]
+    if local_suspicion == "HIGH":
+        detail = local_notes[0] if local_notes else "pola visual tidak wajar"
+        return f"foto terindikasi manipulasi visual ({detail})"
     if metadata.get("ai_marker_detected") or suspicion in {"MEDIUM", "HIGH"}:
         return "foto ada indikasi editan / generate AI"
-    return "foto tidak ada hasil editan"
+    if local_suspicion == "MEDIUM":
+        detail = local_notes[0] if local_notes else "perlu pemeriksaan manual"
+        return f"foto mencurigakan ({detail})"
+    if not ai_result:
+        return "status editan belum dapat dipastikan karena vision AI tidak aktif"
+    return "indikasi editan tidak terdeteksi oleh pemeriksaan saat ini"
 
 
 def build_odo_analysis_visibility_line(extracted_odo: int | None) -> str:
@@ -7092,12 +7293,14 @@ def analyze_ops_evidence(
 ) -> str:
     metadata = extract_ops_image_metadata(file_path)
     metadata_status, metadata_summary = build_ops_metadata_summary(metadata, request_date_text)
+    local_forensics = analyze_ops_image_forensics(file_path)
     ai_result = analyze_ops_image_with_live_ai(file_path, build_ops_vision_prompt(image_kind, request_date_text, typed_odo))
 
     if image_kind == "PLAT":
         contains_plate = ai_result.get("contains_vehicle_plate") if ai_result else None
         plate_visibility = normalize_text(str(ai_result.get("plate_visibility", ""))).upper() if ai_result else ""
         suspicion = normalize_text(str(ai_result.get("edited_or_generated_suspicion", ""))).upper() if ai_result else ""
+        target_obscured = bool(ai_result.get("target_obscured")) if ai_result else False
 
         score = 0
         if is_document is True:
@@ -7129,6 +7332,13 @@ def analyze_ops_evidence(
             score -= 20
         elif suspicion == "MEDIUM":
             score -= 10
+        if target_obscured:
+            score -= 35
+            score = min(score, 0)
+        local_forensic_suspicion = normalize_text(str(local_forensics.get("suspicion", ""))).upper()
+        score -= int(local_forensics.get("score_penalty", 0) or 0)
+        if local_forensic_suspicion == "HIGH":
+            score = min(score, 0)
 
         if score >= 50:
             final_status = "PASS"
@@ -7149,11 +7359,14 @@ def analyze_ops_evidence(
         lines = [
             metadata_line,
             build_ops_device_line(metadata),
-            build_plate_analysis_edit_line(metadata, ai_result),
+            build_plate_analysis_edit_line(metadata, ai_result, local_forensics),
             build_plate_analysis_clarity_line(ai_result),
         ]
+        detected_plate = normalize_text(str(ai_result.get("plate_text", ""))) if ai_result else ""
+        if is_likely_plate_text(detected_plate):
+            lines.insert(2, f"plat AI: {detected_plate.upper()}")
         clean_lines = [normalize_text(line) for line in lines if normalize_text(line)]
-        return f"{final_status} | skor validasi {score}\n" + "\n".join(clean_lines[:4])
+        return f"{final_status} | skor validasi {score}\n" + "\n".join(clean_lines[:5])
 
     local_ocr = analyze_ops_image_with_local_ocr(file_path)
     ai_notes: list[str] = []
@@ -7261,10 +7474,21 @@ def analyze_ops_evidence(
         score -= 35
 
     suspicion = normalize_text(str(ai_result.get("edited_or_generated_suspicion", ""))).upper() if ai_result else ""
+    target_obscured = bool(ai_result.get("target_obscured")) if ai_result else False
+    looks_like_odometer = ai_result.get("looks_like_odometer_panel") if ai_result else None
     if suspicion == "HIGH":
         score -= 20
     elif suspicion == "MEDIUM":
         score -= 10
+    if target_obscured or looks_like_odometer is False:
+        score -= 35
+        score = min(score, 0)
+    local_forensic_suspicion = normalize_text(str(local_forensics.get("suspicion", ""))).upper()
+    score -= int(local_forensics.get("score_penalty", 0) or 0)
+    if local_forensic_suspicion == "HIGH":
+        score = min(score, 0)
+    if extracted_odo is None:
+        score = min(score, 49)
 
     if score >= 50:
         final_status = "PASS"
@@ -7285,13 +7509,24 @@ def analyze_ops_evidence(
 
         lines = [
             metadata_line,
+            build_ops_device_line(metadata),
+            *[
+                f"Forensik lokal: {normalize_text(str(note))}"
+                for note in local_forensics.get("notes", [])[:1]
+                if normalize_text(str(note))
+            ],
             build_odo_analysis_visibility_line(extracted_odo),
             build_odo_analysis_compare_line(typed_odo, extracted_odo, compare_status),
         ]
         clean_lines = [normalize_text(line) for line in lines if normalize_text(line)]
-        return f"{final_status} | skor validasi {score}\n" + "\n".join(clean_lines[:3])
+        return f"{final_status} | skor validasi {score}\n" + "\n".join(clean_lines[:4])
 
-    notes = [f"skor validasi {score}"] + score_notes + [metadata_summary] + local_notes + ai_notes
+    forensic_notes = [
+        f"Forensik lokal: {normalize_text(str(note))}"
+        for note in local_forensics.get("notes", [])
+        if normalize_text(str(note))
+    ]
+    notes = [f"skor validasi {score}"] + forensic_notes + score_notes + [metadata_summary] + local_notes + ai_notes
     if compare_note:
         notes.append(compare_note)
     if plausibility_note:
@@ -7325,27 +7560,65 @@ def get_ops_validation_badge(status: str) -> str:
 
 def build_ops_validation_summary(entry: dict[str, Any]) -> tuple[str, list[str]]:
     entry = normalize_ops_entry(entry)
-    checks = [
-        ("Plat", split_ops_analysis_value(entry.get("plat evident analysis", ""))),
-        ("ODO sebelum", split_ops_analysis_value(entry.get("odo sebelum analysis", ""))),
-        ("ODO sesudah", split_ops_analysis_value(entry.get("odo sesudah analysis", ""))),
+    raw_checks = [
+        ("Plat", entry.get("plat evident analysis", "")),
+        ("ODO", entry.get("odo sebelum analysis", "")),
     ]
+    if normalize_text(str(entry.get("odo sesudah analysis", ""))):
+        raw_checks.append(("ODO sesudah", entry.get("odo sesudah analysis", "")))
+
+    checks = [(label, split_ops_analysis_value(raw_value)) for label, raw_value in raw_checks]
     severities = {"": 0, "PASS": 1, "WARN": 2, "FAIL": 3}
     worst_status = "PASS"
-    highlights: list[str] = []
+    scores: list[int] = []
+    device_parts: list[str] = []
+    gps_parts: list[str] = []
+    edit_parts: list[str] = []
 
-    for label, (status, detail) in checks:
+    for (label, raw_value), (_check_label, (status, _detail)) in zip(raw_checks, checks):
         normalized_status = status if status in {"PASS", "WARN", "FAIL"} else ""
         if severities.get(normalized_status, 0) > severities.get(worst_status, 0):
             worst_status = normalized_status or worst_status
-        if normalized_status and detail:
-            highlights.append(f"{label}: {detail}")
+
+        analysis_lines = get_ops_analysis_lines(raw_value)
+        score_match = re.search(r"skor\s+validasi\s+(-?\d+)", " ".join(analysis_lines), re.IGNORECASE)
+        if score_match:
+            scores.append(max(0, min(100, int(score_match.group(1)))))
+
+        device_text = "tidak terbaca"
+        gps_text = "tidak ditemukan"
+        edit_text = "tidak terdeteksi editan"
+        for line in analysis_lines[1:]:
+            lowered = line.lower()
+            if lowered.startswith("hp "):
+                device_text = normalize_text(line.split(",", 1)[0].removeprefix("HP "))
+                gps_match = re.search(r"\bGPS\s+(.+)$", line, re.IGNORECASE)
+                if gps_match:
+                    gps_text = normalize_text(gps_match.group(1))
+            elif "gps " in lowered:
+                gps_match = re.search(r"\bGPS\s+(.+)$", line, re.IGNORECASE)
+                if gps_match:
+                    gps_text = normalize_text(gps_match.group(1))
+            if "indikasi edit" in lowered or "generate ai" in lowered or "editor terdeteksi" in lowered:
+                edit_text = line
+            elif "tidak ada hasil editan" in lowered:
+                edit_text = "tidak terdeteksi editan"
+
+        device_parts.append(f"{label}: {device_text}")
+        gps_parts.append(f"{label}: {gps_text}")
+        edit_parts.append(f"{label}: {edit_text}")
 
     if not any(status for _, (status, _) in checks):
         worst_status = "WARN"
-        highlights.append("Belum ada hasil validasi eviden yang tersedia.")
 
-    return get_ops_validation_badge(worst_status), highlights[:3]
+    combined_score = round(sum(scores) / len(scores)) if scores else 0
+    highlights = [
+        f"Nilai gabungan: {combined_score}/100",
+        "Jenis HP: " + " | ".join(device_parts),
+        "GPS: " + " | ".join(gps_parts),
+        "Edit foto: " + " | ".join(edit_parts),
+    ]
+    return get_ops_validation_badge(worst_status), highlights
 
 
 def get_attachment_display_name(value: Any) -> str:
@@ -7863,6 +8136,170 @@ def get_ops_allowed_chat_ids(entry: dict[str, Any]) -> set[str]:
     }
 
 
+def get_ops_analysis_lines(raw_value: Any) -> list[str]:
+    normalized_value = str(raw_value or "").replace("\r\n", "\n").replace("\r", "\n")
+    return [normalize_text(line) for line in normalized_value.split("\n") if normalize_text(line)]
+
+
+def normalize_plate_for_compare(value: Any) -> str:
+    return re.sub(r"[^A-Z0-9]", "", normalize_text(str(value or "")).upper())
+
+
+def build_compact_ops_plate_analysis(typed_plate: Any, raw_analysis: Any) -> str:
+    lines = get_ops_analysis_lines(raw_analysis)
+    if not lines:
+        return "Belum dianalisa"
+
+    status = lines[0].split("|", 1)[0].strip().upper()
+    detected_plate = ""
+    clarity = ""
+    edit_status = ""
+    for line in lines[1:]:
+        lowered = line.lower()
+        if lowered.startswith("plat ai:"):
+            detected_plate = normalize_text(line.split(":", 1)[1]).upper()
+        elif "plat" in lowered and ("terlihat" in lowered or "dipastikan" in lowered):
+            clarity = line
+        elif "edit" in lowered or "generate ai" in lowered:
+            edit_status = line
+
+    details: list[str] = []
+    if detected_plate:
+        typed_key = normalize_plate_for_compare(typed_plate)
+        detected_key = normalize_plate_for_compare(detected_plate)
+        if typed_key and typed_key == detected_key:
+            details.append(f"{detected_plate} sesuai input")
+        elif typed_key:
+            details.append(f"AI membaca {detected_plate}, berbeda dari input")
+        else:
+            details.append(f"AI membaca {detected_plate}")
+    if clarity:
+        details.append(clarity)
+    if edit_status:
+        details.append(edit_status)
+    if not details:
+        details.append("Validasi visual belum menghasilkan detail yang pasti")
+
+    status_label = status if status in {"PASS", "WARN", "FAIL"} else "WARN"
+    return f"{status_label} | " + " | ".join(details[:3])
+
+
+def build_ops_repeat_request_metrics(current_entry: dict[str, Any]) -> list[str]:
+    current_entry = normalize_ops_entry(current_entry)
+    current_plate = normalize_text(str(current_entry.get("plat", ""))).upper()
+    current_odo = parse_positive_integer(str(current_entry.get("odo sebelum", "")))
+    if not current_plate or current_odo is None:
+        return ["• Perbandingan request sebelumnya: Plat atau ODO sekarang belum lengkap."]
+
+    previous_entry = get_previous_completed_ops_by_plate(current_plate)
+    if previous_entry is None:
+        return ["• Perbandingan request sebelumnya: Belum ada request COMPLETED dengan plat yang sama."]
+
+    previous_entry = normalize_ops_entry(previous_entry)
+    previous_request_id = normalize_text(str(previous_entry.get("request id", ""))) or "-"
+    previous_odo_after = parse_positive_integer(str(previous_entry.get("odo sesudah", "")))
+    if previous_odo_after is None:
+        return [f"• Perbandingan request sebelumnya: {previous_request_id} belum memiliki ODO sesudah yang valid."]
+
+    distance = current_odo - previous_odo_after
+    lines = [
+        f"• Request sebelumnya: {previous_request_id}",
+        f"• ODO H- → ODO H: {previous_odo_after} → {current_odo} = {distance:,} km".replace(",", "."),
+    ]
+    if distance < 0:
+        lines.append(f"• GAP: ODO turun {abs(distance):,} km (TIDAK LAYAK, perlu verifikasi)".replace(",", "."))
+        return lines
+
+    previous_amounts = parse_nominal_detail(str(previous_entry.get("detail nominal", "")))
+    previous_bbm_amount = int(previous_amounts.get("BBM", 0))
+    if previous_bbm_amount <= 0:
+        lines.append("• REQ H-: Tidak memiliki komponen BBM.")
+        lines.append("• GAP: Belum dapat dinilai.")
+        return lines
+
+    vehicle_type = normalize_text(
+        str(previous_entry.get("jenis", "") or current_entry.get("jenis", ""))
+    ).upper()
+    rule = OPS_KM_PER_LITER_RULES.get(vehicle_type)
+    lines.append(f"• REQ H-: {format_rupiah(previous_bbm_amount)}")
+    if not rule:
+        lines.append(f"• Estimasi KM: Jenis kendaraan {vehicle_type or '-'} belum memiliki aturan konsumsi.")
+        lines.append("• GAP: Belum dapat dinilai.")
+        return lines
+
+    liters = previous_bbm_amount / OPS_BBM_MAX_PRICE_PER_LITER
+    estimated_distance = max(0, round(liters * rule["min"]))
+    gap = estimated_distance - distance
+    status = "LAYAK" if gap <= 0 else "TIDAK LAYAK"
+    lines.append(
+        f"• Estimasi KM dari REQ H-: {estimated_distance:,} km "
+        f"(asumsi boros {rule['min']} km/l)".replace(",", ".")
+    )
+    lines.append(f"• GAP: {max(0, gap):,} km ({status})".replace(",", "."))
+    return lines
+
+
+def build_compact_ops_odo_analysis(sbb_data: dict[str, Any]) -> list[str]:
+    analysis_lines = get_ops_analysis_lines(sbb_data.get("odo_sebelum_analysis"))
+    metadata = "Tidak ditemukan"
+    device = "Tidak terbaca"
+    validation = ""
+    for line in analysis_lines[1:]:
+        lowered = line.lower()
+        if lowered.startswith("metadata foto:"):
+            metadata = normalize_text(line.split(":", 1)[1])
+        elif "tanggal metadata" in lowered and metadata == "Tidak ditemukan":
+            metadata = line
+        elif lowered.startswith("hp "):
+            device = normalize_text(line.split(",", 1)[0].removeprefix("HP "))
+        elif "odo terlihat" in lowered or "odo sama" in lowered or "odo tidak sama" in lowered:
+            validation = line
+
+    result = [
+        f"• Metadata: {metadata}",
+        f"• Jenis HP: {device}",
+    ]
+    if validation:
+        result.append(f"• Validasi foto: {validation}")
+    result.extend(build_ops_repeat_request_metrics(sbb_data))
+    return result
+
+
+def build_compact_ops_combined_analysis(sbb_data: dict[str, Any]) -> str:
+    plate_lines = get_ops_analysis_lines(sbb_data.get("plat_evident_analysis"))
+    odo_lines = get_ops_analysis_lines(sbb_data.get("odo_sebelum_analysis"))
+
+    plate_status = plate_lines[0].split("|", 1)[0].strip().upper() if plate_lines else "WARN"
+    odo_status = odo_lines[0].split("|", 1)[0].strip().upper() if odo_lines else "WARN"
+    plate_detail = "belum dapat dipastikan"
+    odo_detail = "belum dapat dipastikan"
+    edit_findings: list[str] = []
+
+    for label, lines in (("Plat", plate_lines), ("ODO", odo_lines)):
+        for line in lines[1:]:
+            lowered = line.lower()
+            if label == "Plat" and "plat" in lowered and ("terlihat" in lowered or "dipastikan" in lowered):
+                plate_detail = line.replace("no plat ", "", 1)
+            if label == "ODO" and (
+                "odo sama" in lowered
+                or "odo tidak sama" in lowered
+                or "odo belum bisa" in lowered
+                or "odo terlihat" in lowered
+            ):
+                odo_detail = line
+            if "indikasi edit" in lowered or "generate ai" in lowered or "editor terdeteksi" in lowered:
+                edit_findings.append(f"{label}: {line}")
+
+    edit_summary = "tidak terdeteksi editan"
+    if edit_findings:
+        edit_summary = " | ".join(edit_findings)
+    return (
+        f"Plat {plate_status}: {plate_detail}; "
+        f"ODO {odo_status}: {odo_detail}; "
+        f"Edit: {edit_summary}"
+    )
+
+
 def get_previous_completed_ops_by_plate(plate: str, exclude_request_id: str = "") -> dict[str, Any] | None:
     normalized_plate = normalize_text(plate).upper()
     if not normalized_plate:
@@ -8193,6 +8630,8 @@ def build_sbb_summary_text(sbb_data: dict[str, Any]) -> str:
     keperluan_text = ", ".join(selected_keperluan)
     if "LAINNYA" in selected_keperluan and other_detail:
         keperluan_text = keperluan_text.replace("LAINNYA", f"LAINNYA ({other_detail})")
+
+    combined_analysis = build_compact_ops_combined_analysis(sbb_data)
     lines = [
         f"👥 Nama: {escape(format_display_value(' | '.join(selected_names), sbb_data.get('requester_full_name', 'Belum terhubung')))}",
         f"🆔 NIK: {escape(format_display_value(profile_summary.get('nik'), 'Tidak ditemukan di DATA'))}",
@@ -8202,20 +8641,11 @@ def build_sbb_summary_text(sbb_data: dict[str, Any]) -> str:
         f"💸 Rincian nominal: {escape(nominal_detail_text)}" if nominal_detail_text else "💸 Rincian nominal: Belum diisi",
         f"🎯 Tujuan: {escape(format_display_value(sbb_data.get('tujuan'), 'Belum diisi'))}",
         f"🚘 Plat: {escape(format_display_value(sbb_data.get('plat'), 'Belum diisi'))}",
-        f"📎 Evident plat: {escape(format_display_value(get_attachment_display_name(sbb_data.get('plat_evident_name') or sbb_data.get('plat_evident')), 'Belum diupload'))}",
-        format_ops_analysis_block(
-            "🧪 Analisa plat",
-            sbb_data.get("plat_evident_analysis"),
-            add_separator=True,
-        ),
         f"🏍️ Jenis: {escape(format_display_value(sbb_data.get('jenis'), 'Belum dipilih'))}",
         f"📟 ODO sebelum: {escape(format_display_value(sbb_data.get('odo_sebelum'), 'Belum diisi'))}",
-        f"📎 Evident ODO sebelum: {escape(format_display_value(get_attachment_display_name(sbb_data.get('odo_sebelum_evident_name') or sbb_data.get('odo_sebelum_evident')), 'Belum diupload'))}",
-        format_ops_analysis_block(
-            "🧠 Analisa ODO sebelum",
-            sbb_data.get("odo_sebelum_analysis"),
-            add_separator=True,
-        ),
+        "",
+        f"🧪 Analisa plat & ODO: {escape(combined_analysis)}",
+        OPS_DETAIL_SEPARATOR,
         f"🏦 Metode: {escape(format_display_value(sbb_data.get('metode'), 'Belum dipilih'))}",
         f"💳 No Rek: {escape(format_display_value(sbb_data.get('no_rek'), 'Belum diisi'))}",
         f"🏢 STO: {escape(format_display_value(profile_summary.get('sto'), 'Tidak ditemukan di DATA'))}",
@@ -8303,9 +8733,14 @@ def build_ops_distribution_message(
         f"🧪 Validasi eviden: {escape(validation_badge)}",
     ]
     if validation_highlights:
-        lines.append(f"📋 Sorotan validasi: {escape(' | '.join(validation_highlights))}")
+        lines.append("📋 Sorotan validasi ALL:")
+        lines.extend(escape(item) for item in validation_highlights)
     if extra_lines:
-        lines.extend([line for line in extra_lines if line])
+        lines.extend(
+            line
+            for line in extra_lines
+            if line and "Pengaju:" not in normalize_text(str(line))
+        )
     return (
         f"{report_title(title)}\n\n"
         f"{REPORT_SEPARATOR}\n"
@@ -12299,13 +12734,18 @@ async def send_kpro_endstate_capture(
                     "payload": {
                         "source": command_name,
                         "target_chat_ids": [chat_id] if chat_id else [],
+                        "territory": KPRO_DEFAULT_TERRITORY,
+                        "area": KPRO_DEFAULT_AREA,
                         "regional": KPRO_DEFAULT_REGIONAL,
-                        "witel": KPRO_DEFAULT_WITEL,
+                        "branch": KPRO_DEFAULT_BRANCH,
                         "mode": KPRO_DEFAULT_MODE,
                         "date_start": KPRO_DEFAULT_DATE_START,
                         "date_end": KPRO_DEFAULT_DATE_END,
                         "transaksi": KPRO_DEFAULT_TRANSAKSI,
                         "product": KPRO_DEFAULT_PRODUCT,
+                        "reseller": KPRO_DEFAULT_RESELLER,
+                        "tbg": KPRO_DEFAULT_TBG,
+                        "homepassid": KPRO_DEFAULT_HOMEPASSID,
                     },
                 },
             )
@@ -12327,8 +12767,10 @@ async def send_kpro_endstate_capture(
 
     await update.message.reply_text(
         "⏳ Membuka KPRO Fulfillment Endstate.\n"
+        f"Territory: {KPRO_DEFAULT_TERRITORY}\n"
+        f"Area: {KPRO_DEFAULT_AREA}\n"
         f"Regional: {KPRO_DEFAULT_REGIONAL}\n"
-        f"Witel: {KPRO_DEFAULT_WITEL}\n"
+        f"Branch: {KPRO_DEFAULT_BRANCH}\n"
         f"Mode: {KPRO_DEFAULT_MODE}\n"
         f"Periode: {KPRO_DEFAULT_DATE_START} s/d {KPRO_DEFAULT_DATE_END}\n"
         "Saya akan submit filter, klik total kanan bawah, lalu kirim capture hasilnya."
@@ -12346,13 +12788,18 @@ async def send_kpro_endstate_capture(
 
     try:
         result = await client.capture_endstate(
+            territory=KPRO_DEFAULT_TERRITORY,
+            area=KPRO_DEFAULT_AREA,
             regional=KPRO_DEFAULT_REGIONAL,
-            witel=KPRO_DEFAULT_WITEL,
+            branch=KPRO_DEFAULT_BRANCH,
             mode=KPRO_DEFAULT_MODE,
             date_start=KPRO_DEFAULT_DATE_START,
             date_end=KPRO_DEFAULT_DATE_END,
             transaksi=KPRO_DEFAULT_TRANSAKSI,
             product=KPRO_DEFAULT_PRODUCT,
+            reseller=KPRO_DEFAULT_RESELLER,
+            tbg=KPRO_DEFAULT_TBG,
+            homepassid=KPRO_DEFAULT_HOMEPASSID,
         )
     except Exception as exc:
         logger.exception("Gagal capture KPRO Endstate", exc_info=exc)
@@ -12397,8 +12844,10 @@ async def send_kpro_endstate_capture(
     sync_line = build_kpro_gsheet_caption_line(sync_result, sync_error)
     caption = (
         "📊 KPRO Fulfillment Endstate\n"
+        f"Territory: {KPRO_DEFAULT_TERRITORY}\n"
+        f"Area: {KPRO_DEFAULT_AREA}\n"
         f"Regional: {KPRO_DEFAULT_REGIONAL}\n"
-        f"Witel: {KPRO_DEFAULT_WITEL}\n"
+        f"Branch: {KPRO_DEFAULT_BRANCH}\n"
         f"Mode: {KPRO_DEFAULT_MODE}\n"
         f"Periode: {KPRO_DEFAULT_DATE_START} s/d {KPRO_DEFAULT_DATE_END}\n"
         f"Transaksi: {KPRO_DEFAULT_TRANSAKSI}\n"
@@ -15966,13 +16415,18 @@ async def send_kpro_auto_update(context: ContextTypes.DEFAULT_TYPE) -> None:
                     "payload": {
                         "source": "AUTO_KPRO_UPDATE",
                         "target_chat_ids": target_chat_ids,
+                        "territory": KPRO_DEFAULT_TERRITORY,
+                        "area": KPRO_DEFAULT_AREA,
                         "regional": KPRO_DEFAULT_REGIONAL,
-                        "witel": KPRO_DEFAULT_WITEL,
+                        "branch": KPRO_DEFAULT_BRANCH,
                         "mode": KPRO_DEFAULT_MODE,
                         "date_start": KPRO_DEFAULT_DATE_START,
                         "date_end": KPRO_DEFAULT_DATE_END,
                         "transaksi": KPRO_DEFAULT_TRANSAKSI,
                         "product": KPRO_DEFAULT_PRODUCT,
+                        "reseller": KPRO_DEFAULT_RESELLER,
+                        "tbg": KPRO_DEFAULT_TBG,
+                        "homepassid": KPRO_DEFAULT_HOMEPASSID,
                     },
                 },
             )
@@ -15993,13 +16447,18 @@ async def send_kpro_auto_update(context: ContextTypes.DEFAULT_TYPE) -> None:
 
     try:
         result = await client.capture_endstate(
+            territory=KPRO_DEFAULT_TERRITORY,
+            area=KPRO_DEFAULT_AREA,
             regional=KPRO_DEFAULT_REGIONAL,
-            witel=KPRO_DEFAULT_WITEL,
+            branch=KPRO_DEFAULT_BRANCH,
             mode=KPRO_DEFAULT_MODE,
             date_start=KPRO_DEFAULT_DATE_START,
             date_end=KPRO_DEFAULT_DATE_END,
             transaksi=KPRO_DEFAULT_TRANSAKSI,
             product=KPRO_DEFAULT_PRODUCT,
+            reseller=KPRO_DEFAULT_RESELLER,
+            tbg=KPRO_DEFAULT_TBG,
+            homepassid=KPRO_DEFAULT_HOMEPASSID,
         )
 
         if result.status == "needs_login":
@@ -16046,8 +16505,10 @@ async def send_kpro_auto_update(context: ContextTypes.DEFAULT_TYPE) -> None:
         sync_line = build_kpro_gsheet_caption_line(sync_result, sync_error)
         caption = (
             "📊 AUTO KPRO/KRO FULFILLMENT ENDSTATE\n"
+            f"Territory: {KPRO_DEFAULT_TERRITORY}\n"
+            f"Area: {KPRO_DEFAULT_AREA}\n"
             f"Regional: {KPRO_DEFAULT_REGIONAL}\n"
-            f"Witel: {KPRO_DEFAULT_WITEL}\n"
+            f"Branch: {KPRO_DEFAULT_BRANCH}\n"
             f"Mode: {KPRO_DEFAULT_MODE}\n"
             f"Periode: {KPRO_DEFAULT_DATE_START} s/d {KPRO_DEFAULT_DATE_END}\n"
             f"Transaksi: {KPRO_DEFAULT_TRANSAKSI}\n"

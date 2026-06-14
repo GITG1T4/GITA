@@ -179,7 +179,7 @@ Laptop           -> development dan cadangan saja
 ```bash
 sudo mkdir -p /opt/sa-palangkaraya
 sudo chown -R "$USER:$USER" /opt/sa-palangkaraya
-git clone git@github.com:mnoor88150034/SA-PALANGKARAYA.git /opt/sa-palangkaraya
+git clone git@github.com:GITG1T4/GITA.git /opt/sa-palangkaraya
 cd /opt/sa-palangkaraya
 ```
 
@@ -534,7 +534,7 @@ ssh -T git@github-sa-palangkaraya
 Di **Git Version Control > Create**, gunakan:
 
 ```text
-Clone URL: git@github-sa-palangkaraya:mnoor88150034/SA-PALANGKARAYA.git
+Clone URL: git@github-sa-palangkaraya:GITG1T4/GITA.git
 Repository Path: repositories/sa-palangkaraya
 Repository Name: SA PALANGKARAYA
 ```

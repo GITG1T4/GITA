@@ -1,6 +1,8 @@
 from __future__ import annotations
 
 import asyncio
+import gzip
+import json
 import logging
 import os
 import socket
@@ -12,6 +14,7 @@ from typing import Any
 from dotenv import load_dotenv
 from telegram import Bot
 from telegram.error import TelegramError
+import requests
 
 ROOT = Path(__file__).resolve().parent
 load_dotenv(ROOT / ".env", encoding="utf-8-sig")
@@ -50,11 +53,133 @@ RETRY_SECONDS = max(30, env_int("KPRO_WORKER_RETRY_SECONDS", 300))
 STALE_MINUTES = max(10, env_int("KPRO_WORKER_STALE_MINUTES", 45))
 JOB_TYPE = os.getenv("KPRO_REMOTE_WORKER_JOB_TYPE", "KPRO_ENDSTATE").strip().upper()
 TOKEN = os.getenv("TELEGRAM_BOT_TOKEN", "").strip()
+WORKER_API_BASE_URL = os.getenv("KPRO_WORKER_API_BASE_URL", "").strip().rstrip("/")
+WORKER_API_TOKEN = os.getenv("KPRO_WORKER_API_TOKEN", "").strip()
+WORKER_API_TIMEOUT_SECONDS = max(10, env_int("KPRO_WORKER_API_TIMEOUT_SECONDS", 180))
 WORKER_LOCK_HANDLE: Any = None
 
 
 class KproSessionExpiredError(RuntimeError):
     """KPRO requires an interactive login and must not be retried automatically."""
+
+
+def worker_api_request(path: str, payload: dict[str, Any], *, gzip_payload: bool = False) -> dict[str, Any]:
+    if not WORKER_API_BASE_URL or not WORKER_API_TOKEN:
+        raise RuntimeError("KPRO worker API ArenHost belum dikonfigurasi")
+    headers = {"Authorization": f"Bearer {WORKER_API_TOKEN}"}
+    if gzip_payload:
+        body = gzip.compress(json.dumps(payload, ensure_ascii=False, default=str).encode("utf-8"))
+        headers["Content-Type"] = "application/json"
+        headers["Content-Encoding"] = "gzip"
+        response = requests.post(
+            f"{WORKER_API_BASE_URL}{path}",
+            data=body,
+            headers=headers,
+            timeout=WORKER_API_TIMEOUT_SECONDS,
+        )
+    else:
+        response = requests.post(
+            f"{WORKER_API_BASE_URL}{path}",
+            json=payload,
+            headers=headers,
+            timeout=WORKER_API_TIMEOUT_SECONDS,
+        )
+    response.raise_for_status()
+    result = response.json()
+    if not isinstance(result, dict) or result.get("ok") is not True:
+        raise RuntimeError(str(result.get("error") if isinstance(result, dict) else "invalid API response"))
+    return result
+
+
+def claim_job() -> dict[str, Any] | None:
+    if WORKER_API_BASE_URL:
+        return worker_api_request(
+            "/api/internal/kpro-worker/claim",
+            {"worker_id": WORKER_ID, "job_types": [JOB_TYPE]},
+        ).get("job")
+    return postgres_store.claim_integration_job(WORKER_ID, job_types=[JOB_TYPE])
+
+
+def complete_job(job_id: int, result: dict[str, Any]) -> bool:
+    if WORKER_API_BASE_URL:
+        return bool(
+            worker_api_request(
+                "/api/internal/kpro-worker/complete",
+                {"worker_id": WORKER_ID, "job_id": job_id, "result": result},
+            ).get("updated")
+        )
+    return postgres_store.complete_integration_job(job_id, WORKER_ID, result)
+
+
+def fail_job(
+    job_id: int,
+    error: str,
+    *,
+    retry_delay_seconds: int,
+    retryable: bool = True,
+) -> bool:
+    if WORKER_API_BASE_URL:
+        return bool(
+            worker_api_request(
+                "/api/internal/kpro-worker/fail",
+                {
+                    "worker_id": WORKER_ID,
+                    "job_id": job_id,
+                    "error": error,
+                    "retry_delay_seconds": retry_delay_seconds,
+                    "retryable": retryable,
+                },
+            ).get("updated")
+        )
+    return postgres_store.fail_integration_job(
+        job_id,
+        WORKER_ID,
+        error,
+        retry_delay_seconds=retry_delay_seconds,
+        retryable=retryable,
+    )
+
+
+def recover_jobs() -> int:
+    if WORKER_API_BASE_URL:
+        return int(
+            worker_api_request(
+                "/api/internal/kpro-worker/recover",
+                {"stale_minutes": STALE_MINUTES},
+            ).get("recovered")
+            or 0
+        )
+    return postgres_store.recover_stale_integration_jobs(stale_minutes=STALE_MINUTES)
+
+
+def persist_kpro_to_primary_database(values: list[list[Any]], payload: dict[str, Any]) -> dict[str, Any]:
+    filters = {
+        "territory": str(payload.get("territory") or bot_app.KPRO_DEFAULT_TERRITORY),
+        "area": str(payload.get("area") or bot_app.KPRO_DEFAULT_AREA),
+        "regional": str(payload.get("regional") or bot_app.KPRO_DEFAULT_REGIONAL),
+        "branch": str(payload.get("branch") or bot_app.KPRO_DEFAULT_BRANCH),
+        "mode": str(payload.get("mode") or bot_app.KPRO_DEFAULT_MODE),
+        "date_start": str(payload.get("date_start") or bot_app.KPRO_DEFAULT_DATE_START),
+        "date_end": str(payload.get("date_end") or bot_app.KPRO_DEFAULT_DATE_END),
+        "transaksi": str(payload.get("transaksi") or bot_app.KPRO_DEFAULT_TRANSAKSI),
+        "product": str(payload.get("product") or bot_app.KPRO_DEFAULT_PRODUCT),
+        "reseller": str(payload.get("reseller") or bot_app.KPRO_DEFAULT_RESELLER),
+        "tbg": str(payload.get("tbg") or bot_app.KPRO_DEFAULT_TBG),
+        "homepassid": str(payload.get("homepassid") or bot_app.KPRO_DEFAULT_HOMEPASSID),
+    }
+    if WORKER_API_BASE_URL:
+        return worker_api_request(
+            "/api/internal/kpro-worker/persist",
+            {"values": values, "filters": filters, "detail": "KPRO worker VPN"},
+            gzip_payload=True,
+        ).get("result") or {}
+    return bot_app.persist_integration_values_to_db(
+        integration="KPRO",
+        command="KPRO_ENDSTATE",
+        values=values,
+        filters=filters,
+        source="kpro_download",
+    )
 
 
 def acquire_singleton_lock() -> None:
@@ -125,13 +250,18 @@ async def process_kpro_job(telegram_bot: Bot, job: dict[str, Any]) -> dict[str, 
         timeout_ms=bot_app.KPRO_PAGE_TIMEOUT_SECONDS * 1000,
     )
     result = await client.capture_endstate(
+        territory=str(payload.get("territory") or bot_app.KPRO_DEFAULT_TERRITORY),
+        area=str(payload.get("area") or bot_app.KPRO_DEFAULT_AREA),
         regional=str(payload.get("regional") or bot_app.KPRO_DEFAULT_REGIONAL),
-        witel=str(payload.get("witel") or bot_app.KPRO_DEFAULT_WITEL),
+        branch=str(payload.get("branch") or bot_app.KPRO_DEFAULT_BRANCH),
         mode=str(payload.get("mode") or bot_app.KPRO_DEFAULT_MODE),
         date_start=str(payload.get("date_start") or bot_app.KPRO_DEFAULT_DATE_START),
         date_end=str(payload.get("date_end") or bot_app.KPRO_DEFAULT_DATE_END),
         transaksi=str(payload.get("transaksi") or bot_app.KPRO_DEFAULT_TRANSAKSI),
         product=str(payload.get("product") or bot_app.KPRO_DEFAULT_PRODUCT),
+        reseller=str(payload.get("reseller") or bot_app.KPRO_DEFAULT_RESELLER),
+        tbg=str(payload.get("tbg") or bot_app.KPRO_DEFAULT_TBG),
+        homepassid=str(payload.get("homepassid") or bot_app.KPRO_DEFAULT_HOMEPASSID),
     )
     if result.status == "needs_login":
         raise KproSessionExpiredError(
@@ -144,11 +274,16 @@ async def process_kpro_job(telegram_bot: Bot, job: dict[str, Any]) -> dict[str, 
     sync_error: str | None = None
     if result.download_path and result.download_path.exists():
         values = await asyncio.to_thread(bot_app.load_wfm_xlsx_values, result.download_path)
-        sync_result, sync_error = await bot_app.sync_kpro_values_to_gsheet_async(
-            values,
-            file_path=result.download_path,
-            screenshot_path=result.screenshot_path,
-        )
+        db_result = await asyncio.to_thread(persist_kpro_to_primary_database, values, payload)
+        if bot_app.KPRO_SYNC_TO_GSHEET:
+            sync_result, sync_error = await bot_app.run_gsheet_sync_with_retry(
+                "KPRO", bot_app.sync_kpro_values_to_gsheet, values
+            )
+        else:
+            sync_result = {"enabled": False}
+        if sync_result is None:
+            sync_result = {}
+        sync_result["db_result"] = db_result
     else:
         raise RuntimeError(
             "Capture KPRO tersedia, tetapi file detail XLS belum terunduh. "
@@ -178,8 +313,10 @@ async def process_kpro_job(telegram_bot: Bot, job: dict[str, Any]) -> dict[str, 
     caption = (
         "📊 KPRO FULFILLMENT ENDSTATE - WORKER VPN\n"
         f"Antrean: #{job_id}\n"
+        f"Territory: {payload.get('territory') or bot_app.KPRO_DEFAULT_TERRITORY}\n"
+        f"Area: {payload.get('area') or bot_app.KPRO_DEFAULT_AREA}\n"
         f"Regional: {payload.get('regional') or bot_app.KPRO_DEFAULT_REGIONAL}\n"
-        f"Witel: {payload.get('witel') or bot_app.KPRO_DEFAULT_WITEL}\n"
+        f"Branch: {payload.get('branch') or bot_app.KPRO_DEFAULT_BRANCH}\n"
         f"Periode: {payload.get('date_start') or bot_app.KPRO_DEFAULT_DATE_START} "
         f"s/d {payload.get('date_end') or bot_app.KPRO_DEFAULT_DATE_END}"
     )
@@ -243,7 +380,9 @@ async def process_kpro_job(telegram_bot: Bot, job: dict[str, Any]) -> dict[str, 
 async def run_worker() -> None:
     if not TOKEN:
         raise RuntimeError("TELEGRAM_BOT_TOKEN belum diisi")
-    if not postgres_store.is_write_enabled():
+    if WORKER_API_BASE_URL and not WORKER_API_TOKEN:
+        raise RuntimeError("KPRO_WORKER_API_TOKEN belum diisi")
+    if not WORKER_API_BASE_URL and not postgres_store.is_write_enabled():
         raise RuntimeError("DATABASE_URL/DB_WRITE_ENABLED belum aktif")
 
     logger.info("KPRO worker aktif id=%s poll=%ss", WORKER_ID, POLL_SECONDS)
@@ -253,37 +392,24 @@ async def run_worker() -> None:
             try:
                 now = asyncio.get_running_loop().time()
                 if now - last_recovery >= 300:
-                    recovered = await asyncio.to_thread(
-                        postgres_store.recover_stale_integration_jobs,
-                        stale_minutes=STALE_MINUTES,
-                    )
+                    recovered = await asyncio.to_thread(recover_jobs)
                     if recovered:
                         logger.warning("Memulihkan %s job worker yang stale", recovered)
                     last_recovery = now
 
-                job = await asyncio.to_thread(
-                    postgres_store.claim_integration_job,
-                    WORKER_ID,
-                    job_types=[JOB_TYPE],
-                )
+                job = await asyncio.to_thread(claim_job)
                 if not job:
                     await asyncio.sleep(POLL_SECONDS)
                     continue
                 logger.info("Memproses KPRO job #%s attempt=%s", job["id"], job["attempts"])
                 try:
                     result = await process_kpro_job(telegram_bot, job)
-                    await asyncio.to_thread(
-                        postgres_store.complete_integration_job,
-                        int(job["id"]),
-                        WORKER_ID,
-                        result,
-                    )
+                    await asyncio.to_thread(complete_job, int(job["id"]), result)
                 except KproSessionExpiredError as exc:
                     logger.warning("KPRO job #%s dihentikan: %s", job["id"], exc)
                     await asyncio.to_thread(
-                        postgres_store.fail_integration_job,
+                        fail_job,
                         int(job["id"]),
-                        WORKER_ID,
                         str(exc),
                         retry_delay_seconds=RETRY_SECONDS,
                         retryable=False,
@@ -310,9 +436,8 @@ async def run_worker() -> None:
                 except Exception as exc:
                     logger.exception("KPRO job #%s gagal", job["id"])
                     await asyncio.to_thread(
-                        postgres_store.fail_integration_job,
+                        fail_job,
                         int(job["id"]),
-                        WORKER_ID,
                         str(exc),
                         retry_delay_seconds=RETRY_SECONDS,
                     )
