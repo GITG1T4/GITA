@@ -570,6 +570,22 @@ class KproEndstateClient:
             await self._set_date("Start", date_start, index=0)
             await self._set_date("End", date_end, index=1)
             await self._ensure_date_values(date_start, date_end)
+            await self._ensure_endstate_filters(
+                {
+                    "Teritory": territory,
+                    "Area": area,
+                    "Regional": regional,
+                    "Branch": branch or witel,
+                    "Mode": mode,
+                    "Transaksi": transaksi,
+                    "Product": product,
+                    "Reseller": reseller,
+                    "TBG": tbg,
+                    "HOMEPASSID": homepassid,
+                },
+                date_start=date_start,
+                date_end=date_end,
+            )
 
             await self._click_submit()
             await self._wait_for_result()
@@ -982,6 +998,71 @@ class KproEndstateClient:
             f"Found={found}, Start={current_start}, End={current_end}"
         )
 
+    async def _ensure_endstate_filters(
+        self,
+        expected: dict[str, str],
+        *,
+        date_start: str,
+        date_end: str,
+    ) -> None:
+        """Verify the Fulfillment Endstate filter panel before Submit.
+
+        KPRO has several dropdowns with the same option labels. The safest
+        contract for this page is its visual order in the filter panel:
+        Teritory, Area, Regional, Branch, Mode, then Transaksi, Product,
+        Reseller, TBG, HOMEPASSID.
+        """
+        script = """([expected, dateStart, dateEnd]) => {
+            const clean = (text) => String(text || '').replace(/\\s+/g, ' ').trim();
+            const norm = (text) => clean(text).toLowerCase();
+            const visible = (el) => {
+                const style = window.getComputedStyle(el);
+                const rect = el.getBoundingClientRect();
+                return style.display !== 'none' && style.visibility !== 'hidden' && rect.width > 0 && rect.height > 0;
+            };
+            const selectedText = (select) => {
+                const opt = select.selectedOptions && select.selectedOptions[0];
+                return clean(opt?.textContent || opt?.value || select.value || '');
+            };
+            const selects = [...document.querySelectorAll('select')]
+                .filter(visible)
+                .map((select) => ({ select, rect: select.getBoundingClientRect(), text: selectedText(select) }))
+                .sort((a, b) => (Math.round(a.rect.top) - Math.round(b.rect.top)) || (a.rect.left - b.rect.left));
+            const labels = ['Teritory', 'Area', 'Regional', 'Branch', 'Mode', 'Transaksi', 'Product', 'Reseller', 'TBG', 'HOMEPASSID'];
+            const actual = {};
+            labels.forEach((label, idx) => {
+                actual[label] = selects[idx]?.text || '';
+            });
+            const mismatches = [];
+            for (const label of labels) {
+                const want = clean(expected[label]);
+                if (!want) continue;
+                const got = clean(actual[label]);
+                if (norm(got) !== norm(want)) mismatches.push(`${label}: ${got || '-'} != ${want}`);
+            }
+
+            const dateInputs = [...document.querySelectorAll('input')]
+                .filter(visible)
+                .filter((input) => {
+                    const blob = norm(`${input.name} ${input.id} ${input.placeholder} ${input.type}`);
+                    return input.type === 'date'
+                        || blob.includes('start')
+                        || blob.includes('end')
+                        || /^\\d{4}-\\d{2}-\\d{2}$/.test(clean(input.value));
+                })
+                .map((input) => clean(input.value));
+            if ((dateInputs[0] || '') !== dateStart) mismatches.push(`Start: ${dateInputs[0] || '-'} != ${dateStart}`);
+            if ((dateInputs[1] || '') !== dateEnd) mismatches.push(`End: ${dateInputs[1] || '-'} != ${dateEnd}`);
+
+            return { ok: mismatches.length === 0, mismatches, actual, dateInputs };
+        }"""
+        state = await self.page.evaluate(script, [expected, date_start, date_end])
+        if isinstance(state, dict) and state.get("ok"):
+            return
+        mismatches = state.get("mismatches", []) if isinstance(state, dict) else []
+        detail = "; ".join(str(item) for item in mismatches) or "filter tidak terbaca"
+        raise RuntimeError(f"Filter KPRO tidak sesuai sebelum Submit: {detail}")
+
     async def _click_submit(self) -> None:
         clicked = False
         for selector in (
@@ -1155,6 +1236,8 @@ class KproEndstateClient:
                     x: rect.left + rect.width / 2,
                     y: rect.top + rect.height / 2,
                     text: clean(target.textContent),
+                    rowLabel: 'NASIONAL',
+                    columnLabel: 'Total',
                     tag: clickable.tagName,
                     clickableText: clean(clickable.textContent || clickable.value || ''),
                     href: clickable.getAttribute('href') || '',
@@ -1169,49 +1252,37 @@ class KproEndstateClient:
                     return { table, rows, score };
                 })
                 .sort((a, b) => b.score - a.score);
-            const table = tables.length ? tables[0].table : null;
-            if (!table) return false;
-            const rows = [...table.querySelectorAll('tr')].filter(visible);
-
-            const matrix = rows.map((tr) => [...tr.querySelectorAll('td, th')].filter(visible));
-            const headerRows = matrix.slice(0, Math.min(matrix.length, 4));
-            let totalIndex = -1;
-            for (const headerCells of headerRows) {
-                const idx = headerCells.findIndex((cell) => /^total$/i.test(clean(cell.textContent)));
-                if (idx >= 0) {
-                    totalIndex = idx;
-                }
-            }
-            const nasionalRow = matrix.find((cells) => /nasional/i.test(cells.map((cell) => cell.textContent || '').join(' ')));
-            if (nasionalRow) {
-                if (totalIndex >= 0 && nasionalRow[totalIndex] && numeric(nasionalRow[totalIndex].textContent)) {
-                    return targetInfo(nasionalRow[totalIndex]);
-                }
-                const clickableNumeric = nasionalRow
-                    .filter((cell) => numeric(cell.textContent))
+            for (const { table } of tables) {
+                const rows = [...table.querySelectorAll('tr')].filter(visible);
+                const cells = rows.flatMap((row) => [...row.querySelectorAll('td, th')].filter(visible));
+                const totalHeaders = cells
+                    .filter((cell) => /^total$/i.test(clean(cell.textContent)))
                     .map((cell) => ({ cell, rect: cell.getBoundingClientRect() }))
-                    .filter((item) => item.rect.width > 0 && item.rect.height > 0)
-                    .filter((item) => item.cell.matches('a, button, [onclick], [role="button"]') || item.cell.querySelector('a, button, [onclick], [role="button"]'))
-                    .sort((a, b) => b.rect.right - a.rect.right)[0]?.cell;
-                if (clickableNumeric) return targetInfo(clickableNumeric);
-                const rightmostNumeric = nasionalRow
-                    .filter((cell) => numeric(cell.textContent))
-                    .map((cell) => ({ cell, rect: cell.getBoundingClientRect() }))
-                    .filter((item) => item.rect.width > 0 && item.rect.height > 0)
-                    .sort((a, b) => b.rect.right - a.rect.right)[0]?.cell;
-                if (rightmostNumeric) return targetInfo(rightmostNumeric);
-            }
+                    .sort((a, b) => b.rect.right - a.rect.right);
+                const totalHeader = totalHeaders[0];
+                if (!totalHeader) continue;
 
-            let row = [...rows].reverse().find((tr) => /nasional/i.test(tr.textContent || '')) || [...rows].reverse().find((tr) => {
-                return [...tr.querySelectorAll('td, th')].some((cell) => numeric(cell.textContent));
-            });
-            if (!row) return false;
-            const cells = [...row.querySelectorAll('td, th')]
-                .filter(visible)
-                .filter((cell) => numeric(cell.textContent));
-            if (!cells.length) return false;
-            const target = cells[cells.length - 1];
-            return targetInfo(target);
+                const nasionalRows = rows.filter((row) => {
+                    const rowCells = [...row.querySelectorAll('td, th')].filter(visible);
+                    return rowCells.some((cell, idx) => idx <= 1 && /^nasional$/i.test(clean(cell.textContent)));
+                });
+                const nasionalRow = nasionalRows[nasionalRows.length - 1];
+                if (!nasionalRow) continue;
+
+                const headerCenter = totalHeader.rect.left + totalHeader.rect.width / 2;
+                const numericCells = [...nasionalRow.querySelectorAll('td, th')]
+                    .filter(visible)
+                    .filter((cell) => numeric(cell.textContent))
+                    .map((cell) => ({ cell, rect: cell.getBoundingClientRect() }));
+                const exact = numericCells.find((item) => headerCenter >= item.rect.left - 3 && headerCenter <= item.rect.right + 3);
+                if (exact) return targetInfo(exact.cell);
+
+                const rightAligned = numericCells
+                    .filter((item) => Math.abs(item.rect.right - totalHeader.rect.right) <= Math.max(8, totalHeader.rect.width * 0.4))
+                    .sort((a, b) => Math.abs(a.rect.right - totalHeader.rect.right) - Math.abs(b.rect.right - totalHeader.rect.right))[0];
+                if (rightAligned) return targetInfo(rightAligned.cell);
+            }
+            return false;
         }"""
         try:
             target = await self.page.evaluate(script)
