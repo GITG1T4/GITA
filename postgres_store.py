@@ -77,13 +77,14 @@ def _connect() -> psycopg.Connection:
     statement_timeout = max(1000, _env_int("DB_STATEMENT_TIMEOUT_SECONDS", 15000))
     retry_count = max(1, _env_int("DB_CONNECT_RETRY_COUNT", 3))
     retry_delay = max(0.2, _env_int("DB_CONNECT_RETRY_DELAY_MS", 800) / 1000)
+    sslmode = _env_value("DB_SSLMODE", "require") or "require"
     last_error: Exception | None = None
     for attempt in range(retry_count):
         try:
             return psycopg.connect(
                 database_url,
                 connect_timeout=connect_timeout,
-                sslmode="require",
+                sslmode=sslmode,
                 options=f"-c statement_timeout={statement_timeout}",
             )
         except psycopg.OperationalError as exc:
