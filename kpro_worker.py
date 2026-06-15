@@ -63,6 +63,41 @@ class KproSessionExpiredError(RuntimeError):
     """KPRO requires an interactive login and must not be retried automatically."""
 
 
+def resolved_kpro_filters(payload: dict[str, Any]) -> dict[str, str]:
+    """Return the filter profile used by the VPN worker.
+
+    Production queues may contain stale filters from an older ArenHost
+    deployment. By default the local VPN worker owns the canonical KPRO
+    profile so queued payloads cannot silently switch back to CREATE/INDIHOME.
+    """
+    force_defaults = os.getenv("KPRO_WORKER_FORCE_DEFAULT_FILTERS", "true").strip().lower() in {
+        "1",
+        "true",
+        "yes",
+        "on",
+    }
+
+    def value(key: str, default: str) -> str:
+        if force_defaults:
+            return str(default)
+        return str(payload.get(key) or default)
+
+    return {
+        "territory": value("territory", bot_app.KPRO_DEFAULT_TERRITORY),
+        "area": value("area", bot_app.KPRO_DEFAULT_AREA),
+        "regional": value("regional", bot_app.KPRO_DEFAULT_REGIONAL),
+        "branch": value("branch", bot_app.KPRO_DEFAULT_BRANCH),
+        "mode": value("mode", bot_app.KPRO_DEFAULT_MODE),
+        "date_start": value("date_start", bot_app.KPRO_DEFAULT_DATE_START),
+        "date_end": value("date_end", bot_app.KPRO_DEFAULT_DATE_END),
+        "transaksi": value("transaksi", bot_app.KPRO_DEFAULT_TRANSAKSI),
+        "product": value("product", bot_app.KPRO_DEFAULT_PRODUCT),
+        "reseller": value("reseller", bot_app.KPRO_DEFAULT_RESELLER),
+        "tbg": value("tbg", bot_app.KPRO_DEFAULT_TBG),
+        "homepassid": value("homepassid", bot_app.KPRO_DEFAULT_HOMEPASSID),
+    }
+
+
 def worker_api_request(path: str, payload: dict[str, Any], *, gzip_payload: bool = False) -> dict[str, Any]:
     if not WORKER_API_BASE_URL or not WORKER_API_TOKEN:
         raise RuntimeError("KPRO worker API ArenHost belum dikonfigurasi")
@@ -153,20 +188,7 @@ def recover_jobs() -> int:
 
 
 def persist_kpro_to_primary_database(values: list[list[Any]], payload: dict[str, Any]) -> dict[str, Any]:
-    filters = {
-        "territory": str(payload.get("territory") or bot_app.KPRO_DEFAULT_TERRITORY),
-        "area": str(payload.get("area") or bot_app.KPRO_DEFAULT_AREA),
-        "regional": str(payload.get("regional") or bot_app.KPRO_DEFAULT_REGIONAL),
-        "branch": str(payload.get("branch") or bot_app.KPRO_DEFAULT_BRANCH),
-        "mode": str(payload.get("mode") or bot_app.KPRO_DEFAULT_MODE),
-        "date_start": str(payload.get("date_start") or bot_app.KPRO_DEFAULT_DATE_START),
-        "date_end": str(payload.get("date_end") or bot_app.KPRO_DEFAULT_DATE_END),
-        "transaksi": str(payload.get("transaksi") or bot_app.KPRO_DEFAULT_TRANSAKSI),
-        "product": str(payload.get("product") or bot_app.KPRO_DEFAULT_PRODUCT),
-        "reseller": str(payload.get("reseller") or bot_app.KPRO_DEFAULT_RESELLER),
-        "tbg": str(payload.get("tbg") or bot_app.KPRO_DEFAULT_TBG),
-        "homepassid": str(payload.get("homepassid") or bot_app.KPRO_DEFAULT_HOMEPASSID),
-    }
+    filters = resolved_kpro_filters(payload)
     if WORKER_API_BASE_URL:
         return worker_api_request(
             "/api/internal/kpro-worker/persist",
@@ -226,6 +248,7 @@ def target_chat_ids(job: dict[str, Any]) -> list[str]:
 async def process_kpro_job(telegram_bot: Bot, job: dict[str, Any]) -> dict[str, Any]:
     job_id = int(job["id"])
     payload = job.get("payload") if isinstance(job.get("payload"), dict) else {}
+    filters = resolved_kpro_filters(payload)
     chats = target_chat_ids(job)
     thread_id = job.get("requested_thread_id")
     if int(job.get("attempts") or 0) <= 1:
@@ -250,18 +273,18 @@ async def process_kpro_job(telegram_bot: Bot, job: dict[str, Any]) -> dict[str, 
         timeout_ms=bot_app.KPRO_PAGE_TIMEOUT_SECONDS * 1000,
     )
     result = await client.capture_endstate(
-        territory=str(payload.get("territory") or bot_app.KPRO_DEFAULT_TERRITORY),
-        area=str(payload.get("area") or bot_app.KPRO_DEFAULT_AREA),
-        regional=str(payload.get("regional") or bot_app.KPRO_DEFAULT_REGIONAL),
-        branch=str(payload.get("branch") or bot_app.KPRO_DEFAULT_BRANCH),
-        mode=str(payload.get("mode") or bot_app.KPRO_DEFAULT_MODE),
-        date_start=str(payload.get("date_start") or bot_app.KPRO_DEFAULT_DATE_START),
-        date_end=str(payload.get("date_end") or bot_app.KPRO_DEFAULT_DATE_END),
-        transaksi=str(payload.get("transaksi") or bot_app.KPRO_DEFAULT_TRANSAKSI),
-        product=str(payload.get("product") or bot_app.KPRO_DEFAULT_PRODUCT),
-        reseller=str(payload.get("reseller") or bot_app.KPRO_DEFAULT_RESELLER),
-        tbg=str(payload.get("tbg") or bot_app.KPRO_DEFAULT_TBG),
-        homepassid=str(payload.get("homepassid") or bot_app.KPRO_DEFAULT_HOMEPASSID),
+        territory=filters["territory"],
+        area=filters["area"],
+        regional=filters["regional"],
+        branch=filters["branch"],
+        mode=filters["mode"],
+        date_start=filters["date_start"],
+        date_end=filters["date_end"],
+        transaksi=filters["transaksi"],
+        product=filters["product"],
+        reseller=filters["reseller"],
+        tbg=filters["tbg"],
+        homepassid=filters["homepassid"],
     )
     if result.status == "needs_login":
         raise KproSessionExpiredError(
@@ -313,12 +336,11 @@ async def process_kpro_job(telegram_bot: Bot, job: dict[str, Any]) -> dict[str, 
     caption = (
         "📊 KPRO FULFILLMENT ENDSTATE - WORKER VPN\n"
         f"Antrean: #{job_id}\n"
-        f"Territory: {payload.get('territory') or bot_app.KPRO_DEFAULT_TERRITORY}\n"
-        f"Area: {payload.get('area') or bot_app.KPRO_DEFAULT_AREA}\n"
-        f"Regional: {payload.get('regional') or bot_app.KPRO_DEFAULT_REGIONAL}\n"
-        f"Branch: {payload.get('branch') or bot_app.KPRO_DEFAULT_BRANCH}\n"
-        f"Periode: {payload.get('date_start') or bot_app.KPRO_DEFAULT_DATE_START} "
-        f"s/d {payload.get('date_end') or bot_app.KPRO_DEFAULT_DATE_END}"
+        f"Territory: {filters['territory']}\n"
+        f"Area: {filters['area']}\n"
+        f"Regional: {filters['regional']}\n"
+        f"Branch: {filters['branch']}\n"
+        f"Periode: {filters['date_start']} s/d {filters['date_end']}"
     )
     if sync_line:
         caption += f"\n{sync_line}"

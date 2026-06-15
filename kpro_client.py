@@ -543,7 +543,7 @@ class KproEndstateClient:
 
         await self._open()
         try:
-            await self.page.goto(self.endstate_url, wait_until="domcontentloaded", timeout=self.timeout_ms)
+            await self._goto_with_retry(self.endstate_url)
             await self._wait_after_navigation()
             if await self._is_login_or_otp_page():
                 return KproCaptureResult(
@@ -552,6 +552,11 @@ class KproEndstateClient:
                     current_url=self.page.url,
                 )
 
+            # KPRO starts a default national query while the page is opening.
+            # Wait until that request and its overlay are fully finished before
+            # changing filters, otherwise its late response can overwrite the
+            # Palangkaraya result after Submit.
+            await self._wait_for_kpro_idle(min_wait_ms=1000)
             await self._set_select("Teritory", territory)
             await self._set_select("Area", area)
             await self._set_select("Regional", regional)
@@ -589,6 +594,7 @@ class KproEndstateClient:
 
             await self._click_submit()
             await self._wait_for_result()
+            await self._ensure_result_scope(branch or witel)
             clicked_total, download_path = await self._click_bottom_right_total()
             if clicked_total:
                 await self._wait_for_kpro_idle()
@@ -621,7 +627,7 @@ class KproEndstateClient:
 
         await self._open()
         try:
-            await self.page.goto(self.endstate_url, wait_until="domcontentloaded", timeout=self.timeout_ms)
+            await self._goto_with_retry(self.endstate_url)
             await self._wait_after_navigation()
             if await self._is_login_or_otp_page():
                 return KproCaptureResult(
@@ -675,6 +681,20 @@ class KproEndstateClient:
             return True
         text = await self._body_text()
         return "login to your account" in text or "captcha" in text and "sign in" in text or "otp" in text
+
+    async def _goto_with_retry(self, url: str, *, attempts: int = 3) -> None:
+        last_error: Exception | None = None
+        for attempt in range(1, attempts + 1):
+            try:
+                await self.page.goto(url, wait_until="domcontentloaded", timeout=self.timeout_ms)
+                return
+            except Exception as exc:
+                last_error = exc
+                if attempt >= attempts:
+                    break
+                await self._wait_soft(2500 * attempt)
+        if last_error is not None:
+            raise last_error
 
     async def _set_select(self, label: str, expected: str) -> None:
         if not expected:
@@ -1064,6 +1084,7 @@ class KproEndstateClient:
         raise RuntimeError(f"Filter KPRO tidak sesuai sebelum Submit: {detail}")
 
     async def _click_submit(self) -> None:
+        response_timeout_ms = max(self.timeout_ms, 180_000)
         clicked = False
         for selector in (
             "button:has-text('Submit')",
@@ -1075,7 +1096,14 @@ class KproEndstateClient:
                 locator = self.page.locator(selector).first
                 if await locator.count() > 0:
                     await locator.scroll_into_view_if_needed(timeout=5000)
-                    await locator.click(timeout=8000, force=True)
+                    async with self.page.expect_response(
+                        lambda response: (
+                            "/kpro/newteknisi/datafulendstate" in response.url
+                            and response.request.method == "POST"
+                        ),
+                        timeout=response_timeout_ms,
+                    ):
+                        await locator.click(timeout=8000, force=True)
                     clicked = True
                     break
             except Exception:
@@ -1110,6 +1138,41 @@ class KproEndstateClient:
             raise RuntimeError("Tombol Submit KPRO tidak ditemukan.")
         await self._wait_after_navigation()
 
+    async def _ensure_result_scope(self, branch: str) -> None:
+        """Reject a late national response before attempting the XLS export."""
+        if not branch or branch.strip().upper() == "ALL":
+            return
+        state = await self.page.evaluate(
+            """() => {
+                const clean = (text) => String(text || '').replace(/\\s+/g, ' ').trim();
+                const visible = (el) => {
+                    const style = window.getComputedStyle(el);
+                    const rect = el.getBoundingClientRect();
+                    return style.display !== 'none' && style.visibility !== 'hidden'
+                        && rect.width > 0 && rect.height > 0;
+                };
+                const tables = [...document.querySelectorAll('table')]
+                    .filter(visible)
+                    .sort((a, b) => b.querySelectorAll('td, th').length - a.querySelectorAll('td, th').length);
+                const rows = tables[0] ? [...tables[0].querySelectorAll('tr')].filter(visible) : [];
+                const labels = rows.map((row) => clean(row.querySelector('td, th')?.textContent || ''));
+                return {
+                    regionalRows: labels.filter((label) => /^REGIONAL\\s+\\d+$/i.test(label)),
+                    stoRows: labels.filter((label) => /^[A-Z]{2,4}$/.test(label)),
+                    tail: labels.slice(-5),
+                };
+            }"""
+        )
+        regional_rows = state.get("regionalRows", []) if isinstance(state, dict) else []
+        sto_rows = state.get("stoRows", []) if isinstance(state, dict) else []
+        if regional_rows or not sto_rows:
+            tail = state.get("tail", []) if isinstance(state, dict) else []
+            raise RuntimeError(
+                "Hasil KPRO tidak mengikuti filter Branch "
+                f"{branch}; respons nasional terlambat terdeteksi. "
+                f"Baris akhir: {tail}"
+            )
+
     async def _get_result_state(self) -> dict[str, Any]:
         script = """() => {
             const clean = (text) => String(text || '').replace(/\\s+/g, ' ').trim();
@@ -1133,8 +1196,6 @@ class KproEndstateClient:
                     return !text || /please wait|loading|memuat|processing|harap tunggu/.test(text);
                 });
             });
-            const loadingByText = [...document.querySelectorAll('body *')]
-                .some((el) => /please wait|loading|memuat|processing|harap tunggu/.test(visibleText(el)));
             const tables = [...document.querySelectorAll('table')]
                 .filter(visible)
                 .map((table) => {
@@ -1154,7 +1215,7 @@ class KproEndstateClient:
                 nasionalTotal = clean(numericCells[numericCells.length - 1]?.textContent || '');
             }
             return {
-                loading: Boolean(loadingBySelector || loadingByText),
+                loading: Boolean(loadingBySelector),
                 hasRegional: body.includes('regional'),
                 hasNasional: Boolean(nasionalRow),
                 hasTotal: body.includes('total'),
@@ -1181,7 +1242,7 @@ class KproEndstateClient:
                 and state.get("hasTotal")
                 and bool(state.get("nasionalTotal"))
             )
-            if state.get("loading") and not ready:
+            if state.get("loading"):
                 quiet_ticks = 0
                 await self._wait_soft(900)
                 continue
@@ -1260,7 +1321,6 @@ class KproEndstateClient:
                     .map((cell) => ({ cell, rect: cell.getBoundingClientRect() }))
                     .sort((a, b) => b.rect.right - a.rect.right);
                 const totalHeader = totalHeaders[0];
-                if (!totalHeader) continue;
 
                 const nasionalRows = rows.filter((row) => {
                     const rowCells = [...row.querySelectorAll('td, th')].filter(visible);
@@ -1269,11 +1329,21 @@ class KproEndstateClient:
                 const nasionalRow = nasionalRows[nasionalRows.length - 1];
                 if (!nasionalRow) continue;
 
-                const headerCenter = totalHeader.rect.left + totalHeader.rect.width / 2;
                 const numericCells = [...nasionalRow.querySelectorAll('td, th')]
                     .filter(visible)
                     .filter((cell) => numeric(cell.textContent))
                     .map((cell) => ({ cell, rect: cell.getBoundingClientRect() }));
+                if (!numericCells.length) continue;
+
+                // The KPRO table occasionally renders the Total header in a
+                // different header row. The required export trigger is still
+                // unambiguous: the rightmost numeric cell of NASIONAL.
+                if (!totalHeader) {
+                    numericCells.sort((a, b) => b.rect.right - a.rect.right);
+                    return targetInfo(numericCells[0].cell);
+                }
+
+                const headerCenter = totalHeader.rect.left + totalHeader.rect.width / 2;
                 const exact = numericCells.find((item) => headerCenter >= item.rect.left - 3 && headerCenter <= item.rect.right + 3);
                 if (exact) return targetInfo(exact.cell);
 
@@ -1281,6 +1351,9 @@ class KproEndstateClient:
                     .filter((item) => Math.abs(item.rect.right - totalHeader.rect.right) <= Math.max(8, totalHeader.rect.width * 0.4))
                     .sort((a, b) => Math.abs(a.rect.right - totalHeader.rect.right) - Math.abs(b.rect.right - totalHeader.rect.right))[0];
                 if (rightAligned) return targetInfo(rightAligned.cell);
+
+                numericCells.sort((a, b) => b.rect.right - a.rect.right);
+                return targetInfo(numericCells[0].cell);
             }
             return false;
         }"""
@@ -1351,51 +1424,30 @@ class KproEndstateClient:
             except Exception:
                 return False
 
-        # A wrong/unclickable total cell must not block the worker for several
-        # minutes before trying the next click strategy.
         try:
-            timeout_seconds = int(os.getenv("KPRO_DOWNLOAD_TIMEOUT_SECONDS", "30"))
+            timeout_seconds = int(os.getenv("KPRO_DOWNLOAD_TIMEOUT_SECONDS", "600"))
         except ValueError:
-            timeout_seconds = 30
-        timeout_ms = max(10_000, min(timeout_seconds, 90) * 1000)
-        clicked_any = False
-        for attempt in range(1, 4):
-            target = await self._find_bottom_right_total_target()
-            if not target:
-                if clicked_any:
-                    return True, None
-                return False, None
+            timeout_seconds = 600
+        timeout_ms = max(30_000, min(timeout_seconds, 900) * 1000)
+        target = await self._find_bottom_right_total_target()
+        if not target:
+            return False, None
 
-            x = float(target.get("x") or 0)
-            y = float(target.get("y") or 0)
-            if x <= 0 or y <= 0:
-                if clicked_any:
-                    return True, None
-                return False, None
+        x = float(target.get("x") or 0)
+        y = float(target.get("y") or 0)
+        if x <= 0 or y <= 0:
+            return False, None
 
-            try:
-                async with self.page.expect_download(timeout=timeout_ms) as download_info:
-                    if attempt == 1:
-                        clicked = await direct_anchor_click(target)
-                        if not clicked:
-                            await self.page.mouse.click(x, y)
-                    elif attempt == 2:
-                        await dom_click(x, y)
-                    else:
-                        await self.page.mouse.dblclick(x, y)
-                clicked_any = True
-                return True, await save_download(await download_info.value)
-            except PlaywrightTimeoutError:
-                clicked_any = True
-                await self._wait_soft(1500 * attempt)
-                continue
-            except Exception:
-                clicked_any = True
-                await dom_click(x, y)
-                await self._wait_soft(1500 * attempt)
-                continue
-
-        return clicked_any, None
+        # KPRO generates the XLS asynchronously after the exact NASIONAL x
+        # Total click. Large result sets can take several minutes. Click once
+        # only; repeated clicks create concurrent exports and make the result
+        # slower or unreliable.
+        try:
+            async with self.page.expect_download(timeout=timeout_ms) as download_info:
+                await self.page.mouse.click(x, y)
+            return True, await save_download(await download_info.value)
+        except PlaywrightTimeoutError:
+            return True, None
 
     async def _extract_largest_table_values(self) -> list[list[str]]:
         script = """() => {
