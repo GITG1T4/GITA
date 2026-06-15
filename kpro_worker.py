@@ -14,6 +14,7 @@ from typing import Any
 from dotenv import load_dotenv
 from telegram import Bot
 from telegram.error import TelegramError
+from telegram.request import HTTPXRequest
 import requests
 
 ROOT = Path(__file__).resolve().parent
@@ -53,6 +54,8 @@ RETRY_SECONDS = max(30, env_int("KPRO_WORKER_RETRY_SECONDS", 300))
 STALE_MINUTES = max(10, env_int("KPRO_WORKER_STALE_MINUTES", 45))
 JOB_TYPE = os.getenv("KPRO_REMOTE_WORKER_JOB_TYPE", "KPRO_ENDSTATE").strip().upper()
 TOKEN = os.getenv("TELEGRAM_BOT_TOKEN", "").strip()
+TELEGRAM_MEDIA_TIMEOUT_SECONDS = max(30, env_int("KPRO_TELEGRAM_MEDIA_TIMEOUT_SECONDS", 180))
+TELEGRAM_UPLOAD_ATTEMPTS = max(1, min(env_int("KPRO_TELEGRAM_UPLOAD_ATTEMPTS", 2), 3))
 WORKER_API_BASE_URL = os.getenv("KPRO_WORKER_API_BASE_URL", "").strip().rstrip("/")
 WORKER_API_TOKEN = os.getenv("KPRO_WORKER_API_TOKEN", "").strip()
 WORKER_API_TIMEOUT_SECONDS = max(10, env_int("KPRO_WORKER_API_TIMEOUT_SECONDS", 180))
@@ -236,6 +239,43 @@ async def send_message(telegram_bot: Bot, chat_id: str, text: str, thread_id: in
     await telegram_bot.send_message(chat_id=chat_id, text=text, **kwargs)
 
 
+async def send_document_with_retry(
+    telegram_bot: Bot,
+    *,
+    chat_id: str,
+    path: Path,
+    caption: str,
+    message_thread_id: int | None = None,
+) -> None:
+    kwargs: dict[str, Any] = {
+        "chat_id": chat_id,
+        "filename": path.name,
+        "caption": caption,
+    }
+    if message_thread_id:
+        kwargs["message_thread_id"] = int(message_thread_id)
+
+    last_error: TelegramError | None = None
+    for attempt in range(1, TELEGRAM_UPLOAD_ATTEMPTS + 1):
+        try:
+            with path.open("rb") as document:
+                await telegram_bot.send_document(document=document, **kwargs)
+            return
+        except TelegramError as exc:
+            last_error = exc
+            if attempt >= TELEGRAM_UPLOAD_ATTEMPTS:
+                break
+            logger.warning(
+                "Upload dokumen KPRO ke %s gagal; mencoba ulang (%s/%s)",
+                chat_id,
+                attempt + 1,
+                TELEGRAM_UPLOAD_ATTEMPTS,
+            )
+            await asyncio.sleep(3 * attempt)
+    if last_error is not None:
+        raise last_error
+
+
 def target_chat_ids(job: dict[str, Any]) -> list[str]:
     payload = job.get("payload") if isinstance(job.get("payload"), dict) else {}
     values = [str(item).strip() for item in payload.get("target_chat_ids", []) if str(item).strip()]
@@ -360,14 +400,13 @@ async def process_kpro_job(telegram_bot: Bot, job: dict[str, Any]) -> dict[str, 
             with result.screenshot_path.open("rb") as photo:
                 await telegram_bot.send_photo(chat_id=chat_id, photo=photo, caption=caption, **kwargs)
             if result.download_path and result.download_path.exists() and not document_too_large:
-                with result.download_path.open("rb") as document:
-                    await telegram_bot.send_document(
-                        chat_id=chat_id,
-                        document=document,
-                        filename=result.download_path.name,
-                        caption="📥 File detail KPRO dari worker VPN.",
-                        **kwargs,
-                    )
+                await send_document_with_retry(
+                    telegram_bot,
+                    chat_id=chat_id,
+                    path=result.download_path,
+                    caption="File detail KPRO dari worker VPN.",
+                    message_thread_id=kwargs.get("message_thread_id"),
+                )
             if document_too_large:
                 await send_message(
                     telegram_bot,
@@ -408,7 +447,14 @@ async def run_worker() -> None:
         raise RuntimeError("DATABASE_URL/DB_WRITE_ENABLED belum aktif")
 
     logger.info("KPRO worker aktif id=%s poll=%ss", WORKER_ID, POLL_SECONDS)
-    async with Bot(token=TOKEN) as telegram_bot:
+    telegram_request = HTTPXRequest(
+        connect_timeout=30,
+        read_timeout=TELEGRAM_MEDIA_TIMEOUT_SECONDS,
+        write_timeout=TELEGRAM_MEDIA_TIMEOUT_SECONDS,
+        media_write_timeout=TELEGRAM_MEDIA_TIMEOUT_SECONDS,
+        pool_timeout=30,
+    )
+    async with Bot(token=TOKEN, request=telegram_request) as telegram_bot:
         last_recovery = 0.0
         while True:
             try:
