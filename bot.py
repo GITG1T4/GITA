@@ -376,6 +376,7 @@ WFM_GSHEET_CHUNK_SIZE = parse_env_int("WFM_GSHEET_CHUNK_SIZE", 1000)
 TACTICAL_LOGIN_URL = os.getenv("TACTICAL_LOGIN_URL", "https://tacticalpro.co.id/auth/login")
 TACTICAL_OTP_URL = os.getenv("TACTICAL_OTP_URL", "https://tacticalpro.co.id/auth/otp")
 TACTICAL_SUMMARY_URL = os.getenv("TACTICAL_SUMMARY_URL", "https://tacticalpro.co.id/lensa/summary3")
+TACTICAL_TECHNICIAN_URL = os.getenv("TACTICAL_TECHNICIAN_URL", "")
 TACTICAL_USERNAME = os.getenv("TACTICAL_USERNAME", "")
 TACTICAL_PASSWORD = os.getenv("TACTICAL_PASSWORD", "")
 TACTICAL_BROWSER = os.getenv("TACTICAL_BROWSER", "chromium")
@@ -396,6 +397,11 @@ TACTICAL_AUTO_SUMMARY_TARGET_CHAT_IDS = tuple(
     chat_id.strip()
     for chat_id in os.getenv("TACTICAL_AUTO_SUMMARY_TARGET_CHAT_IDS", "-1003652585127").split(",")
     if chat_id.strip()
+)
+TACTICAL_ATTENDANCE_SYNC_ENABLED = parse_env_bool("TACTICAL_ATTENDANCE_SYNC_ENABLED", False)
+TACTICAL_ATTENDANCE_SYNC_INTERVAL_MINUTES = max(
+    parse_env_int("TACTICAL_ATTENDANCE_SYNC_INTERVAL_MINUTES", 15),
+    5,
 )
 KPRO_LOGIN_URL = os.getenv("KPRO_LOGIN_URL", "https://kpro.telkom.co.id/kpro/public/login")
 KPRO_OTP_URL = os.getenv(
@@ -2112,6 +2118,19 @@ def get_teknisi_options(
                 postgres_store.normalize_name(row.get("full_name") or row.get("normalized_name") or "")
                 for row in attendance_rows
             }
+            tactical_rows = postgres_store.fetch_tactical_status_for_date(target)
+            technician_by_nik = {
+                postgres_store.normalize_nik(item.get("nik")): postgres_store.normalize_name(item.get("full_name"))
+                for item in postgres_store.fetch_technicians()
+                if postgres_store.normalize_nik(item.get("nik"))
+            }
+            for row in tactical_rows:
+                if not row.get("is_present"):
+                    continue
+                tactical_name = postgres_store.normalize_name(row.get("full_name"))
+                mapped_name = technician_by_nik.get(postgres_store.normalize_nik(row.get("nik")), "")
+                if mapped_name or tactical_name:
+                    hadir_keys.add(mapped_name or tactical_name)
             return [nama for nama in cleaned if postgres_store.normalize_name(nama) not in hadir_keys]
         except Exception as exc:
             mark_db_read_error(exc, "Filter teknisi tersedia Supabase")
@@ -9958,6 +9977,7 @@ def build_absen_stats(target_date: datetime | None = None) -> dict[str, Any]:
         try:
             technicians = postgres_store.fetch_technicians()
             attendance_rows = postgres_store.fetch_attendance_for_date(target)
+            tactical_rows = postgres_store.fetch_tactical_status_for_date(target)
             semua_teknisi = list(
                 dict.fromkeys(
                     normalize_text(item.get("full_name", ""))
@@ -9971,6 +9991,34 @@ def build_absen_stats(target_date: datetime | None = None) -> dict[str, Any]:
                 if not name:
                     continue
                 present_by_name.setdefault(name, row)
+                if name not in semua_teknisi:
+                    semua_teknisi.append(name)
+
+            technician_by_nik = {
+                postgres_store.normalize_nik(item.get("nik")): normalize_text(item.get("full_name", ""))
+                for item in technicians
+                if postgres_store.normalize_nik(item.get("nik"))
+            }
+            for row in tactical_rows:
+                if not row.get("is_present"):
+                    continue
+                name = technician_by_nik.get(
+                    postgres_store.normalize_nik(row.get("nik")),
+                    normalize_text(row.get("full_name", "")),
+                )
+                if not name:
+                    continue
+                present_by_name.setdefault(
+                    name,
+                    {
+                        "full_name": name,
+                        "nik": row.get("nik"),
+                        "is_late": False,
+                        "status_waktu": "TACTICAL",
+                        "status_absen": row.get("attendance_code") or "HADIR TACTICAL",
+                        "source": "TACTICAL",
+                    },
+                )
                 if name not in semua_teknisi:
                     semua_teknisi.append(name)
 
@@ -10927,6 +10975,7 @@ def build_menu_message() -> str:
             "/tacticalassurance - capture Summary Assurance Tactical (owner)",
             "/tacticalsummaryall - capture Provisioning + Assurance Tactical (owner)",
             "/tacticalstatus - cek session Tactical (owner)",
+            "/tacticalabsensync - sync absen Tactical ke database (owner)",
             "/kprologin - petunjuk login KPRO worker VPN lokal (owner)",
             "/kproendstate - capture Fulfillment Endstate KPRO (owner)",
             "/kprostatus - cek session KPRO (owner)",
@@ -12681,6 +12730,44 @@ async def tactical_status_command(update: Update, context: ContextTypes.DEFAULT_
     )
 
 
+async def tactical_absen_sync_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    if update.message is None:
+        return
+    if not is_owner_user(update):
+        await update.message.reply_text("⛔ Menu ini khusus owner.")
+        return
+
+    await log_bot_usage(update, "/tacticalabsensync", bot=context.bot)
+    await update.message.reply_text("⏳ Mengambil data absen Tactical dan menyimpan ke database...")
+    try:
+        imported, message = await sync_tactical_attendance_rows()
+    except Exception as exc:
+        logger.exception("Gagal sync absen Tactical manual", exc_info=exc)
+        await log_bot_usage(
+            update,
+            "/tacticalabsensync",
+            status="ERROR",
+            detail=str(exc)[:250],
+            bot=context.bot,
+        )
+        await update.message.reply_text(f"❌ Sync absen Tactical gagal.\n{str(exc)[:700]}")
+        return
+
+    status = "SUCCESS" if imported > 0 else "WARNING"
+    await log_bot_usage(
+        update,
+        "/tacticalabsensync",
+        status=status,
+        detail=message[:250],
+        bot=context.bot,
+    )
+    await update.message.reply_text(
+        "✅ Sync absen Tactical selesai.\n"
+        f"Data tersimpan/terupdate: {imported}\n"
+        f"Detail: {message}"
+    )
+
+
 async def cleanup_kpro_session(session_key: str | None) -> None:
     if not session_key:
         return
@@ -13426,6 +13513,91 @@ def parse_tactical_summary_args(args: list[str]) -> tuple[str, str]:
 def format_tactical_filter_value(value: str) -> str:
     parts = [part.strip() for part in re.split(r"[,|;]+", str(value or "")) if part.strip()]
     return ", ".join(parts) if parts else str(value or "-")
+
+
+def parse_tactical_technician_table(values: list[list[Any]] | None) -> list[dict[str, Any]]:
+    rows = values or []
+    header_index = -1
+    headers: list[str] = []
+    for index, row in enumerate(rows):
+        normalized = [normalize_text(cell).upper() for cell in row]
+        if "NIK" in normalized and any("NAMA TEKNISI" == cell or cell == "NAMA" for cell in normalized):
+            header_index = index
+            headers = normalized
+            break
+    if header_index < 0:
+        return []
+
+    aliases = {
+        "reg": ("REG",),
+        "witel": ("WITEL",),
+        "service_area": ("SERVICE AREA",),
+        "sektor": ("SEKTOR", "SECTOR"),
+        "sto": ("STO",),
+        "nik": ("NIK",),
+        "full_name": ("NAMA TEKNISI", "NAMA"),
+        "new_tactical": ("NEW TACTICAL",),
+        "unit": ("UNIT",),
+        "craft": ("CRAFT",),
+        "attendance_code": ("ABSEN", "ATTENDANCE"),
+        "presence_at": ("PRESENCE AT",),
+        "last_sync_at": ("LAST SYNC AT", "LAST SYNC"),
+    }
+    positions: dict[str, int] = {}
+    for key, candidates in aliases.items():
+        for candidate in candidates:
+            if candidate in headers:
+                positions[key] = headers.index(candidate)
+                break
+
+    parsed: list[dict[str, Any]] = []
+    for row in rows[header_index + 1 :]:
+        if not isinstance(row, list):
+            continue
+        record = {
+            key: normalize_text(row[position]) if position < len(row) else ""
+            for key, position in positions.items()
+        }
+        clean_nik = postgres_store.normalize_nik(record.get("nik"))
+        if not clean_nik:
+            continue
+        presence_at = parse_sheet_timestamp(record.get("presence_at"))
+        last_sync_at = parse_sheet_timestamp(record.get("last_sync_at"))
+        record.update(
+            {
+                "nik": clean_nik,
+                "presence_at": presence_at,
+                "last_sync_at": last_sync_at,
+                "status_date": (presence_at or last_sync_at or datetime.now(LOCAL_TIMEZONE)).date(),
+                "source": "TACTICAL_WEB",
+                "raw": dict(zip(headers, row)),
+            }
+        )
+        parsed.append(record)
+    return parsed
+
+
+async def sync_tactical_attendance_rows() -> tuple[int, str]:
+    if not TACTICAL_TECHNICIAN_URL:
+        return 0, "TACTICAL_TECHNICIAN_URL belum diisi"
+    client = TacticalSummaryClient(
+        login_url=TACTICAL_LOGIN_URL,
+        otp_url=TACTICAL_OTP_URL,
+        summary_url=TACTICAL_SUMMARY_URL,
+        storage_state_path=TACTICAL_STORAGE_STATE_PATH,
+        screenshot_dir=TACTICAL_SCREENSHOT_DIR,
+        browser_name=TACTICAL_BROWSER,
+        headless=TACTICAL_HEADLESS,
+        timeout_ms=TACTICAL_PAGE_TIMEOUT_SECONDS * 1000,
+    )
+    result = await client.fetch_technician_attendance(TACTICAL_TECHNICIAN_URL)
+    if result.status != "success":
+        return 0, result.message
+    rows = parse_tactical_technician_table(result.table_values)
+    if not rows:
+        return 0, "Header/detail teknisi Tactical tidak ditemukan"
+    imported = await asyncio.to_thread(postgres_store.upsert_tactical_daily_status_rows, rows)
+    return imported, f"{imported} status teknisi Tactical tersimpan"
 
 
 async def send_tactical_summary_capture(
@@ -16600,6 +16772,17 @@ async def send_tactical_auto_summary_all(context: ContextTypes.DEFAULT_TYPE) -> 
         )
 
 
+async def tactical_attendance_sync_job(context: ContextTypes.DEFAULT_TYPE) -> None:
+    try:
+        imported, message = await sync_tactical_attendance_rows()
+        if imported:
+            logger.info("Tactical attendance sync: %s", message)
+        else:
+            logger.warning("Tactical attendance sync dilewati/gagal: %s", message)
+    except Exception:
+        logger.exception("Tactical attendance sync gagal")
+
+
 async def sync_rekap_periodic(context: ContextTypes.DEFAULT_TYPE) -> None:
     try:
         await asyncio.to_thread(sync_absent_to_rekap)
@@ -16939,6 +17122,14 @@ def register_reminder_jobs(app: Application) -> None:
                 time=dt_time(hour=hour, minute=0, second=0, tzinfo=LOCAL_TIMEZONE),
                 name=f"tactical_auto_summary_all_{hour:02d}00",
             )
+
+    if TACTICAL_ATTENDANCE_SYNC_ENABLED and TACTICAL_TECHNICIAN_URL:
+        app.job_queue.run_repeating(
+            tactical_attendance_sync_job,
+            interval=TACTICAL_ATTENDANCE_SYNC_INTERVAL_MINUTES * 60,
+            first=90,
+            name="tactical_attendance_sync",
+        )
 
     if (
         KPRO_REPORT_CAPTURE_ENABLED
@@ -17282,6 +17473,8 @@ def main() -> None:
     app.add_handler(CommandHandler("bimaclose", bima_close_command))
     app.add_handler(CommandHandler("downloadwfm", download_wfm_command))
     app.add_handler(CommandHandler("tacticalstatus", tactical_status_command))
+    app.add_handler(CommandHandler("tacticalabsensync", tactical_absen_sync_command))
+    app.add_handler(CommandHandler("synctacticalabsen", tactical_absen_sync_command))
     app.add_handler(CommandHandler("tacticalsummary", tactical_summary_command))
     app.add_handler(CommandHandler("lensasummary", tactical_summary_command))
     app.add_handler(CommandHandler("tacticalassurance", tactical_assurance_command))

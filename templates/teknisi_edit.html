@@ -1,0 +1,56 @@
+{% extends "base.html" %}
+
+{% block page_title %}Edit Teknisi{% endblock %}
+
+{% block content %}
+<section class="surface-card">
+    <div class="section-heading">
+        <div>
+            <div class="eyebrow">Database Teknisi</div>
+            <h3>Edit {{ technician.full_name }}</h3>
+        </div>
+        <a class="ghost-btn" href="{{ url_for('teknisi_detail_by_id', technician_id=technician.id) }}">Kembali</a>
+    </div>
+    <form method="post" class="technician-edit-form">
+        <div class="profile-form-grid">
+            {% for key, label in [
+                ('full_name', 'Nama Teknisi'), ('nik', 'NIK'),
+                ('telegram_username', 'Username Telegram'), ('telegram_chat_id', 'Chat ID Telegram'),
+                ('job_id_real', 'Job ID Real'), ('job_tactical', 'Job ID Tactical'),
+                ('stream', 'Stream'), ('sto', 'STO'), ('service_area', 'Service Area'),
+                ('sub_area', 'Sub Area'), ('sektor', 'Sektor'), ('mitra', 'Mitra'),
+                ('unit', 'Unit'), ('craft', 'Craft'), ('vehicle_plate', 'Plat KBM')
+            ] %}
+            <label>
+                <span>{{ label }}</span>
+                <input name="{{ key }}" value="{{ technician[key] or '' }}">
+            </label>
+            {% endfor %}
+            <label class="form-span-2">
+                <span>Catatan</span>
+                <textarea name="notes" rows="4">{{ technician.notes or '' }}</textarea>
+            </label>
+            <label class="checkline">
+                <input type="checkbox" name="active" {% if technician.active %}checked{% endif %}>
+                Teknisi aktif
+            </label>
+        </div>
+
+        <div class="section-heading subsection-heading"><h3>Alker & Salker</h3></div>
+        <div class="profile-form-grid">
+            {% for asset in assets %}
+            <label>
+                <span>{{ asset.asset_name }}</span>
+                <input name="asset__{{ asset.asset_name }}" value="{{ asset.asset_value or '' }}">
+            </label>
+            {% else %}
+            <p>Data aset akan muncul setelah master DATA diimpor.</p>
+            {% endfor %}
+        </div>
+        <div class="action-row form-actions">
+            <button type="submit" class="primary-btn">Simpan Perubahan</button>
+            <a class="ghost-btn" href="{{ url_for('teknisi_detail_by_id', technician_id=technician.id) }}">Batal</a>
+        </div>
+    </form>
+</section>
+{% endblock %}

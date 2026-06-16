@@ -1611,6 +1611,78 @@ table thead th {
     line-height: 1.45;
 }
 
+.technician-kpis .metric-card {
+    min-height: 150px;
+}
+
+.technician-kpis small {
+    color: var(--muted);
+    line-height: 1.5;
+}
+
+.asset-grid {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(180px, 1fr));
+    gap: 10px;
+}
+
+.asset-item {
+    min-width: 0;
+    padding: 12px 14px;
+    border: 1px solid rgba(121, 160, 194, 0.14);
+    background: rgba(8, 18, 29, 0.72);
+}
+
+.asset-item span {
+    display: block;
+    color: var(--muted);
+    font-size: 0.75rem;
+    font-weight: 800;
+    text-transform: uppercase;
+}
+
+.asset-item strong {
+    display: block;
+    margin-top: 6px;
+    overflow-wrap: anywhere;
+}
+
+.technician-edit-form {
+    display: grid;
+    gap: 22px;
+}
+
+.profile-form-grid {
+    display: grid;
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    gap: 14px;
+}
+
+.profile-form-grid label {
+    display: grid;
+    gap: 8px;
+}
+
+.profile-form-grid label > span {
+    color: var(--muted);
+    font-size: 0.82rem;
+    font-weight: 800;
+}
+
+.form-span-2 {
+    grid-column: span 2;
+}
+
+.subsection-heading {
+    margin-top: 8px;
+    padding-top: 18px;
+    border-top: 1px solid var(--line);
+}
+
+.form-actions {
+    padding-top: 4px;
+}
+
 .prose-output {
     line-height: 1.7;
 }
@@ -2069,6 +2141,14 @@ table thead th {
     .ops-status-grid,
     .capture-status-grid {
         grid-template-columns: 1fr;
+    }
+
+    .profile-form-grid {
+        grid-template-columns: 1fr;
+    }
+
+    .form-span-2 {
+        grid-column: auto;
     }
 
     .sidebar {

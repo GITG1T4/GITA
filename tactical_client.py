@@ -518,6 +518,49 @@ class TacticalSummaryClient:
         finally:
             await self.close()
 
+    async def fetch_technician_attendance(self, technician_url: str) -> TacticalCaptureResult:
+        target_url = str(technician_url or "").strip()
+        if not target_url:
+            return TacticalCaptureResult("error", "TACTICAL_TECHNICIAN_URL belum diisi.")
+        if not self.storage_state_path.exists():
+            return TacticalCaptureResult(
+                "needs_login",
+                "Session Tactical belum tersimpan. Jalankan /tacticallogin dulu.",
+            )
+
+        await self._open()
+        try:
+            await self.page.goto(target_url, wait_until="domcontentloaded", timeout=self.timeout_ms)
+            await self._wait_soft(2200)
+            await self._wait_network_soft()
+            if await self._is_login_or_otp_page():
+                return TacticalCaptureResult(
+                    "needs_login",
+                    "Session Tactical expired saat membuka daftar teknisi.",
+                    current_url=self.page.url,
+                )
+            try:
+                await self.page.wait_for_function(
+                    """() => {
+                        const text = document.body ? document.body.innerText.toUpperCase() : '';
+                        return text.includes('NAMA TEKNISI')
+                            && text.includes('NIK')
+                            && text.includes('PRESENCE AT');
+                    }""",
+                    timeout=self.timeout_ms,
+                )
+            except Exception:
+                await self._wait_soft(3000)
+            table_values = await self._extract_visible_table_values()
+            return TacticalCaptureResult(
+                "success" if table_values else "error",
+                f"Daftar Tactical terbaca: {max(len(table_values) - 1, 0)} baris.",
+                current_url=self.page.url,
+                table_values=table_values,
+            )
+        finally:
+            await self.close()
+
     async def check_session_ready(self) -> TacticalCaptureResult:
         if not self.storage_state_path.exists():
             return TacticalCaptureResult(

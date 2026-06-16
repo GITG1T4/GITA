@@ -281,12 +281,20 @@ def build_db_technician_profiles(technicians: list[dict[str, Any]]) -> dict[str,
         raw_data = technician.get("raw") if isinstance(technician.get("raw"), dict) else {}
         real_job = bot.normalize_real_job_label(str(technician.get("job_id_real") or ""))
         profiles[name] = {
+            "id": technician.get("id"),
             "nik": str(technician.get("nik") or ""),
             "real_job": real_job,
-            "job_tactical": "",
+            "job_tactical": str(technician.get("job_tactical") or ""),
             "sto": str(technician.get("sto") or ""),
             "service_area": str(technician.get("service_area") or ""),
-            "mitra": "",
+            "sub_area": str(technician.get("sub_area") or ""),
+            "sektor": str(technician.get("sektor") or ""),
+            "mitra": str(technician.get("mitra") or ""),
+            "unit": str(technician.get("unit") or ""),
+            "craft": str(technician.get("craft") or ""),
+            "vehicle_plate": str(technician.get("vehicle_plate") or ""),
+            "notes": str(technician.get("notes") or ""),
+            "active": bool(technician.get("active")),
             "stream_default": str(technician.get("stream") or ""),
             "telegram_username": str(technician.get("telegram_username") or ""),
             "telegram_chat_id": str(technician.get("telegram_chat_id") or technician.get("chat_id") or technician.get("telegram_user_id") or ""),
@@ -395,6 +403,7 @@ def build_db_absen_stats(target_date: datetime | None = None) -> dict[str, Any]:
     target_label = target.strftime("%d/%m/%Y")
     technicians = postgres_store.fetch_technicians()
     attendance_rows = postgres_store.fetch_attendance_for_date(target)
+    tactical_rows = postgres_store.fetch_tactical_status_for_date(target)
     profiles = build_db_technician_profiles(technicians)
     semua_teknisi = list(dict.fromkeys([str(item.get("full_name") or "").strip() for item in technicians if item.get("full_name")]))
 
@@ -420,6 +429,34 @@ def build_db_absen_stats(target_date: datetime | None = None) -> dict[str, Any]:
                     "telegram_chat_id": str(row.get("chat_id") or row.get("telegram_user_id") or ""),
                 },
             )
+
+    technician_by_nik = {
+        postgres_store.normalize_nik(item.get("nik")): str(item.get("full_name") or "").strip()
+        for item in technicians
+        if postgres_store.normalize_nik(item.get("nik"))
+    }
+    for row in tactical_rows:
+        if not row.get("is_present"):
+            continue
+        name = technician_by_nik.get(
+            postgres_store.normalize_nik(row.get("nik")),
+            str(row.get("full_name") or "").strip(),
+        )
+        if not name:
+            continue
+        present_by_name.setdefault(
+            name,
+            {
+                "full_name": name,
+                "nik": row.get("nik"),
+                "status_absen": row.get("attendance_code") or "HADIR TACTICAL",
+                "status_waktu": "TACTICAL",
+                "is_late": False,
+                "source": "TACTICAL",
+            },
+        )
+        if name not in semua_teknisi:
+            semua_teknisi.append(name)
 
     hadir_set = set(present_by_name)
     total_count = len(semua_teknisi)
@@ -2045,6 +2082,7 @@ def build_db_teknisi_rows(target_date: datetime | None = None) -> list[dict[str,
     stats = build_db_absen_stats(target)
     technicians = postgres_store.fetch_technicians()
     today_rows = postgres_store.fetch_attendance_for_date(target)
+    tactical_rows = postgres_store.fetch_tactical_status_for_date(target)
     latest_rows = postgres_store.fetch_latest_attendance()
     today_by_name = {
         str(row.get("normalized_name") or postgres_store.normalize_name(row.get("full_name"))): row
@@ -2056,20 +2094,41 @@ def build_db_teknisi_rows(target_date: datetime | None = None) -> list[dict[str,
         for row in latest_rows
         if row.get("full_name")
     }
-    profile_map = build_db_technician_profiles(technicians)
+    today_by_nik = {
+        postgres_store.normalize_nik(row.get("nik")): row
+        for row in today_rows
+        if postgres_store.normalize_nik(row.get("nik"))
+    }
+    latest_by_nik = {
+        postgres_store.normalize_nik(row.get("nik")): row
+        for row in latest_rows
+        if postgres_store.normalize_nik(row.get("nik"))
+    }
+    tactical_by_nik = {
+        postgres_store.normalize_nik(row.get("nik")): row
+        for row in tactical_rows
+        if row.get("is_present") and postgres_store.normalize_nik(row.get("nik"))
+    }
     rows: list[dict[str, Any]] = []
 
-    for nama in stats["semua_teknisi"]:
+    for technician in technicians:
+        nama = str(technician.get("full_name") or "").strip()
+        if not nama:
+            continue
         normalized_name = postgres_store.normalize_name(nama)
-        profile = profile_map.get(nama) or {}
-        today_attendance = today_by_name.get(normalized_name)
-        latest = today_attendance or latest_by_name.get(normalized_name) or {}
+        profile = build_db_technician_profiles([technician]).get(nama) or {}
+        clean_nik = postgres_store.normalize_nik(technician.get("nik"))
+        today_attendance = today_by_nik.get(clean_nik) if clean_nik else None
+        today_attendance = today_attendance or today_by_name.get(normalized_name)
+        latest = today_attendance or (latest_by_nik.get(clean_nik) if clean_nik else None) or latest_by_name.get(normalized_name) or {}
+        tactical_today = tactical_by_nik.get(postgres_store.normalize_nik(profile.get("nik")))
         latest_entry = db_attendance_to_web_entry(latest)
         real_job = profile.get("real_job") or bot.normalize_real_job_label(str(latest.get("job_id_real") or ""))
         group_name = bot.map_real_job_to_report_group(real_job) or real_job or "-"
-        is_present_today = nama in stats["hadir_set"]
+        is_present_today = bool(today_attendance or tactical_today)
         rows.append(
             {
+                "id": profile.get("id"),
                 "nama": nama,
                 "nik": profile.get("nik", "") or str(latest.get("nik") or ""),
                 "real_job": real_job,
@@ -2079,6 +2138,15 @@ def build_db_teknisi_rows(target_date: datetime | None = None) -> list[dict[str,
                 "chat_id": profile.get("telegram_chat_id", "") or str(latest.get("telegram_user_id") or ""),
                 "is_present_today": is_present_today,
                 "status_today": "SUDAH ABSEN" if is_present_today else "BELUM ABSEN",
+                "attendance_source": (
+                    "TACTICAL + BOT"
+                    if tactical_today and today_attendance
+                    else "TACTICAL"
+                    if tactical_today
+                    else "BOT"
+                    if today_attendance
+                    else "-"
+                ),
                 "latest_timestamp": latest_entry.get("timestamp", ""),
                 "latest_keterangan": latest_entry.get("keterangan", ""),
                 "latest_status_absen": latest_entry.get("status_absen", ""),
@@ -2643,60 +2711,51 @@ def teknisi_list() -> str:
 
 
 @app.route("/teknisi/<path:nama>")
-def teknisi_detail(nama: str) -> str:
+def teknisi_detail(nama: str):
+    technician = postgres_store.get_technician_by_name(nama) if web_db_read_enabled() else None
+    if technician and technician.get("id"):
+        return redirect(
+            url_for(
+                "teknisi_detail_by_id",
+                technician_id=technician["id"],
+                date=request.args.get("date", ""),
+            )
+        )
+    abort(404)
+
+
+@app.route("/teknisi/id/<int:technician_id>")
+def teknisi_detail_by_id(technician_id: int) -> str:
     selected_date = parse_selected_date(request.args.get("date"))
     page = build_page_context(selected_date)
     data_warnings: list[str] = []
-    if web_db_read_enabled():
-        try:
-            known_names = set(get_web_teknisi_names())
-        except Exception as exc:
-            app.logger.warning("Master teknisi Supabase belum tersedia: %s", exc, exc_info=True)
-            data_warnings.append(f"Master teknisi Supabase belum tersedia: {exc}")
-            known_names = set()
-    else:
-        known_names = set(
-            safe_web_data(
-                "Master teknisi",
-                bot.get_teknisi_options,
-                [],
-                data_warnings,
-            )
-        )
-    if nama not in known_names:
+    if not web_db_read_enabled():
+        abort(503)
+    profile_360 = postgres_store.fetch_technician_360(technician_id, page["target_date"])
+    if not profile_360:
         abort(404)
-
-    if web_db_read_enabled():
-        profile = get_web_teknisi_profile(nama)
-        latest = get_web_latest_absen_for_teknisi(nama)
-        recent_entries = build_recent_attendance(nama)
-        stats = build_web_absen_stats(page["target_date"])
-    else:
-        profile = safe_web_data(
-            "Profil teknisi",
-            lambda: bot.get_teknisi_profile(nama),
-            {},
-            data_warnings,
+    technician = profile_360["technician"]
+    nama = str(technician.get("full_name") or "")
+    profile = build_db_technician_profiles([technician]).get(nama, {})
+    attendance_rows = postgres_store.fetch_recent_attendance_for_technician(
+        technician_id,
+        str(technician.get("nik") or ""),
+        7,
+    )
+    latest = db_attendance_to_web_entry(attendance_rows[0]) if attendance_rows else {}
+    recent_entries = [db_attendance_to_web_entry(row) for row in attendance_rows]
+    stats = build_web_absen_stats(page["target_date"])
+    tactical_today = profile_360.get("tactical_today") or {}
+    clean_nik = postgres_store.normalize_nik(technician.get("nik"))
+    current_status = (
+        "SUDAH ABSEN"
+        if tactical_today.get("is_present")
+        or any(
+            postgres_store.normalize_nik(row.get("nik")) == clean_nik
+            for row in postgres_store.fetch_attendance_for_date(page["target_date"])
         )
-        latest = safe_web_data(
-            "Absen terbaru teknisi",
-            lambda: bot.get_latest_absen_for_teknisi(nama),
-            {},
-            data_warnings,
-        )
-        recent_entries = safe_web_data(
-            "Riwayat teknisi",
-            lambda: build_recent_attendance(nama),
-            [],
-            data_warnings,
-        )
-        stats = safe_web_data(
-            "Status absen teknisi",
-            lambda: bot.build_absen_stats(page["target_date"]),
-            build_empty_absen_stats(page["target_date"]),
-            data_warnings,
-        )
-    current_status = "SUDAH ABSEN" if nama in stats["hadir_set"] else "BELUM ABSEN"
+        else "BELUM ABSEN"
+    )
     return render_template(
         "teknisi_detail.html",
         **page,
@@ -2705,7 +2764,58 @@ def teknisi_detail(nama: str) -> str:
         latest=latest,
         recent_entries=recent_entries,
         current_status=current_status,
+        profile_360=profile_360,
+        technician_id=technician_id,
         data_warnings=data_warnings,
+    )
+
+
+@app.route("/teknisi/id/<int:technician_id>/edit", methods=["GET", "POST"])
+def teknisi_edit(technician_id: int):
+    if not web_db_read_enabled():
+        abort(503)
+    technician = postgres_store.get_technician_by_id(technician_id)
+    if not technician:
+        abort(404)
+    if request.method == "POST":
+        payload = {
+            "nik": request.form.get("nik", ""),
+            "full_name": request.form.get("full_name", ""),
+            "telegram_username": request.form.get("telegram_username", ""),
+            "telegram_chat_id": request.form.get("telegram_chat_id", ""),
+            "job_id_real": request.form.get("job_id_real", ""),
+            "job_tactical": request.form.get("job_tactical", ""),
+            "stream": request.form.get("stream", ""),
+            "sto": request.form.get("sto", ""),
+            "service_area": request.form.get("service_area", ""),
+            "sub_area": request.form.get("sub_area", ""),
+            "sektor": request.form.get("sektor", ""),
+            "mitra": request.form.get("mitra", ""),
+            "unit": request.form.get("unit", ""),
+            "craft": request.form.get("craft", ""),
+            "vehicle_plate": request.form.get("vehicle_plate", ""),
+            "notes": request.form.get("notes", ""),
+            "active": request.form.get("active") == "on",
+        }
+        postgres_store.update_technician_profile(
+            technician_id,
+            payload,
+            changed_by=str(session.get("web_username") or ""),
+        )
+        asset_payload = {
+            key.removeprefix("asset__"): value
+            for key, value in request.form.items()
+            if key.startswith("asset__")
+        }
+        if asset_payload:
+            postgres_store.replace_technician_assets(technician_id, asset_payload, source="WEB")
+        flash("Data teknisi berhasil diperbarui.", "success")
+        return redirect(url_for("teknisi_detail_by_id", technician_id=technician_id))
+    return render_template(
+        "teknisi_edit.html",
+        **build_page_context(parse_selected_date(request.args.get("date"))),
+        technician=technician,
+        assets=postgres_store.fetch_technician_assets(technician_id),
     )
 
 

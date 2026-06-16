@@ -715,7 +715,9 @@ def get_technician_by_nik(nik: str) -> dict[str, Any] | None:
                     """
                     select id, nik, full_name, normalized_name, telegram_username,
                            telegram_user_id, telegram_chat_id, chat_id, job_id_real,
-                           job_tactical, stream, sto, service_area, sektor, mitra, active, raw
+                           job_tactical, stream, sto, service_area, sub_area, sektor, mitra,
+                           unit, craft, vehicle_plate, source_row, source_key, notes,
+                           active, raw, extra_fields
                     from {}.technicians
                     where regexp_replace(coalesce(nik, ''), '\\D+', '', 'g') = %s
                     order by active desc, id
@@ -747,7 +749,9 @@ def get_technician_by_chat_id(chat_id: str) -> dict[str, Any] | None:
                     """
                     select id, nik, full_name, normalized_name, telegram_username,
                            telegram_user_id, telegram_chat_id, chat_id, job_id_real,
-                           job_tactical, stream, sto, service_area, sektor, mitra, active, raw
+                           job_tactical, stream, sto, service_area, sub_area, sektor, mitra,
+                           unit, craft, vehicle_plate, source_row, source_key, notes,
+                           active, raw, extra_fields
                     from {}.technicians
                     where telegram_chat_id = %s
                        or chat_id = %s
@@ -1011,7 +1015,9 @@ def fetch_technicians(active_only: bool = True) -> list[dict[str, Any]]:
                     """
                     select id, nik, full_name, normalized_name, telegram_username,
                            telegram_user_id, telegram_chat_id, chat_id, job_id_real,
-                           job_tactical, stream, sto, service_area, sektor, mitra, active, raw
+                           job_tactical, stream, sto, service_area, sub_area, sektor, mitra,
+                           unit, craft, vehicle_plate, source_row, source_key, notes,
+                           active, raw, extra_fields
                     from {}.technicians
                     {where_clause}
                     order by full_name
@@ -1151,6 +1157,39 @@ def fetch_recent_attendance_for_name(full_name: str, limit: int = 7) -> list[dic
             return [_attendance_row_to_dict(columns, row) for row in cur.fetchall()]
 
 
+def fetch_recent_attendance_for_technician(
+    technician_id: int,
+    nik: str = "",
+    limit: int = 7,
+) -> list[dict[str, Any]]:
+    if not is_read_enabled():
+        return []
+
+    schema = _schema_name()
+    clean_nik = normalize_nik(nik)
+    with _connect() as conn:
+        with conn.cursor() as cur:
+            cur.execute(
+                sql.SQL(
+                    """
+                    select id, attendance_date, input_time, input_timestamp, technician_id, nik, full_name,
+                           normalized_name, keterangan, stream, job_id_real, status_waktu,
+                           status_absen, is_late, total_telat, evident_file_name, evident_filename,
+                           evident_path, evident_drive_url, telegram_user_id, telegram_username,
+                           chat_id, chat_type, source, source_sheet_row, raw_payload
+                    from {}.attendance
+                    where technician_id = %s
+                       or (%s <> '' and regexp_replace(coalesce(nik, ''), '\\D+', '', 'g') = %s)
+                    order by input_time desc nulls last, id desc
+                    limit %s
+                    """
+                ).format(sql.Identifier(schema)),
+                (int(technician_id), clean_nik, clean_nik, max(1, int(limit))),
+            )
+            columns = [desc.name for desc in cur.description]
+            return [_attendance_row_to_dict(columns, row) for row in cur.fetchall()]
+
+
 def fetch_active_technicians() -> list[dict[str, Any]]:
     return fetch_technicians(active_only=True)
 
@@ -1168,7 +1207,9 @@ def get_technician_by_name(full_name: str) -> dict[str, Any] | None:
                     """
                     select id, nik, full_name, normalized_name, telegram_username,
                            telegram_user_id, telegram_chat_id, chat_id, job_id_real,
-                           job_tactical, stream, sto, service_area, sektor, mitra, active, raw
+                           job_tactical, stream, sto, service_area, sub_area, sektor, mitra,
+                           unit, craft, vehicle_plate, source_row, source_key, notes,
+                           active, raw, extra_fields
                     from {}.technicians
                     where normalized_name = %s
                     limit 1
@@ -1200,7 +1241,9 @@ def get_technician_by_telegram_identity(chat_id: str = "", username: str = "") -
                     """
                     select id, nik, full_name, normalized_name, telegram_username,
                            telegram_user_id, telegram_chat_id, chat_id, job_id_real,
-                           job_tactical, stream, sto, service_area, sektor, mitra, active, raw
+                           job_tactical, stream, sto, service_area, sub_area, sektor, mitra,
+                           unit, craft, vehicle_plate, source_row, source_key, notes,
+                           active, raw, extra_fields
                     from {}.technicians
                     where active is true
                       and (
@@ -1239,77 +1282,647 @@ def upsert_technician(payload: dict[str, Any]) -> int | None:
     telegram_chat_id = str(payload.get("telegram_chat_id") or payload.get("telegram_user_id") or payload.get("chat_id") or "").strip()
     raw_payload = payload.get("raw") if isinstance(payload.get("raw"), dict) else payload
     active = bool(payload.get("active", True))
+    source_key = str(payload.get("source_key") or "").strip()
+    source_row = _int_or_none(payload.get("source_row"))
+    clean_nik = normalize_nik(nik)
 
     with _connect() as conn:
         with conn.cursor() as cur:
+            technician_id: int | None = None
+            if clean_nik:
+                cur.execute(
+                    sql.SQL(
+                        "select id from {}.technicians "
+                        "where regexp_replace(coalesce(nik, ''), '\\D+', '', 'g') = %s "
+                        "order by active desc, id limit 1"
+                    ).format(sql.Identifier(schema)),
+                    (clean_nik,),
+                )
+                row = cur.fetchone()
+                technician_id = int(row[0]) if row else None
+            if technician_id is None and source_key:
+                cur.execute(
+                    sql.SQL("select id from {}.technicians where source_key = %s limit 1").format(
+                        sql.Identifier(schema)
+                    ),
+                    (source_key,),
+                )
+                row = cur.fetchone()
+                technician_id = int(row[0]) if row else None
+            if technician_id is None:
+                cur.execute(
+                    sql.SQL(
+                        """
+                        select id
+                        from {}.technicians
+                        where normalized_name = %s
+                          and (
+                            %s = ''
+                            or lower(regexp_replace(coalesce(telegram_username, ''), '^@', '')) = lower(%s)
+                          )
+                        order by active desc, id
+                        limit 1
+                        """
+                    ).format(sql.Identifier(schema)),
+                    (normalized_name, telegram_username, telegram_username),
+                )
+                row = cur.fetchone()
+                technician_id = int(row[0]) if row else None
+
+            values = (
+                nik,
+                full_name,
+                normalized_name,
+                telegram_username,
+                telegram_chat_id,
+                telegram_chat_id,
+                telegram_chat_id,
+                str(payload.get("job_id_real") or payload.get("real_job") or payload.get("job id real") or "").strip(),
+                str(payload.get("job_tactical") or payload.get("job tactical") or "").strip(),
+                str(payload.get("stream") or "").strip(),
+                str(payload.get("sto") or "").strip(),
+                str(payload.get("service_area") or payload.get("service area") or "").strip(),
+                str(payload.get("sub_area") or payload.get("sub area") or "").strip(),
+                str(payload.get("sektor") or "").strip(),
+                str(payload.get("mitra") or "").strip(),
+                str(payload.get("unit") or "").strip(),
+                str(payload.get("craft") or "").strip(),
+                str(payload.get("vehicle_plate") or payload.get("plat") or "").strip(),
+                source_row,
+                source_key,
+                str(payload.get("notes") or "").strip(),
+                active,
+                str(payload.get("source") or "upsert").strip() or "upsert",
+                _json_dump(raw_payload),
+                _json_dump(payload.get("extra_fields") if isinstance(payload.get("extra_fields"), dict) else {}),
+            )
+            if technician_id is not None:
+                cur.execute(
+                    sql.SQL(
+                        """
+                        update {}.technicians set
+                            nik = coalesce(nullif(%s, ''), nik),
+                            full_name = %s,
+                            normalized_name = %s,
+                            telegram_username = coalesce(nullif(%s, ''), telegram_username),
+                            telegram_user_id = coalesce(nullif(%s, ''), telegram_user_id),
+                            telegram_chat_id = coalesce(nullif(%s, ''), telegram_chat_id),
+                            chat_id = coalesce(nullif(%s, ''), chat_id),
+                            job_id_real = coalesce(nullif(%s, ''), job_id_real),
+                            job_tactical = coalesce(nullif(%s, ''), job_tactical),
+                            stream = coalesce(nullif(%s, ''), stream),
+                            sto = coalesce(nullif(%s, ''), sto),
+                            service_area = coalesce(nullif(%s, ''), service_area),
+                            sub_area = coalesce(nullif(%s, ''), sub_area),
+                            sektor = coalesce(nullif(%s, ''), sektor),
+                            mitra = coalesce(nullif(%s, ''), mitra),
+                            unit = coalesce(nullif(%s, ''), unit),
+                            craft = coalesce(nullif(%s, ''), craft),
+                            vehicle_plate = coalesce(nullif(%s, ''), vehicle_plate),
+                            source_row = coalesce(%s, source_row),
+                            source_key = coalesce(nullif(%s, ''), source_key),
+                            notes = coalesce(nullif(%s, ''), notes),
+                            active = %s,
+                            source = %s,
+                            raw = raw || %s::jsonb,
+                            extra_fields = extra_fields || %s::jsonb,
+                            updated_at = now()
+                        where id = %s
+                        returning id
+                        """
+                    ).format(sql.Identifier(schema)),
+                    (*values, technician_id),
+                )
+                row = cur.fetchone()
+                return int(row[0]) if row else technician_id
+
             cur.execute(
                 sql.SQL(
                     """
                     insert into {}.technicians (
                         nik, full_name, normalized_name, telegram_username, telegram_user_id,
                         telegram_chat_id, chat_id, job_id_real, job_tactical, stream, sto,
-                        service_area, mitra, active, source, raw
+                        service_area, sub_area, sektor, mitra, unit, craft, vehicle_plate,
+                        source_row, source_key, notes, active, source, raw, extra_fields
                     )
                     values (
                         nullif(%s, ''), %s, %s, nullif(%s, ''), nullif(%s, ''),
                         nullif(%s, ''), nullif(%s, ''), nullif(%s, ''), nullif(%s, ''),
                         nullif(%s, ''), nullif(%s, ''), nullif(%s, ''), nullif(%s, ''),
-                        %s, 'upsert', %s::jsonb
+                        nullif(%s, ''), nullif(%s, ''), nullif(%s, ''), nullif(%s, ''),
+                        nullif(%s, ''), %s, nullif(%s, ''), nullif(%s, ''), %s, %s,
+                        %s::jsonb, %s::jsonb
                     )
-                    on conflict (normalized_name) where normalized_name is not null and btrim(normalized_name) <> ''
+                    returning id
+                    """
+                ).format(sql.Identifier(schema)),
+                values,
+            )
+            row = cur.fetchone()
+            return int(row[0]) if row else None
+
+
+def get_technician_by_id(technician_id: int) -> dict[str, Any] | None:
+    if not is_read_enabled():
+        return None
+    schema = _schema_name()
+    with _connect() as conn:
+        with conn.cursor() as cur:
+            cur.execute(
+                sql.SQL("select * from {}.technicians where id = %s limit 1").format(
+                    sql.Identifier(schema)
+                ),
+                (int(technician_id),),
+            )
+            row = cur.fetchone()
+            if not row:
+                return None
+            return dict(zip([desc.name for desc in cur.description], row))
+
+
+def replace_technician_assets(
+    technician_id: int,
+    assets: dict[str, Any],
+    *,
+    source: str = "DATA",
+) -> int:
+    if not is_write_enabled():
+        return 0
+    schema = _schema_name()
+    saved = 0
+    with _connect() as conn:
+        with conn.cursor() as cur:
+            for asset_name, asset_value in assets.items():
+                name = str(asset_name or "").strip()
+                if not name:
+                    continue
+                asset_key = re.sub(r"[^a-z0-9]+", "_", name.lower()).strip("_")
+                value = str(asset_value or "").strip()
+                status = value.upper() if value.upper() in {"ADA", "TIDAK ADA", "RUSAK", "HILANG"} else ""
+                cur.execute(
+                    sql.SQL(
+                        """
+                        insert into {}.technician_assets (
+                            technician_id, asset_key, asset_name, asset_value, asset_status, source, raw
+                        )
+                        values (%s, %s, %s, nullif(%s, ''), nullif(%s, ''), %s, %s::jsonb)
+                        on conflict (technician_id, asset_key)
+                        do update set
+                            asset_name = excluded.asset_name,
+                            asset_value = excluded.asset_value,
+                            asset_status = excluded.asset_status,
+                            source = excluded.source,
+                            raw = excluded.raw,
+                            updated_at = now()
+                        """
+                    ).format(sql.Identifier(schema)),
+                    (
+                        int(technician_id),
+                        asset_key,
+                        name,
+                        value,
+                        status,
+                        str(source or "DATA"),
+                        _json_dump({"value": value}),
+                    ),
+                )
+                saved += 1
+    return saved
+
+
+def fetch_technician_assets(technician_id: int) -> list[dict[str, Any]]:
+    if not is_read_enabled():
+        return []
+    schema = _schema_name()
+    with _connect() as conn:
+        with conn.cursor() as cur:
+            cur.execute(
+                sql.SQL(
+                    """
+                    select id, technician_id, asset_key, asset_name, asset_value,
+                           asset_status, source, updated_at
+                    from {}.technician_assets
+                    where technician_id = %s
+                    order by asset_name
+                    """
+                ).format(sql.Identifier(schema)),
+                (int(technician_id),),
+            )
+            columns = [desc.name for desc in cur.description]
+            return [dict(zip(columns, row)) for row in cur.fetchall()]
+
+
+def update_technician_profile(
+    technician_id: int,
+    payload: dict[str, Any],
+    *,
+    changed_by: str = "",
+) -> dict[str, Any] | None:
+    if not is_write_enabled():
+        return None
+    before = get_technician_by_id(technician_id)
+    if not before:
+        return None
+
+    allowed = {
+        "nik",
+        "full_name",
+        "telegram_username",
+        "telegram_chat_id",
+        "job_id_real",
+        "job_tactical",
+        "stream",
+        "sto",
+        "service_area",
+        "sub_area",
+        "sektor",
+        "mitra",
+        "unit",
+        "craft",
+        "vehicle_plate",
+        "notes",
+        "active",
+    }
+    clean: dict[str, Any] = {}
+    for key in allowed:
+        if key not in payload:
+            continue
+        clean[key] = payload[key] if key == "active" else str(payload[key] or "").strip()
+    if "full_name" in clean and not clean["full_name"]:
+        raise ValueError("Nama teknisi wajib diisi")
+    if "full_name" in clean:
+        clean["normalized_name"] = normalize_name(clean["full_name"])
+
+    schema = _schema_name()
+    assignments: list[sql.SQL] = []
+    params: list[Any] = []
+    for key, value in clean.items():
+        assignments.append(sql.SQL("{} = %s").format(sql.Identifier(key)))
+        params.append(value)
+    if not assignments:
+        return before
+    assignments.append(sql.SQL("updated_at = now()"))
+    params.append(int(technician_id))
+    with _connect() as conn:
+        with conn.cursor() as cur:
+            cur.execute(
+                sql.SQL("update {}.technicians set ").format(sql.Identifier(schema))
+                + sql.SQL(", ").join(assignments)
+                + sql.SQL(" where id = %s returning *"),
+                params,
+            )
+            row = cur.fetchone()
+            after = dict(zip([desc.name for desc in cur.description], row)) if row else None
+            if after:
+                cur.execute(
+                    sql.SQL(
+                        """
+                        insert into {}.technician_profile_audit (
+                            technician_id, changed_by, change_source, before_data, after_data
+                        )
+                        values (%s, nullif(%s, ''), 'WEB', %s::jsonb, %s::jsonb)
+                        """
+                    ).format(sql.Identifier(schema)),
+                    (
+                        int(technician_id),
+                        str(changed_by or ""),
+                        _json_dump(before),
+                        _json_dump(after),
+                    ),
+                )
+            return after
+
+
+def upsert_tactical_daily_status(payload: dict[str, Any]) -> int | None:
+    if not is_write_enabled():
+        return None
+    nik = str(payload.get("nik") or payload.get("NIK") or "").strip()
+    clean_nik = normalize_nik(nik)
+    if not clean_nik:
+        raise ValueError("NIK Tactical wajib berupa angka")
+    status_date = _date_only(
+        payload.get("status_date")
+        or payload.get("presence_at")
+        or payload.get("last_sync_at")
+        or datetime.now()
+    )
+    attendance_code = str(payload.get("attendance_code") or payload.get("absen") or "").strip()
+    is_present = bool(payload.get("is_present"))
+    if "is_present" not in payload:
+        normalized_status = attendance_code.upper()
+        is_present = normalized_status not in {
+            "",
+            "-",
+            "X",
+            "❌",
+            "BELUM",
+            "BELUM ABSEN",
+            "TIDAK ABSEN",
+            "ABSENT",
+        }
+    technician = get_technician_by_nik(clean_nik)
+    technician_id = technician.get("id") if technician else None
+    schema = _schema_name()
+    with _connect() as conn:
+        with conn.cursor() as cur:
+            cur.execute(
+                sql.SQL(
+                    """
+                    insert into {}.tactical_daily_status (
+                        status_date, technician_id, nik, full_name, reg, witel, service_area,
+                        sektor, sto, new_tactical, unit, craft, attendance_code, is_present,
+                        presence_at, last_sync_at, source, raw
+                    )
+                    values (
+                        %s, %s, %s, nullif(%s, ''), nullif(%s, ''), nullif(%s, ''),
+                        nullif(%s, ''), nullif(%s, ''), nullif(%s, ''), nullif(%s, ''),
+                        nullif(%s, ''), nullif(%s, ''), nullif(%s, ''), %s, %s, %s,
+                        %s, %s::jsonb
+                    )
+                    on conflict (status_date, nik)
                     do update set
-                        nik = coalesce(excluded.nik, {}.technicians.nik),
-                        full_name = excluded.full_name,
-                        telegram_username = coalesce(excluded.telegram_username, {}.technicians.telegram_username),
-                        telegram_user_id = coalesce(excluded.telegram_user_id, {}.technicians.telegram_user_id),
-                        telegram_chat_id = coalesce(excluded.telegram_chat_id, {}.technicians.telegram_chat_id),
-                        chat_id = coalesce(excluded.chat_id, {}.technicians.chat_id),
-                        job_id_real = coalesce(excluded.job_id_real, {}.technicians.job_id_real),
-                        job_tactical = coalesce(excluded.job_tactical, {}.technicians.job_tactical),
-                        stream = coalesce(excluded.stream, {}.technicians.stream),
-                        sto = coalesce(excluded.sto, {}.technicians.sto),
-                        service_area = coalesce(excluded.service_area, {}.technicians.service_area),
-                        mitra = coalesce(excluded.mitra, {}.technicians.mitra),
-                        active = excluded.active,
-                        raw = {}.technicians.raw || excluded.raw,
+                        technician_id = coalesce(excluded.technician_id, tactical_daily_status.technician_id),
+                        full_name = coalesce(excluded.full_name, tactical_daily_status.full_name),
+                        reg = coalesce(excluded.reg, tactical_daily_status.reg),
+                        witel = coalesce(excluded.witel, tactical_daily_status.witel),
+                        service_area = coalesce(excluded.service_area, tactical_daily_status.service_area),
+                        sektor = coalesce(excluded.sektor, tactical_daily_status.sektor),
+                        sto = coalesce(excluded.sto, tactical_daily_status.sto),
+                        new_tactical = coalesce(excluded.new_tactical, tactical_daily_status.new_tactical),
+                        unit = coalesce(excluded.unit, tactical_daily_status.unit),
+                        craft = coalesce(excluded.craft, tactical_daily_status.craft),
+                        attendance_code = excluded.attendance_code,
+                        is_present = excluded.is_present,
+                        presence_at = coalesce(excluded.presence_at, tactical_daily_status.presence_at),
+                        last_sync_at = coalesce(excluded.last_sync_at, tactical_daily_status.last_sync_at),
+                        source = excluded.source,
+                        raw = excluded.raw,
                         updated_at = now()
                     returning id
                     """
-                ).format(
-                    sql.Identifier(schema),
-                    sql.Identifier(schema),
-                    sql.Identifier(schema),
-                    sql.Identifier(schema),
-                    sql.Identifier(schema),
-                    sql.Identifier(schema),
-                    sql.Identifier(schema),
-                    sql.Identifier(schema),
-                    sql.Identifier(schema),
-                    sql.Identifier(schema),
-                    sql.Identifier(schema),
-                    sql.Identifier(schema),
-                    sql.Identifier(schema),
-                ),
+                ).format(sql.Identifier(schema)),
                 (
-                    nik,
-                    full_name,
-                    normalized_name,
-                    telegram_username,
-                    telegram_chat_id,
-                    telegram_chat_id,
-                    telegram_chat_id,
-                    str(payload.get("job_id_real") or payload.get("real_job") or payload.get("job id real") or "").strip(),
-                    str(payload.get("job_tactical") or payload.get("job tactical") or "").strip(),
-                    str(payload.get("stream") or "").strip(),
-                    str(payload.get("sto") or "").strip(),
-                    str(payload.get("service_area") or payload.get("service area") or "").strip(),
-                    str(payload.get("mitra") or "").strip(),
-                    active,
-                    _json_dump(raw_payload),
+                    status_date,
+                    technician_id,
+                    clean_nik,
+                    str(payload.get("full_name") or payload.get("nama_teknisi") or payload.get("nama teknisi") or ""),
+                    str(payload.get("reg") or ""),
+                    str(payload.get("witel") or ""),
+                    str(payload.get("service_area") or payload.get("service area") or ""),
+                    str(payload.get("sektor") or ""),
+                    str(payload.get("sto") or ""),
+                    str(payload.get("new_tactical") or payload.get("new tactical") or ""),
+                    str(payload.get("unit") or ""),
+                    str(payload.get("craft") or ""),
+                    attendance_code,
+                    is_present,
+                    _parse_local_datetime(payload.get("presence_at") or payload.get("presence at")),
+                    _parse_local_datetime(payload.get("last_sync_at") or payload.get("last sync at")),
+                    str(payload.get("source") or "TACTICAL"),
+                    _json_dump(payload),
                 ),
             )
             row = cur.fetchone()
             return int(row[0]) if row else None
+
+
+def upsert_tactical_daily_status_rows(payloads: list[dict[str, Any]]) -> int:
+    if not is_write_enabled() or not payloads:
+        return 0
+    prepared: list[dict[str, Any]] = []
+    for payload in payloads:
+        clean_nik = normalize_nik(payload.get("nik") or payload.get("NIK"))
+        if not clean_nik:
+            continue
+        attendance_code = str(payload.get("attendance_code") or payload.get("absen") or "").strip()
+        normalized_status = attendance_code.upper()
+        is_present = bool(payload.get("is_present")) if "is_present" in payload else normalized_status not in {
+            "", "-", "X", "❌", "BELUM", "BELUM ABSEN", "TIDAK ABSEN", "ABSENT"
+        }
+        prepared.append(
+            {
+                **payload,
+                "nik": clean_nik,
+                "status_date": _date_only(
+                    payload.get("status_date")
+                    or payload.get("presence_at")
+                    or payload.get("last_sync_at")
+                    or datetime.now()
+                ),
+                "attendance_code": attendance_code,
+                "is_present": is_present,
+            }
+        )
+    if not prepared:
+        return 0
+
+    schema = _schema_name()
+    nik_values = list({item["nik"] for item in prepared})
+    with _connect() as conn:
+        with conn.cursor() as cur:
+            cur.execute(
+                sql.SQL(
+                    """
+                    select id, regexp_replace(coalesce(nik, ''), '\\D+', '', 'g') as clean_nik
+                    from {}.technicians
+                    where regexp_replace(coalesce(nik, ''), '\\D+', '', 'g') = any(%s)
+                    """
+                ).format(sql.Identifier(schema)),
+                (nik_values,),
+            )
+            technician_ids = {row[1]: row[0] for row in cur.fetchall()}
+            statement = sql.SQL(
+                """
+                insert into {}.tactical_daily_status (
+                    status_date, technician_id, nik, full_name, reg, witel, service_area,
+                    sektor, sto, new_tactical, unit, craft, attendance_code, is_present,
+                    presence_at, last_sync_at, source, raw
+                )
+                values (
+                    %s, %s, %s, nullif(%s, ''), nullif(%s, ''), nullif(%s, ''),
+                    nullif(%s, ''), nullif(%s, ''), nullif(%s, ''), nullif(%s, ''),
+                    nullif(%s, ''), nullif(%s, ''), nullif(%s, ''), %s, %s, %s,
+                    %s, %s::jsonb
+                )
+                on conflict (status_date, nik)
+                do update set
+                    technician_id = coalesce(excluded.technician_id, tactical_daily_status.technician_id),
+                    full_name = coalesce(excluded.full_name, tactical_daily_status.full_name),
+                    reg = coalesce(excluded.reg, tactical_daily_status.reg),
+                    witel = coalesce(excluded.witel, tactical_daily_status.witel),
+                    service_area = coalesce(excluded.service_area, tactical_daily_status.service_area),
+                    sektor = coalesce(excluded.sektor, tactical_daily_status.sektor),
+                    sto = coalesce(excluded.sto, tactical_daily_status.sto),
+                    new_tactical = coalesce(excluded.new_tactical, tactical_daily_status.new_tactical),
+                    unit = coalesce(excluded.unit, tactical_daily_status.unit),
+                    craft = coalesce(excluded.craft, tactical_daily_status.craft),
+                    attendance_code = excluded.attendance_code,
+                    is_present = excluded.is_present,
+                    presence_at = coalesce(excluded.presence_at, tactical_daily_status.presence_at),
+                    last_sync_at = coalesce(excluded.last_sync_at, tactical_daily_status.last_sync_at),
+                    source = excluded.source,
+                    raw = excluded.raw,
+                    updated_at = now()
+                """
+            ).format(sql.Identifier(schema))
+            rows = [
+                (
+                    item["status_date"],
+                    technician_ids.get(item["nik"]),
+                    item["nik"],
+                    str(item.get("full_name") or ""),
+                    str(item.get("reg") or ""),
+                    str(item.get("witel") or ""),
+                    str(item.get("service_area") or ""),
+                    str(item.get("sektor") or ""),
+                    str(item.get("sto") or ""),
+                    str(item.get("new_tactical") or ""),
+                    str(item.get("unit") or ""),
+                    str(item.get("craft") or ""),
+                    item["attendance_code"],
+                    item["is_present"],
+                    item.get("presence_at"),
+                    item.get("last_sync_at"),
+                    str(item.get("source") or "TACTICAL"),
+                    _json_dump(item.get("raw") or item),
+                )
+                for item in prepared
+            ]
+            cur.executemany(statement, rows)
+    return len(prepared)
+
+
+def fetch_tactical_status_for_date(target_date: Any) -> list[dict[str, Any]]:
+    if not is_read_enabled():
+        return []
+    schema = _schema_name()
+    with _connect() as conn:
+        with conn.cursor() as cur:
+            cur.execute(
+                sql.SQL(
+                    """
+                    select *
+                    from {}.tactical_daily_status
+                    where status_date = %s
+                    order by full_name, nik
+                    """
+                ).format(sql.Identifier(schema)),
+                (_date_only(target_date),),
+            )
+            columns = [desc.name for desc in cur.description]
+            return [dict(zip(columns, row)) for row in cur.fetchall()]
+
+
+def fetch_technician_360(technician_id: int, target_date: Any = None) -> dict[str, Any] | None:
+    technician = get_technician_by_id(technician_id)
+    if not technician:
+        return None
+    target = _date_only(target_date or datetime.now())
+    schema = _schema_name()
+    result: dict[str, Any] = {"technician": technician}
+    result["assets"] = fetch_technician_assets(technician_id)
+    with _connect() as conn:
+        with conn.cursor() as cur:
+            cur.execute(
+                sql.SQL(
+                    """
+                    select *
+                    from {}.tactical_daily_status
+                    where status_date = %s
+                      and (technician_id = %s or regexp_replace(nik, '\\D+', '', 'g') = %s)
+                    order by is_present desc, last_sync_at desc nulls last
+                    limit 1
+                    """
+                ).format(sql.Identifier(schema)),
+                (target, int(technician_id), normalize_nik(technician.get("nik"))),
+            )
+            row = cur.fetchone()
+            result["tactical_today"] = dict(zip([desc.name for desc in cur.description], row)) if row else {}
+
+            month_start = target.replace(day=1)
+            cur.execute(
+                sql.SQL(
+                    """
+                    select
+                        count(*)::int as total,
+                        count(*) filter (where upper(coalesce(keterangan, '')) like '%%HADIR%%')::int as hadir,
+                        count(*) filter (where upper(coalesce(keterangan, '')) like '%%SAKIT%%')::int as sakit,
+                        count(*) filter (where upper(coalesce(keterangan, '')) like '%%IZIN%%')::int as izin,
+                        count(*) filter (where upper(coalesce(keterangan, '')) like '%%LIBUR%%')::int as libur,
+                        count(*) filter (where is_late)::int as telat
+                    from {}.attendance
+                    where attendance_date between %s and %s
+                      and (technician_id = %s or regexp_replace(coalesce(nik, ''), '\\D+', '', 'g') = %s)
+                    """
+                ).format(sql.Identifier(schema)),
+                (month_start, target, int(technician_id), normalize_nik(technician.get("nik"))),
+            )
+            result["attendance_month"] = dict(zip([desc.name for desc in cur.description], cur.fetchone()))
+
+            cur.execute(
+                sql.SQL(
+                    """
+                    select count(*)::int as total,
+                           count(*) filter (where upper(coalesce(status, '')) in ('PENDING','APPROVED'))::int as active
+                    from {}.surat_tugas_requests
+                    where regexp_replace(coalesce(nik, ''), '\\D+', '', 'g') like %s
+                       or upper(coalesce(technician_names, '')) like %s
+                    """
+                ).format(sql.Identifier(schema)),
+                (
+                    f"%{normalize_nik(technician.get('nik'))}%",
+                    f"%{str(technician.get('full_name') or '').upper()}%",
+                ),
+            )
+            result["surat_tugas"] = dict(zip([desc.name for desc in cur.description], cur.fetchone()))
+
+            cur.execute(
+                sql.SQL(
+                    """
+                    select count(*)::int as total,
+                           coalesce(sum(nominal), 0) as nominal_total,
+                           max(nullif(plate, '')) as latest_plate
+                    from {}.ops_requests
+                    where regexp_replace(coalesce(nik, ''), '\\D+', '', 'g') like %s
+                       or upper(coalesce(technician_names, '')) like %s
+                    """
+                ).format(sql.Identifier(schema)),
+                (
+                    f"%{normalize_nik(technician.get('nik'))}%",
+                    f"%{str(technician.get('full_name') or '').upper()}%",
+                ),
+            )
+            result["ops"] = dict(zip([desc.name for desc in cur.description], cur.fetchone()))
+
+            cur.execute(
+                sql.SQL(
+                    """
+                    select count(*)::int as total_orders,
+                           count(*) filter (where upper(coalesce(status, '')) = 'COMPWORK')::int as compwork,
+                           count(*) filter (where upper(coalesce(status, '')) = 'STARTWORK')::int as startwork,
+                           count(*) filter (where upper(coalesce(status, '')) like '%%FAIL%%')::int as workfail
+                    from {}.kpro_endstated_branch_rows
+                    where upper(coalesce(technician_name, '')) like %s
+                      and coalesce(tgl_re, tgl_update, updated_at::date) between %s and %s
+                    """
+                ).format(sql.Identifier(schema)),
+                (f"%{str(technician.get('full_name') or '').upper()}%", month_start, target),
+            )
+            result["kpro_month"] = dict(zip([desc.name for desc in cur.description], cur.fetchone()))
+
+            cur.execute(
+                sql.SQL(
+                    """
+                    select count(*)::int as total,
+                           count(*) filter (where active)::int as active
+                    from {}.work_order_assignments
+                    where main_technician_id = %s or partner_technician_id = %s
+                    """
+                ).format(sql.Identifier(schema)),
+                (int(technician_id), int(technician_id)),
+            )
+            result["assignments"] = dict(zip([desc.name for desc in cur.description], cur.fetchone()))
+    return result
 
 
 def get_attendance_by_date(target_date: Any) -> list[dict[str, Any]]:

@@ -14,7 +14,8 @@
                 <input type="date" name="date" value="{{ selected_date_value }}">
             </label>
             <button type="submit" class="primary-btn">Cek Status</button>
-            <a href="{{ url_for('teknisi_detail', nama=nama) }}" class="ghost-btn">Reset</a>
+            <a href="{{ url_for('teknisi_detail_by_id', technician_id=technician_id) }}" class="ghost-btn">Reset</a>
+            <a href="{{ url_for('teknisi_edit', technician_id=technician_id) }}" class="ghost-btn">Edit Profil</a>
         </form>
     </div>
     <div class="hero-visual">
@@ -35,6 +36,34 @@
     </div>
 </section>
 
+<section class="card-grid five technician-kpis">
+    <article class="metric-card">
+        <span>Absen Bulan Ini</span>
+        <strong>{{ profile_360.attendance_month.total or 0 }}</strong>
+        <small>Hadir {{ profile_360.attendance_month.hadir or 0 }} · Telat {{ profile_360.attendance_month.telat or 0 }}</small>
+    </article>
+    <article class="metric-card">
+        <span>Produktivitas KPRO</span>
+        <strong>{{ profile_360.kpro_month.compwork or 0 }}</strong>
+        <small>COMPWORK dari {{ profile_360.kpro_month.total_orders or 0 }} order bulan ini</small>
+    </article>
+    <article class="metric-card">
+        <span>Surat Tugas</span>
+        <strong>{{ profile_360.surat_tugas.active or 0 }}</strong>
+        <small>{{ profile_360.surat_tugas.total or 0 }} histori permintaan</small>
+    </article>
+    <article class="metric-card">
+        <span>Request OPS</span>
+        <strong>{{ profile_360.ops.total or 0 }}</strong>
+        <small>Plat terakhir {{ profile.vehicle_plate or profile_360.ops.latest_plate or "-" }}</small>
+    </article>
+    <article class="metric-card">
+        <span>Order Ditugaskan</span>
+        <strong>{{ profile_360.assignments.active or 0 }}</strong>
+        <small>{{ profile_360.assignments.total or 0 }} total assignment</small>
+    </article>
+</section>
+
 <section class="card-grid two">
     <article class="surface-card">
         <div class="section-heading"><h3>Identitas</h3></div>
@@ -43,6 +72,11 @@
             <dt>JOB ID Tactical</dt><dd>{{ profile.job_tactical or "Belum ada data" }}</dd>
             <dt>Username Telegram</dt><dd>{% if profile.telegram_username %}@{{ profile.telegram_username }}{% else %}Belum terhubung{% endif %}</dd>
             <dt>Chat ID</dt><dd>{{ profile.telegram_chat_id or "Belum terhubung" }}</dd>
+            <dt>Service Area</dt><dd>{{ profile.service_area or "Belum ada data" }}</dd>
+            <dt>Sub Area</dt><dd>{{ profile.sub_area or "Belum ada data" }}</dd>
+            <dt>Sektor</dt><dd>{{ profile.sektor or "Belum ada data" }}</dd>
+            <dt>Mitra</dt><dd>{{ profile.mitra or "Belum ada data" }}</dd>
+            <dt>Unit / Craft</dt><dd>{{ profile.unit or "-" }} / {{ profile.craft or "-" }}</dd>
         </dl>
     </article>
 
@@ -58,6 +92,49 @@
             <dt>Evident</dt><dd class="mono">{{ latest.evident or "Belum ada histori" }}</dd>
         </dl>
     </article>
+</section>
+
+<section class="card-grid two">
+    <article class="surface-card">
+        <div class="section-heading"><h3>Status Tactical Hari Ini</h3></div>
+        {% set tactical = profile_360.tactical_today %}
+        <dl class="detail-grid">
+            <dt>Status</dt>
+            <dd><span class="status-chip {{ 'success' if tactical.is_present else 'warn' }}">{{ tactical.attendance_code or "BELUM TERCATAT" }}</span></dd>
+            <dt>Presence At</dt><dd>{{ tactical.presence_at or "-" }}</dd>
+            <dt>Last Sync</dt><dd>{{ tactical.last_sync_at or "-" }}</dd>
+            <dt>New Tactical</dt><dd>{{ tactical.new_tactical or profile.job_tactical or "-" }}</dd>
+            <dt>Unit / Craft</dt><dd>{{ tactical.unit or profile.unit or "-" }} / {{ tactical.craft or profile.craft or "-" }}</dd>
+        </dl>
+    </article>
+
+    <article class="surface-card">
+        <div class="section-heading"><h3>Rekap Kehadiran Bulan Ini</h3></div>
+        <dl class="detail-grid">
+            <dt>Hadir</dt><dd>{{ profile_360.attendance_month.hadir or 0 }}</dd>
+            <dt>Sakit</dt><dd>{{ profile_360.attendance_month.sakit or 0 }}</dd>
+            <dt>Izin</dt><dd>{{ profile_360.attendance_month.izin or 0 }}</dd>
+            <dt>Libur</dt><dd>{{ profile_360.attendance_month.libur or 0 }}</dd>
+            <dt>Telat</dt><dd>{{ profile_360.attendance_month.telat or 0 }}</dd>
+        </dl>
+    </article>
+</section>
+
+<section class="surface-card">
+    <div class="section-heading">
+        <h3>Alker & Salker</h3>
+        <span class="pill">{{ profile_360.assets|length }} item</span>
+    </div>
+    <div class="asset-grid">
+        {% for asset in profile_360.assets %}
+        <div class="asset-item">
+            <span>{{ asset.asset_name }}</span>
+            <strong>{{ asset.asset_value or "Belum diisi" }}</strong>
+        </div>
+        {% else %}
+        <p>Belum ada data alker/salker.</p>
+        {% endfor %}
+    </div>
 </section>
 
 {% if profile.data_fields %}
