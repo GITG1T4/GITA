@@ -6629,6 +6629,16 @@ def build_nominal_detail_text(amounts: dict[str, int], other_detail: str = "") -
     return " | ".join(parts)
 
 
+def build_nominal_detail_rupiah_text(amounts: dict[str, int], other_detail: str = "") -> str:
+    parts: list[str] = []
+    for key, amount in amounts.items():
+        label = key
+        if key == "LAINNYA" and other_detail:
+            label = f"LAINNYA ({other_detail})"
+        parts.append(f"{label}={format_rupiah(amount)}")
+    return " | ".join(parts)
+
+
 def get_total_nominal_from_amounts(amounts: dict[str, int]) -> int:
     return sum(int(value) for value in amounts.values())
 
@@ -6887,8 +6897,12 @@ def extract_ops_image_metadata(file_path: str) -> dict[str, Any]:
 
             default_result["software"] = (
                 exif_map.get("Software")
+                or exif_map.get("ProcessingSoftware")
+                or exif_map.get("CreatorTool")
+                or exif_map.get("ImageDescription")
                 or str(image.info.get("Software", "") or "")
                 or str(image.info.get("Comment", "") or "")
+                or str(image.info.get("Description", "") or "")
             ).strip()
             default_result["make"] = (exif_map.get("Make") or "").strip()
             default_result["model"] = (exif_map.get("Model") or "").strip()
@@ -6925,6 +6939,60 @@ def extract_ops_image_metadata(file_path: str) -> dict[str, Any]:
     except (UnidentifiedImageError, OSError, ValueError) as exc:
         default_result["warnings"] = [f"Gagal membaca file gambar: {exc}"]
         return default_result
+
+
+def summarize_ops_editor_source(metadata: dict[str, Any]) -> str:
+    software = normalize_text(str(metadata.get("software", "")))
+    if software:
+        return software
+    if metadata.get("ai_marker_detected"):
+        return "generator/AI image"
+    if metadata.get("editor_detected"):
+        return "aplikasi editor foto"
+    return ""
+
+
+def summarize_ops_tamper_area(ai_result: dict[str, Any], local_forensics: dict[str, Any]) -> str:
+    evidence = ai_result.get("tamper_evidence") if ai_result else None
+    if isinstance(evidence, list):
+        parts = [
+            normalize_text(str(item))
+            for item in evidence
+            if normalize_text(str(item))
+        ]
+        if parts:
+            return "; ".join(parts[:3])
+
+    summary = normalize_text(str(ai_result.get("summary", ""))) if ai_result else ""
+    suspicion = normalize_text(str(ai_result.get("edited_or_generated_suspicion", ""))).upper() if ai_result else ""
+    if summary and suspicion in {"MEDIUM", "HIGH"}:
+        return summary
+
+    local_notes = [
+        normalize_text(str(note))
+        for note in local_forensics.get("notes", [])
+        if normalize_text(str(note))
+    ]
+    if local_notes:
+        return local_notes[0]
+    return ""
+
+
+def build_ops_edit_detail_line(
+    metadata: dict[str, Any],
+    ai_result: dict[str, Any],
+    local_forensics: dict[str, Any],
+) -> str:
+    ai_suspicion = normalize_text(str(ai_result.get("edited_or_generated_suspicion", ""))).upper() if ai_result else ""
+    local_suspicion = normalize_text(str(local_forensics.get("suspicion", ""))).upper()
+    suspicious = bool(metadata.get("editor_detected") or metadata.get("ai_marker_detected"))
+    suspicious = suspicious or ai_suspicion in {"MEDIUM", "HIGH"} or local_suspicion in {"MEDIUM", "HIGH"}
+    if not suspicious:
+        return "Edit detail: tidak ada area edit yang terdeteksi"
+
+    source = summarize_ops_editor_source(metadata) or "aplikasi tidak terbaca dari metadata"
+    area = summarize_ops_tamper_area(ai_result, local_forensics) or "bagian edit belum bisa dipastikan"
+    return f"Edit detail: aplikasi {source}; bagian dicurigai: {area}"
 
 
 def parse_request_date_only(request_date_text: str) -> datetime | None:
@@ -7379,13 +7447,14 @@ def analyze_ops_evidence(
             metadata_line,
             build_ops_device_line(metadata),
             build_plate_analysis_edit_line(metadata, ai_result, local_forensics),
+            build_ops_edit_detail_line(metadata, ai_result, local_forensics),
             build_plate_analysis_clarity_line(ai_result),
         ]
         detected_plate = normalize_text(str(ai_result.get("plate_text", ""))) if ai_result else ""
         if is_likely_plate_text(detected_plate):
             lines.insert(2, f"plat AI: {detected_plate.upper()}")
         clean_lines = [normalize_text(line) for line in lines if normalize_text(line)]
-        return f"{final_status} | skor validasi {score}\n" + "\n".join(clean_lines[:5])
+        return f"{final_status} | skor validasi {score}\n" + "\n".join(clean_lines[:6])
 
     local_ocr = analyze_ops_image_with_local_ocr(file_path)
     ai_notes: list[str] = []
@@ -7529,6 +7598,7 @@ def analyze_ops_evidence(
         lines = [
             metadata_line,
             build_ops_device_line(metadata),
+            build_ops_edit_detail_line(metadata, ai_result, local_forensics),
             *[
                 f"Forensik lokal: {normalize_text(str(note))}"
                 for note in local_forensics.get("notes", [])[:1]
@@ -7538,14 +7608,22 @@ def analyze_ops_evidence(
             build_odo_analysis_compare_line(typed_odo, extracted_odo, compare_status),
         ]
         clean_lines = [normalize_text(line) for line in lines if normalize_text(line)]
-        return f"{final_status} | skor validasi {score}\n" + "\n".join(clean_lines[:4])
+        return f"{final_status} | skor validasi {score}\n" + "\n".join(clean_lines[:5])
 
     forensic_notes = [
         f"Forensik lokal: {normalize_text(str(note))}"
         for note in local_forensics.get("notes", [])
         if normalize_text(str(note))
     ]
-    notes = [f"skor validasi {score}"] + forensic_notes + score_notes + [metadata_summary] + local_notes + ai_notes
+    notes = (
+        [f"skor validasi {score}"]
+        + forensic_notes
+        + [build_ops_edit_detail_line(metadata, ai_result, local_forensics)]
+        + score_notes
+        + [metadata_summary]
+        + local_notes
+        + ai_notes
+    )
     if compare_note:
         notes.append(compare_note)
     if plausibility_note:
@@ -8258,6 +8336,101 @@ def build_ops_repeat_request_metrics(current_entry: dict[str, Any]) -> list[str]
     return lines
 
 
+def build_ops_next_odo_simulation(entry: dict[str, Any]) -> str:
+    entry = normalize_ops_entry(entry)
+    current_odo = parse_positive_integer(str(entry.get("odo sebelum", "")))
+    approved_amount = parse_positive_integer(str(entry.get("nominal approved", "")))
+    vehicle_type = normalize_text(str(entry.get("jenis", ""))).upper()
+    rule = OPS_KM_PER_LITER_RULES.get(vehicle_type)
+    if current_odo is None:
+        return "ODO awal belum valid."
+    if approved_amount is None:
+        return "Nominal approved belum valid."
+    if not rule:
+        return f"Jenis {vehicle_type or '-'} belum punya simulasi konsumsi."
+
+    liters = approved_amount / OPS_BBM_MAX_PRICE_PER_LITER
+    min_distance = max(0, round(liters * rule["min"]))
+    max_distance = max(0, round(liters * rule["max"]))
+    min_next_odo = current_odo + min_distance
+    max_next_odo = current_odo + max_distance
+    return (
+        f"{min_distance:,}-{max_distance:,} km; ODO berikutnya wajar "
+        f"{min_next_odo:,}-{max_next_odo:,}"
+    ).replace(",", ".")
+
+
+def build_ops_accumulated_request_text(entry: dict[str, Any]) -> str:
+    entry = normalize_ops_entry(entry)
+    plate_key = normalize_plate_for_compare(str(entry.get("plat", "")))
+    if not plate_key:
+        return "Plat belum terbaca."
+
+    try:
+        headers, rows = get_sbb_headers_and_rows()
+    except Exception as exc:
+        logger.warning("Gagal menghitung akumulasi OPS", exc_info=exc)
+        return "Riwayat belum bisa dibaca."
+
+    total_amount = 0
+    total_count = 0
+    for row in rows[1:]:
+        row_entry = normalize_ops_entry(dict(zip(headers, row)))
+        if normalize_plate_for_compare(str(row_entry.get("plat", ""))) != plate_key:
+            continue
+        status = normalize_text(str(row_entry.get("status", ""))).upper()
+        if status not in {"APPROVED", "COMPLETED", "DONE", "SELESAI"}:
+            continue
+        amount = parse_positive_integer(str(row_entry.get("nominal approved", "")))
+        if amount is None:
+            amount = parse_positive_integer(str(row_entry.get("nominal", "")))
+        if amount is None:
+            continue
+        total_amount += amount
+        total_count += 1
+
+    if total_count <= 0:
+        return "Belum ada riwayat approved untuk plat ini."
+    return f"{format_rupiah(total_amount)} dari {total_count} request plat ini."
+
+
+def build_ops_approval_summary_message(
+    entry: dict[str, Any],
+    *,
+    approved_by: str = "",
+) -> str:
+    entry = normalize_ops_entry(entry)
+    request_id = normalize_text(str(entry.get("request id", "")))
+    nominal_req = parse_positive_integer(str(entry.get("nominal", ""))) or 0
+    nominal_approved = parse_positive_integer(str(entry.get("nominal approved", ""))) or 0
+
+    lines = [
+        f"🆔 Request ID: {escape(format_display_value(request_id, 'Belum terbaca'))}",
+        f"NAMA: {escape(format_display_value(entry.get('nama teknisi'), 'Tidak diketahui'))}",
+        f"NIK: {escape(format_display_value(entry.get('nik'), '-'))}",
+        f"PLAT: {escape(format_display_value(entry.get('plat'), '-'))}",
+        f"NOMINAL REQ: {escape(format_rupiah(nominal_req))}" if nominal_req else "NOMINAL REQ: -",
+        f"NOMINAL APPV: {escape(format_rupiah(nominal_approved))}" if nominal_approved else "NOMINAL APPV: -",
+        f"SIMULASI ODO UNTUK REQ SELANJUTNYA: {escape(build_ops_next_odo_simulation(entry))}",
+        f"AKUMULASI TOTAL REQ: {escape(build_ops_accumulated_request_text(entry))}",
+    ]
+    if approved_by:
+        lines.append(f"APPROVAL BY: {escape(format_display_value(approved_by, '-'))}")
+    lines.extend(
+        [
+            "",
+            "📢 Status: APPROVED",
+            "Dana operasional sudah di-approve.",
+            "Setelah selesai, kirim /opsselesai untuk input ODO sesudah dan nota.",
+        ]
+    )
+    return (
+        f"{report_title('✅ REQUEST OPS DI-APPROVE')}\n\n"
+        f"{REPORT_SEPARATOR}\n"
+        + "\n".join(lines)
+    )
+
+
 def build_compact_ops_odo_analysis(sbb_data: dict[str, Any]) -> list[str]:
     analysis_lines = get_ops_analysis_lines(sbb_data.get("odo_sebelum_analysis"))
     metadata = "Tidak ditemukan"
@@ -8317,6 +8490,124 @@ def build_compact_ops_combined_analysis(sbb_data: dict[str, Any]) -> str:
         f"ODO {odo_status}: {odo_detail}; "
         f"Edit: {edit_summary}"
     )
+
+
+def summarize_ops_device_text(entry: dict[str, Any]) -> str:
+    entry = normalize_ops_entry(entry)
+    devices: list[str] = []
+    for key in ("plat evident analysis", "odo sebelum analysis", "odo sesudah analysis"):
+        for line in get_ops_analysis_lines(entry.get(key))[1:]:
+            if line.lower().startswith("hp "):
+                device = normalize_text(line.split(",", 1)[0].removeprefix("HP "))
+                if device and device.lower() not in {"tidak terbaca", "tidak ditemukan"}:
+                    devices.append(device)
+                break
+    unique_devices = list(dict.fromkeys(devices))
+    if unique_devices:
+        return " | ".join(unique_devices[:2])
+    return "tidak terbaca"
+
+
+def summarize_ops_gps_text(entry: dict[str, Any]) -> str:
+    entry = normalize_ops_entry(entry)
+    values: list[str] = []
+    for key in ("plat evident analysis", "odo sebelum analysis", "odo sesudah analysis"):
+        for line in get_ops_analysis_lines(entry.get(key))[1:]:
+            gps_match = re.search(r"\bGPS\s+(.+)$", line, re.IGNORECASE)
+            if gps_match:
+                values.append(normalize_text(gps_match.group(1)))
+                break
+    if any(value and "tidak ditemukan" not in value.lower() for value in values):
+        return "ditemukan"
+    return "tidak ditemukan; posisi HP harus hidup lokasi"
+
+
+def summarize_ops_edit_text(entry: dict[str, Any]) -> str:
+    entry = normalize_ops_entry(entry)
+    findings: list[str] = []
+    for label, key in (
+        ("Plat", "plat evident analysis"),
+        ("ODO", "odo sebelum analysis"),
+        ("ODO sesudah", "odo sesudah analysis"),
+    ):
+        for line in get_ops_analysis_lines(entry.get(key))[1:]:
+            lowered = line.lower()
+            if "tidak terdeteksi" in lowered or "tidak ada area edit" in lowered:
+                continue
+            if lowered.startswith("edit detail:") and "tidak ada area edit" not in lowered:
+                findings.append(f"{label}: {line}")
+                break
+            if "indikasi edit" in lowered or "generate ai" in lowered or "editor terdeteksi" in lowered:
+                findings.append(f"{label}: {line}")
+                break
+    if findings:
+        return " | ".join(findings[:2])
+    return "tidak terdeteksi editan"
+
+
+def summarize_ops_plate_match_text(entry: dict[str, Any]) -> str:
+    entry = normalize_ops_entry(entry)
+    typed_plate = normalize_text(str(entry.get("plat", ""))).upper()
+    lines = get_ops_analysis_lines(entry.get("plat evident analysis"))
+    if not lines:
+        return "belum dianalisa"
+
+    detected_plate = ""
+    for line in lines[1:]:
+        lowered = line.lower()
+        if lowered.startswith("plat ai:"):
+            detected_plate = normalize_text(line.split(":", 1)[1]).upper()
+            continue
+        if "belum bisa dipastikan" in lowered:
+            return "belum bisa dipastikan dengan AI"
+        if "tidak sama" in lowered or "berbeda" in lowered:
+            return "tidak sesuai dengan input, perlu cek manual"
+        if "sama dengan input" in lowered or "sesuai input" in lowered:
+            return "sesuai dengan input plat"
+
+    if detected_plate:
+        if normalize_plate_for_compare(detected_plate) == normalize_plate_for_compare(typed_plate):
+            return "sesuai dengan input plat"
+        return f"AI membaca {detected_plate}, berbeda dari input"
+    status = lines[0].split("|", 1)[0].strip().upper()
+    if status == "PASS":
+        return "sesuai dengan input plat"
+    return "belum bisa dipastikan dengan AI"
+
+
+def summarize_ops_odo_match_text(entry: dict[str, Any]) -> str:
+    entry = normalize_ops_entry(entry)
+    lines = get_ops_analysis_lines(entry.get("odo sebelum analysis"))
+    if not lines:
+        return "belum dianalisa"
+    for line in lines[1:]:
+        lowered = line.lower()
+        if "odo sama" in lowered or "sesuai" in lowered:
+            return "sesuai dengan input ODO"
+        if "odo tidak sama" in lowered or "berbeda" in lowered:
+            return "tidak sesuai dengan input, perlu cek manual"
+        if "odo belum bisa" in lowered:
+            return "belum bisa dibandingkan dengan input"
+        if "odo tidak terlihat" in lowered or "odo belum terlihat" in lowered:
+            return "ODO tidak terlihat jelas"
+    status = lines[0].split("|", 1)[0].strip().upper()
+    if status == "PASS":
+        return "sesuai dengan input ODO"
+    return "belum bisa dibandingkan dengan input"
+
+
+def build_ops_short_evidence_lines(entry: dict[str, Any]) -> list[str]:
+    entry = normalize_ops_entry(entry)
+    return [
+        "",
+        f"Jenis HP: {escape(summarize_ops_device_text(entry))}",
+        f"🚘 Plat: {escape(format_display_value(entry.get('plat'), 'Belum diisi'))}",
+        f"Plat: {escape(summarize_ops_plate_match_text(entry))}",
+        f"📟 ODO sebelum: {escape(format_display_value(entry.get('odo sebelum'), 'Belum diisi'))}",
+        f"ODO: {escape(summarize_ops_odo_match_text(entry))}",
+        f"GPS: {escape(summarize_ops_gps_text(entry))}",
+        f"Edit foto: {escape(summarize_ops_edit_text(entry))}",
+    ]
 
 
 def get_previous_completed_ops_by_plate(plate: str, exclude_request_id: str = "") -> dict[str, Any] | None:
@@ -8620,7 +8911,7 @@ def initialize_sbb_request_data(
     return sbb_data
 
 
-def build_sbb_summary_text(sbb_data: dict[str, Any]) -> str:
+def build_sbb_summary_text(sbb_data: dict[str, Any], *, compact_for_approval: bool = False) -> str:
     selected_names = list(sbb_data.get("selected_names", []))
     if not selected_names and sbb_data.get("nama_teknisi"):
         selected_names = [normalize_text(item) for item in str(sbb_data.get("nama_teknisi", "")).split("|") if normalize_text(item)]
@@ -8641,9 +8932,10 @@ def build_sbb_summary_text(sbb_data: dict[str, Any]) -> str:
     keperluan_amounts = sbb_data.get("keperluan_amounts", {})
     if not keperluan_amounts:
         keperluan_amounts = parse_nominal_detail(str(sbb_data.get("detail_nominal", "")))
-    nominal_detail_text = build_nominal_detail_text(
-        keperluan_amounts,
-        other_detail,
+    nominal_detail_text = (
+        build_nominal_detail_rupiah_text(keperluan_amounts, other_detail)
+        if compact_for_approval
+        else build_nominal_detail_text(keperluan_amounts, other_detail)
     )
     total_nominal = get_total_nominal_from_amounts(keperluan_amounts) or (parse_positive_integer(str(sbb_data.get("nominal", ""))) or 0)
     keperluan_text = ", ".join(selected_keperluan)
@@ -8659,11 +8951,11 @@ def build_sbb_summary_text(sbb_data: dict[str, Any]) -> str:
         f"💰 Nominal total: {escape(format_rupiah(total_nominal))}" if total_nominal else "💰 Nominal total: Belum diisi",
         f"💸 Rincian nominal: {escape(nominal_detail_text)}" if nominal_detail_text else "💸 Rincian nominal: Belum diisi",
         f"🎯 Tujuan: {escape(format_display_value(sbb_data.get('tujuan'), 'Belum diisi'))}",
-        f"🚘 Plat: {escape(format_display_value(sbb_data.get('plat'), 'Belum diisi'))}",
+        f"🚘 Plat: {escape(format_display_value(sbb_data.get('plat'), 'Belum diisi'))}" if not compact_for_approval else "",
         f"🏍️ Jenis: {escape(format_display_value(sbb_data.get('jenis'), 'Belum dipilih'))}",
-        f"📟 ODO sebelum: {escape(format_display_value(sbb_data.get('odo_sebelum'), 'Belum diisi'))}",
-        "",
-        f"🧪 Analisa plat & ODO: {escape(combined_analysis)}",
+        f"📟 ODO sebelum: {escape(format_display_value(sbb_data.get('odo_sebelum'), 'Belum diisi'))}" if not compact_for_approval else "",
+        "" if not compact_for_approval else "",
+        f"🧪 Analisa plat & ODO: {escape(combined_analysis)}" if not compact_for_approval else "",
         OPS_DETAIL_SEPARATOR,
         f"🏦 Metode: {escape(format_display_value(sbb_data.get('metode'), 'Belum dipilih'))}",
         f"💳 No Rek: {escape(format_display_value(sbb_data.get('no_rek'), 'Belum diisi'))}",
@@ -8745,27 +9037,51 @@ def build_ops_distribution_message(
     entry = normalize_ops_entry(entry)
     request_id = normalize_text(str(entry.get("request id", "")))
     validation_badge, validation_highlights = build_ops_validation_summary(entry)
+    keperluan_amounts = parse_nominal_detail(str(entry.get("detail nominal", "")))
+    if not keperluan_amounts and entry.get("nominal"):
+        keperluan = normalize_text(str(entry.get("keperluan", ""))).upper() or "OPS"
+        nominal = parse_positive_integer(str(entry.get("nominal", ""))) or 0
+        if nominal:
+            keperluan_amounts = {keperluan: nominal}
+    nominal_detail_text = build_nominal_detail_rupiah_text(keperluan_amounts)
+    total_nominal = get_total_nominal_from_amounts(keperluan_amounts) or (parse_positive_integer(str(entry.get("nominal", ""))) or 0)
+
+    status_line = "📢 Status: PENDING"
+    relevance_section = ""
+    if extra_lines:
+        for raw_line in extra_lines:
+            line = normalize_text(str(raw_line))
+            if line.startswith("📢 Status:") or line.startswith("📌 Status:"):
+                status_line = line.replace("📌", "📢", 1)
+            elif "RELEVANSI OPS ULANG" in line:
+                relevance_section = str(raw_line)
+
     lines = [
         f"🆔 Request ID: {escape(format_display_value(request_id, 'Belum terbaca'))}",
         f"👤 Pengaju: {escape(build_ops_requester_identity(entry))}",
         f"👥 Nama teknisi: {escape(format_display_value(entry.get('nama teknisi'), 'Tidak diketahui'))}",
+        f"🧾 Keperluan: {escape(format_display_value(entry.get('keperluan'), 'Belum diisi'))}",
+        f"💰 Nominal total: {escape(format_rupiah(total_nominal))}" if total_nominal else "💰 Nominal total: Belum diisi",
+        f"💸 Rincian nominal: {escape(nominal_detail_text)}" if nominal_detail_text else "💸 Rincian nominal: Belum diisi",
+        f"🎯 Tujuan: {escape(format_display_value(entry.get('tujuan'), 'Belum diisi'))}",
+        f"🏍️ Jenis: {escape(format_display_value(entry.get('jenis'), 'Belum dipilih'))}",
         f"🧪 Validasi eviden: {escape(validation_badge)}",
     ]
-    if validation_highlights:
-        lines.append("📋 Sorotan validasi ALL:")
-        lines.extend(escape(item) for item in validation_highlights)
-    if extra_lines:
-        lines.extend(
-            line
-            for line in extra_lines
-            if line and "Pengaju:" not in normalize_text(str(line))
-        )
+    lines.extend(build_ops_short_evidence_lines(entry))
+    lines.extend(
+        [
+            f"🏦 Metode: {escape(format_display_value(entry.get('metode'), 'Belum dipilih'))}",
+            f"💳 No Rek: {escape(format_display_value(entry.get('no rek'), 'Belum diisi'))}",
+            "",
+            escape(status_line),
+        ]
+    )
+    if relevance_section:
+        lines.extend(["", relevance_section])
     return (
         f"{report_title(title)}\n\n"
         f"{REPORT_SEPARATOR}\n"
         + "\n".join(lines)
-        + "\n\n"
-        + report_section("FORM REQUEST OPS", build_sbb_summary_text(entry))
     )
 
 
@@ -8867,11 +9183,13 @@ async def send_ops_notifications_to_targets(
     entry: dict[str, Any],
     *,
     extra_lines: list[str] | None = None,
+    message_text_override: str | None = None,
+    include_plat_evident: bool = True,
     include_odo_before_evident: bool = False,
     include_bukti_tf_for_full_targets: bool = False,
 ) -> None:
     entry = normalize_ops_entry(entry)
-    message_text = build_ops_distribution_message(title, entry, extra_lines=extra_lines)
+    message_text = message_text_override or build_ops_distribution_message(title, entry, extra_lines=extra_lines)
     request_id = normalize_text(str(entry.get("request id", "")))
     plat_evident_path = normalize_text(str(entry.get("plat evident", "")))
     odo_before_path = normalize_text(str(entry.get("odo sebelum evident", "")))
@@ -8889,7 +9207,7 @@ async def send_ops_notifications_to_targets(
             logger.warning("Gagal mengirim laporan OPS ke %s", chat_id, exc_info=exc)
             continue
 
-        if plat_evident_path:
+        if include_plat_evident and plat_evident_path:
             await send_ops_attachment_to_chat(
                 bot_instance,
                 chat_id,
@@ -8920,10 +9238,11 @@ async def send_ops_notifications_to_participants(
     entry: dict[str, Any],
     *,
     extra_lines: list[str] | None = None,
+    message_text_override: str | None = None,
     include_reply_markup: InlineKeyboardMarkup | None = None,
 ) -> None:
     entry = normalize_ops_entry(entry)
-    message_text = build_ops_distribution_message(title, entry, extra_lines=extra_lines)
+    message_text = message_text_override or build_ops_distribution_message(title, entry, extra_lines=extra_lines)
     for participant in get_ops_participant_contacts(entry):
         chat_id = normalize_text(participant.get("chat_id", ""))
         if not chat_id:
@@ -15383,6 +15702,12 @@ async def approve_sbb_evident(update: Update, context: ContextTypes.DEFAULT_TYPE
         },
     )
     updated_entry = await asyncio.to_thread(get_sbb_request_entry, request_id) or {}
+    updated_entry = normalize_ops_entry(updated_entry)
+    updated_entry.setdefault("request id", request_id)
+    updated_entry["status"] = "APPROVED"
+    updated_entry["nominal approved"] = str(approval_data.get("nominal_approved", ""))
+    updated_entry["approved by"] = approved_by
+    approval_message = build_ops_approval_summary_message(updated_entry, approved_by=approved_by)
 
     await log_bot_usage(
         update,
@@ -15396,12 +15721,7 @@ async def approve_sbb_evident(update: Update, context: ContextTypes.DEFAULT_TYPE
         context.bot,
         "✅ REQUEST OPS DI-APPROVE",
         updated_entry,
-        extra_lines=[
-            f"💰 Nominal approved: {escape(format_rupiah(approval_data.get('nominal_approved', '0')))}",
-            f"✅ Approval by: {escape(format_display_value(approved_by, 'Belum tercatat'))}",
-            "Dana operasional sudah di-approve.",
-            "Setelah selesai, silakan kirim /opsselesai untuk input ODO sesudah dan nota.",
-        ],
+        message_text_override=approval_message,
         include_reply_markup=build_sbb_requester_inline_keyboard(request_id),
     )
 
@@ -15409,13 +15729,10 @@ async def approve_sbb_evident(update: Update, context: ContextTypes.DEFAULT_TYPE
         context.bot,
         "✅ REQUEST OPS DI-APPROVE",
         updated_entry,
-        extra_lines=[
-            f"💰 Nominal approved: {escape(format_rupiah(approval_data.get('nominal_approved', '0')))}",
-            f"✅ Approval by: {escape(format_display_value(approved_by, 'Belum tercatat'))}",
-            "📢 Status: APPROVED",
-        ],
-        include_odo_before_evident=True,
-        include_bukti_tf_for_full_targets=True,
+        message_text_override=approval_message,
+        include_plat_evident=False,
+        include_odo_before_evident=False,
+        include_bukti_tf_for_full_targets=False,
     )
 
     await update.message.reply_text(
