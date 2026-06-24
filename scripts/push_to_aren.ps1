@@ -27,7 +27,21 @@ function Read-DotEnvSafe {
             }
             $map[$key] = $value
         } elseif ($line -match "^\s*hostname\s*:\s*(.+?)\s*$") {
-            $map["AREN_SSH_TARGET"] = $matches[1].Trim()
+            $map["AREN_HOSTNAME_RAW"] = $matches[1].Trim()
+        } elseif ($line -match "^\s*username\s*:\s*(.+?)\s*$") {
+            $map["AREN_USERNAME_RAW"] = $matches[1].Trim()
+        }
+    }
+    if (!$map.ContainsKey("AREN_SSH_TARGET") -and $map.ContainsKey("AREN_HOSTNAME_RAW")) {
+        $hostRaw = $map["AREN_HOSTNAME_RAW"]
+        $host = $hostRaw
+        if ($hostRaw.Contains("@")) {
+            $host = $hostRaw.Split("@")[-1]
+        }
+        if ($map.ContainsKey("AREN_USERNAME_RAW") -and $map["AREN_USERNAME_RAW"]) {
+            $map["AREN_SSH_TARGET"] = "$($map["AREN_USERNAME_RAW"])@$host"
+        } else {
+            $map["AREN_SSH_TARGET"] = $hostRaw
         }
     }
     return $map
