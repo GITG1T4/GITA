@@ -8431,6 +8431,26 @@ def build_ops_approval_summary_message(
     )
 
 
+OPS_NOTIFICATION_MESSAGE_IDS: dict[str, dict[str, int]] = {}
+
+
+def remember_ops_notification_message(entry: dict[str, Any], chat_id: str, message: Any) -> None:
+    request_id = normalize_text(str(entry.get("request id", "")))
+    if not request_id or message is None:
+        return
+    message_id = getattr(message, "message_id", None)
+    if not message_id:
+        return
+    OPS_NOTIFICATION_MESSAGE_IDS.setdefault(request_id, {})[normalize_text(str(chat_id))] = int(message_id)
+
+
+def get_ops_reply_message_id(entry: dict[str, Any], chat_id: str) -> int | None:
+    request_id = normalize_text(str(entry.get("request id", "")))
+    if not request_id:
+        return None
+    return OPS_NOTIFICATION_MESSAGE_IDS.get(request_id, {}).get(normalize_text(str(chat_id)))
+
+
 def build_compact_ops_odo_analysis(sbb_data: dict[str, Any]) -> list[str]:
     analysis_lines = get_ops_analysis_lines(sbb_data.get("odo_sebelum_analysis"))
     metadata = "Tidak ditemukan"
@@ -8608,6 +8628,60 @@ def build_ops_short_evidence_lines(entry: dict[str, Any]) -> list[str]:
         f"GPS: {escape(summarize_ops_gps_text(entry))}",
         f"Edit foto: {escape(summarize_ops_edit_text(entry))}",
     ]
+
+
+def build_ops_request_summary_message(
+    entry: dict[str, Any],
+    *,
+    repeat_request_relevance_text: str = "",
+    status_text: str = "PENDING",
+) -> str:
+    entry = normalize_ops_entry(entry)
+    request_id = normalize_text(str(entry.get("request id", "")))
+    validation_badge, _ = build_ops_validation_summary(entry)
+    keperluan_amounts = parse_nominal_detail(str(entry.get("detail nominal", "")))
+    if not keperluan_amounts and entry.get("nominal"):
+        keperluan = normalize_text(str(entry.get("keperluan", ""))).upper() or "OPS"
+        nominal = parse_positive_integer(str(entry.get("nominal", ""))) or 0
+        if nominal:
+            keperluan_amounts = {keperluan: nominal}
+    nominal_detail_text = build_nominal_detail_rupiah_text(keperluan_amounts)
+    total_nominal = get_total_nominal_from_amounts(keperluan_amounts) or (parse_positive_integer(str(entry.get("nominal", ""))) or 0)
+
+    lines = [
+        f"🆔 Request ID: {escape(format_display_value(request_id, 'Belum terbaca'))}",
+        f"👤 Pengaju: {escape(build_ops_requester_identity(entry))}",
+        f"👥 Nama teknisi: {escape(format_display_value(entry.get('nama teknisi'), 'Tidak diketahui'))}",
+        f"🧾 Keperluan: {escape(format_display_value(entry.get('keperluan'), 'Belum diisi'))}",
+        f"💰 Nominal total: {escape(format_rupiah(total_nominal))}" if total_nominal else "💰 Nominal total: Belum diisi",
+        f"💸 Rincian nominal: {escape(nominal_detail_text)}" if nominal_detail_text else "💸 Rincian nominal: Belum diisi",
+        f"🎯 Tujuan: {escape(format_display_value(entry.get('tujuan'), 'Belum diisi'))}",
+        f"🏍️ Jenis: {escape(format_display_value(entry.get('jenis'), 'Belum dipilih'))}",
+        f"🧪 Validasi eviden: {escape(validation_badge)}",
+    ]
+    lines.extend(build_ops_short_evidence_lines(entry))
+    lines.extend(
+        [
+            f"🏦 Metode: {escape(format_display_value(entry.get('metode'), 'Belum dipilih'))}",
+            f"💳 No Rek: {escape(format_display_value(entry.get('no rek'), 'Belum diisi'))}",
+            "",
+            f"📢 Status: {escape(format_display_value(status_text, 'PENDING'))}",
+        ]
+    )
+    if repeat_request_relevance_text:
+        lines.extend(
+            [
+                "",
+                REPORT_SEPARATOR,
+                "RELEVANSI OPS ULANG",
+                escape(repeat_request_relevance_text),
+            ]
+        )
+    return (
+        f"{report_title('🧾 REQUEST OPS BARU')}\n\n"
+        f"{REPORT_SEPARATOR}\n"
+        + "\n".join(lines)
+    )
 
 
 def get_previous_completed_ops_by_plate(plate: str, exclude_request_id: str = "") -> dict[str, Any] | None:
@@ -9198,11 +9272,14 @@ async def send_ops_notifications_to_targets(
     for target in get_ops_report_targets():
         chat_id = target["chat_id"]
         try:
-            await bot_instance.send_message(
+            sent_message = await bot_instance.send_message(
                 chat_id=chat_id,
                 text=message_text,
                 parse_mode="HTML",
+                reply_to_message_id=get_ops_reply_message_id(entry, chat_id) if "DI-APPROVE" in title else None,
             )
+            if "REQUEST OPS BARU" in title:
+                remember_ops_notification_message(entry, chat_id, sent_message)
         except Exception as exc:
             logger.warning("Gagal mengirim laporan OPS ke %s", chat_id, exc_info=exc)
             continue
@@ -9248,12 +9325,15 @@ async def send_ops_notifications_to_participants(
         if not chat_id:
             continue
         try:
-            await bot_instance.send_message(
+            sent_message = await bot_instance.send_message(
                 chat_id=chat_id,
                 text=message_text,
                 parse_mode="HTML",
                 reply_markup=include_reply_markup,
+                reply_to_message_id=get_ops_reply_message_id(entry, chat_id) if "DI-APPROVE" in title else None,
             )
+            if "REQUEST OPS BARU" in title:
+                remember_ops_notification_message(entry, chat_id, sent_message)
         except Exception as exc:
             logger.warning("Gagal mengirim notifikasi OPS ke peserta %s", chat_id, exc_info=exc)
 
@@ -9264,6 +9344,7 @@ async def send_ops_notification_to_owner(
     entry: dict[str, Any],
     *,
     extra_lines: list[str] | None = None,
+    message_text_override: str | None = None,
     include_reply_markup: InlineKeyboardMarkup | None = None,
     include_request_evidents: bool = False,
 ) -> None:
@@ -9271,15 +9352,18 @@ async def send_ops_notification_to_owner(
     owner_chat_id = get_primary_owner_chat_id()
     if not owner_chat_id:
         return
-    message_text = build_ops_distribution_message(title, entry, extra_lines=extra_lines)
+    message_text = message_text_override or build_ops_distribution_message(title, entry, extra_lines=extra_lines)
     request_id = normalize_text(str(entry.get("request id", "")))
     try:
-        await bot_instance.send_message(
+        sent_message = await bot_instance.send_message(
             chat_id=owner_chat_id,
             text=message_text,
             parse_mode="HTML",
             reply_markup=include_reply_markup,
+            reply_to_message_id=get_ops_reply_message_id(entry, owner_chat_id) if "DI-APPROVE" in title else None,
         )
+        if "REQUEST OPS BARU" in title:
+            remember_ops_notification_message(entry, owner_chat_id, sent_message)
     except Exception as exc:
         logger.warning("Gagal mengirim notifikasi OPS ke owner %s", owner_chat_id, exc_info=exc)
         return
@@ -9309,11 +9393,12 @@ async def send_ops_notifications_to_approvers(
     entry: dict[str, Any],
     *,
     extra_lines: list[str] | None = None,
+    message_text_override: str | None = None,
     include_reply_markup: InlineKeyboardMarkup | None = None,
     include_request_evidents: bool = False,
 ) -> None:
     entry = normalize_ops_entry(entry)
-    message_text = build_ops_distribution_message(title, entry, extra_lines=extra_lines)
+    message_text = message_text_override or build_ops_distribution_message(title, entry, extra_lines=extra_lines)
     request_id = normalize_text(str(entry.get("request id", "")))
     plat_evident_path = normalize_text(str(entry.get("plat evident", "")))
     odo_before_path = normalize_text(str(entry.get("odo sebelum evident", "")))
@@ -9327,12 +9412,15 @@ async def send_ops_notifications_to_approvers(
         if not chat_id:
             continue
         try:
-            await bot_instance.send_message(
+            sent_message = await bot_instance.send_message(
                 chat_id=chat_id,
                 text=message_text,
                 parse_mode="HTML",
                 reply_markup=include_reply_markup,
+                reply_to_message_id=get_ops_reply_message_id(entry, chat_id) if "DI-APPROVE" in title else None,
             )
+            if "REQUEST OPS BARU" in title:
+                remember_ops_notification_message(entry, chat_id, sent_message)
         except Exception as exc:
             logger.warning("Gagal mengirim notifikasi OPS ke approver %s", chat_id, exc_info=exc)
             continue
@@ -15462,49 +15550,35 @@ async def finalize_sbb_submission(
         parse_mode="HTML",
         reply_markup=ReplyKeyboardRemove(),
     )
+    compact_request_message = build_ops_request_summary_message(
+        payload,
+        repeat_request_relevance_text=repeat_request_relevance_text,
+        status_text="PENDING",
+    )
 
     if broadcast_notifications:
         await send_ops_notifications_to_approvers(
             context.bot,
             "🧾 REQUEST OPS BARU",
             payload,
-            extra_lines=[
-                f"👤 Pengaju: {escape(format_display_value(update.effective_user.full_name, 'Tidak diketahui'))}"
-                + (f" @{escape(update.effective_user.username)}" if update.effective_user.username else ""),
-                f"💬 Chat ID: {escape(str(update.effective_user.id))}",
-                "📢 Status: PENDING",
-                "Hanya approver berstatus HSA, OSA, atau KORLAP yang bisa memproses request ini.",
-                f"{report_section('RELEVANSI OPS ULANG', repeat_request_relevance_text)}",
-            ],
+            message_text_override=compact_request_message,
             include_reply_markup=build_sbb_owner_inline_keyboard(request_id),
             include_request_evidents=True,
         )
 
     await send_ops_notifications_to_participants(
-        context.bot,
-        "🧾 REQUEST OPS BARU",
-        payload,
-        extra_lines=[
-            f"📌 Status: {escape(format_display_value(payload.get('status'), 'PENDING'))}",
-            f"💰 Nilai request: {escape(format_rupiah(payload.get('nominal', '0')))}",
-            f"{report_section('RELEVANSI OPS ULANG', repeat_request_relevance_text)}",
-        ],
-    )
+            context.bot,
+            "🧾 REQUEST OPS BARU",
+            payload,
+            message_text_override=compact_request_message,
+        )
 
     if not broadcast_notifications and is_owner_user(update):
         await send_ops_notification_to_owner(
             context.bot,
             "🧾 REQUEST OPS BARU",
             payload,
-            extra_lines=[
-                f"👤 Pengaju: {escape(format_display_value(update.effective_user.full_name, 'Tidak diketahui'))}"
-                + (f" @{escape(update.effective_user.username)}" if update.effective_user.username else ""),
-                f"💬 Chat ID: {escape(str(update.effective_user.id))}",
-                "📢 Status: PENDING",
-                "🔒 Mode: PRIVATE SAJA",
-                "Tombol approval ini hanya dikirim ke owner.",
-                f"{report_section('RELEVANSI OPS ULANG', repeat_request_relevance_text)}",
-            ],
+            message_text_override=compact_request_message,
             include_reply_markup=build_sbb_owner_inline_keyboard(request_id),
             include_request_evidents=True,
         )
@@ -15514,11 +15588,7 @@ async def finalize_sbb_submission(
             context.bot,
             "🧾 REQUEST OPS BARU",
             payload,
-            extra_lines=[
-                f"📌 Status: {escape(format_display_value(payload.get('status'), 'PENDING'))}",
-                f"💰 Nilai request: {escape(format_rupiah(payload.get('nominal', '0')))}",
-                f"{report_section('RELEVANSI OPS ULANG', repeat_request_relevance_text)}",
-            ],
+            message_text_override=compact_request_message,
             include_odo_before_evident=True,
         )
 
