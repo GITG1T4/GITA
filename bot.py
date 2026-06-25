@@ -8177,6 +8177,88 @@ def get_sbb_request_entry(request_id: str) -> dict[str, Any] | None:
     return entry
 
 
+def get_all_sbb_request_entries() -> list[dict[str, Any]]:
+    headers, all_rows = get_sbb_headers_and_rows()
+    entries: list[dict[str, Any]] = []
+    for row_index, row in enumerate(all_rows[1:], start=2):
+        entry: dict[str, Any] = {"row_index": row_index}
+        for index, header in enumerate(headers, start=1):
+            entry[header.strip().lower()] = row[index - 1].strip() if len(row) >= index else ""
+        entries.append(normalize_ops_entry(entry))
+    return entries
+
+
+OPS_OPEN_STATUSES = {"PENDING", "APPROVED"}
+OPS_CLOSED_STATUSES = {"COMPLETED", "REJECTED", "CANCELLED", "CANCELED", "DONE", "SELESAI", "DITOLAK"}
+
+
+def split_ops_pipe_values(value: Any) -> set[str]:
+    raw_value = normalize_text(str(value or ""))
+    if not raw_value:
+        return set()
+    return {
+        normalize_text(part).upper()
+        for part in re.split(r"\s*\|\s*|\s*,\s*", raw_value)
+        if normalize_text(part)
+    }
+
+
+def is_ops_entry_open(entry: dict[str, Any]) -> bool:
+    status = normalize_text(str(entry.get("status", ""))).upper()
+    if status in OPS_CLOSED_STATUSES:
+        return False
+    return status in OPS_OPEN_STATUSES
+
+
+def find_open_ops_for_request(
+    *,
+    requester_chat_id: str = "",
+    selected_names: list[str] | None = None,
+    selected_niks: str = "",
+    exclude_request_id: str = "",
+) -> dict[str, Any] | None:
+    requester_chat_id = normalize_text(requester_chat_id)
+    selected_name_set = {normalize_text(name).upper() for name in (selected_names or []) if normalize_text(name)}
+    selected_nik_set = split_ops_pipe_values(selected_niks)
+    excluded_id = normalize_text(exclude_request_id).upper()
+
+    for raw_entry in get_all_sbb_request_entries():
+        entry = normalize_ops_entry(raw_entry)
+        request_id = normalize_text(str(entry.get("request id", ""))).upper()
+        if not request_id or request_id == excluded_id or not is_ops_entry_open(entry):
+            continue
+
+        entry_requester_chat_id = normalize_text(str(entry.get("requester chat id", "")))
+        if requester_chat_id and entry_requester_chat_id == requester_chat_id:
+            return entry
+
+        entry_name_set = split_ops_pipe_values(entry.get("nama teknisi", ""))
+        if selected_name_set and entry_name_set and selected_name_set.intersection(entry_name_set):
+            return entry
+
+        entry_nik_set = split_ops_pipe_values(entry.get("nik", ""))
+        if selected_nik_set and entry_nik_set and selected_nik_set.intersection(entry_nik_set):
+            return entry
+    return None
+
+
+def build_open_ops_block_message(entry: dict[str, Any]) -> str:
+    entry = normalize_ops_entry(entry)
+    request_id = format_display_value(entry.get("request id"), "OPS aktif")
+    status = format_display_value(entry.get("status"), "PENDING")
+    return (
+        "⚠️ Masih ada OPS aktif yang belum ditutup.\n\n"
+        f"🆔 Request ID: {escape(request_id)}\n"
+        f"📢 Status: {escape(status)}\n"
+        f"👥 Nama teknisi: {escape(format_display_value(entry.get('nama teknisi'), 'Tidak diketahui'))}\n"
+        f"🧾 Keperluan: {escape(format_display_value(entry.get('keperluan'), '-'))}\n"
+        f"🚘 Plat: {escape(format_display_value(entry.get('plat'), '-'))}\n"
+        f"💰 Nominal: {escape(format_rupiah(entry.get('nominal', '0')))}\n\n"
+        "Selesaikan dulu dengan /opsselesai dan upload nota pembelian. "
+        "Setelah status menjadi COMPLETED, request OPS baru bisa dibuat."
+    )
+
+
 def get_ops_selected_names_from_entry(entry: dict[str, Any]) -> list[str]:
     entry = normalize_ops_entry(entry)
     raw_names = normalize_text(str(entry.get("nama teknisi", "")))
@@ -8432,23 +8514,111 @@ def build_ops_approval_summary_message(
 
 
 OPS_NOTIFICATION_MESSAGE_IDS: dict[str, dict[str, int]] = {}
+OPS_NOTIFICATION_MESSAGE_IDS_LOADED = False
+OPS_NOTIFICATION_MESSAGE_IDS_PATH = Path(os.getenv("OPS_MESSAGE_REFS_PATH", "run/ops_message_refs.json"))
+
+
+def load_ops_notification_message_ids_once() -> None:
+    global OPS_NOTIFICATION_MESSAGE_IDS_LOADED
+    if OPS_NOTIFICATION_MESSAGE_IDS_LOADED:
+        return
+    OPS_NOTIFICATION_MESSAGE_IDS_LOADED = True
+    try:
+        if not OPS_NOTIFICATION_MESSAGE_IDS_PATH.exists():
+            return
+        raw_data = json.loads(OPS_NOTIFICATION_MESSAGE_IDS_PATH.read_text(encoding="utf-8"))
+        if not isinstance(raw_data, dict):
+            return
+        for request_id, chat_map in raw_data.items():
+            if not isinstance(chat_map, dict):
+                continue
+            normalized_request_id = normalize_text(str(request_id)).upper()
+            OPS_NOTIFICATION_MESSAGE_IDS[normalized_request_id] = {}
+            for chat_id, message_id in chat_map.items():
+                try:
+                    OPS_NOTIFICATION_MESSAGE_IDS[normalized_request_id][normalize_text(str(chat_id))] = int(message_id)
+                except (TypeError, ValueError):
+                    continue
+    except Exception as exc:
+        logger.warning("Gagal membaca cache message OPS", exc_info=exc)
+
+
+def save_ops_notification_message_ids() -> None:
+    try:
+        OPS_NOTIFICATION_MESSAGE_IDS_PATH.parent.mkdir(parents=True, exist_ok=True)
+        OPS_NOTIFICATION_MESSAGE_IDS_PATH.write_text(
+            json.dumps(OPS_NOTIFICATION_MESSAGE_IDS, ensure_ascii=False, indent=2),
+            encoding="utf-8",
+        )
+    except Exception as exc:
+        logger.warning("Gagal menyimpan cache message OPS", exc_info=exc)
 
 
 def remember_ops_notification_message(entry: dict[str, Any], chat_id: str, message: Any) -> None:
-    request_id = normalize_text(str(entry.get("request id", "")))
+    load_ops_notification_message_ids_once()
+    request_id = normalize_text(str(entry.get("request id", ""))).upper()
     if not request_id or message is None:
         return
     message_id = getattr(message, "message_id", None)
     if not message_id:
         return
     OPS_NOTIFICATION_MESSAGE_IDS.setdefault(request_id, {})[normalize_text(str(chat_id))] = int(message_id)
+    save_ops_notification_message_ids()
 
 
 def get_ops_reply_message_id(entry: dict[str, Any], chat_id: str) -> int | None:
-    request_id = normalize_text(str(entry.get("request id", "")))
+    load_ops_notification_message_ids_once()
+    request_id = normalize_text(str(entry.get("request id", ""))).upper()
     if not request_id:
         return None
     return OPS_NOTIFICATION_MESSAGE_IDS.get(request_id, {}).get(normalize_text(str(chat_id)))
+
+
+def should_reply_to_ops_request(title: str) -> bool:
+    normalized_title = normalize_text(title).upper()
+    return any(
+        marker in normalized_title
+        for marker in (
+            "DI-APPROVE",
+            "DITOLAK",
+            "PENUTUPAN OPS",
+        )
+    )
+
+
+async def send_ops_message_with_reply_fallback(
+    bot_instance: Any,
+    *,
+    chat_id: str,
+    text: str,
+    entry: dict[str, Any],
+    title: str,
+    reply_markup: InlineKeyboardMarkup | None = None,
+) -> Any:
+    reply_message_id = get_ops_reply_message_id(entry, chat_id) if should_reply_to_ops_request(title) else None
+    try:
+        return await bot_instance.send_message(
+            chat_id=chat_id,
+            text=text,
+            parse_mode="HTML",
+            reply_markup=reply_markup,
+            reply_to_message_id=reply_message_id,
+        )
+    except Exception:
+        if not reply_message_id:
+            raise
+        logger.warning(
+            "Gagal reply OPS %s ke chat %s, kirim ulang tanpa reply",
+            normalize_text(str(entry.get("request id", ""))),
+            chat_id,
+            exc_info=True,
+        )
+        return await bot_instance.send_message(
+            chat_id=chat_id,
+            text=text,
+            parse_mode="HTML",
+            reply_markup=reply_markup,
+        )
 
 
 def build_compact_ops_odo_analysis(sbb_data: dict[str, Any]) -> list[str]:
@@ -9272,11 +9442,12 @@ async def send_ops_notifications_to_targets(
     for target in get_ops_report_targets():
         chat_id = target["chat_id"]
         try:
-            sent_message = await bot_instance.send_message(
+            sent_message = await send_ops_message_with_reply_fallback(
+                bot_instance,
                 chat_id=chat_id,
                 text=message_text,
-                parse_mode="HTML",
-                reply_to_message_id=get_ops_reply_message_id(entry, chat_id) if "DI-APPROVE" in title else None,
+                entry=entry,
+                title=title,
             )
             if "REQUEST OPS BARU" in title:
                 remember_ops_notification_message(entry, chat_id, sent_message)
@@ -9325,12 +9496,13 @@ async def send_ops_notifications_to_participants(
         if not chat_id:
             continue
         try:
-            sent_message = await bot_instance.send_message(
+            sent_message = await send_ops_message_with_reply_fallback(
+                bot_instance,
                 chat_id=chat_id,
                 text=message_text,
-                parse_mode="HTML",
+                entry=entry,
+                title=title,
                 reply_markup=include_reply_markup,
-                reply_to_message_id=get_ops_reply_message_id(entry, chat_id) if "DI-APPROVE" in title else None,
             )
             if "REQUEST OPS BARU" in title:
                 remember_ops_notification_message(entry, chat_id, sent_message)
@@ -9355,12 +9527,13 @@ async def send_ops_notification_to_owner(
     message_text = message_text_override or build_ops_distribution_message(title, entry, extra_lines=extra_lines)
     request_id = normalize_text(str(entry.get("request id", "")))
     try:
-        sent_message = await bot_instance.send_message(
+        sent_message = await send_ops_message_with_reply_fallback(
+            bot_instance,
             chat_id=owner_chat_id,
             text=message_text,
-            parse_mode="HTML",
+            entry=entry,
+            title=title,
             reply_markup=include_reply_markup,
-            reply_to_message_id=get_ops_reply_message_id(entry, owner_chat_id) if "DI-APPROVE" in title else None,
         )
         if "REQUEST OPS BARU" in title:
             remember_ops_notification_message(entry, owner_chat_id, sent_message)
@@ -9412,12 +9585,13 @@ async def send_ops_notifications_to_approvers(
         if not chat_id:
             continue
         try:
-            sent_message = await bot_instance.send_message(
+            sent_message = await send_ops_message_with_reply_fallback(
+                bot_instance,
                 chat_id=chat_id,
                 text=message_text,
-                parse_mode="HTML",
+                entry=entry,
+                title=title,
                 reply_markup=include_reply_markup,
-                reply_to_message_id=get_ops_reply_message_id(entry, chat_id) if "DI-APPROVE" in title else None,
             )
             if "REQUEST OPS BARU" in title:
                 remember_ops_notification_message(entry, chat_id, sent_message)
@@ -14934,6 +15108,18 @@ async def sbb_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> int
         return ConversationHandler.END
 
     await log_bot_usage(update, "/ops", bot=context.bot)
+    open_entry = await asyncio.to_thread(
+        find_open_ops_for_request,
+        requester_chat_id=str(update.effective_user.id),
+    )
+    if open_entry:
+        await update.message.reply_text(
+            build_open_ops_block_message(open_entry),
+            parse_mode="HTML",
+            reply_markup=ReplyKeyboardRemove(),
+        )
+        return ConversationHandler.END
+
     context.user_data.pop("sbb_data", None)
     linked_names = await find_teknisi_by_telegram_identity_async(
         chat_id=str(update.effective_user.id),
@@ -15488,6 +15674,23 @@ async def finalize_sbb_submission(
     request_time = datetime.now(LOCAL_TIMEZONE)
     request_id = sbb_data.get("preview_request_id", "") or await asyncio.to_thread(get_next_sbb_request_id)
     existing_entry = await asyncio.to_thread(get_sbb_request_entry, request_id) or {}
+    open_entry = await asyncio.to_thread(
+        find_open_ops_for_request,
+        requester_chat_id=str(update.effective_user.id),
+        selected_names=selected_names,
+        selected_niks=profile_summary.get("nik", ""),
+        exclude_request_id=request_id,
+    )
+    if open_entry:
+        await update.message.reply_text(
+            build_open_ops_block_message(open_entry),
+            parse_mode="HTML",
+            reply_markup=ReplyKeyboardRemove(),
+        )
+        context.user_data.pop("sbb_data", None)
+        context.user_data.pop("sbb_linked_options", None)
+        return ConversationHandler.END
+
     payload = {
         "request_id": request_id,
         "timestamp": request_time.strftime("%d/%m/%Y %H:%M:%S"),
