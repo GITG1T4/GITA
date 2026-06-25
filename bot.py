@@ -8189,7 +8189,8 @@ def get_all_sbb_request_entries() -> list[dict[str, Any]]:
 
 
 OPS_OPEN_STATUSES = {"PENDING", "APPROVED"}
-OPS_CLOSED_STATUSES = {"COMPLETED", "REJECTED", "CANCELLED", "CANCELED", "DONE", "SELESAI", "DITOLAK"}
+OPS_REJECTED_STATUSES = {"REJECTED", "CANCELLED", "CANCELED", "DITOLAK"}
+OPS_COMPLETED_STATUSES = {"COMPLETED", "DONE", "SELESAI"}
 
 
 def split_ops_pipe_values(value: Any) -> set[str]:
@@ -8204,10 +8205,22 @@ def split_ops_pipe_values(value: Any) -> set[str]:
 
 
 def is_ops_entry_open(entry: dict[str, Any]) -> bool:
-    status = normalize_text(str(entry.get("status", ""))).upper()
-    if status in OPS_CLOSED_STATUSES:
+    request_id = normalize_text(str(entry.get("request id", "")))
+    if not request_id:
         return False
-    return status in OPS_OPEN_STATUSES
+
+    status = normalize_text(str(entry.get("status", ""))).upper()
+    if status in OPS_REJECTED_STATUSES:
+        return False
+
+    nota = normalize_text(str(entry.get("nota", "")))
+    completed_at = normalize_text(str(entry.get("completed at", "") or entry.get("completed_at", "")))
+    if status in OPS_COMPLETED_STATUSES and nota and completed_at:
+        return False
+
+    # Any request that is not rejected/cancelled and is not fully closed with nota
+    # must block a new OPS request. This covers older rows with blank/legacy status.
+    return True
 
 
 def find_open_ops_for_request(
@@ -15878,9 +15891,21 @@ async def begin_sbb_approval_flow(
     context: ContextTypes.DEFAULT_TYPE,
     request_id: str,
 ) -> int:
+    request_id = normalize_text(request_id).upper()
     entry = await asyncio.to_thread(get_sbb_request_entry, request_id)
     target_message = update.effective_message
     if target_message is None:
+        return ConversationHandler.END
+
+    active_approval = context.user_data.get("sbb_approval", {})
+    active_request_id = normalize_text(str(active_approval.get("request_id", ""))).upper()
+    if active_request_id and active_request_id != request_id:
+        await target_message.reply_text(
+            "⚠️ Masih ada proses approval OPS yang belum selesai.\n"
+            f"🆔 Request aktif: {active_request_id}\n\n"
+            "Selesaikan dulu dengan mengirim nominal dan bukti transfer, "
+            "atau kirim /batal sebelum approve request lain."
+        )
         return ConversationHandler.END
 
     if entry is None:
@@ -15931,6 +15956,24 @@ async def approve_sbb_nominal(update: Update, context: ContextTypes.DEFAULT_TYPE
     if update.message is None or update.message.text is None:
         return STATE_SBB_APPROVE_NOMINAL
 
+    approval_data = context.user_data.get("sbb_approval", {})
+    request_id = normalize_text(str(approval_data.get("request_id", ""))).upper()
+    if not request_id:
+        await update.message.reply_text("❌ Session approval OPS tidak ditemukan. Ulangi /approveops REQUEST_ID.")
+        return ConversationHandler.END
+
+    entry = await asyncio.to_thread(get_sbb_request_entry, request_id)
+    if entry is None:
+        context.user_data.pop("sbb_approval", None)
+        await update.message.reply_text("❌ Request OPS tidak ditemukan. Approval dibatalkan.")
+        return ConversationHandler.END
+    if normalize_text(str(entry.get("status", ""))).upper() not in {"PENDING", ""}:
+        context.user_data.pop("sbb_approval", None)
+        await update.message.reply_text(
+            f"⚠️ Request {request_id} sudah tidak PENDING. Status saat ini: {entry.get('status', '-')}"
+        )
+        return ConversationHandler.END
+
     nominal = parse_positive_integer(update.message.text)
     if nominal is None:
         await update.message.reply_text("⚠️ Nominal approved tidak valid.")
@@ -15953,6 +15996,19 @@ async def approve_sbb_evident(update: Update, context: ContextTypes.DEFAULT_TYPE
     request_id = approval_data.get("request_id", "")
     if not request_id:
         await update.message.reply_text("❌ Session approval OPS tidak ditemukan. Ulangi /approveops REQUEST_ID.")
+        return ConversationHandler.END
+    request_id = normalize_text(str(request_id)).upper()
+
+    entry = await asyncio.to_thread(get_sbb_request_entry, request_id)
+    if entry is None:
+        context.user_data.pop("sbb_approval", None)
+        await update.message.reply_text("❌ Request OPS tidak ditemukan. Approval dibatalkan.")
+        return ConversationHandler.END
+    if normalize_text(str(entry.get("status", ""))).upper() not in {"PENDING", ""}:
+        context.user_data.pop("sbb_approval", None)
+        await update.message.reply_text(
+            f"⚠️ Request {request_id} sudah tidak PENDING. Status saat ini: {entry.get('status', '-')}"
+        )
         return ConversationHandler.END
 
     file_name, file_path = await save_sbb_file(update, request_id, "bukti_tf")
@@ -16037,6 +16093,11 @@ async def reject_sbb_command(update: Update, context: ContextTypes.DEFAULT_TYPE)
     if entry is None:
         await update.message.reply_text("❌ Request OPS tidak ditemukan.")
         return
+    if normalize_text(str(entry.get("status", ""))).upper() not in {"PENDING", ""}:
+        await update.message.reply_text(
+            f"⚠️ Request {request_id} tidak bisa ditolak karena status saat ini: {entry.get('status', '-')}"
+        )
+        return
 
     await asyncio.to_thread(
         update_sbb_row_fields,
@@ -16093,6 +16154,15 @@ async def reject_sbb_callback(update: Update, context: ContextTypes.DEFAULT_TYPE
     entry = await asyncio.to_thread(get_sbb_request_entry, request_id)
     if entry is None:
         await query.message.reply_text("❌ Request OPS tidak ditemukan.")
+        return
+    if normalize_text(str(entry.get("status", ""))).upper() not in {"PENDING", ""}:
+        await query.message.reply_text(
+            f"⚠️ Request OPS {request_id} tidak bisa ditolak karena status saat ini: {entry.get('status', '-')}"
+        )
+        try:
+            await query.edit_message_reply_markup(reply_markup=None)
+        except Exception:
+            pass
         return
 
     reason = "Ditolak owner via tombol Telegram."
