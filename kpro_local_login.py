@@ -61,7 +61,16 @@ async def run_login() -> int:
                     except Exception:
                         pass
                 captcha = input("Masukkan captcha KPRO: ").strip()
-                result = await session.submit_captcha(captcha)
+                try:
+                    result = await session.submit_captcha(captcha)
+                except Exception as exc:
+                    try:
+                        screenshot_path = await session.capture_page("kpro_login_error")
+                        print(f"Screenshot error tersimpan: {screenshot_path.resolve()}")
+                    except Exception:
+                        pass
+                    print(f"LOGIN KPRO ERROR: {exc}")
+                    return 1
                 continue
             if result.status == "otp_required":
                 otp = input("Masukkan OTP terbaru dari HCM Bot: ").strip()

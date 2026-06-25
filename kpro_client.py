@@ -125,7 +125,7 @@ class KproLoginSession:
             # KPRO reloads the login form after a failed captcha. Always refill the
             # credentials before submitting a retry so the next attempt is not sent
             # with empty username/password fields.
-            await self._fill_login_form()
+            await self._fill_login_form(raise_on_missing=False)
             await self._accept_terms_if_present()
             await self._fill_captcha(captcha_text)
             await self._accept_terms_if_present()
@@ -304,26 +304,38 @@ class KproLoginSession:
         await self.page.screenshot(path=str(path), full_page=False)
         return path
 
-    async def _fill_login_form(self) -> None:
-        await self._fill_first(
+    async def _fill_login_form(self, *, raise_on_missing: bool = True) -> bool:
+        username_ok = await self._fill_first(
             [
                 "input[name='username']",
                 "input[name='nik']",
                 "input[id*='user' i]",
+                "input[id*='nik' i]",
+                "input[name*='user' i]",
+                "input[name*='nik' i]",
                 "input[placeholder*='username' i]",
+                "input[placeholder*='nik' i]",
+                "input[placeholder*='user' i]",
                 "input[type='text']",
             ],
             self.username,
+            raise_on_missing=raise_on_missing,
         )
-        await self._fill_first(
+        password_ok = await self._fill_first(
             [
                 "input[name='password']",
                 "input[id*='password' i]",
+                "input[name*='password' i]",
+                "input[id*='pass' i]",
+                "input[name*='pass' i]",
                 "input[placeholder*='password' i]",
+                "input[placeholder*='sandi' i]",
                 "input[type='password']",
             ],
             self.password,
+            raise_on_missing=raise_on_missing,
         )
+        return bool(username_ok and password_ok)
 
     async def _fill_captcha(self, value: str) -> None:
         if await self._fill_first(
@@ -438,6 +450,19 @@ class KproLoginSession:
                     return True
             except Exception:
                 continue
+        for frame in self.page.frames:
+            if frame == self.page.main_frame:
+                continue
+            for selector in selectors:
+                try:
+                    locator = frame.locator(selector).first
+                    if await locator.count() and await locator.is_visible(timeout=1200):
+                        await locator.fill(value, timeout=5000)
+                        await locator.dispatch_event("input")
+                        await locator.dispatch_event("change")
+                        return True
+                except Exception:
+                    continue
         if raise_on_missing:
             raise RuntimeError(f"Field KPRO tidak ditemukan untuk selector: {selectors[0]}")
         return False
