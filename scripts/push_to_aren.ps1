@@ -34,12 +34,12 @@ function Read-DotEnvSafe {
     }
     if (!$map.ContainsKey("AREN_SSH_TARGET") -and $map.ContainsKey("AREN_HOSTNAME_RAW")) {
         $hostRaw = $map["AREN_HOSTNAME_RAW"]
-        $host = $hostRaw
+        $hostName = $hostRaw
         if ($hostRaw.Contains("@")) {
-            $host = $hostRaw.Split("@")[-1]
+            $hostName = $hostRaw.Split("@")[-1]
         }
         if ($map.ContainsKey("AREN_USERNAME_RAW") -and $map["AREN_USERNAME_RAW"]) {
-            $map["AREN_SSH_TARGET"] = "$($map["AREN_USERNAME_RAW"])@$host"
+            $map["AREN_SSH_TARGET"] = "$($map["AREN_USERNAME_RAW"])@$hostName"
         } else {
             $map["AREN_SSH_TARGET"] = $hostRaw
         }
@@ -89,7 +89,7 @@ function Invoke-CompileCheck {
 function Invoke-CommitPush {
     param([string]$CommitMessage, [string]$TargetBranch)
     if (!$TargetBranch) {
-        $TargetBranch = (git branch --show-current).Trim()
+        $TargetBranch = "main"
     }
     if (!$CommitMessage) {
         $CommitMessage = Read-Host "Commit message"
@@ -115,7 +115,7 @@ function Invoke-CommitPush {
         Write-Host "Working tree tidak punya perubahan tracked." -ForegroundColor Yellow
     }
 
-    Invoke-Step "Push $TargetBranch" { git push origin $TargetBranch }
+    Invoke-Step "Push HEAD ke origin/$TargetBranch" { git push origin "HEAD:$TargetBranch" }
 }
 
 function Invoke-ArenDeploy {
@@ -181,7 +181,7 @@ $root = Get-ProjectRoot
 Set-Location -LiteralPath $root
 $envMap = Read-DotEnvSafe (Join-Path $root ".env")
 if (!$Branch) {
-    $Branch = (git branch --show-current).Trim()
+    $Branch = Get-EnvOrDefault $envMap @("AREN_DEPLOY_BRANCH", "DEPLOY_BRANCH", "CPANEL_DEPLOY_BRANCH") "main"
 }
 
 switch ($Mode.ToLowerInvariant()) {
