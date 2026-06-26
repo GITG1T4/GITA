@@ -140,6 +140,8 @@ def parse_env_int_tuple(name: str, default: tuple[int, ...]) -> tuple[int, ...]:
 
 def parse_env_hour_tuple(name: str, default: tuple[int, ...]) -> tuple[int, ...]:
     value = os.getenv(name)
+    if value and value.strip().lower() in {"*", "all", "24", "24h", "nonstop", "non-stop"}:
+        return tuple(range(24))
     raw_items = re.split(r"[,|;]+", value) if value else [str(item) for item in default]
 
     parsed: list[int] = []
@@ -341,8 +343,9 @@ WFM_AUTO_DOWNLOAD_ENABLED = parse_env_bool("WFM_AUTO_DOWNLOAD_ENABLED", True)
 WFM_AUTO_DOWNLOAD_MINUTE = parse_env_int("WFM_AUTO_DOWNLOAD_MINUTE", 5)
 WFM_AUTO_DOWNLOAD_HOURS = parse_env_hour_tuple(
     "WFM_AUTO_DOWNLOAD_HOURS",
-    tuple(range(6, 22)),
+    tuple(range(24)),
 )
+WFM_AUTO_SEND_FILE_TO_TELEGRAM = parse_env_bool("WFM_AUTO_SEND_FILE_TO_TELEGRAM", False)
 WFM_AUTO_DOWNLOAD_TARGET_CHAT_IDS = tuple(
     chat_id.strip()
     for chat_id in os.getenv("WFM_AUTO_DOWNLOAD_TARGET_CHAT_IDS", "").split(",")
@@ -466,9 +469,10 @@ KPRO_REMOTE_WORKER_JOB_TYPE = (
 )
 KPRO_AUTO_UPDATE_HOURS = parse_env_hour_tuple(
     "KPRO_AUTO_UPDATE_HOURS",
-    tuple(range(6, 22)),
+    tuple(range(24)),
 )
 KPRO_AUTO_UPDATE_MINUTE = parse_env_int("KPRO_AUTO_UPDATE_MINUTE", 45)
+KPRO_AUTO_SEND_FILE_TO_TELEGRAM = parse_env_bool("KPRO_AUTO_SEND_FILE_TO_TELEGRAM", False)
 KPRO_AUTO_UPDATE_TARGET_CHAT_IDS = tuple(
     chat_id.strip()
     for chat_id in os.getenv("KPRO_AUTO_UPDATE_TARGET_CHAT_IDS", "").split(",")
@@ -4076,6 +4080,45 @@ def get_wfm_download_dir() -> Path:
     target_dir = UPLOAD_DIR / "wfm"
     target_dir.mkdir(parents=True, exist_ok=True)
     return target_dir
+
+
+def resolve_bot_path(path_value: str | Path) -> Path:
+    path = Path(path_value)
+    if not path.is_absolute():
+        path = BOT_ROOT / path
+    return path
+
+
+def find_latest_download_files(kind: str, limit: int = 1) -> list[Path]:
+    normalized_kind = normalize_text(kind).lower()
+    extensions = {".xlsx", ".xls", ".csv", ".zip"}
+    search_dirs: list[Path] = []
+    if normalized_kind in {"wfm", "bima"}:
+        search_dirs.extend([get_wfm_download_dir(), resolve_bot_path(os.getenv("WFM_DOWNLOAD_DIR", "downloads/wfm"))])
+    elif normalized_kind == "kpro":
+        search_dirs.append(KPRO_SCREENSHOT_DIR)
+    else:
+        search_dirs.extend(
+            [
+                get_wfm_download_dir(),
+                resolve_bot_path(os.getenv("WFM_DOWNLOAD_DIR", "downloads/wfm")),
+                KPRO_SCREENSHOT_DIR,
+            ]
+        )
+
+    candidates: dict[Path, float] = {}
+    for directory in search_dirs:
+        if not directory.exists():
+            continue
+        for path in directory.rglob("*"):
+            if path.is_file() and path.suffix.lower() in extensions:
+                try:
+                    candidates[path.resolve()] = path.stat().st_mtime
+                except OSError:
+                    continue
+
+    sorted_paths = sorted(candidates, key=lambda item: candidates[item], reverse=True)
+    return sorted_paths[: max(1, limit)]
 
 
 def build_wfm_target_chat_ids() -> tuple[str, ...]:
@@ -11564,6 +11607,7 @@ def build_menu_message() -> str:
             "/ai drive SOP LENSA",
             "/bimalogin - login B.I.M.A/WFM + OTP via bot (owner)",
             "/downloadwfm - download file workorder WFM (owner)",
+            "/kirimfile <wfm/kpro/semua> - kirim file download terbaru (owner)",
             "/tacticallogin - login Tactical + OTP via bot (owner)",
             "/tacticalsummary - capture Summary Provisioning Tactical (owner)",
             "/tacticalassurance - capture Summary Assurance Tactical (owner)",
@@ -13096,6 +13140,82 @@ async def download_wfm_command(update: Update, context: ContextTypes.DEFAULT_TYP
         )
 
 
+async def kirim_file_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    if update.message is None:
+        return
+
+    if not is_owner_user(update):
+        await update.message.reply_text("⛔ Menu ini khusus owner.")
+        return
+
+    kind = (context.args[0] if context.args else "semua").strip().lower()
+    aliases = {
+        "all": "semua",
+        "semua": "semua",
+        "bima": "wfm",
+        "wfm": "wfm",
+        "kpro": "kpro",
+    }
+    kind = aliases.get(kind, "")
+    if not kind:
+        await update.message.reply_text(
+            "Format:\n"
+            "/kirimfile wfm\n"
+            "/kirimfile kpro\n"
+            "/kirimfile semua\n\n"
+            "Opsional: tambah jumlah file, contoh /kirimfile kpro 3"
+        )
+        return
+
+    limit = 1
+    if len(context.args) >= 2:
+        try:
+            limit = min(5, max(1, int(context.args[1])))
+        except ValueError:
+            limit = 1
+
+    await log_bot_usage(update, "/kirimfile", detail=f"{kind} limit={limit}", bot=context.bot)
+    files = find_latest_download_files(kind, limit=limit)
+    if not files:
+        await update.message.reply_text(
+            f"❌ File {kind.upper()} belum ditemukan.\n"
+            "Pastikan proses download sudah pernah berhasil."
+        )
+        return
+
+    await update.message.reply_text(f"📎 Mengirim {len(files)} file terbaru untuk {kind.upper()}...")
+    sent = 0
+    for file_path in files:
+        try:
+            caption = (
+                f"📎 File {kind.upper()} terbaru\n"
+                f"Nama: {file_path.name}\n"
+                f"Update file: {datetime.fromtimestamp(file_path.stat().st_mtime, LOCAL_TIMEZONE).strftime('%d/%m/%Y %H:%M:%S WIB')}"
+            )
+            with file_path.open("rb") as document:
+                await update.message.reply_document(
+                    document=document,
+                    filename=file_path.name,
+                    caption=caption,
+                    connect_timeout=30,
+                    read_timeout=180,
+                    write_timeout=300,
+                    pool_timeout=60,
+                )
+            sent += 1
+        except Exception as exc:
+            logger.warning("Gagal kirim file %s", file_path, exc_info=exc)
+            await update.message.reply_text(f"⚠️ Gagal kirim {file_path.name}: {str(exc)[:300]}")
+
+    await log_bot_usage(
+        update,
+        "/kirimfile",
+        status="SUCCESS" if sent else "ERROR",
+        detail=f"sent={sent}/{len(files)} kind={kind}",
+        bot=context.bot,
+    )
+
+
 TACTICAL_LOGIN_SESSIONS: dict[str, TacticalLoginSession] = {}
 BIMA_LOGIN_SESSIONS: dict[str, BimaLoginSession] = {}
 KPRO_LOGIN_SESSIONS: dict[str, KproLoginSession] = {}
@@ -13415,6 +13535,7 @@ async def send_kpro_endstate_capture(
                     "payload": {
                         "source": command_name,
                         "target_chat_ids": [chat_id] if chat_id else [],
+                        "send_file_to_telegram": KPRO_AUTO_SEND_FILE_TO_TELEGRAM,
                         "territory": KPRO_DEFAULT_TERRITORY,
                         "area": KPRO_DEFAULT_AREA,
                         "regional": KPRO_DEFAULT_REGIONAL,
@@ -17181,12 +17302,22 @@ async def send_wfm_auto_download(context: ContextTypes.DEFAULT_TYPE) -> None:
         caption, sync_error = await append_wfm_gsheet_status_to_caption(file_path, caption)
         for chat_id in target_chat_ids:
             try:
-                await send_wfm_document(context.bot, chat_id, file_path, caption)
+                if WFM_AUTO_SEND_FILE_TO_TELEGRAM:
+                    await send_wfm_document(context.bot, chat_id, file_path, caption)
+                else:
+                    await context.bot.send_message(
+                        chat_id=chat_id,
+                        text=(
+                            f"{caption}\n"
+                            "Telegram file: tidak dikirim otomatis.\n"
+                            "Gunakan /kirimfile wfm jika perlu mengambil file terbaru."
+                        ),
+                    )
                 if sync_error:
                     await context.bot.send_message(
                         chat_id=chat_id,
                         text=(
-                            "⚠️ File WFM otomatis sudah terkirim, tapi sync ke Google Sheet belum berhasil.\n"
+                            "⚠️ Auto WFM selesai, tapi sync ke Google Sheet belum berhasil.\n"
                             f"Detail: {sync_error[:500]}"
                         ),
                     )
@@ -17247,6 +17378,7 @@ async def send_kpro_auto_update(context: ContextTypes.DEFAULT_TYPE) -> None:
                     "payload": {
                         "source": "AUTO_KPRO_UPDATE",
                         "target_chat_ids": target_chat_ids,
+                        "send_file_to_telegram": KPRO_AUTO_SEND_FILE_TO_TELEGRAM,
                         "territory": KPRO_DEFAULT_TERRITORY,
                         "area": KPRO_DEFAULT_AREA,
                         "regional": KPRO_DEFAULT_REGIONAL,
@@ -17353,7 +17485,11 @@ async def send_kpro_auto_update(context: ContextTypes.DEFAULT_TYPE) -> None:
             try:
                 with result.screenshot_path.open("rb") as photo:
                     await context.bot.send_photo(chat_id=chat_id, photo=photo, caption=caption)
-                if result.download_path and result.download_path.exists():
+                if (
+                    KPRO_AUTO_SEND_FILE_TO_TELEGRAM
+                    and result.download_path
+                    and result.download_path.exists()
+                ):
                     with result.download_path.open("rb") as document:
                         await context.bot.send_document(
                             chat_id=chat_id,
@@ -17361,6 +17497,14 @@ async def send_kpro_auto_update(context: ContextTypes.DEFAULT_TYPE) -> None:
                             filename=result.download_path.name,
                             caption="📥 File detail KPRO dari klik Total Nasional.",
                         )
+                elif result.download_path and result.download_path.exists():
+                    await context.bot.send_message(
+                        chat_id=chat_id,
+                        text=(
+                            "📥 File detail KPRO tersimpan, tetapi tidak dikirim otomatis.\n"
+                            "Gunakan /kirimfile kpro jika perlu mengambil file terbaru."
+                        ),
+                    )
                 if sync_error:
                     await context.bot.send_message(
                         chat_id=chat_id,
@@ -18132,6 +18276,7 @@ def main() -> None:
     app.add_handler(CommandHandler("bimastatus", bima_status_command))
     app.add_handler(CommandHandler("bimaclose", bima_close_command))
     app.add_handler(CommandHandler("downloadwfm", download_wfm_command))
+    app.add_handler(CommandHandler("kirimfile", kirim_file_command))
     app.add_handler(CommandHandler("tacticalstatus", tactical_status_command))
     app.add_handler(CommandHandler("tacticalabsensync", tactical_absen_sync_command))
     app.add_handler(CommandHandler("synctacticalabsen", tactical_absen_sync_command))

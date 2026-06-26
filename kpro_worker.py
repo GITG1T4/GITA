@@ -45,6 +45,15 @@ def env_int(name: str, default: int) -> int:
         return default
 
 
+def payload_bool(payload: dict[str, Any], name: str, default: bool) -> bool:
+    value = payload.get(name)
+    if value is None:
+        return default
+    if isinstance(value, bool):
+        return value
+    return str(value).strip().lower() in {"1", "true", "yes", "on", "y"}
+
+
 WORKER_ID = os.getenv(
     "KPRO_WORKER_ID",
     f"{socket.gethostname()}-{os.getpid()}",
@@ -291,6 +300,11 @@ async def process_kpro_job(telegram_bot: Bot, job: dict[str, Any]) -> dict[str, 
     filters = resolved_kpro_filters(payload)
     chats = target_chat_ids(job)
     thread_id = job.get("requested_thread_id")
+    send_file_to_telegram = payload_bool(
+        payload,
+        "send_file_to_telegram",
+        bool(getattr(bot_app, "KPRO_AUTO_SEND_FILE_TO_TELEGRAM", False)),
+    )
     if int(job.get("attempts") or 0) <= 1:
         for chat_id in chats:
             try:
@@ -399,7 +413,12 @@ async def process_kpro_job(telegram_bot: Bot, job: dict[str, Any]) -> dict[str, 
         try:
             with result.screenshot_path.open("rb") as photo:
                 await telegram_bot.send_photo(chat_id=chat_id, photo=photo, caption=caption, **kwargs)
-            if result.download_path and result.download_path.exists() and not document_too_large:
+            if (
+                send_file_to_telegram
+                and result.download_path
+                and result.download_path.exists()
+                and not document_too_large
+            ):
                 await send_document_with_retry(
                     telegram_bot,
                     chat_id=chat_id,
@@ -407,7 +426,17 @@ async def process_kpro_job(telegram_bot: Bot, job: dict[str, Any]) -> dict[str, 
                     caption="File detail KPRO dari worker VPN.",
                     message_thread_id=kwargs.get("message_thread_id"),
                 )
-            if document_too_large:
+            elif result.download_path and result.download_path.exists() and not send_file_to_telegram:
+                await send_message(
+                    telegram_bot,
+                    chat_id,
+                    (
+                        "File detail KPRO tersimpan, tetapi tidak dikirim otomatis.\n"
+                        "Gunakan /kirimfile kpro jika perlu mengambil file terbaru."
+                    ),
+                    kwargs.get("message_thread_id"),
+                )
+            if send_file_to_telegram and document_too_large:
                 await send_message(
                     telegram_bot,
                     chat_id,
