@@ -81,7 +81,17 @@ function Invoke-GitStatus {
 }
 
 function Invoke-CompileCheck {
-    $files = @("bot.py", "web_app.py", "postgres_store.py", "tactical_client.py", "bima_client.py", "kpro_client.py", "wfm_downloader.py", "otp_relay.py")
+    $files = @(
+        "bot.py",
+        "web_app.py",
+        "postgres_store.py",
+        "tactical_client.py",
+        "bima_client.py",
+        "kpro_client.py",
+        "kpro_worker.py",
+        "wfm_downloader.py",
+        "otp_relay.py"
+    )
     $existing = $files | Where-Object { Test-Path -LiteralPath $_ }
     python -m py_compile @existing
 }
@@ -103,7 +113,10 @@ function Invoke-CommitPush {
     $porcelain = (git status --porcelain)
     if ($porcelain) {
         Invoke-Step "Stage tracked runtime files" {
-            git add bot.py web_app.py postgres_store.py tactical_client.py bima_client.py kpro_client.py wfm_downloader.py otp_relay.py requirements.txt requirements-cpanel.txt templates static scripts .cpanel.yml DEPLOY_SERVER.md WEB_GUIDE.md
+            git add bot.py web_app.py postgres_store.py tactical_client.py `
+                bima_client.py kpro_client.py kpro_worker.py wfm_downloader.py otp_relay.py `
+                requirements.txt requirements-cpanel.txt .env.example .env.cpanel.example `
+                templates static scripts .cpanel.yml DEPLOY_SERVER.md WEB_GUIDE.md
         }
         $staged = (git diff --cached --name-only)
         if ($staged) {
@@ -138,7 +151,7 @@ git fetch origin
 git checkout "$TargetBranch"
 git pull --ff-only origin "$TargetBranch"
 if [ -f "$venvActivate" ]; then . "$venvActivate"; fi
-python -m py_compile bot.py web_app.py postgres_store.py tactical_client.py
+python -m py_compile bot.py web_app.py postgres_store.py tactical_client.py kpro_worker.py
 chmod 700 scripts/cpanel_service.sh scripts/restart_services.sh scripts/cpanel_watchdog.sh || true
 mkdir -p tmp run logs
 touch tmp/restart.txt
