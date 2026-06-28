@@ -11607,7 +11607,7 @@ def build_menu_message() -> str:
             "/ai drive SOP LENSA",
             "/bimalogin - login B.I.M.A/WFM + OTP via bot (owner)",
             "/downloadwfm - download file workorder WFM (owner)",
-            "/kirimfile <wfm/kpro/semua> - kirim file download terbaru (owner)",
+            "/kirimfile &lt;wfm/kpro/semua&gt; - kirim file download terbaru (owner)",
             "/tacticallogin - login Tactical + OTP via bot (owner)",
             "/tacticalsummary - capture Summary Provisioning Tactical (owner)",
             "/tacticalassurance - capture Summary Assurance Tactical (owner)",
@@ -16345,6 +16345,13 @@ async def sbb_complete_command(update: Update, context: ContextTypes.DEFAULT_TYP
         )
         return ConversationHandler.END
 
+    completion_entries = {
+        normalize_text(str(entry.get("request id", ""))).upper(): normalize_ops_entry(entry)
+        for entry in pending_entries
+        if normalize_text(str(entry.get("request id", "")))
+    }
+    context.user_data["sbb_completion_entries"] = completion_entries
+
     if request_id_arg:
         matched_entry = next(
             (entry for entry in pending_entries if normalize_text(entry.get("request id", "")).upper() == request_id_arg),
@@ -16353,7 +16360,10 @@ async def sbb_complete_command(update: Update, context: ContextTypes.DEFAULT_TYP
         if matched_entry is None:
             await update.message.reply_text("❌ Request ID tidak ditemukan atau belum berstatus APPROVED.")
             return ConversationHandler.END
-        context.user_data["sbb_completion"] = {"request_id": request_id_arg}
+        context.user_data["sbb_completion"] = {
+            "request_id": request_id_arg,
+            "entry": normalize_ops_entry(matched_entry),
+        }
         await update.message.reply_text(
             f"🧾 Penutupan request OPS {request_id_arg}\n"
             "Masukkan ODO sesudah:",
@@ -16383,7 +16393,12 @@ async def begin_sbb_completion_flow(
     if target_message is None:
         return ConversationHandler.END
 
+    request_id = normalize_text(request_id).upper()
+    cached_entries = context.user_data.get("sbb_completion_entries", {})
+    cached_entry = cached_entries.get(request_id) if isinstance(cached_entries, dict) else None
     entry = await asyncio.to_thread(get_sbb_request_entry, request_id)
+    if entry is None and isinstance(cached_entry, dict):
+        entry = normalize_ops_entry(cached_entry)
     if entry is None:
         await target_message.reply_text("❌ Request OPS tidak ditemukan.")
         return ConversationHandler.END
@@ -16393,12 +16408,37 @@ async def begin_sbb_completion_flow(
         )
         return ConversationHandler.END
 
-    context.user_data["sbb_completion"] = {"request_id": request_id}
+    context.user_data["sbb_completion"] = {
+        "request_id": request_id,
+        "entry": normalize_ops_entry(entry),
+    }
     await target_message.reply_text(
         f"🧾 Penutupan request OPS {request_id}\nMasukkan ODO sesudah:",
         reply_markup=ReplyKeyboardRemove(),
     )
     return STATE_SBB_COMPLETE_ODO
+
+
+async def get_sbb_completion_entry(
+    context: ContextTypes.DEFAULT_TYPE,
+    request_id: str,
+) -> dict[str, Any] | None:
+    """Read the latest OPS row, with the row shown to the user as a safe fallback."""
+    normalized_request_id = normalize_text(request_id).upper()
+    entry = await asyncio.to_thread(get_sbb_request_entry, normalized_request_id)
+    if entry is not None:
+        normalized_entry = normalize_ops_entry(entry)
+        context.user_data.setdefault("sbb_completion", {})["entry"] = normalized_entry
+        return normalized_entry
+
+    completion_data = context.user_data.get("sbb_completion", {})
+    cached_entry = completion_data.get("entry") if isinstance(completion_data, dict) else None
+    if isinstance(cached_entry, dict):
+        cached_request_id = normalize_text(str(cached_entry.get("request id", ""))).upper()
+        if cached_request_id == normalized_request_id:
+            logger.warning("Detail OPS %s memakai cache session karena lookup database gagal", normalized_request_id)
+            return normalize_ops_entry(cached_entry)
+    return None
 
 
 async def sbb_complete_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) -> int:
@@ -16408,7 +16448,7 @@ async def sbb_complete_callback(update: Update, context: ContextTypes.DEFAULT_TY
 
     await query.answer()
     _, _, request_id = (query.data or "").split(":", 2)
-    entry = await asyncio.to_thread(get_sbb_request_entry, request_id)
+    entry = await get_sbb_completion_entry(context, request_id)
     if entry is None:
         await query.message.reply_text("❌ Request OPS tidak ditemukan.")
         return ConversationHandler.END
@@ -16437,7 +16477,6 @@ async def sbb_complete_pick(update: Update, context: ContextTypes.DEFAULT_TYPE) 
         await update.message.reply_text("⚠️ Request ID tidak valid. Pilih dari tombol yang tersedia.")
         return STATE_SBB_COMPLETE_PICK
 
-    context.user_data["sbb_completion"] = {"request_id": selected_request_id}
     return await begin_sbb_completion_flow(update, context, selected_request_id)
 
 
@@ -16450,8 +16489,9 @@ async def sbb_complete_odo(update: Update, context: ContextTypes.DEFAULT_TYPE) -
         await update.message.reply_text("⚠️ ODO sesudah tidak valid.")
         return STATE_SBB_COMPLETE_ODO
 
-    request_id = context.user_data.get("sbb_completion", {}).get("request_id", "")
-    entry = await asyncio.to_thread(get_sbb_request_entry, request_id)
+    completion_data = context.user_data.get("sbb_completion", {})
+    request_id = completion_data.get("request_id", "")
+    entry = await get_sbb_completion_entry(context, request_id)
     if entry is None:
         await update.message.reply_text("❌ Request OPS tidak ditemukan.")
         return ConversationHandler.END
@@ -16490,7 +16530,7 @@ async def sbb_complete_odo_evident(update: Update, context: ContextTypes.DEFAULT
         await update.message.reply_text("❌ Session penutupan OPS tidak ditemukan. Gunakan /opsselesai lagi.")
         return ConversationHandler.END
 
-    entry = await asyncio.to_thread(get_sbb_request_entry, request_id)
+    entry = await get_sbb_completion_entry(context, request_id)
     if entry is None:
         await update.message.reply_text("❌ Request OPS tidak ditemukan.")
         return ConversationHandler.END
@@ -16617,6 +16657,7 @@ async def finalize_sbb_completion_submission(
 
     context.user_data.pop("sbb_completion", None)
     context.user_data.pop("sbb_completion_options", None)
+    context.user_data.pop("sbb_completion_entries", None)
     return ConversationHandler.END
 
 
