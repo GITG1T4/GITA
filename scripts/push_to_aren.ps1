@@ -137,11 +137,15 @@ function Invoke-ArenDeploy {
         $TargetBranch = (git branch --show-current).Trim()
     }
     $sshTarget = Get-EnvOrDefault $EnvMap @("AREN_SSH_TARGET", "ARENHOST_SSH_TARGET", "DEPLOY_SSH_TARGET", "CPANEL_SSH_TARGET", "SSH_TARGET") ""
+    $sshKeyPath = Get-EnvOrDefault $EnvMap @("AREN_SSH_KEY_PATH", "ARENHOST_SSH_KEY_PATH", "DEPLOY_SSH_KEY_PATH") ""
     $appDir = Get-EnvOrDefault $EnvMap @("AREN_APP_DIR", "ARENHOST_APP_DIR", "DEPLOY_PATH", "CPANEL_APP_DIR") "/home/telkomak/public_html/apps_ta_palangkaraya"
     $venvActivate = Get-EnvOrDefault $EnvMap @("AREN_VENV_ACTIVATE", "ARENHOST_VENV_ACTIVATE", "CPANEL_VENV_ACTIVATE") "/home/telkomak/virtualenv/public_html/apps_ta_palangkaraya/3.11/bin/activate"
 
     if (!$sshTarget) {
         throw "SSH target belum ada. Isi .env dengan AREN_SSH_TARGET=user@host atau hostname : user@host."
+    }
+    if ($sshKeyPath -and !(Test-Path -LiteralPath $sshKeyPath)) {
+        throw "SSH private key tidak ditemukan: $sshKeyPath"
     }
 
     $remote = @"
@@ -162,7 +166,15 @@ git log -1 --oneline
 "@
 
     Invoke-Step "Deploy ke ArenHost via SSH: $sshTarget" {
-        $remote | ssh $sshTarget "bash -s"
+        $sshArgs = @("-o", "BatchMode=yes", "-o", "ConnectTimeout=15")
+        if ($sshKeyPath) {
+            $sshArgs += @("-i", $sshKeyPath)
+        }
+        $sshArgs += @($sshTarget, "bash -s")
+        $remote | & ssh @sshArgs
+        if ($LASTEXITCODE -ne 0) {
+            throw "Deploy SSH gagal. Pastikan public key laptop sudah di-import dan di-authorize pada cPanel ArenHost."
+        }
     }
 }
 
