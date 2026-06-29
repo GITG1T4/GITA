@@ -8220,6 +8220,24 @@ def get_sbb_request_entry(request_id: str) -> dict[str, Any] | None:
     return entry
 
 
+def get_sbb_request_entry_resilient(request_id: str) -> dict[str, Any] | None:
+    """Resolve an OPS request through direct lookup, then the same list source used by OPS menus."""
+    normalized_request_id = normalize_text(request_id).upper()
+    if not normalized_request_id:
+        return None
+
+    entry = get_sbb_request_entry(normalized_request_id)
+    if entry is not None:
+        return normalize_ops_entry(entry)
+
+    for candidate in get_all_sbb_request_entries():
+        candidate_id = normalize_text(str(candidate.get("request id", ""))).upper()
+        if candidate_id == normalized_request_id:
+            logger.warning("Detail OPS %s ditemukan melalui fallback daftar OPS", normalized_request_id)
+            return normalize_ops_entry(candidate)
+    return None
+
+
 def get_all_sbb_request_entries() -> list[dict[str, Any]]:
     headers, all_rows = get_sbb_headers_and_rows()
     entries: list[dict[str, Any]] = []
@@ -16371,14 +16389,21 @@ async def sbb_complete_command(update: Update, context: ContextTypes.DEFAULT_TYP
         )
         return STATE_SBB_COMPLETE_ODO
 
-    context.user_data["sbb_completion_options"] = [entry.get("request id", "") for entry in pending_entries]
+    request_ids = [
+        normalize_text(str(entry.get("request id", ""))).upper()
+        for entry in pending_entries
+        if normalize_text(str(entry.get("request id", "")))
+    ]
+    context.user_data["sbb_completion_options"] = request_ids
     await update.message.reply_text(
         build_sbb_pending_completion_message(pending_entries)
-        + "\n\nPilih REQUEST ID yang ingin ditutup:",
+        + "\n\nKlik REQUEST ID yang ingin ditutup:",
         parse_mode="HTML",
-        reply_markup=make_dynamic_keyboard(
-            [entry.get("request id", "") for entry in pending_entries],
-            placeholder="Pilih REQUEST ID",
+        reply_markup=InlineKeyboardMarkup(
+            [
+                [InlineKeyboardButton(request_id, callback_data=f"sbb:complete:{request_id}")]
+                for request_id in request_ids
+            ]
         ),
     )
     return STATE_SBB_COMPLETE_PICK
@@ -16396,7 +16421,7 @@ async def begin_sbb_completion_flow(
     request_id = normalize_text(request_id).upper()
     cached_entries = context.user_data.get("sbb_completion_entries", {})
     cached_entry = cached_entries.get(request_id) if isinstance(cached_entries, dict) else None
-    entry = await asyncio.to_thread(get_sbb_request_entry, request_id)
+    entry = await asyncio.to_thread(get_sbb_request_entry_resilient, request_id)
     if entry is None and isinstance(cached_entry, dict):
         entry = normalize_ops_entry(cached_entry)
     if entry is None:
@@ -16425,7 +16450,7 @@ async def get_sbb_completion_entry(
 ) -> dict[str, Any] | None:
     """Read the latest OPS row, with the row shown to the user as a safe fallback."""
     normalized_request_id = normalize_text(request_id).upper()
-    entry = await asyncio.to_thread(get_sbb_request_entry, normalized_request_id)
+    entry = await asyncio.to_thread(get_sbb_request_entry_resilient, normalized_request_id)
     if entry is not None:
         normalized_entry = normalize_ops_entry(entry)
         context.user_data.setdefault("sbb_completion", {})["entry"] = normalized_entry
