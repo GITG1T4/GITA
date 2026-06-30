@@ -172,7 +172,7 @@ git log -1 --oneline
             $sshArgs += @("-i", $sshKeyPath)
         }
         $sshArgs += @($sshTarget, "bash -s")
-        $remote | & ssh @sshArgs
+        ($remote -replace "`r", "") | & ssh @sshArgs
         if ($LASTEXITCODE -ne 0) {
             throw "Deploy SSH gagal. Pastikan public key laptop sudah di-import dan di-authorize pada cPanel ArenHost."
         }
