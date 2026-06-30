@@ -171,8 +171,10 @@ git log -1 --oneline
         if ($sshKeyPath) {
             $sshArgs += @("-i", $sshKeyPath)
         }
-        $sshArgs += @($sshTarget, "bash -s")
-        ($remote -replace "`r", "") | & ssh @sshArgs
+        $remoteBytes = [System.Text.Encoding]::UTF8.GetBytes(($remote -replace "`r", ""))
+        $remoteBase64 = [Convert]::ToBase64String($remoteBytes)
+        $sshArgs += @($sshTarget, "echo '$remoteBase64' | base64 -d | bash")
+        & ssh @sshArgs
         if ($LASTEXITCODE -ne 0) {
             throw "Deploy SSH gagal. Pastikan public key laptop sudah di-import dan di-authorize pada cPanel ArenHost."
         }
