@@ -156,6 +156,7 @@ git checkout "$TargetBranch"
 git pull --ff-only origin "$TargetBranch"
 if [ -f "$venvActivate" ]; then . "$venvActivate"; fi
 python -m py_compile bot.py web_app.py postgres_store.py tactical_client.py kpro_worker.py
+python scripts/apply_database_migrations.py
 chmod 700 scripts/cpanel_service.sh scripts/restart_services.sh scripts/cpanel_watchdog.sh || true
 mkdir -p tmp run logs
 touch tmp/restart.txt

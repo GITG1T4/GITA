@@ -443,7 +443,7 @@ async def process_kpro_job(telegram_bot: Bot, job: dict[str, Any]) -> dict[str, 
                     (
                         f"File detail KPRO berhasil diunduh ({document_size_mb:.1f} MB), "
                         f"tetapi tidak diunggah ke Telegram karena melebihi batas "
-                        f"{max_document_mb} MB. Data tetap diproses ke Supabase."
+                        f"{max_document_mb} MB. Data tetap diproses ke PostgreSQL ArenHost."
                     ),
                     kwargs.get("message_thread_id"),
                 )

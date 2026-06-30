@@ -9,7 +9,7 @@
     <div>
         <span class="tag-chip">JADWAL BULANAN</span>
         <h3>{{ jadwal_overview.month_label }}</h3>
-        <p>Data dibaca dari Supabase dengan fallback {{ jadwal_overview.sheet_name }} dan dikelompokkan per provisioning, B2B, B2C, serta maintenance.</p>
+        <p>Data dibaca dari PostgreSQL ArenHost dengan fallback {{ jadwal_overview.sheet_name }} dan dikelompokkan per provisioning, B2B, B2C, serta maintenance.</p>
     </div>
     <form class="date-filter" method="get" action="{{ url_for('jadwal_kehadiran_page') }}">
         <label for="month">Bulan</label>

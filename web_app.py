@@ -506,7 +506,7 @@ def build_empty_ops_overview(target_date: datetime | None = None) -> dict[str, A
         "top_methods": [],
         "top_purposes": [],
         "latest_requests": [],
-        "source": "Supabase",
+        "source": "PostgreSQL ArenHost",
     }
 
 
@@ -519,7 +519,7 @@ def build_empty_surat_tugas_overview(target_date: datetime | None = None) -> dic
         "latest_requests": [],
         "top_destinations": [],
         "top_transport": [],
-        "source": "Supabase",
+        "source": "PostgreSQL ArenHost",
     }
 
 
@@ -748,7 +748,7 @@ def build_integration_status_report() -> str:
         try:
             recent_runs = postgres_store.fetch_integration_runs(limit=8)
             if recent_runs:
-                recent_run_lines.extend(["", "RUN SUPABASE TERAKHIR"])
+                recent_run_lines.extend(["", "RUN DATABASE ARENHOST TERAKHIR"])
                 for row in recent_runs:
                     recent_run_lines.append(
                         "- {time} | {integration} | {status} | rows {rows_written}".format(
@@ -759,11 +759,11 @@ def build_integration_status_report() -> str:
                         )
                     )
             else:
-                recent_run_lines.extend(["", "RUN SUPABASE TERAKHIR", "- Belum ada run integrasi tercatat."])
+                recent_run_lines.extend(["", "RUN DATABASE ARENHOST TERAKHIR", "- Belum ada run integrasi tercatat."])
         except Exception as exc:
-            recent_run_lines.extend(["", "RUN SUPABASE TERAKHIR", f"- Belum bisa dibaca: {exc}"])
+            recent_run_lines.extend(["", "RUN DATABASE ARENHOST TERAKHIR", f"- Belum bisa dibaca: {exc}"])
     else:
-        recent_run_lines.extend(["", "RUN SUPABASE TERAKHIR", "- Database read belum aktif."])
+        recent_run_lines.extend(["", "RUN DATABASE ARENHOST TERAKHIR", "- Database read belum aktif."])
 
     lines = [
         "STATUS INTEGRASI BOT",
@@ -799,16 +799,16 @@ def build_integration_status_report() -> str:
 
 def build_log_status_report() -> str:
     if postgres_store is None:
-        return "LOG SUPABASE\n\n- postgres_store belum bisa diimport oleh web."
+        return "LOG DATABASE ARENHOST\n\n- postgres_store belum bisa diimport oleh web."
     if not postgres_store.is_write_enabled():
-        return "LOG SUPABASE\n\n- DB_WRITE_ENABLED belum aktif atau DATABASE_URL belum tersedia."
+        return "LOG DATABASE ARENHOST\n\n- DB_WRITE_ENABLED belum aktif atau DATABASE_URL belum tersedia."
 
     test_detail = f"Web command center test {datetime.now(bot.LOCAL_TIMEZONE).strftime('%d/%m/%Y %H:%M:%S')}"
     postgres_store.insert_bot_log(
         {
             "timestamp": datetime.now(bot.LOCAL_TIMEZONE).strftime("%d/%m/%Y %H:%M:%S"),
             "command": "/web-log-test",
-            "message": "Command Center direct Supabase log test",
+            "message": "Command Center direct PostgreSQL ArenHost log test",
             "status": "SUCCESS",
             "detail": test_detail,
             "chat_type": "web",
@@ -819,7 +819,7 @@ def build_log_status_report() -> str:
     latest = recent_logs[0].get("log_time_text", "-") if recent_logs else "-"
     return "\n".join(
         [
-            "LOG SUPABASE",
+            "LOG DATABASE ARENHOST",
             "",
             "- Test insert langsung ke tabel bot_logs berhasil.",
             f"- Log test terbaca: {len(recent_logs)} baris terbaru.",
@@ -893,8 +893,8 @@ def build_command_actions() -> list[dict[str, Any]]:
         {
             "key": "sync_rekap",
             "label": "Sinkron REKAP",
-            "category": "Supabase",
-            "description": "Membuat snapshot REKAP Supabase. Export Sheet hanya berjalan jika backup diaktifkan.",
+            "category": "PostgreSQL ArenHost",
+            "description": "Membuat snapshot REKAP PostgreSQL ArenHost. Export Sheet hanya berjalan jika backup diaktifkan.",
             "danger": True,
         },
         {
@@ -948,8 +948,8 @@ def build_command_actions() -> list[dict[str, Any]]:
         },
         {
             "key": "log_test",
-            "label": "Tes LOG Supabase",
-            "category": "Supabase",
+            "label": "Tes LOG PostgreSQL ArenHost",
+            "category": "PostgreSQL ArenHost",
             "description": "Insert dan baca satu baris test langsung dari tabel bot_logs.",
             "danger": False,
         },
@@ -973,7 +973,7 @@ def build_command_result(action_key: str, target_date: datetime) -> dict[str, st
         output = send_final_report_from_web()
     elif action_key == "sync_rekap":
         bot.sync_absent_to_rekap(target_date)
-        output = f"Snapshot REKAP Supabase diperbarui untuk {target_date.strftime('%d/%m/%Y')}."
+        output = f"Snapshot REKAP PostgreSQL ArenHost diperbarui untuk {target_date.strftime('%d/%m/%Y')}."
     elif action_key == "group_status":
         output = bot.build_group_status_report(target_date)
     elif action_key == "leaderboard":
@@ -1569,7 +1569,7 @@ def summarize_ops_entries(selected_date: str, filtered_rows: list[dict[str, Any]
         "top_methods": top_methods,
         "top_purposes": top_purposes,
         "latest_requests": filtered_rows[:50],
-        "source": "Supabase" if web_db_read_enabled() else "Google Sheets",
+        "source": "PostgreSQL ArenHost" if web_db_read_enabled() else "Google Sheets",
     }
 
 
@@ -1622,7 +1622,7 @@ def summarize_surat_tugas_entries(selected_date: str, filtered_rows: list[dict[s
         "latest_requests": filtered_rows[:50],
         "top_destinations": top_destinations,
         "top_transport": top_transport,
-        "source": "Supabase" if web_db_read_enabled() else "Google Sheets",
+        "source": "PostgreSQL ArenHost" if web_db_read_enabled() else "Google Sheets",
     }
 
 
@@ -1671,7 +1671,7 @@ def build_ops_detail_overview(request_id: str) -> dict[str, Any] | None:
     try:
         events = postgres_store.fetch_ops_request_events(payload.get("request_id") or request_id, limit=100)
     except Exception as exc:
-        bot.logger.warning("Gagal membaca event OPS dari Supabase", exc_info=exc)
+        bot.logger.warning("Gagal membaca event OPS dari PostgreSQL ArenHost", exc_info=exc)
 
     def amount(key: str) -> str:
         value = bot.parse_positive_integer(payload.get(key, ""))
@@ -2296,7 +2296,7 @@ def approve_pending_account_web_action(identifier: str) -> tuple[bool, str]:
     if bot.db_write_available() and postgres_store is not None:
         technician = postgres_store.get_technician_by_nik(pending_entry["nik"])
         if technician is None:
-            return False, f"NIK {pending_entry['nik']} tidak ditemukan di Supabase technicians."
+            return False, f"NIK {pending_entry['nik']} tidak ditemukan di PostgreSQL ArenHost technicians."
 
         existing_chat = postgres_store.get_technician_by_chat_id(pending_entry.get("chat_id", ""))
         if (
@@ -2310,7 +2310,7 @@ def approve_pending_account_web_action(identifier: str) -> tuple[bool, str]:
             pending_entry.get("username", ""),
             pending_entry.get("chat_id", ""),
         ):
-            return False, "Kontak teknisi belum berhasil diupdate di Supabase."
+            return False, "Kontak teknisi belum berhasil diupdate di PostgreSQL ArenHost."
         postgres_store.resolve_pending_account_approval(
             pending_entry.get("key") or pending_entry["nik"],
             "APPROVED",
@@ -2582,8 +2582,8 @@ def dashboard() -> str:
             trend = build_attendance_trend(page["target_date"], 14)
             heatmap = build_attendance_heatmap(page["target_date"], 35)
         except Exception as exc:
-            app.logger.warning("Data Supabase dashboard belum tersedia: %s", exc, exc_info=True)
-            data_warnings.append(f"Data Supabase dashboard belum tersedia: {exc}")
+            app.logger.warning("Data PostgreSQL ArenHost dashboard belum tersedia: %s", exc, exc_info=True)
+            data_warnings.append(f"Data PostgreSQL ArenHost dashboard belum tersedia: {exc}")
             stats = build_empty_absen_stats(page["target_date"])
             top_late = []
             trend = []
@@ -2660,8 +2660,8 @@ def teknisi_list() -> str:
         try:
             rows = build_teknisi_rows(page["target_date"])
         except Exception as exc:
-            app.logger.warning("Daftar teknisi Supabase belum tersedia: %s", exc, exc_info=True)
-            data_warnings.append(f"Daftar teknisi Supabase belum tersedia: {exc}")
+            app.logger.warning("Daftar teknisi PostgreSQL ArenHost belum tersedia: %s", exc, exc_info=True)
+            data_warnings.append(f"Daftar teknisi PostgreSQL ArenHost belum tersedia: {exc}")
             rows = []
     else:
         rows = safe_web_data(

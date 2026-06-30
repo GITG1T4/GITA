@@ -9,6 +9,7 @@ import time
 from datetime import date, datetime, timedelta
 from pathlib import Path
 from typing import Any
+from urllib.parse import urlparse
 
 import psycopg
 from psycopg import sql
@@ -56,6 +57,25 @@ def _schema_name() -> str:
     if not re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", schema):
         raise ValueError("DB_SCHEMA tidak valid")
     return schema
+
+
+def database_backend_info() -> dict[str, str]:
+    """Return a secret-free description of the configured PostgreSQL backend."""
+    parsed = urlparse(_env_value("DATABASE_URL"))
+    hostname = (parsed.hostname or "").lower()
+    if not hostname:
+        provider = "unconfigured"
+        label = "Database belum dikonfigurasi"
+    elif "supabase" in hostname:
+        provider = "supabase"
+        label = "Supabase PostgreSQL"
+    elif hostname in {"localhost", "127.0.0.1", "::1"} or "arenhost" in hostname or "dirgantara" in hostname:
+        provider = "arenhost"
+        label = "PostgreSQL ArenHost"
+    else:
+        provider = "postgresql"
+        label = "PostgreSQL eksternal"
+    return {"provider": provider, "label": label}
 
 
 def is_write_enabled() -> bool:
@@ -3966,7 +3986,7 @@ def replace_integration_data_rows(
             # Raw integration rows are still the primary audit trail; callers log
             # the integration status and should not fail only because the analytic
             # history table needs attention.
-            logger.warning("Gagal upsert histori KPRO endstated branch ke Supabase", exc_info=True)
+            logger.warning("Gagal upsert histori KPRO endstated branch ke PostgreSQL ArenHost", exc_info=True)
     return inserted
 
 
@@ -5423,6 +5443,7 @@ def health_check() -> dict[str, Any]:
         "write_enabled": is_write_enabled(),
         "schema": _schema_name(),
         "checked_at": started.isoformat(),
+        "backend": database_backend_info(),
     }
     if not result["database_configured"]:
         result["error"] = "DATABASE_URL belum diisi"
@@ -5441,6 +5462,27 @@ def health_check() -> dict[str, Any]:
                     (result["schema"],),
                 )
                 result["table_count"] = int(cur.fetchone()[0])
+                required_technician_columns = {
+                    "id", "nik", "full_name", "normalized_name", "job_id_real",
+                    "job_tactical", "telegram_chat_id", "sub_area", "unit", "craft",
+                    "vehicle_plate", "extra_fields",
+                }
+                cur.execute(
+                    """
+                    select column_name
+                    from information_schema.columns
+                    where table_schema = %s and table_name = 'technicians'
+                    """,
+                    (result["schema"],),
+                )
+                technician_columns = {str(row[0]) for row in cur.fetchall()}
+                missing_columns = sorted(required_technician_columns - technician_columns)
+                result["required_columns_missing"] = missing_columns
+                if missing_columns:
+                    raise RuntimeError(
+                        "Schema database belum lengkap; jalankan migration. Kolom technicians yang belum ada: "
+                        + ", ".join(missing_columns)
+                    )
                 cur.execute(
                     sql.SQL(
                         """
