@@ -13493,6 +13493,13 @@ async def tactical_absen_sync_command(update: Update, context: ContextTypes.DEFA
         detail=message[:250],
         bot=context.bot,
     )
+    if imported <= 0:
+        await update.message.reply_text(
+            "WARNING: Sync absen Tactical belum menghasilkan data.\n"
+            f"Data tersimpan/terupdate: {imported}\n"
+            f"Detail: {message}"
+        )
+        return
     await update.message.reply_text(
         "✅ Sync absen Tactical selesai.\n"
         f"Data tersimpan/terupdate: {imported}\n"

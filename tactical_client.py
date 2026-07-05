@@ -522,6 +522,12 @@ class TacticalSummaryClient:
         target_url = str(technician_url or "").strip()
         if not target_url:
             return TacticalCaptureResult("error", "TACTICAL_TECHNICIAN_URL belum diisi.")
+        if re.search(r"(?:service_area|craft_asal|craft)=index(?:&|$)", target_url, re.IGNORECASE):
+            return TacticalCaptureResult(
+                "error",
+                "TACTICAL_TECHNICIAN_URL masih memakai placeholder 'index'. "
+                "Salin URL lengkap dari halaman tabel teknisi Tactical yang sudah tampil.",
+            )
         if not self.storage_state_path.exists():
             return TacticalCaptureResult(
                 "needs_login",
@@ -552,8 +558,20 @@ class TacticalSummaryClient:
             except Exception:
                 await self._wait_soft(3000)
             table_values = await self._extract_visible_table_values()
+            if not table_values:
+                page_title = ""
+                try:
+                    page_title = (await self.page.title()).strip()
+                except Exception:
+                    pass
+                detail = f" Halaman: {page_title}." if page_title else ""
+                return TacticalCaptureResult(
+                    "error",
+                    "Tabel teknisi Tactical tidak ditemukan pada halaman yang dibuka." + detail,
+                    current_url=self.page.url,
+                )
             return TacticalCaptureResult(
-                "success" if table_values else "error",
+                "success",
                 f"Daftar Tactical terbaca: {max(len(table_values) - 1, 0)} baris.",
                 current_url=self.page.url,
                 table_values=table_values,
@@ -933,16 +951,27 @@ class TacticalSummaryClient:
                 return style.display !== 'none' && style.visibility !== 'hidden' && rect.width > 0 && rect.height > 0;
             };
             const clean = (text) => String(text || '').replace(/\\s+/g, ' ').trim();
-            const rows = [];
             const tables = [...document.querySelectorAll('table')].filter(visible);
+            const requiredHeaders = ['NIK', 'NAMA TEKNISI', 'NAMA', 'PRESENCE AT', 'ABSEN', 'CRAFT'];
+            let bestRows = [];
+            let bestScore = -1;
             for (const table of tables) {
+                const rows = [];
                 for (const tr of [...table.querySelectorAll('tr')]) {
                     if (!visible(tr)) continue;
                     const cells = [...tr.querySelectorAll('th,td')].map((cell) => clean(cell.innerText || cell.textContent));
                     if (cells.some(Boolean)) rows.push(cells);
                 }
-                if (rows.length) return rows;
+                if (!rows.length) continue;
+                const headerText = rows.slice(0, 5).flat().join(' | ').toUpperCase();
+                const score = requiredHeaders.reduce((total, header) => total + (headerText.includes(header) ? 1 : 0), 0);
+                if (score > bestScore || (score === bestScore && rows.length > bestRows.length)) {
+                    bestScore = score;
+                    bestRows = rows;
+                }
             }
+            if (bestScore >= 2) return bestRows;
+            const rows = [];
             const candidates = [...document.querySelectorAll('[role="row"], .row')].filter(visible);
             for (const row of candidates) {
                 const cells = [...row.querySelectorAll('[role="cell"], [role="columnheader"], .col, [class*="col-"]')]
@@ -950,7 +979,9 @@ class TacticalSummaryClient:
                     .map((cell) => clean(cell.innerText || cell.textContent));
                 if (cells.length > 1 && cells.some(Boolean)) rows.push(cells);
             }
-            return rows;
+            const candidateText = rows.slice(0, 5).flat().join(' | ').toUpperCase();
+            const candidateScore = requiredHeaders.reduce((total, header) => total + (candidateText.includes(header) ? 1 : 0), 0);
+            return candidateScore >= 2 ? rows : [];
         }"""
         try:
             rows = await self.page.evaluate(script)
