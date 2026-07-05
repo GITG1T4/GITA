@@ -14333,11 +14333,25 @@ async def sync_tactical_attendance_rows() -> tuple[int, str]:
     result = await client.fetch_technician_attendance(TACTICAL_TECHNICIAN_URL)
     if result.status != "success":
         return 0, result.message
-    rows = parse_tactical_technician_table(result.table_values)
+    values = result.table_values
+    source = "TACTICAL_WEB"
+    if result.download_path and result.download_path.exists():
+        try:
+            values = await asyncio.to_thread(load_wfm_xlsx_values, result.download_path)
+            source = "TACTICAL_EXCEL"
+        except Exception as exc:
+            logger.warning(
+                "Gagal membaca Excel Tactical %s; fallback tabel halaman",
+                result.download_path,
+                exc_info=exc,
+            )
+    rows = parse_tactical_technician_table(values)
     if not rows:
         return 0, "Header/detail teknisi Tactical tidak ditemukan"
+    for row in rows:
+        row["source"] = source
     imported = await asyncio.to_thread(postgres_store.upsert_tactical_daily_status_rows, rows)
-    return imported, f"{imported} status teknisi Tactical tersimpan"
+    return imported, f"{imported} status teknisi Tactical tersimpan dari {source}"
 
 
 async def send_tactical_summary_capture(

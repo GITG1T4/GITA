@@ -21,6 +21,7 @@ class TacticalCaptureResult:
     status: str
     message: str = ""
     screenshot_path: Path | None = None
+    download_path: Path | None = None
     current_url: str = ""
     table_values: list[list[Any]] | None = None
 
@@ -557,8 +558,9 @@ class TacticalSummaryClient:
                 )
             except Exception:
                 await self._wait_soft(3000)
+            download_path = await self._download_technician_excel()
             table_values = await self._extract_visible_table_values()
-            if not table_values:
+            if not table_values and not download_path:
                 page_title = ""
                 try:
                     page_title = (await self.page.title()).strip()
@@ -572,9 +574,14 @@ class TacticalSummaryClient:
                 )
             return TacticalCaptureResult(
                 "success",
-                f"Daftar Tactical terbaca: {max(len(table_values) - 1, 0)} baris.",
+                (
+                    f"Excel Tactical berhasil diunduh: {download_path.name}."
+                    if download_path
+                    else f"Daftar Tactical terbaca: {max(len(table_values) - 1, 0)} baris."
+                ),
                 current_url=self.page.url,
                 table_values=table_values,
+                download_path=download_path,
             )
         finally:
             await self.close()
@@ -990,6 +997,36 @@ class TacticalSummaryClient:
             return [[str(cell or "") for cell in row] for row in rows if isinstance(row, list) and any(str(cell or "").strip() for cell in row)]
         except Exception:
             return []
+
+    async def _download_technician_excel(self) -> Path | None:
+        """Download the DataTables Excel export when the technician page provides it."""
+        if self.page is None:
+            return None
+        selectors = (
+            "a.buttons-excel",
+            "button.buttons-excel",
+            ".dt-button.buttons-excel",
+            "a[title*='Excel' i]",
+            "button[title*='Excel' i]",
+        )
+        for selector in selectors:
+            try:
+                locator = self.page.locator(selector).first
+                if not await locator.count() or not await locator.is_visible(timeout=1000):
+                    continue
+                async with self.page.expect_download(timeout=30_000) as download_info:
+                    await locator.click(timeout=5000)
+                download = await download_info.value
+                self.screenshot_dir.mkdir(parents=True, exist_ok=True)
+                stamp = datetime.now().strftime("%Y%m%d_%H%M%S")
+                suggested = Path(download.suggested_filename or "tactical_teknisi.xlsx")
+                suffix = suggested.suffix if suggested.suffix.lower() in {".xlsx", ".xls", ".csv"} else ".xlsx"
+                target = self.screenshot_dir / f"tactical_teknisi_{stamp}{suffix}"
+                await download.save_as(str(target))
+                return target
+            except Exception:
+                continue
+        return None
 
     async def _is_login_or_otp_page(self) -> bool:
         url = (self.page.url or "").lower()
