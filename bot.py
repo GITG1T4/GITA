@@ -14256,11 +14256,18 @@ def format_tactical_filter_value(value: str) -> str:
 
 
 def parse_tactical_technician_table(values: list[list[Any]] | None) -> list[dict[str, Any]]:
+    def cell_text(value: Any) -> str:
+        if value is None:
+            return ""
+        if isinstance(value, float) and value.is_integer():
+            value = int(value)
+        return normalize_text(str(value))
+
     rows = values or []
     header_index = -1
     headers: list[str] = []
     for index, row in enumerate(rows):
-        normalized = [normalize_text(cell).upper() for cell in row]
+        normalized = [cell_text(cell).upper() for cell in row]
         if "NIK" in normalized and any("NAMA TEKNISI" == cell or cell == "NAMA" for cell in normalized):
             header_index = index
             headers = normalized
@@ -14295,7 +14302,7 @@ def parse_tactical_technician_table(values: list[list[Any]] | None) -> list[dict
         if not isinstance(row, list):
             continue
         record = {
-            key: normalize_text(row[position]) if position < len(row) else ""
+            key: cell_text(row[position]) if position < len(row) else ""
             for key, position in positions.items()
         }
         clean_nik = postgres_store.normalize_nik(record.get("nik"))
