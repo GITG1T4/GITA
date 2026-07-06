@@ -14318,8 +14318,6 @@ def parse_tactical_technician_table(values: list[list[Any]] | None) -> list[dict
 
 
 async def sync_tactical_attendance_rows() -> tuple[int, str]:
-    if not TACTICAL_TECHNICIAN_URL:
-        return 0, "TACTICAL_TECHNICIAN_URL belum diisi"
     client = TacticalSummaryClient(
         login_url=TACTICAL_LOGIN_URL,
         otp_url=TACTICAL_OTP_URL,

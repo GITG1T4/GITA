@@ -521,14 +521,11 @@ class TacticalSummaryClient:
 
     async def fetch_technician_attendance(self, technician_url: str) -> TacticalCaptureResult:
         target_url = str(technician_url or "").strip()
-        if not target_url:
-            return TacticalCaptureResult("error", "TACTICAL_TECHNICIAN_URL belum diisi.")
-        if re.search(r"(?:service_area|craft_asal|craft)=index(?:&|$)", target_url, re.IGNORECASE):
-            return TacticalCaptureResult(
-                "error",
-                "TACTICAL_TECHNICIAN_URL masih memakai placeholder 'index'. "
-                "Salin URL lengkap dari halaman tabel teknisi Tactical yang sudah tampil.",
-            )
+        has_placeholder = bool(
+            re.search(r"(?:service_area|craft_asal|craft)=index(?:&|$)", target_url, re.IGNORECASE)
+        )
+        if not target_url or has_placeholder:
+            target_url = self.summary_url
         if not self.storage_state_path.exists():
             return TacticalCaptureResult(
                 "needs_login",
@@ -544,6 +541,17 @@ class TacticalSummaryClient:
                 return TacticalCaptureResult(
                     "needs_login",
                     "Session Tactical expired saat membuka daftar teknisi.",
+                    current_url=self.page.url,
+                )
+            if not await self._has_technician_headers():
+                opened = await self._open_palangka_technician_detail()
+                if opened:
+                    await self._wait_soft(2500)
+                    await self._wait_network_soft()
+            if await self._is_login_or_otp_page():
+                return TacticalCaptureResult(
+                    "needs_login",
+                    "Session Tactical expired saat membuka detail teknisi.",
                     current_url=self.page.url,
                 )
             try:
@@ -585,6 +593,63 @@ class TacticalSummaryClient:
             )
         finally:
             await self.close()
+
+    async def _has_technician_headers(self) -> bool:
+        if self.page is None:
+            return False
+        try:
+            return bool(
+                await self.page.evaluate(
+                    """() => {
+                        const text = document.body ? document.body.innerText.toUpperCase() : '';
+                        return text.includes('NAMA TEKNISI')
+                            && text.includes('NIK')
+                            && text.includes('PRESENCE AT');
+                    }"""
+                )
+            )
+        except Exception:
+            return False
+
+    async def _open_palangka_technician_detail(self) -> bool:
+        """Open the PALANGKARAYA technician drill-down from the regional summary."""
+        if self.page is None:
+            return False
+        if "summary3" not in (self.page.url or "").lower():
+            await self.page.goto(self.summary_url, wait_until="domcontentloaded", timeout=self.timeout_ms)
+            await self._wait_soft(2200)
+            await self._wait_network_soft()
+        script = r"""() => {
+            const visible = (el) => {
+                const style = window.getComputedStyle(el);
+                const rect = el.getBoundingClientRect();
+                return style.display !== 'none' && style.visibility !== 'hidden' && rect.width > 0 && rect.height > 0;
+            };
+            const rows = [...document.querySelectorAll('tr')]
+                .filter(visible)
+                .map((row) => {
+                    const text = String(row.innerText || '').replace(/\s+/g, ' ').trim();
+                    const numbers = (text.match(/\b\d{1,4}\b/g) || []).map(Number);
+                    return { row, text, maxNumber: numbers.length ? Math.max(...numbers) : -1 };
+                })
+                .filter((item) => item.text.toUpperCase().includes('PALANGKARAYA'))
+                .sort((a, b) => b.maxNumber - a.maxNumber);
+            if (!rows.length) return false;
+            const row = rows[0].row;
+            const directLink = [...row.querySelectorAll('a')].find((el) =>
+                String(el.getAttribute('href') || '').toLowerCase().includes('/teknisi/')
+            );
+            const controls = [...row.querySelectorAll('a, button, [onclick], td')].filter(visible);
+            const target = directLink || controls[controls.length - 1];
+            if (!target) return false;
+            target.scrollIntoView({ block: 'center', inline: 'center' });
+            target.click();
+            return true;
+        }"""
+        try:
+            return bool(await self.page.evaluate(script))
+        except Exception:
+            return False
 
     async def check_session_ready(self) -> TacticalCaptureResult:
         if not self.storage_state_path.exists():
