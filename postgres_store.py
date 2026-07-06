@@ -93,6 +93,14 @@ def _connect() -> psycopg.Connection:
     database_url = _env_value("DATABASE_URL")
     if not database_url:
         raise RuntimeError("DATABASE_URL belum diisi")
+    # Some shared-hosting resolvers do not expose a localhost DNS entry even
+    # though PostgreSQL is listening on loopback. An IP literal avoids that
+    # resolver failure without changing credentials or database selection.
+    database_url = re.sub(
+        r"(?i)(@|host=)localhost(?=[:/\s]|$)",
+        lambda match: f"{match.group(1)}127.0.0.1",
+        database_url,
+    )
     connect_timeout = max(1, _env_int("DB_CONNECT_TIMEOUT_SECONDS", 5))
     statement_timeout = max(1000, _env_int("DB_STATEMENT_TIMEOUT_SECONDS", 15000))
     retry_count = max(1, _env_int("DB_CONNECT_RETRY_COUNT", 3))
