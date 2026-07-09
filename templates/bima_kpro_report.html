@@ -1,0 +1,492 @@
+{% extends "base.html" %}
+
+{% block page_title %}BIMA+KPRO Report{% endblock %}
+
+{% block content %}
+<style>
+    .bk-page {
+        display: grid;
+        gap: 20px;
+    }
+    .bk-panel {
+        background: rgba(8, 22, 36, 0.86);
+        border: 1px solid rgba(68, 214, 236, 0.16);
+        border-radius: 18px;
+        padding: 22px;
+        box-shadow: 0 20px 48px rgba(0, 0, 0, 0.22);
+    }
+    .bk-hero {
+        display: grid;
+        gap: 18px;
+    }
+    .bk-badges {
+        display: flex;
+        flex-wrap: wrap;
+        gap: 8px;
+    }
+    .bk-badge {
+        border: 1px solid rgba(75, 221, 241, 0.34);
+        border-radius: 999px;
+        color: #75f0ff;
+        font-size: 12px;
+        font-weight: 800;
+        letter-spacing: .08em;
+        padding: 8px 12px;
+        text-transform: uppercase;
+    }
+    .bk-badge.gold {
+        border-color: rgba(245, 178, 65, .42);
+        color: #ffd37a;
+    }
+    .bk-hero h3,
+    .bk-panel h3 {
+        margin: 0;
+        font-size: 20px;
+    }
+    .bk-copy {
+        color: var(--muted);
+        line-height: 1.6;
+        margin: 0;
+        max-width: 900px;
+    }
+    .bk-filter {
+        display: grid;
+        grid-template-columns: repeat(6, minmax(130px, 1fr));
+        gap: 12px;
+        align-items: end;
+    }
+    .bk-field {
+        display: grid;
+        gap: 7px;
+    }
+    .bk-field label {
+        color: var(--text);
+        font-size: 13px;
+        font-weight: 800;
+    }
+    .bk-field input,
+    .bk-field select {
+        width: 100%;
+        min-height: 48px;
+        border: 1px solid rgba(115, 164, 204, .24);
+        border-radius: 13px;
+        background: rgba(9, 24, 39, .92);
+        color: var(--text);
+        padding: 0 14px;
+    }
+    .bk-filter .primary-btn,
+    .bk-filter .ghost-btn {
+        min-height: 48px;
+    }
+    .bk-metrics {
+        display: grid;
+        grid-template-columns: repeat(4, minmax(0, 1fr));
+        gap: 14px;
+    }
+    .bk-metric {
+        min-height: 138px;
+        border: 1px solid rgba(105, 176, 226, .15);
+        border-radius: 18px;
+        background: linear-gradient(135deg, rgba(7, 19, 33, .98), rgba(10, 28, 45, .86));
+        padding: 18px;
+    }
+    .bk-metric.danger {
+        border-color: rgba(255, 96, 117, .26);
+        background: linear-gradient(135deg, rgba(60, 10, 22, .95), rgba(39, 9, 20, .85));
+    }
+    .bk-metric .label {
+        color: var(--muted);
+        font-size: 12px;
+        font-weight: 900;
+        letter-spacing: .14em;
+        text-transform: uppercase;
+    }
+    .bk-metric .value {
+        font-size: 34px;
+        font-weight: 900;
+        margin-top: 10px;
+    }
+    .bk-metric p {
+        color: var(--muted);
+        line-height: 1.5;
+        margin: 10px 0 0;
+    }
+    .bk-grid-two {
+        display: grid;
+        grid-template-columns: minmax(0, 1.5fr) minmax(320px, .75fr);
+        gap: 16px;
+    }
+    .bk-table-wrap {
+        max-width: 100%;
+        overflow-x: auto;
+    }
+    .bk-table {
+        border-collapse: collapse;
+        color: var(--text);
+        min-width: 720px;
+        width: 100%;
+    }
+    .bk-table.compact {
+        min-width: 520px;
+    }
+    .bk-table th {
+        background: rgba(7, 68, 82, .75);
+        color: #65efff;
+        font-size: 12px;
+        letter-spacing: .08em;
+        padding: 10px 9px;
+        text-align: left;
+        text-transform: uppercase;
+        white-space: nowrap;
+    }
+    .bk-table td {
+        border-bottom: 1px solid rgba(117, 164, 196, .15);
+        padding: 9px;
+        white-space: nowrap;
+    }
+    .bk-table td.num,
+    .bk-table th.num {
+        text-align: right;
+    }
+    .bk-table tr.total td {
+        background: rgba(18, 94, 89, .72);
+        font-weight: 900;
+    }
+    .bk-table tr.grand td {
+        background: rgba(12, 69, 76, .96);
+        font-weight: 900;
+    }
+    .bk-empty {
+        color: var(--muted);
+        padding: 16px 0;
+    }
+    .bk-note {
+        color: var(--muted);
+        font-size: 13px;
+        line-height: 1.55;
+    }
+    @media (max-width: 1180px) {
+        .bk-filter,
+        .bk-metrics,
+        .bk-grid-two {
+            grid-template-columns: 1fr 1fr;
+        }
+    }
+    @media (max-width: 760px) {
+        .bk-filter,
+        .bk-metrics,
+        .bk-grid-two {
+            grid-template-columns: 1fr;
+        }
+        .bk-panel {
+            padding: 16px;
+        }
+    }
+</style>
+
+<section class="bk-page">
+    <div class="bk-panel bk-hero">
+        <div class="bk-badges">
+            <span class="bk-badge">BIMA</span>
+            <span class="bk-badge">KPRO</span>
+            <span class="bk-badge gold">Database</span>
+        </div>
+        <div>
+            <h3>Update Progress PS New Sales AO Indihome - BIMA + KPRO</h3>
+            <p class="bk-copy">
+                RE dihitung dari data BIMA, PS utama dari BIMA status COMPWORK, sedangkan KPRO menjadi pembanding dan audit ketersediaan source. Target PS mengikuti batas minimal {{ "%.0f"|format(report.target_rate * 100) }}%.
+            </p>
+        </div>
+
+        <form method="get" class="bk-filter">
+            <div class="bk-field">
+                <label for="date">Tanggal laporan</label>
+                <input id="date" name="date" type="date" value="{{ filters.date }}">
+            </div>
+            <div class="bk-field">
+                <label for="transaction">Transaksi</label>
+                <input id="transaction" name="transaction" value="{{ filters.transaction }}">
+            </div>
+            <div class="bk-field">
+                <label for="product">Product</label>
+                <input id="product" name="product" value="{{ filters.product }}">
+            </div>
+            <div class="bk-field">
+                <label for="target_rate">Target minimal (%)</label>
+                <input id="target_rate" name="target_rate" type="number" min="1" max="100" step="0.1" value="{{ filters.target_rate }}">
+            </div>
+            <div class="bk-field">
+                <label for="limit">Limit baca row</label>
+                <input id="limit" name="limit" type="number" min="100" max="50000" step="100" value="{{ filters.limit }}">
+            </div>
+            <button type="submit" class="primary-btn">Terapkan</button>
+        </form>
+
+        {% if data_warnings %}
+            <div class="alert warn">
+                {% for warning in data_warnings %}
+                    <div>{{ warning }}</div>
+                {% endfor %}
+            </div>
+        {% endif %}
+        <div class="bk-note">
+            Data terbaca: BIMA {{ bima_count }} row, KPRO {{ kpro_count }} row. STO PLK, PYM, KKN, KRI, KSO diklasifikasikan sebagai SA PALANGKARAYA; STO lain masuk SA MUARA TEWEH.
+        </div>
+    </div>
+
+    <div class="bk-metrics">
+        <article class="bk-metric">
+            <div class="label">RE Hari Ini</div>
+            <div class="value">{{ report.summary.re }}</div>
+            <p>Order BIMA {{ report.transaction }} / {{ report.product }} pada {{ report.date.strftime("%d/%m/%Y") }}.</p>
+        </article>
+        <article class="bk-metric">
+            <div class="label">PS BIMA</div>
+            <div class="value">{{ report.summary.ps_bima }}</div>
+            <p>Status COMPWORK BIMA pada tanggal laporan.</p>
+        </article>
+        <article class="bk-metric">
+            <div class="label">Target / Gap</div>
+            <div class="value">{{ report.summary.target_ps }} / {{ report.summary.gap }}</div>
+            <p>Target minimal {{ "%.0f"|format(report.target_rate * 100) }}% dari RE hari ini.</p>
+        </article>
+        <article class="bk-metric {% if report.summary.ach < (report.target_rate * 100) %}danger{% endif %}">
+            <div class="label">ACH</div>
+            <div class="value">{{ "%.1f"|format(report.summary.ach) }}%</div>
+            <p>STARTWORK {{ report.summary.startwork }}, WORKFAIL {{ report.summary.workfail }}, CANCEL {{ report.summary.cancel }}.</p>
+        </article>
+    </div>
+
+    <div class="bk-grid-two">
+        <section class="bk-panel">
+            <h3>Progress Per STO</h3>
+            <div class="bk-table-wrap">
+                <table class="bk-table">
+                    <thead>
+                        <tr>
+                            <th>Service Area</th>
+                            <th>STO</th>
+                            <th class="num">RE</th>
+                            <th class="num">PS BIMA</th>
+                            <th class="num">Koreksi</th>
+                            <th class="num">PS Efektif</th>
+                            <th class="num">Target</th>
+                            <th class="num">Gap</th>
+                            <th class="num">ACH</th>
+                            <th class="num">Startwork</th>
+                            <th class="num">Workfail</th>
+                            <th class="num">Cancel</th>
+                        </tr>
+                    </thead>
+                    <tbody>
+                        {% for section in report.progress_sections %}
+                            {% for row in section.rows %}
+                                <tr>
+                                    <td>{{ row.service_area }}</td>
+                                    <td>{{ row.sto }}</td>
+                                    <td class="num">{{ row.re }}</td>
+                                    <td class="num">{{ row.ps_bima }}</td>
+                                    <td class="num">{{ row.koreksi }}</td>
+                                    <td class="num">{{ row.ps_efektif }}</td>
+                                    <td class="num">{{ row.target_ps }}</td>
+                                    <td class="num">{{ row.gap }}</td>
+                                    <td class="num">{{ "%.1f"|format(row.ach) }}%</td>
+                                    <td class="num">{{ row.startwork }}</td>
+                                    <td class="num">{{ row.workfail }}</td>
+                                    <td class="num">{{ row.cancel }}</td>
+                                </tr>
+                            {% endfor %}
+                            <tr class="total">
+                                <td colspan="2">TOTAL {{ section.service_area }}</td>
+                                <td class="num">{{ section.total.re }}</td>
+                                <td class="num">{{ section.total.ps_bima }}</td>
+                                <td class="num">{{ section.total.koreksi }}</td>
+                                <td class="num">{{ section.total.ps_efektif }}</td>
+                                <td class="num">{{ section.total.target_ps }}</td>
+                                <td class="num">{{ section.total.gap }}</td>
+                                <td class="num">{{ "%.1f"|format(section.total.ach) }}%</td>
+                                <td class="num">{{ section.total.startwork }}</td>
+                                <td class="num">{{ section.total.workfail }}</td>
+                                <td class="num">{{ section.total.cancel }}</td>
+                            </tr>
+                        {% endfor %}
+                        <tr class="grand">
+                            <td colspan="2">TOTAL FILTER</td>
+                            <td class="num">{{ report.progress_total.re }}</td>
+                            <td class="num">{{ report.progress_total.ps_bima }}</td>
+                            <td class="num">0</td>
+                            <td class="num">{{ report.progress_total.ps_bima }}</td>
+                            <td class="num">{{ report.progress_total.target_ps }}</td>
+                            <td class="num">{{ report.progress_total.gap }}</td>
+                            <td class="num">{{ "%.1f"|format(report.progress_total.ach) }}%</td>
+                            <td class="num">{{ report.summary.startwork }}</td>
+                            <td class="num">{{ report.summary.workfail }}</td>
+                            <td class="num">{{ report.summary.cancel }}</td>
+                        </tr>
+                    </tbody>
+                </table>
+            </div>
+        </section>
+
+        <section class="bk-panel">
+            <h3>Source Audit</h3>
+            <div class="bk-table-wrap">
+                <table class="bk-table compact">
+                    <thead>
+                        <tr>
+                            <th>Status</th>
+                            <th class="num">Jumlah WO</th>
+                        </tr>
+                    </thead>
+                    <tbody>
+                        <tr><td>BIMA ONLY</td><td class="num">{{ report.source_audit.bima_only }}</td></tr>
+                        <tr><td>KPRO ONLY</td><td class="num">{{ report.source_audit.kpro_only }}</td></tr>
+                        <tr><td>BIMA+KPRO</td><td class="num">{{ report.source_audit.bima_kpro }}</td></tr>
+                    </tbody>
+                </table>
+            </div>
+            <p class="bk-note">Audit ini membantu melihat WO yang belum lurus antara BIMA dan KPRO tanpa membuat Google Sheets berat.</p>
+        </section>
+    </div>
+
+    <div class="bk-grid-two">
+        <section class="bk-panel">
+            <h3>Trend Waktu Hari Ini</h3>
+            <div class="bk-table-wrap">
+                <table class="bk-table compact">
+                    <thead>
+                        <tr>
+                            <th>Metrik</th>
+                            {% for item in report.trend %}
+                                <th class="num">{{ item.bucket }}</th>
+                            {% endfor %}
+                        </tr>
+                    </thead>
+                    <tbody>
+                        <tr>
+                            <td>RE Kumulatif</td>
+                            {% for item in report.trend %}
+                                <td class="num">{{ item.re }}</td>
+                            {% endfor %}
+                        </tr>
+                        <tr>
+                            <td>PS Kumulatif</td>
+                            {% for item in report.trend %}
+                                <td class="num">{{ item.ps }}</td>
+                            {% endfor %}
+                        </tr>
+                        <tr>
+                            <td>Target {{ "%.0f"|format(report.target_rate * 100) }}%</td>
+                            {% for item in report.trend %}
+                                <td class="num">{{ item.target }}</td>
+                            {% endfor %}
+                        </tr>
+                    </tbody>
+                </table>
+            </div>
+        </section>
+
+        <section class="bk-panel">
+            <h3>Produktivitas Teknisi</h3>
+            {% if report.productivity_rows %}
+                <div class="bk-table-wrap">
+                    <table class="bk-table compact">
+                        <thead>
+                            <tr>
+                                <th>Teknisi</th>
+                                <th class="num">Full</th>
+                                <th class="num">Credit Tim</th>
+                            </tr>
+                        </thead>
+                        <tbody>
+                            {% for row in report.productivity_rows[:10] %}
+                                <tr>
+                                    <td>{{ row.technician }}</td>
+                                    <td class="num">{{ row.full_count }}</td>
+                                    <td class="num">{{ "%.2f"|format(row.shared_credit) }}</td>
+                                </tr>
+                            {% endfor %}
+                        </tbody>
+                    </table>
+                </div>
+            {% else %}
+                <div class="bk-empty">Belum ada PS BIMA pada tanggal laporan.</div>
+            {% endif %}
+        </section>
+    </div>
+
+    <div class="bk-grid-two">
+        <section class="bk-panel">
+            <h3>Histori Manja Per STO</h3>
+            {% if report.manja_rows %}
+                <div class="bk-table-wrap">
+                    <table class="bk-table">
+                        <thead>
+                            <tr>
+                                <th>Service Area</th>
+                                <th>STO</th>
+                                <th>Area</th>
+                                <th class="num">Lewat Manja</th>
+                                <th class="num">Manja HI</th>
+                                <th class="num">Manja +</th>
+                                <th class="num">Manja ++</th>
+                                <th class="num">Manja +++</th>
+                                <th class="num">Total</th>
+                            </tr>
+                        </thead>
+                        <tbody>
+                            {% for row in report.manja_rows %}
+                                <tr>
+                                    <td>{{ row.service_area }}</td>
+                                    <td>{{ row.sto }}</td>
+                                    <td>{{ row.area }}</td>
+                                    <td class="num">{{ row.counts["LEWAT MANJA"] }}</td>
+                                    <td class="num">{{ row.counts["MANJA HI"] }}</td>
+                                    <td class="num">{{ row.counts["MANJA +"] }}</td>
+                                    <td class="num">{{ row.counts["MANJA ++"] }}</td>
+                                    <td class="num">{{ row.counts["MANJA +++"] }}</td>
+                                    <td class="num">{{ row.total }}</td>
+                                </tr>
+                            {% endfor %}
+                        </tbody>
+                    </table>
+                </div>
+            {% else %}
+                <div class="bk-empty">Tidak ada histori manja pada tanggal laporan.</div>
+            {% endif %}
+        </section>
+
+        <section class="bk-panel">
+            <h3>Kendala Dinamis</h3>
+            {% if report.kendala_rows %}
+                <div class="bk-table-wrap">
+                    <table class="bk-table compact">
+                        <thead>
+                            <tr>
+                                <th>Service Area</th>
+                                <th>STO</th>
+                                <th>Grup</th>
+                                <th>Kendala</th>
+                                <th class="num">Total</th>
+                            </tr>
+                        </thead>
+                        <tbody>
+                            {% for row in report.kendala_rows %}
+                                <tr>
+                                    <td>{{ row.service_area }}</td>
+                                    <td>{{ row.sto }}</td>
+                                    <td>{{ row.grup }}</td>
+                                    <td>{{ row.kendala }}</td>
+                                    <td class="num">{{ row.total }}</td>
+                                </tr>
+                            {% endfor %}
+                        </tbody>
+                    </table>
+                </div>
+            {% else %}
+                <div class="bk-empty">Tidak ada kendala pada tanggal laporan.</div>
+            {% endif %}
+        </section>
+    </div>
+</section>
+{% endblock %}

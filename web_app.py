@@ -21,6 +21,7 @@ from telegram import Bot as TelegramBot, InlineKeyboardButton, InlineKeyboardMar
 from werkzeug.security import check_password_hash
 
 import bot
+from bima_kpro_analysis import build_bima_kpro_report
 from kpro_worker_api import init_kpro_worker_api
 
 try:
@@ -3153,6 +3154,85 @@ def integration_detail_page(run_id: int) -> str:
         **page,
         detail_overview=detail_overview,
         data_warnings=data_warnings,
+    )
+
+
+@app.route("/bima-kpro-report")
+def bima_kpro_report_page() -> str:
+    page = build_page_context(parse_selected_date(request.args.get("date")))
+    selected_date = page["target_date"]
+    transaction = request.args.get("transaction", "NEW SALES").strip() or "NEW SALES"
+    product = request.args.get("product", "INDIHOME").strip() or "INDIHOME"
+    try:
+        target_rate_percent = float(request.args.get("target_rate", "85") or "85")
+    except ValueError:
+        target_rate_percent = 85.0
+    target_rate = max(1.0, min(target_rate_percent, 100.0)) / 100.0
+    try:
+        limit = int(request.args.get("limit", "50000") or "50000")
+    except ValueError:
+        limit = 50000
+    limit = max(100, min(limit, 50000))
+
+    data_warnings: list[str] = []
+    bima_rows: list[dict[str, Any]] = []
+    kpro_rows: list[dict[str, Any]] = []
+    if postgres_store:
+        try:
+            bima_rows = postgres_store.fetch_latest_integration_data_rows(
+                [
+                    "BIMA",
+                    "WFM",
+                    "BIMA/WFM",
+                    "WFM/BIMA",
+                    "WFM_DOWNLOAD",
+                    "BIMA_DOWNLOAD",
+                    "AUTO_WFM_DOWNLOAD",
+                ],
+                limit=limit,
+            )
+        except Exception as exc:
+            data_warnings.append(f"Data BIMA belum bisa dibaca dari database: {exc}")
+        try:
+            kpro_rows = postgres_store.fetch_latest_integration_data_rows(
+                [
+                    "KPRO",
+                    "KPRO_DOWNLOAD",
+                    "KPRO_ENDSTATE",
+                    "KPRO_ENDSTATED",
+                    "KPRO_FULFILLMENT_ENDSTATE",
+                    "AUTO_KPRO_UPDATE",
+                ],
+                limit=limit,
+            )
+        except Exception as exc:
+            data_warnings.append(f"Data KPRO belum bisa dibaca dari database: {exc}")
+    else:
+        data_warnings.append("Database belum aktif, report BIMA+KPRO belum bisa membaca data.")
+
+    report = build_bima_kpro_report(
+        bima_rows,
+        kpro_rows,
+        report_date=selected_date,
+        target_rate=target_rate,
+        transaction=transaction,
+        product=product,
+    )
+    filters = {
+        "date": page["selected_date_value"],
+        "transaction": transaction,
+        "product": product,
+        "target_rate": f"{target_rate_percent:g}",
+        "limit": limit,
+    }
+    return render_template(
+        "bima_kpro_report.html",
+        **page,
+        report=report,
+        filters=filters,
+        data_warnings=data_warnings,
+        bima_count=len(bima_rows),
+        kpro_count=len(kpro_rows),
     )
 
 

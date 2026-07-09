@@ -2494,6 +2494,58 @@ def fetch_integration_data_rows(
             return {"rows": rows, "total": total, "limit": max_rows, "offset": start_offset}
 
 
+def fetch_latest_integration_data_rows(
+    integration_names: list[str],
+    *,
+    limit: int = 50000,
+) -> list[dict[str, Any]]:
+    """Return rows from the latest run_id for each integration name.
+
+    This is intentionally read-only and bounded because it feeds web dashboards.
+    """
+    if not is_read_enabled():
+        return []
+
+    names = [str(name or "").strip().upper() for name in integration_names if str(name or "").strip()]
+    if not names:
+        return []
+
+    schema = _schema_name()
+    max_rows = max(1, min(int(limit or 50000), 50000))
+    placeholders = ", ".join(["%s"] * len(names))
+    params: list[Any] = [*names, max_rows]
+
+    with _connect() as conn:
+        with conn.cursor() as cur:
+            cur.execute(
+                sql.SQL(
+                    f"""
+                    with latest as (
+                        select upper(integration) as integration, max(run_id) as run_id
+                        from {{}}.integration_data_rows
+                        where upper(integration) in ({placeholders})
+                        group by upper(integration)
+                    )
+                    select rows.id, rows.run_id, rows.integration, rows.source, rows.row_number,
+                           rows.raw_values, rows.raw_object, rows.row_hash, rows.imported_at
+                    from {{}}.integration_data_rows rows
+                    join latest
+                      on upper(rows.integration) = latest.integration
+                     and rows.run_id = latest.run_id
+                    order by upper(rows.integration), rows.row_number asc
+                    limit %s
+                    """
+                ).format(sql.Identifier(schema), sql.Identifier(schema)),
+                params,
+            )
+            columns = [desc.name for desc in cur.description]
+            rows = [dict(zip(columns, row)) for row in cur.fetchall()]
+            for row in rows:
+                imported_at = row.get("imported_at")
+                row["imported_at_text"] = imported_at.strftime("%d/%m/%Y %H:%M:%S") if imported_at else ""
+            return rows
+
+
 KPRO_PROCESSED_CTE = """
 with base as (
     select
