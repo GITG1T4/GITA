@@ -11,6 +11,42 @@ PALANGKARAYA_STO = {"PLK", "PYM", "KKN", "KRI", "KSO"}
 STO_ORDER = ["AMP", "BNT", "PPS", "MTW", "KKP", "PRC", "TML", "KSO", "KRI", "PLK", "PYM", "KKN"]
 MANJA_COLUMNS = ["LEWAT MANJA", "MANJA HI", "MANJA +", "MANJA ++", "MANJA +++"]
 TREND_BUCKETS = ["08:00", "10:00", "12:00", "14:00", "16:00", "18:00", "20:00"]
+MUARA_TEWEH_STO = ["AMP", "BNT", "PPS", "MTW", "KKP", "PRC", "TML"]
+PALANGKARAYA_STO_ORDER = ["KSO", "KRI", "PLK", "PYM", "KKN"]
+DASHBOARD_METRIC_KEYS = (
+    "re_pagi",
+    "re_siang",
+    "re_sore",
+    "re_malam",
+    "re_total",
+    "manja_hminus",
+    "manja_hi",
+    "manja_plus",
+    "manja_plusplus",
+    "manja_plusplusplus",
+    "manja_total",
+    "wfm",
+    "potensi_instcomp",
+    "potensi_actcomp",
+    "potensi_valstart",
+    "potensi_valcomp",
+    "potensi_total",
+    "ps",
+    "estimasi",
+)
+MANJA_METRIC_MAP = {
+    "LEWAT MANJA": "manja_hminus",
+    "MANJA HI": "manja_hi",
+    "MANJA +": "manja_plus",
+    "MANJA ++": "manja_plusplus",
+    "MANJA +++": "manja_plusplusplus",
+}
+POTENSI_STATUS_MAP = {
+    "INSTCOMP": "potensi_instcomp",
+    "ACTCOMP": "potensi_actcomp",
+    "VALSTART": "potensi_valstart",
+    "VALCOMP": "potensi_valcomp",
+}
 
 
 ALIASES = {
@@ -125,6 +161,157 @@ def _trend_bucket(dt: datetime | None) -> str | None:
         if minutes <= hour * 60 + minute:
             return label
     return TREND_BUCKETS[-1]
+
+
+def _re_bucket(dt: datetime | None) -> str:
+    if not dt:
+        return "re_malam"
+    current = dt.time()
+    if current <= time(10, 0):
+        return "re_pagi"
+    if current <= time(15, 0):
+        return "re_siang"
+    if current <= time(20, 0):
+        return "re_sore"
+    return "re_malam"
+
+
+def _percent(part: float, total: float) -> float:
+    return (part / total * 100) if total else 0.0
+
+
+def _empty_dashboard_metric(label: str, *, level: int = 0, row_type: str = "data") -> dict[str, Any]:
+    row = {"label": label, "level": level, "row_type": row_type, "service_area": "", "sto": "", "area": ""}
+    for key in DASHBOARD_METRIC_KEYS:
+        row[key] = 0
+    row["ps_re_pct"] = 0.0
+    row["estimasi_pct"] = 0.0
+    row["ps_estimasi_pct"] = 0.0
+    return row
+
+
+def _add_dashboard_metric(target: dict[str, Any], source: dict[str, Any]) -> None:
+    for key in DASHBOARD_METRIC_KEYS:
+        target[key] = target.get(key, 0) + source.get(key, 0)
+
+
+def _finalize_dashboard_metric(row: dict[str, Any]) -> dict[str, Any]:
+    row["manja_total"] = (
+        row.get("manja_hminus", 0)
+        + row.get("manja_hi", 0)
+        + row.get("manja_plus", 0)
+        + row.get("manja_plusplus", 0)
+        + row.get("manja_plusplusplus", 0)
+    )
+    row["potensi_total"] = (
+        row.get("potensi_instcomp", 0)
+        + row.get("potensi_actcomp", 0)
+        + row.get("potensi_valstart", 0)
+        + row.get("potensi_valcomp", 0)
+    )
+    row["estimasi"] = row.get("ps", 0) + row.get("potensi_total", 0)
+    row["ps_re_pct"] = _percent(row.get("ps", 0), row.get("re_total", 0))
+    row["estimasi_pct"] = _percent(row.get("estimasi", 0), row.get("re_total", 0))
+    row["ps_estimasi_pct"] = _percent(row.get("ps", 0), row.get("estimasi", 0))
+    return row
+
+
+def _build_dashboard_view(re_records: list[dict[str, Any]], ps_records: list[dict[str, Any]]) -> dict[str, Any]:
+    sto_metrics: dict[str, dict[str, Any]] = {}
+    for sto in STO_ORDER:
+        metric = _empty_dashboard_metric(sto, level=4, row_type="sto")
+        metric["service_area"] = _service_area_for_sto(sto)
+        metric["sto"] = sto
+        sto_metrics[sto] = metric
+
+    for rec in re_records:
+        sto = rec.get("sto") or "UNKNOWN"
+        metric = sto_metrics.setdefault(sto, _empty_dashboard_metric(sto, level=4, row_type="sto"))
+        metric["service_area"] = rec.get("service_area") or _service_area_for_sto(sto)
+        metric["sto"] = sto
+        metric["area"] = rec.get("area") or metric.get("area") or "-"
+        metric["re_total"] += 1
+        metric[_re_bucket(rec.get("re_at"))] += 1
+        manja_key = MANJA_METRIC_MAP.get(rec.get("manja"), "manja_hminus")
+        metric[manja_key] += 1
+        status = rec.get("status") or ""
+        if status == "WORKFAIL":
+            metric["wfm"] += 1
+        elif status in POTENSI_STATUS_MAP:
+            metric[POTENSI_STATUS_MAP[status]] += 1
+
+    for rec in ps_records:
+        sto = rec.get("sto") or "UNKNOWN"
+        metric = sto_metrics.setdefault(sto, _empty_dashboard_metric(sto, level=4, row_type="sto"))
+        metric["service_area"] = rec.get("service_area") or _service_area_for_sto(sto)
+        metric["sto"] = sto
+        metric["area"] = rec.get("area") or metric.get("area") or "-"
+        metric["ps"] += 1
+
+    for metric in sto_metrics.values():
+        _finalize_dashboard_metric(metric)
+
+    def make_total(label: str, source_rows: list[dict[str, Any]], *, level: int, row_type: str) -> dict[str, Any]:
+        metric = _empty_dashboard_metric(label, level=level, row_type=row_type)
+        for source in source_rows:
+            _add_dashboard_metric(metric, source)
+        return _finalize_dashboard_metric(metric)
+
+    muara_rows = [sto_metrics[sto] for sto in MUARA_TEWEH_STO if sto in sto_metrics]
+    palangka_rows = [sto_metrics[sto] for sto in PALANGKARAYA_STO_ORDER if sto in sto_metrics]
+    other_rows = [row for sto, row in sorted(sto_metrics.items()) if sto not in set(MUARA_TEWEH_STO + PALANGKARAYA_STO_ORDER)]
+
+    muara_total = make_total("MUARA TEWEH", muara_rows, level=3, row_type="service")
+    palangka_total = make_total("PALANGKARAYA", palangka_rows, level=3, row_type="service")
+    branch_total = make_total("PALANGKARAYA", [muara_total, palangka_total] + other_rows, level=2, row_type="branch")
+    witel_total = make_total("KALBAGBAR", [branch_total], level=1, row_type="witel")
+    area_total = make_total("AREA 4 - PAMASUKA", [witel_total], level=0, row_type="area")
+    nasional_total = make_total("NASIONAL", [area_total], level=0, row_type="total")
+
+    rows = [area_total, witel_total, branch_total, muara_total, *muara_rows, palangka_total, *palangka_rows, *other_rows, nasional_total]
+
+    cards = [
+        {
+            "title": "RE HI",
+            "value": nasional_total["re_total"],
+            "accent": "orange",
+            "subtitle": "Total order RE hari ini",
+            "parts": [
+                {"label": "Pagi", "value": nasional_total["re_pagi"], "percent": _percent(nasional_total["re_pagi"], nasional_total["re_total"])},
+                {"label": "Siang", "value": nasional_total["re_siang"], "percent": _percent(nasional_total["re_siang"], nasional_total["re_total"])},
+                {"label": "Sore", "value": nasional_total["re_sore"], "percent": _percent(nasional_total["re_sore"], nasional_total["re_total"])},
+                {"label": "Malam", "value": nasional_total["re_malam"], "percent": _percent(nasional_total["re_malam"], nasional_total["re_total"])},
+            ],
+        },
+        {
+            "title": "MANJA",
+            "value": nasional_total["manja_total"],
+            "accent": "red",
+            "subtitle": "Distribusi histori manja",
+            "parts": [
+                {"label": "H-", "value": nasional_total["manja_hminus"], "percent": _percent(nasional_total["manja_hminus"], nasional_total["manja_total"])},
+                {"label": "HI", "value": nasional_total["manja_hi"], "percent": _percent(nasional_total["manja_hi"], nasional_total["manja_total"])},
+                {"label": "H+", "value": nasional_total["manja_plus"] + nasional_total["manja_plusplus"] + nasional_total["manja_plusplusplus"], "percent": _percent(nasional_total["manja_plus"] + nasional_total["manja_plusplus"] + nasional_total["manja_plusplusplus"], nasional_total["manja_total"])},
+            ],
+        },
+        {"title": "WFM", "value": nasional_total["wfm"], "accent": "red", "subtitle": "Porsi WFM terhadap RE HI", "percent": _percent(nasional_total["wfm"], nasional_total["re_total"])},
+        {"title": "POTENSI", "value": nasional_total["potensi_total"], "accent": "blue", "subtitle": "Porsi potensi terhadap estimasi", "percent": _percent(nasional_total["potensi_total"], nasional_total["estimasi"])},
+        {"title": "PS HI", "value": nasional_total["ps"], "accent": "green", "subtitle": "Porsi PS HI terhadap estimasi", "percent": nasional_total["ps_estimasi_pct"]},
+        {"title": "ESTIMASI", "value": nasional_total["estimasi"], "accent": "purple", "subtitle": "Estimasi terhadap RE HI", "percent": nasional_total["estimasi_pct"]},
+        {"title": "PS/RE", "value": nasional_total["ps_re_pct"], "value_suffix": "%", "accent": "green", "subtitle": "Pencapaian PS terhadap RE HI", "percent": nasional_total["ps_re_pct"]},
+    ]
+    now_label = datetime.now().strftime("%Y-%m-%d %H:%M:%S WIB")
+    return {
+        "cards": cards,
+        "rows": rows,
+        "totals": nasional_total,
+        "updated_regions": [
+            {"name": "PALANGKARAYA", "timestamp": now_label},
+            {"name": "PANGKALAN BUN", "timestamp": now_label},
+            {"name": "PONTIANAK", "timestamp": now_label},
+            {"name": "BANJARMASIN", "timestamp": now_label},
+        ],
+    }
 
 
 def _is_filtered_value(value: str, expected: str) -> bool:
@@ -307,6 +494,7 @@ def build_bima_kpro_report(
         {"technician": name, "full_count": int(count), "shared_credit": round(productivity_shared[name], 2)}
         for name, count in productivity_full.most_common(20)
     ]
+    dashboard = _build_dashboard_view(re_records, ps_records)
 
     return {
         "date": target,
@@ -331,4 +519,8 @@ def build_bima_kpro_report(
         "kendala_rows": kendala_rows,
         "source_audit": source_audit,
         "productivity_rows": productivity_rows,
+        "dashboard_cards": dashboard["cards"],
+        "dashboard_rows": dashboard["rows"],
+        "dashboard_totals": dashboard["totals"],
+        "updated_regions": dashboard["updated_regions"],
     }

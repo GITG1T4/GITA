@@ -1,492 +1,610 @@
 {% extends "base.html" %}
 
-{% block page_title %}BIMA+KPRO Report{% endblock %}
+{% block page_title %}Daily Report BIMA+KPRO{% endblock %}
+
+{% macro num(value) -%}
+    {%- if value is number -%}{{ "{:,.0f}".format(value).replace(",", ".") }}{%- elif value -%}{{ value }}{%- else -%}-{% endif -%}
+{%- endmacro %}
+
+{% macro pct(value) -%}
+    {%- if value is number -%}{{ "%.1f"|format(value) }}%{%- elif value -%}{{ value }}{%- else -%}0.0%{% endif -%}
+{%- endmacro %}
+
+{% macro cell(value) -%}
+    {%- if value is number and value == 0 -%}-{%- elif value == 0 -%}-{%- elif value -%}{{ num(value) }}{%- else -%}-{%- endif -%}
+{%- endmacro %}
 
 {% block content %}
 <style>
-    .bk-page {
+    :root {
+        --morning-blue: #12233f;
+        --morning-red: #c82127;
+        --morning-orange: #d97706;
+        --morning-green: #08935f;
+        --morning-purple: #7c2bd2;
+        --morning-cyan: #0a8ec2;
+        --morning-border: #dce6f1;
+        --morning-soft: #f5f8fc;
+        --morning-text: #0d1b34;
+        --morning-muted: #6c7d96;
+    }
+    .morning-frame {
+        margin: -28px;
+        min-height: calc(100vh - 74px);
         display: grid;
-        gap: 20px;
+        grid-template-columns: 260px minmax(0, 1fr);
+        background: #eef3f8;
+        color: var(--morning-text);
+        overflow: hidden;
     }
-    .bk-panel {
-        background: rgba(8, 22, 36, 0.86);
-        border: 1px solid rgba(68, 214, 236, 0.16);
-        border-radius: 18px;
-        padding: 22px;
-        box-shadow: 0 20px 48px rgba(0, 0, 0, 0.22);
+    .morning-side {
+        background: #ffffff;
+        border-right: 1px solid var(--morning-border);
+        padding: 28px 16px;
     }
-    .bk-hero {
-        display: grid;
-        gap: 18px;
-    }
-    .bk-badges {
+    .morning-brand {
         display: flex;
-        flex-wrap: wrap;
-        gap: 8px;
+        align-items: center;
+        gap: 12px;
+        margin-bottom: 42px;
+        font-weight: 900;
+        letter-spacing: .24em;
     }
-    .bk-badge {
-        border: 1px solid rgba(75, 221, 241, 0.34);
-        border-radius: 999px;
-        color: #75f0ff;
-        font-size: 12px;
-        font-weight: 800;
-        letter-spacing: .08em;
-        padding: 8px 12px;
-        text-transform: uppercase;
-    }
-    .bk-badge.gold {
-        border-color: rgba(245, 178, 65, .42);
-        color: #ffd37a;
-    }
-    .bk-hero h3,
-    .bk-panel h3 {
-        margin: 0;
+    .morning-mark {
+        width: 34px;
+        height: 34px;
+        border-radius: 10px;
+        background: #fff;
+        border: 2px solid #e6edf6;
+        display: grid;
+        place-items: center;
+        color: var(--morning-red);
         font-size: 20px;
     }
-    .bk-copy {
-        color: var(--muted);
-        line-height: 1.6;
-        margin: 0;
-        max-width: 900px;
+    .morning-nav-title {
+        color: #8da0b9;
+        font-size: 11px;
+        font-weight: 900;
+        letter-spacing: .14em;
+        margin: 28px 16px 14px;
+        text-transform: uppercase;
     }
-    .bk-filter {
+    .morning-nav-item {
+        border-radius: 10px;
+        color: #1c2f50;
+        display: flex;
+        gap: 12px;
+        align-items: center;
+        padding: 12px 14px;
+        font-weight: 800;
+    }
+    .morning-nav-item.active {
+        background: #fde8e8;
+        border-left: 3px solid var(--morning-red);
+        color: var(--morning-red);
+    }
+    .morning-main {
+        min-width: 0;
+        overflow: auto;
+        padding: 0 24px 28px;
+    }
+    .morning-topbar {
+        height: 68px;
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        border-bottom: 1px solid var(--morning-border);
+        background: rgba(255,255,255,.92);
+        margin: 0 -24px 18px;
+        padding: 0 24px;
+        position: sticky;
+        top: 0;
+        z-index: 20;
+        backdrop-filter: blur(10px);
+    }
+    .morning-titleline {
+        display: flex;
+        align-items: baseline;
+        justify-content: space-between;
+        gap: 16px;
+        margin-bottom: 16px;
+    }
+    .morning-titleline h2 {
+        margin: 0;
+        font-size: 24px;
+        letter-spacing: 0;
+    }
+    .morning-crumb {
+        color: #637591;
+        font-weight: 700;
+    }
+    .morning-filter {
+        border: 1px solid var(--morning-border);
+        border-radius: 12px;
+        background: #fff;
+        padding: 14px;
+        margin-bottom: 16px;
         display: grid;
-        grid-template-columns: repeat(6, minmax(130px, 1fr));
+        grid-template-columns: repeat(5, minmax(150px, 1fr));
         gap: 12px;
         align-items: end;
     }
-    .bk-field {
+    .morning-field {
         display: grid;
-        gap: 7px;
+        gap: 6px;
     }
-    .bk-field label {
-        color: var(--text);
-        font-size: 13px;
-        font-weight: 800;
-    }
-    .bk-field input,
-    .bk-field select {
-        width: 100%;
-        min-height: 48px;
-        border: 1px solid rgba(115, 164, 204, .24);
-        border-radius: 13px;
-        background: rgba(9, 24, 39, .92);
-        color: var(--text);
-        padding: 0 14px;
-    }
-    .bk-filter .primary-btn,
-    .bk-filter .ghost-btn {
-        min-height: 48px;
-    }
-    .bk-metrics {
-        display: grid;
-        grid-template-columns: repeat(4, minmax(0, 1fr));
-        gap: 14px;
-    }
-    .bk-metric {
-        min-height: 138px;
-        border: 1px solid rgba(105, 176, 226, .15);
-        border-radius: 18px;
-        background: linear-gradient(135deg, rgba(7, 19, 33, .98), rgba(10, 28, 45, .86));
-        padding: 18px;
-    }
-    .bk-metric.danger {
-        border-color: rgba(255, 96, 117, .26);
-        background: linear-gradient(135deg, rgba(60, 10, 22, .95), rgba(39, 9, 20, .85));
-    }
-    .bk-metric .label {
-        color: var(--muted);
+    .morning-field label {
+        color: #53657f;
         font-size: 12px;
         font-weight: 900;
-        letter-spacing: .14em;
         text-transform: uppercase;
     }
-    .bk-metric .value {
-        font-size: 34px;
+    .morning-field input,
+    .morning-field select {
+        width: 100%;
+        min-height: 42px;
+        border: 1px solid var(--morning-border);
+        border-radius: 8px;
+        background: var(--morning-soft);
+        color: var(--morning-text);
+        padding: 0 12px;
+        font-weight: 700;
+    }
+    .morning-actions {
+        display: flex;
+        gap: 10px;
+    }
+    .morning-btn {
+        min-height: 42px;
+        border: 0;
+        border-radius: 8px;
+        padding: 0 18px;
+        background: var(--morning-blue);
+        color: #fff;
         font-weight: 900;
+        cursor: pointer;
+    }
+    .morning-btn.secondary {
+        background: #fff;
+        border: 1px solid var(--morning-border);
+        color: var(--morning-blue);
+    }
+    .update-strip {
+        background: #101b32;
+        color: #f4f7fb;
+        border-radius: 7px;
+        padding: 11px 18px;
+        margin-bottom: 16px;
+        display: flex;
+        gap: 18px;
+        overflow-x: auto;
+        white-space: nowrap;
+        font-size: 12px;
+        font-weight: 900;
+    }
+    .update-strip b {
+        color: #27aee7;
+    }
+    .update-strip span {
+        color: #ffd04d;
+    }
+    .kpi-grid {
+        display: grid;
+        grid-template-columns: repeat(7, minmax(150px, 1fr));
+        gap: 10px;
+        margin-bottom: 16px;
+    }
+    .kpi-card {
+        position: relative;
+        min-height: 154px;
+        border-radius: 10px;
+        background: #fff;
+        border: 1px solid var(--morning-border);
+        box-shadow: 0 8px 18px rgba(29, 54, 86, .08);
+        padding: 16px 14px;
+        overflow: hidden;
+    }
+    .kpi-card::before {
+        content: "";
+        position: absolute;
+        inset: 0 auto 0 0;
+        width: 4px;
+        background: var(--accent, var(--morning-cyan));
+    }
+    .kpi-card::after {
+        content: "";
+        position: absolute;
+        right: -34px;
+        top: -34px;
+        width: 86px;
+        height: 86px;
+        border-radius: 999px;
+        background: color-mix(in srgb, var(--accent, #0a8ec2) 14%, white);
+    }
+    .kpi-card.orange { --accent: var(--morning-orange); }
+    .kpi-card.red { --accent: var(--morning-red); }
+    .kpi-card.blue { --accent: var(--morning-cyan); }
+    .kpi-card.green { --accent: var(--morning-green); }
+    .kpi-card.purple { --accent: var(--morning-purple); }
+    .kpi-title {
+        color: #53657f;
+        font-size: 12px;
+        font-weight: 900;
+        letter-spacing: .1em;
+        text-transform: uppercase;
+    }
+    .kpi-value {
+        font-size: 30px;
+        font-weight: 950;
+        line-height: 1;
+        margin: 12px 0 4px;
+    }
+    .kpi-subtitle {
+        color: #8a9bb2;
+        font-size: 11px;
+        font-weight: 700;
+    }
+    .kpi-parts {
+        display: grid;
+        grid-template-columns: repeat(2, minmax(0, 1fr));
+        gap: 6px;
         margin-top: 10px;
     }
-    .bk-metric p {
-        color: var(--muted);
-        line-height: 1.5;
-        margin: 10px 0 0;
+    .kpi-part {
+        background: #edf3f9;
+        border-radius: 6px;
+        padding: 7px;
+        font-size: 10px;
+        color: #53657f;
+        font-weight: 800;
     }
-    .bk-grid-two {
+    .kpi-ring {
+        position: absolute;
+        right: 18px;
+        bottom: 18px;
+        width: 52px;
+        height: 52px;
+        border-radius: 999px;
         display: grid;
-        grid-template-columns: minmax(0, 1.5fr) minmax(320px, .75fr);
+        place-items: center;
+        font-size: 10px;
+        font-weight: 950;
+        color: var(--accent, var(--morning-cyan));
+        background:
+            radial-gradient(circle at center, #fff 55%, transparent 57%),
+            conic-gradient(var(--accent, var(--morning-cyan)) calc(min(var(--p), 100) * 1%), #e5edf6 0);
+    }
+    .report-panel {
+        background: #fff;
+        border: 1px solid var(--morning-border);
+        border-radius: 12px;
+        box-shadow: 0 8px 22px rgba(29, 54, 86, .07);
+        margin-bottom: 16px;
+        overflow: hidden;
+    }
+    .report-panel h3 {
+        margin: 0;
+        padding: 16px 18px;
+        border-bottom: 1px solid var(--morning-border);
+        font-size: 18px;
+    }
+    .report-scroll {
+        overflow-x: auto;
+        padding: 0 0 12px;
+    }
+    .daily-table {
+        width: 100%;
+        min-width: 1540px;
+        border-collapse: separate;
+        border-spacing: 0;
+        font-size: 12px;
+    }
+    .daily-table th,
+    .daily-table td {
+        border: 1px solid var(--morning-border);
+        border-left: 0;
+        border-top: 0;
+        padding: 9px 8px;
+        text-align: center;
+        white-space: nowrap;
+    }
+    .daily-table th {
+        color: #08213a;
+        font-size: 11px;
+        font-weight: 950;
+        text-transform: uppercase;
+    }
+    .daily-table thead tr:first-child th {
+        padding: 13px 8px;
+    }
+    .daily-table .left {
+        text-align: left;
+        min-width: 250px;
+        font-weight: 900;
+    }
+    .daily-table .group-area { background: #eef2f7; }
+    .daily-table .group-re { background: #fff4bd; color: #c66b00; }
+    .daily-table .group-manja { background: #ffdede; color: #d0001c; }
+    .daily-table .group-wfm { background: #ffdede; color: #d0001c; }
+    .daily-table .group-potensi { background: #dff2ff; color: #0072b6; }
+    .daily-table .group-ps { background: #d9f8e6; color: #057a4b; }
+    .daily-table .group-est { background: #efe2ff; color: #7b19d1; }
+    .daily-table .group-ach { background: #dcf8e4; color: #057a4b; }
+    .daily-table .row-area td,
+    .daily-table .row-witel td,
+    .daily-table .row-branch td,
+    .daily-table .row-service td,
+    .daily-table .row-total td {
+        background: #f7fafc;
+        font-weight: 950;
+    }
+    .daily-table .row-total td {
+        background: #dfe8f2;
+    }
+    .daily-table .bar-cell {
+        min-width: 110px;
+    }
+    .mini-bar {
+        height: 4px;
+        border-radius: 99px;
+        background: #e3eaf2;
+        margin-top: 5px;
+        overflow: hidden;
+    }
+    .mini-bar span {
+        display: block;
+        height: 100%;
+        width: min(var(--w), 100%);
+        background: #10b981;
+    }
+    .mini-bar.danger span { background: #f43f5e; }
+    .subgrid {
+        display: grid;
+        grid-template-columns: repeat(2, minmax(0, 1fr));
         gap: 16px;
     }
-    .bk-table-wrap {
-        max-width: 100%;
-        overflow-x: auto;
-    }
-    .bk-table {
-        border-collapse: collapse;
-        color: var(--text);
-        min-width: 720px;
+    .simple-table {
         width: 100%;
-    }
-    .bk-table.compact {
-        min-width: 520px;
-    }
-    .bk-table th {
-        background: rgba(7, 68, 82, .75);
-        color: #65efff;
+        border-collapse: collapse;
         font-size: 12px;
-        letter-spacing: .08em;
-        padding: 10px 9px;
+    }
+    .simple-table th,
+    .simple-table td {
+        border-bottom: 1px solid var(--morning-border);
+        padding: 9px 10px;
         text-align: left;
+    }
+    .simple-table th {
+        color: #4d607b;
+        font-size: 11px;
+        font-weight: 950;
         text-transform: uppercase;
-        white-space: nowrap;
+        background: #f4f8fc;
     }
-    .bk-table td {
-        border-bottom: 1px solid rgba(117, 164, 196, .15);
-        padding: 9px;
-        white-space: nowrap;
-    }
-    .bk-table td.num,
-    .bk-table th.num {
-        text-align: right;
-    }
-    .bk-table tr.total td {
-        background: rgba(18, 94, 89, .72);
-        font-weight: 900;
-    }
-    .bk-table tr.grand td {
-        background: rgba(12, 69, 76, .96);
-        font-weight: 900;
-    }
-    .bk-empty {
-        color: var(--muted);
-        padding: 16px 0;
-    }
-    .bk-note {
-        color: var(--muted);
-        font-size: 13px;
-        line-height: 1.55;
-    }
-    @media (max-width: 1180px) {
-        .bk-filter,
-        .bk-metrics,
-        .bk-grid-two {
-            grid-template-columns: 1fr 1fr;
-        }
-    }
-    @media (max-width: 760px) {
-        .bk-filter,
-        .bk-metrics,
-        .bk-grid-two {
-            grid-template-columns: 1fr;
-        }
-        .bk-panel {
-            padding: 16px;
-        }
+    @media (max-width: 1200px) {
+        .morning-frame { grid-template-columns: 1fr; }
+        .morning-side { display: none; }
+        .morning-filter { grid-template-columns: repeat(2, minmax(150px, 1fr)); }
+        .kpi-grid { grid-template-columns: repeat(2, minmax(150px, 1fr)); }
+        .subgrid { grid-template-columns: 1fr; }
     }
 </style>
 
-<section class="bk-page">
-    <div class="bk-panel bk-hero">
-        <div class="bk-badges">
-            <span class="bk-badge">BIMA</span>
-            <span class="bk-badge">KPRO</span>
-            <span class="bk-badge gold">Database</span>
-        </div>
-        <div>
-            <h3>Update Progress PS New Sales AO Indihome - BIMA + KPRO</h3>
-            <p class="bk-copy">
-                RE dihitung dari data BIMA, PS utama dari BIMA status COMPWORK, sedangkan KPRO menjadi pembanding dan audit ketersediaan source. Target PS mengikuti batas minimal {{ "%.0f"|format(report.target_rate * 100) }}%.
-            </p>
+<div class="morning-frame">
+    <aside class="morning-side">
+        <div class="morning-brand"><span class="morning-mark">✣</span><span>MORNING</span></div>
+        <div class="morning-nav-title">Dashboard Fulfillment</div>
+        <div class="morning-nav-item">🏆 PS/RE</div>
+        <div class="morning-nav-item">⚠ Kendala</div>
+        <div class="morning-nav-item active">▣ Daily Report</div>
+        <div class="morning-nav-item">⌛ Aging Fallout</div>
+        <div class="morning-nav-title">Monitoring</div>
+        <div class="morning-nav-item">🗺 Track Order</div>
+        <div class="morning-nav-item">▤ Order</div>
+    </aside>
+
+    <main class="morning-main">
+        <div class="morning-topbar">
+            <div><b>{{ report.date.strftime('%A, %d %B %Y') }}</b> | {{ report.updated_regions[0].timestamp if report.updated_regions else '' }}</div>
+            <div><b>{{ session.get('web_user', 'Operator') }}</b></div>
         </div>
 
-        <form method="get" class="bk-filter">
-            <div class="bk-field">
-                <label for="date">Tanggal laporan</label>
-                <input id="date" name="date" type="date" value="{{ filters.date }}">
+        <div class="morning-titleline">
+            <div>
+                <h2>Daily Report</h2>
+                <div class="morning-crumb">Dashboard · Fulfillment · <b style="color:#c82127">Daily Report</b></div>
             </div>
-            <div class="bk-field">
-                <label for="transaction">Transaksi</label>
-                <input id="transaction" name="transaction" value="{{ filters.transaction }}">
+        </div>
+
+        <form class="morning-filter" method="get">
+            <div class="morning-field">
+                <label>Tanggal report</label>
+                <input type="date" name="date" value="{{ report.date.isoformat() }}">
             </div>
-            <div class="bk-field">
-                <label for="product">Product</label>
-                <input id="product" name="product" value="{{ filters.product }}">
+            <div class="morning-field">
+                <label>Transaksi</label>
+                <select name="transaction">
+                    <option value="NEW SALES" {% if report.transaction == 'NEW SALES' %}selected{% endif %}>NEW SALES</option>
+                    <option value="ALL" {% if report.transaction == 'ALL' %}selected{% endif %}>ALL</option>
+                </select>
             </div>
-            <div class="bk-field">
-                <label for="target_rate">Target minimal (%)</label>
-                <input id="target_rate" name="target_rate" type="number" min="1" max="100" step="0.1" value="{{ filters.target_rate }}">
+            <div class="morning-field">
+                <label>Product</label>
+                <select name="product">
+                    <option value="INDIHOME" {% if report.product == 'INDIHOME' %}selected{% endif %}>INDIHOME</option>
+                    <option value="ALL" {% if report.product == 'ALL' %}selected{% endif %}>ALL</option>
+                </select>
             </div>
-            <div class="bk-field">
-                <label for="limit">Limit baca row</label>
-                <input id="limit" name="limit" type="number" min="100" max="50000" step="100" value="{{ filters.limit }}">
+            <div class="morning-field">
+                <label>Target minimal</label>
+                <input type="number" name="target_rate" value="{{ report.target_rate }}" min="1" max="100">
             </div>
-            <button type="submit" class="primary-btn">Terapkan</button>
+            <div class="morning-actions">
+                <button class="morning-btn" type="submit">Terapkan</button>
+                <a class="morning-btn secondary" href="{{ url_for('bima_kpro_report_page') }}">Reset</a>
+            </div>
         </form>
 
-        {% if data_warnings %}
-            <div class="alert warn">
-                {% for warning in data_warnings %}
-                    <div>{{ warning }}</div>
-                {% endfor %}
-            </div>
-        {% endif %}
-        <div class="bk-note">
-            Data terbaca: BIMA {{ bima_count }} row, KPRO {{ kpro_count }} row. STO PLK, PYM, KKN, KRI, KSO diklasifikasikan sebagai SA PALANGKARAYA; STO lain masuk SA MUARA TEWEH.
+        <div class="update-strip">
+            {% for region in report.updated_regions %}
+                <div><b>{{ region.name }}</b> <span>{{ region.timestamp }}</span></div>
+                {% if not loop.last %}<div>|</div>{% endif %}
+            {% endfor %}
         </div>
-    </div>
 
-    <div class="bk-metrics">
-        <article class="bk-metric">
-            <div class="label">RE Hari Ini</div>
-            <div class="value">{{ report.summary.re }}</div>
-            <p>Order BIMA {{ report.transaction }} / {{ report.product }} pada {{ report.date.strftime("%d/%m/%Y") }}.</p>
-        </article>
-        <article class="bk-metric">
-            <div class="label">PS BIMA</div>
-            <div class="value">{{ report.summary.ps_bima }}</div>
-            <p>Status COMPWORK BIMA pada tanggal laporan.</p>
-        </article>
-        <article class="bk-metric">
-            <div class="label">Target / Gap</div>
-            <div class="value">{{ report.summary.target_ps }} / {{ report.summary.gap }}</div>
-            <p>Target minimal {{ "%.0f"|format(report.target_rate * 100) }}% dari RE hari ini.</p>
-        </article>
-        <article class="bk-metric {% if report.summary.ach < (report.target_rate * 100) %}danger{% endif %}">
-            <div class="label">ACH</div>
-            <div class="value">{{ "%.1f"|format(report.summary.ach) }}%</div>
-            <p>STARTWORK {{ report.summary.startwork }}, WORKFAIL {{ report.summary.workfail }}, CANCEL {{ report.summary.cancel }}.</p>
-        </article>
-    </div>
+        <section class="kpi-grid">
+            {% for card in report.dashboard_cards %}
+                {% set value_text = pct(card.value) if card.value_suffix == '%' else num(card.value) %}
+                <article class="kpi-card {{ card.accent }}" style="--p: {{ card.percent|default(0, true) }}">
+                    <div class="kpi-title">{{ card.title }}</div>
+                    <div class="kpi-value">{{ value_text }}</div>
+                    <div class="kpi-subtitle">{{ card.subtitle }}</div>
+                    {% if card.parts %}
+                        <div class="kpi-parts">
+                            {% for part in card.parts %}
+                                <div class="kpi-part">{{ part.label }} <b>{{ num(part.value) }}</b><br>{{ pct(part.percent) }}</div>
+                            {% endfor %}
+                        </div>
+                    {% else %}
+                        <div class="kpi-ring">{{ pct(card.percent|default(0, true)) }}</div>
+                    {% endif %}
+                </article>
+            {% endfor %}
+        </section>
 
-    <div class="bk-grid-two">
-        <section class="bk-panel">
-            <h3>Progress Per STO</h3>
-            <div class="bk-table-wrap">
-                <table class="bk-table">
+        <section class="report-panel">
+            <h3>Daily PS/RE BIMA + KPRO</h3>
+            <div class="report-scroll">
+                <table class="daily-table">
                     <thead>
                         <tr>
-                            <th>Service Area</th>
-                            <th>STO</th>
-                            <th class="num">RE</th>
-                            <th class="num">PS BIMA</th>
-                            <th class="num">Koreksi</th>
-                            <th class="num">PS Efektif</th>
-                            <th class="num">Target</th>
-                            <th class="num">Gap</th>
-                            <th class="num">ACH</th>
-                            <th class="num">Startwork</th>
-                            <th class="num">Workfail</th>
-                            <th class="num">Cancel</th>
+                            <th class="group-area" rowspan="2">Area</th>
+                            <th class="group-re" colspan="5">RE HI</th>
+                            <th class="group-manja" colspan="6">MANJA</th>
+                            <th class="group-wfm" rowspan="2">WFM</th>
+                            <th class="group-potensi" colspan="5">POTENSI</th>
+                            <th class="group-ps" rowspan="2">PS HI</th>
+                            <th class="group-est" rowspan="2">ESTIMASI</th>
+                            <th class="group-ach" rowspan="2">PS/RE (%)</th>
+                        </tr>
+                        <tr>
+                            <th class="group-re">Pagi</th>
+                            <th class="group-re">Siang</th>
+                            <th class="group-re">Sore</th>
+                            <th class="group-re">Malam</th>
+                            <th class="group-re">Total</th>
+                            <th class="group-manja">H-</th>
+                            <th class="group-manja">HI</th>
+                            <th class="group-manja">H+</th>
+                            <th class="group-manja">H++</th>
+                            <th class="group-manja">H+++</th>
+                            <th class="group-manja">Total</th>
+                            <th class="group-potensi">Instcomp</th>
+                            <th class="group-potensi">Actcomp</th>
+                            <th class="group-potensi">Valstart</th>
+                            <th class="group-potensi">Valcomp</th>
+                            <th class="group-potensi">Total</th>
                         </tr>
                     </thead>
                     <tbody>
-                        {% for section in report.progress_sections %}
-                            {% for row in section.rows %}
-                                <tr>
-                                    <td>{{ row.service_area }}</td>
-                                    <td>{{ row.sto }}</td>
-                                    <td class="num">{{ row.re }}</td>
-                                    <td class="num">{{ row.ps_bima }}</td>
-                                    <td class="num">{{ row.koreksi }}</td>
-                                    <td class="num">{{ row.ps_efektif }}</td>
-                                    <td class="num">{{ row.target_ps }}</td>
-                                    <td class="num">{{ row.gap }}</td>
-                                    <td class="num">{{ "%.1f"|format(row.ach) }}%</td>
-                                    <td class="num">{{ row.startwork }}</td>
-                                    <td class="num">{{ row.workfail }}</td>
-                                    <td class="num">{{ row.cancel }}</td>
-                                </tr>
-                            {% endfor %}
-                            <tr class="total">
-                                <td colspan="2">TOTAL {{ section.service_area }}</td>
-                                <td class="num">{{ section.total.re }}</td>
-                                <td class="num">{{ section.total.ps_bima }}</td>
-                                <td class="num">{{ section.total.koreksi }}</td>
-                                <td class="num">{{ section.total.ps_efektif }}</td>
-                                <td class="num">{{ section.total.target_ps }}</td>
-                                <td class="num">{{ section.total.gap }}</td>
-                                <td class="num">{{ "%.1f"|format(section.total.ach) }}%</td>
-                                <td class="num">{{ section.total.startwork }}</td>
-                                <td class="num">{{ section.total.workfail }}</td>
-                                <td class="num">{{ section.total.cancel }}</td>
+                        {% for row in report.dashboard_rows %}
+                            <tr class="row-{{ row.row_type }}">
+                                <td class="left" style="padding-left: {{ 12 + (row.level * 18) }}px">{{ row.label }}</td>
+                                <td>{{ cell(row.re_pagi) }}</td>
+                                <td>{{ cell(row.re_siang) }}</td>
+                                <td>{{ cell(row.re_sore) }}</td>
+                                <td>{{ cell(row.re_malam) }}</td>
+                                <td><b>{{ cell(row.re_total) }}</b></td>
+                                <td>{{ cell(row.manja_hminus) }}</td>
+                                <td>{{ cell(row.manja_hi) }}</td>
+                                <td>{{ cell(row.manja_plus) }}</td>
+                                <td>{{ cell(row.manja_plusplus) }}</td>
+                                <td>{{ cell(row.manja_plusplusplus) }}</td>
+                                <td><b>{{ cell(row.manja_total) }}</b></td>
+                                <td>{{ cell(row.wfm) }}</td>
+                                <td>{{ cell(row.potensi_instcomp) }}</td>
+                                <td>{{ cell(row.potensi_actcomp) }}</td>
+                                <td>{{ cell(row.potensi_valstart) }}</td>
+                                <td>{{ cell(row.potensi_valcomp) }}</td>
+                                <td><b>{{ cell(row.potensi_total) }}</b></td>
+                                <td><b>{{ cell(row.ps) }}</b></td>
+                                <td class="bar-cell">
+                                    {{ cell(row.estimasi) }} <span style="color:#7c2bd2">{{ pct(row.estimasi_pct) }}</span>
+                                    <div class="mini-bar"><span style="--w: {{ row.estimasi_pct|default(0, true) }}%"></span></div>
+                                </td>
+                                <td class="bar-cell">
+                                    <b>{{ pct(row.ps_re_pct) }}</b>
+                                    <div class="mini-bar danger"><span style="--w: {{ row.ps_re_pct|default(0, true) }}%"></span></div>
+                                </td>
                             </tr>
                         {% endfor %}
-                        <tr class="grand">
-                            <td colspan="2">TOTAL FILTER</td>
-                            <td class="num">{{ report.progress_total.re }}</td>
-                            <td class="num">{{ report.progress_total.ps_bima }}</td>
-                            <td class="num">0</td>
-                            <td class="num">{{ report.progress_total.ps_bima }}</td>
-                            <td class="num">{{ report.progress_total.target_ps }}</td>
-                            <td class="num">{{ report.progress_total.gap }}</td>
-                            <td class="num">{{ "%.1f"|format(report.progress_total.ach) }}%</td>
-                            <td class="num">{{ report.summary.startwork }}</td>
-                            <td class="num">{{ report.summary.workfail }}</td>
-                            <td class="num">{{ report.summary.cancel }}</td>
-                        </tr>
                     </tbody>
                 </table>
             </div>
         </section>
 
-        <section class="bk-panel">
-            <h3>Source Audit</h3>
-            <div class="bk-table-wrap">
-                <table class="bk-table compact">
-                    <thead>
-                        <tr>
-                            <th>Status</th>
-                            <th class="num">Jumlah WO</th>
-                        </tr>
-                    </thead>
+        <div class="subgrid">
+            <section class="report-panel">
+                <h3>Progress Per STO</h3>
+                <div class="report-scroll">
+                    <table class="simple-table">
+                        <thead><tr><th>Service Area</th><th>STO</th><th>RE</th><th>PS BIMA</th><th>Target</th><th>GAP</th><th>ACH</th></tr></thead>
+                        <tbody>
+                            {% for section in report.progress_sections %}
+                                {% for row in section.rows %}
+                                    <tr><td>{{ row.service_area }}</td><td>{{ row.sto }}</td><td>{{ num(row.re) }}</td><td>{{ num(row.ps_bima) }}</td><td>{{ num(row.target_ps) }}</td><td>{{ num(row.gap) }}</td><td>{{ pct(row.ach) }}</td></tr>
+                                {% endfor %}
+                                <tr><td><b>TOTAL {{ section.service_area }}</b></td><td></td><td><b>{{ num(section.total.re) }}</b></td><td><b>{{ num(section.total.ps_bima) }}</b></td><td><b>{{ num(section.total.target_ps) }}</b></td><td><b>{{ num(section.total.gap) }}</b></td><td><b>{{ pct(section.total.ach) }}</b></td></tr>
+                            {% endfor %}
+                        </tbody>
+                    </table>
+                </div>
+            </section>
+
+            <section class="report-panel">
+                <h3>Trend Waktu Hari Ini</h3>
+                <div class="report-scroll">
+                    <table class="simple-table">
+                        <thead><tr><th>Metrik</th>{% for bucket in report.trend.buckets %}<th>{{ bucket }}</th>{% endfor %}</tr></thead>
+                        <tbody>
+                            <tr><td>RE Kumulatif</td>{% for item in report.trend.re_cumulative %}<td>{{ num(item) }}</td>{% endfor %}</tr>
+                            <tr><td>PS Kumulatif</td>{% for item in report.trend.ps_cumulative %}<td>{{ num(item) }}</td>{% endfor %}</tr>
+                            <tr><td>Target {{ report.target_rate }}%</td>{% for item in report.trend.target %}<td>{{ num(item) }}</td>{% endfor %}</tr>
+                        </tbody>
+                    </table>
+                </div>
+            </section>
+        </div>
+
+        <div class="subgrid">
+            <section class="report-panel">
+                <h3>Kendala Dinamis</h3>
+                <table class="simple-table">
+                    <thead><tr><th>Service Area</th><th>STO</th><th>Grup</th><th>Kendala</th><th>Total</th></tr></thead>
                     <tbody>
-                        <tr><td>BIMA ONLY</td><td class="num">{{ report.source_audit.bima_only }}</td></tr>
-                        <tr><td>KPRO ONLY</td><td class="num">{{ report.source_audit.kpro_only }}</td></tr>
-                        <tr><td>BIMA+KPRO</td><td class="num">{{ report.source_audit.bima_kpro }}</td></tr>
+                        {% for row in report.kendala_rows[:12] %}
+                            <tr><td>{{ row.service_area }}</td><td>{{ row.sto }}</td><td>{{ row.grup }}</td><td>{{ row.kendala }}</td><td>{{ num(row.total) }}</td></tr>
+                        {% else %}
+                            <tr><td colspan="5">Tidak ada kendala pada tanggal laporan.</td></tr>
+                        {% endfor %}
                     </tbody>
                 </table>
-            </div>
-            <p class="bk-note">Audit ini membantu melihat WO yang belum lurus antara BIMA dan KPRO tanpa membuat Google Sheets berat.</p>
-        </section>
-    </div>
+            </section>
 
-    <div class="bk-grid-two">
-        <section class="bk-panel">
-            <h3>Trend Waktu Hari Ini</h3>
-            <div class="bk-table-wrap">
-                <table class="bk-table compact">
-                    <thead>
-                        <tr>
-                            <th>Metrik</th>
-                            {% for item in report.trend %}
-                                <th class="num">{{ item.bucket }}</th>
-                            {% endfor %}
-                        </tr>
-                    </thead>
+            <section class="report-panel">
+                <h3>Produktivitas Teknisi</h3>
+                <table class="simple-table">
+                    <thead><tr><th>Teknisi</th><th>Full Count</th><th>Shared Credit</th></tr></thead>
                     <tbody>
-                        <tr>
-                            <td>RE Kumulatif</td>
-                            {% for item in report.trend %}
-                                <td class="num">{{ item.re }}</td>
-                            {% endfor %}
-                        </tr>
-                        <tr>
-                            <td>PS Kumulatif</td>
-                            {% for item in report.trend %}
-                                <td class="num">{{ item.ps }}</td>
-                            {% endfor %}
-                        </tr>
-                        <tr>
-                            <td>Target {{ "%.0f"|format(report.target_rate * 100) }}%</td>
-                            {% for item in report.trend %}
-                                <td class="num">{{ item.target }}</td>
-                            {% endfor %}
-                        </tr>
+                        {% for row in report.productivity_rows[:12] %}
+                            <tr><td>{{ row.technician }}</td><td>{{ num(row.full_count) }}</td><td>{{ row.shared_credit }}</td></tr>
+                        {% else %}
+                            <tr><td colspan="3">Belum ada PS BIMA pada tanggal laporan.</td></tr>
+                        {% endfor %}
                     </tbody>
                 </table>
-            </div>
-        </section>
-
-        <section class="bk-panel">
-            <h3>Produktivitas Teknisi</h3>
-            {% if report.productivity_rows %}
-                <div class="bk-table-wrap">
-                    <table class="bk-table compact">
-                        <thead>
-                            <tr>
-                                <th>Teknisi</th>
-                                <th class="num">Full</th>
-                                <th class="num">Credit Tim</th>
-                            </tr>
-                        </thead>
-                        <tbody>
-                            {% for row in report.productivity_rows[:10] %}
-                                <tr>
-                                    <td>{{ row.technician }}</td>
-                                    <td class="num">{{ row.full_count }}</td>
-                                    <td class="num">{{ "%.2f"|format(row.shared_credit) }}</td>
-                                </tr>
-                            {% endfor %}
-                        </tbody>
-                    </table>
-                </div>
-            {% else %}
-                <div class="bk-empty">Belum ada PS BIMA pada tanggal laporan.</div>
-            {% endif %}
-        </section>
-    </div>
-
-    <div class="bk-grid-two">
-        <section class="bk-panel">
-            <h3>Histori Manja Per STO</h3>
-            {% if report.manja_rows %}
-                <div class="bk-table-wrap">
-                    <table class="bk-table">
-                        <thead>
-                            <tr>
-                                <th>Service Area</th>
-                                <th>STO</th>
-                                <th>Area</th>
-                                <th class="num">Lewat Manja</th>
-                                <th class="num">Manja HI</th>
-                                <th class="num">Manja +</th>
-                                <th class="num">Manja ++</th>
-                                <th class="num">Manja +++</th>
-                                <th class="num">Total</th>
-                            </tr>
-                        </thead>
-                        <tbody>
-                            {% for row in report.manja_rows %}
-                                <tr>
-                                    <td>{{ row.service_area }}</td>
-                                    <td>{{ row.sto }}</td>
-                                    <td>{{ row.area }}</td>
-                                    <td class="num">{{ row.counts["LEWAT MANJA"] }}</td>
-                                    <td class="num">{{ row.counts["MANJA HI"] }}</td>
-                                    <td class="num">{{ row.counts["MANJA +"] }}</td>
-                                    <td class="num">{{ row.counts["MANJA ++"] }}</td>
-                                    <td class="num">{{ row.counts["MANJA +++"] }}</td>
-                                    <td class="num">{{ row.total }}</td>
-                                </tr>
-                            {% endfor %}
-                        </tbody>
-                    </table>
-                </div>
-            {% else %}
-                <div class="bk-empty">Tidak ada histori manja pada tanggal laporan.</div>
-            {% endif %}
-        </section>
-
-        <section class="bk-panel">
-            <h3>Kendala Dinamis</h3>
-            {% if report.kendala_rows %}
-                <div class="bk-table-wrap">
-                    <table class="bk-table compact">
-                        <thead>
-                            <tr>
-                                <th>Service Area</th>
-                                <th>STO</th>
-                                <th>Grup</th>
-                                <th>Kendala</th>
-                                <th class="num">Total</th>
-                            </tr>
-                        </thead>
-                        <tbody>
-                            {% for row in report.kendala_rows %}
-                                <tr>
-                                    <td>{{ row.service_area }}</td>
-                                    <td>{{ row.sto }}</td>
-                                    <td>{{ row.grup }}</td>
-                                    <td>{{ row.kendala }}</td>
-                                    <td class="num">{{ row.total }}</td>
-                                </tr>
-                            {% endfor %}
-                        </tbody>
-                    </table>
-                </div>
-            {% else %}
-                <div class="bk-empty">Tidak ada kendala pada tanggal laporan.</div>
-            {% endif %}
-        </section>
-    </div>
-</section>
+            </section>
+        </div>
+    </main>
+</div>
 {% endblock %}
