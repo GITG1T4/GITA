@@ -9,7 +9,7 @@ from typing import Any
 
 PALANGKARAYA_STO = {"PLK", "PYM", "KKN", "KRI", "KSO"}
 STO_ORDER = ["AMP", "BNT", "PPS", "MTW", "KKP", "PRC", "TML", "KSO", "KRI", "PLK", "PYM", "KKN"]
-MANJA_COLUMNS = ["LEWAT MANJA", "MANJA HI", "MANJA +", "MANJA ++", "MANJA +++"]
+MANJA_COLUMNS = ["H-", "HI", "H+", "H++", "H+++ DAN SETERUSNYA"]
 TREND_BUCKETS = ["08:00", "10:00", "12:00", "14:00", "16:00", "18:00", "20:00"]
 MUARA_TEWEH_STO = ["AMP", "BNT", "PPS", "MTW", "KKP", "PRC", "TML"]
 PALANGKARAYA_STO_ORDER = ["KSO", "KRI", "PLK", "PYM", "KKN"]
@@ -35,11 +35,11 @@ DASHBOARD_METRIC_KEYS = (
     "estimasi",
 )
 MANJA_METRIC_MAP = {
-    "LEWAT MANJA": "manja_hminus",
-    "MANJA HI": "manja_hi",
-    "MANJA +": "manja_plus",
-    "MANJA ++": "manja_plusplus",
-    "MANJA +++": "manja_plusplusplus",
+    "H-": "manja_hminus",
+    "HI": "manja_hi",
+    "H+": "manja_plus",
+    "H++": "manja_plusplus",
+    "H+++ DAN SETERUSNYA": "manja_plusplusplus",
 }
 POTENSI_STATUS_MAP = {
     "INSTCOMP": "potensi_instcomp",
@@ -53,11 +53,12 @@ ALIASES = {
     "key": ["WONUM", "WO", "WORK ORDER", "SC ORDER", "SCORDER", "SCORDERNO", "ORDER CODE", "ORDER_ID"],
     "transaction": ["TRANSAKSI", "CRM TYPE", "CRM_TYPE", "JENIS ORDER", "ORDER TYPE", "TYPE"],
     "product": ["PRODUCT", "PRODUK"],
-    "status": ["STATUS", "STATUS_BIMA", "NEW STATUS", "ORDER STATUS", "STATUS ORDER"],
+    "status": ["FINAL_STATUS", "FINAL STATUS", "STATUS", "STATUS_BIMA", "NEW STATUS", "ORDER STATUS", "STATUS ORDER"],
     "sto": ["STO", "STO2", "WORKZONE", "WORKZONEID", "WORKZONE ID"],
     "area": ["AREA", "AREA NAME", "WORKZONE_NAME", "LOKASI"],
     "re_date": ["ORDER DATE", "TGL RE", "TGL_RE", "DATECREATED", "DATE CREATED", "CREATED DATE", "CREATED_AT", "START DATE"],
     "ps_date": ["DATE MODIFIED", "LAST UPDATE", "UPDATED AT", "TGL UPDATE", "TGL_UPDATE", "TGL PS", "TGL_PS", "LAST SYNC AT", "STATUSDATE"],
+    "schedule_date": ["TGL_MANJA", "TGL MANJA", "BOOKING DATE", "BOOKING_DATE", "BOOKINGDATE"],
     "technician": ["TEKNISI", "NAMA TEKNISI", "TECHNICIAN", "TECHNICIAN NAME", "CHIEF_NAME", "NAMA_TEKNISI"],
     "technician_nik": ["NIK", "NIK TEKNISI", "CHIEF_CODE", "TECHNICIAN_NIK"],
     "manja": ["HISTORI MANJA", "KATEGORI_MANJA", "KATEGORI MANJA"],
@@ -140,7 +141,11 @@ def _date_matches(dt: datetime | None, target: date) -> bool:
 
 def _service_area_for_sto(sto: str) -> str:
     sto = _norm_text(sto)
-    return "SA PALANGKARAYA" if sto in PALANGKARAYA_STO else "SA MUARA TEWEH"
+    if sto in PALANGKARAYA_STO:
+        return "SA PALANGKARAYA"
+    if sto in set(MUARA_TEWEH_STO):
+        return "SA MUARA TEWEH"
+    return ""
 
 
 def _split_technicians(name_text: str) -> list[str]:
@@ -174,6 +179,22 @@ def _re_bucket(dt: datetime | None) -> str:
     if current <= time(20, 0):
         return "re_sore"
     return "re_malam"
+
+
+def _manja_bucket(schedule_at: datetime | None, target: date) -> tuple[str, int]:
+    """Return the business MANJA label and overdue age in days."""
+    if schedule_at is None:
+        return "", 0
+    remaining = (schedule_at.date() - target).days
+    if remaining < 0:
+        return "H-", abs(remaining)
+    if remaining == 0:
+        return "HI", 0
+    if remaining == 1:
+        return "H+", 0
+    if remaining == 2:
+        return "H++", 0
+    return "H+++ DAN SETERUSNYA", 0
 
 
 def _percent(part: float, total: float) -> float:
@@ -216,7 +237,12 @@ def _finalize_dashboard_metric(row: dict[str, Any]) -> dict[str, Any]:
     return row
 
 
-def _build_dashboard_view(re_records: list[dict[str, Any]], ps_records: list[dict[str, Any]]) -> dict[str, Any]:
+def _build_dashboard_view(
+    re_records: list[dict[str, Any]],
+    ps_records: list[dict[str, Any]],
+    *,
+    target: date,
+) -> dict[str, Any]:
     sto_metrics: dict[str, dict[str, Any]] = {}
     for sto in STO_ORDER:
         metric = _empty_dashboard_metric(sto, level=4, row_type="sto")
@@ -232,12 +258,13 @@ def _build_dashboard_view(re_records: list[dict[str, Any]], ps_records: list[dic
         metric["area"] = rec.get("area") or metric.get("area") or "-"
         metric["re_total"] += 1
         metric[_re_bucket(rec.get("re_at"))] += 1
-        manja_key = MANJA_METRIC_MAP.get(rec.get("manja"), "manja_hminus")
-        metric[manja_key] += 1
+        manja_key = MANJA_METRIC_MAP.get(rec.get("manja"))
+        if manja_key:
+            metric[manja_key] += 1
         status = rec.get("status") or ""
-        if status == "WORKFAIL":
+        if status in {"CANCLWORK", "WORKFAIL"}:
             metric["wfm"] += 1
-        elif status in POTENSI_STATUS_MAP:
+        if status in POTENSI_STATUS_MAP:
             metric[POTENSI_STATUS_MAP[status]] += 1
 
     for rec in ps_records:
@@ -261,81 +288,81 @@ def _build_dashboard_view(re_records: list[dict[str, Any]], ps_records: list[dic
     palangka_rows = [sto_metrics[sto] for sto in PALANGKARAYA_STO_ORDER if sto in sto_metrics]
     other_rows = [row for sto, row in sorted(sto_metrics.items()) if sto not in set(MUARA_TEWEH_STO + PALANGKARAYA_STO_ORDER)]
 
-    muara_total = make_total("MUARA TEWEH", muara_rows, level=3, row_type="service")
-    palangka_total = make_total("PALANGKARAYA", palangka_rows, level=3, row_type="service")
-    branch_total = make_total("PALANGKARAYA", [muara_total, palangka_total] + other_rows, level=2, row_type="branch")
-    witel_total = make_total("KALBAGBAR", [branch_total], level=1, row_type="witel")
-    area_total = make_total("AREA 4 - PAMASUKA", [witel_total], level=0, row_type="area")
-    nasional_total = make_total("NASIONAL", [area_total], level=0, row_type="total")
+    muara_total = make_total("TOTAL SA MUARA TEWEH", muara_rows, level=0, row_type="service-total")
+    palangka_total = make_total("TOTAL SA PALANGKARAYA", palangka_rows, level=0, row_type="service-total")
+    branch_total = make_total("BRANCH PALANGKARAYA", [palangka_total, muara_total], level=0, row_type="branch-total")
 
-    rows = [area_total, witel_total, branch_total, muara_total, *muara_rows, palangka_total, *palangka_rows, *other_rows, nasional_total]
+    rows = [
+        _empty_dashboard_metric("SA PALANGKARAYA", row_type="section"),
+        *palangka_rows,
+        palangka_total,
+        _empty_dashboard_metric("SA MUARA TEWEH", row_type="section"),
+        *muara_rows,
+        muara_total,
+        branch_total,
+    ]
 
     cards = [
         {
             "title": "RE HI",
-            "value": nasional_total["re_total"],
+            "value": branch_total["re_total"],
             "accent": "orange",
             "subtitle": "Total order RE hari ini",
             "parts": [
-                {"label": "Pagi", "value": nasional_total["re_pagi"], "percent": _percent(nasional_total["re_pagi"], nasional_total["re_total"])},
-                {"label": "Siang", "value": nasional_total["re_siang"], "percent": _percent(nasional_total["re_siang"], nasional_total["re_total"])},
-                {"label": "Sore", "value": nasional_total["re_sore"], "percent": _percent(nasional_total["re_sore"], nasional_total["re_total"])},
-                {"label": "Malam", "value": nasional_total["re_malam"], "percent": _percent(nasional_total["re_malam"], nasional_total["re_total"])},
+                {"label": "Pagi", "value": branch_total["re_pagi"], "percent": _percent(branch_total["re_pagi"], branch_total["re_total"])},
+                {"label": "Siang", "value": branch_total["re_siang"], "percent": _percent(branch_total["re_siang"], branch_total["re_total"])},
+                {"label": "Sore", "value": branch_total["re_sore"], "percent": _percent(branch_total["re_sore"], branch_total["re_total"])},
+                {"label": "Malam", "value": branch_total["re_malam"], "percent": _percent(branch_total["re_malam"], branch_total["re_total"])},
             ],
         },
         {
             "title": "MANJA",
-            "value": nasional_total["manja_total"],
+            "value": branch_total["manja_total"],
             "accent": "red",
             "subtitle": "Distribusi histori manja",
             "parts": [
-                {"label": "H-", "value": nasional_total["manja_hminus"], "percent": _percent(nasional_total["manja_hminus"], nasional_total["manja_total"])},
-                {"label": "HI", "value": nasional_total["manja_hi"], "percent": _percent(nasional_total["manja_hi"], nasional_total["manja_total"])},
-                {"label": "H+", "value": nasional_total["manja_plus"] + nasional_total["manja_plusplus"] + nasional_total["manja_plusplusplus"], "percent": _percent(nasional_total["manja_plus"] + nasional_total["manja_plusplus"] + nasional_total["manja_plusplusplus"], nasional_total["manja_total"])},
+                {"label": "H-", "value": branch_total["manja_hminus"], "percent": _percent(branch_total["manja_hminus"], branch_total["manja_total"])},
+                {"label": "HI", "value": branch_total["manja_hi"], "percent": _percent(branch_total["manja_hi"], branch_total["manja_total"])},
+                {"label": "H+ dst", "value": branch_total["manja_plus"] + branch_total["manja_plusplus"] + branch_total["manja_plusplusplus"], "percent": _percent(branch_total["manja_plus"] + branch_total["manja_plusplus"] + branch_total["manja_plusplusplus"], branch_total["manja_total"])},
             ],
         },
-        {"title": "WFM", "value": nasional_total["wfm"], "accent": "red", "subtitle": "Porsi WFM terhadap RE HI", "percent": _percent(nasional_total["wfm"], nasional_total["re_total"])},
-        {"title": "POTENSI", "value": nasional_total["potensi_total"], "accent": "blue", "subtitle": "Porsi potensi terhadap estimasi", "percent": _percent(nasional_total["potensi_total"], nasional_total["estimasi"])},
-        {"title": "PS HI", "value": nasional_total["ps"], "accent": "green", "subtitle": "Porsi PS HI terhadap estimasi", "percent": nasional_total["ps_estimasi_pct"]},
-        {"title": "ESTIMASI", "value": nasional_total["estimasi"], "accent": "purple", "subtitle": "Estimasi terhadap RE HI", "percent": nasional_total["estimasi_pct"]},
-        {"title": "PS/RE", "value": nasional_total["ps_re_pct"], "value_suffix": "%", "accent": "green", "subtitle": "Pencapaian PS terhadap RE HI", "percent": nasional_total["ps_re_pct"]},
+        {"title": "WFM KENDALA", "value": branch_total["wfm"], "accent": "red", "subtitle": "CANCLWORK + WORKFAIL", "percent": _percent(branch_total["wfm"], branch_total["re_total"])},
+        {"title": "POTENSI", "value": branch_total["potensi_total"], "accent": "blue", "subtitle": "INSTCOMP + ACTCOMP + VALSTART + VALCOMP", "percent": _percent(branch_total["potensi_total"], branch_total["re_total"])},
+        {"title": "PS HI", "value": branch_total["ps"], "accent": "green", "subtitle": "COMPWORK pada tanggal terpilih", "percent": branch_total["ps_re_pct"]},
+        {"title": "ESTIMASI", "value": branch_total["estimasi"], "accent": "purple", "subtitle": "PS HI + potensi", "percent": branch_total["estimasi_pct"]},
+        {"title": "PS/RE", "value": branch_total["ps_re_pct"], "value_suffix": "%", "accent": "green", "subtitle": "PS HI dibagi RE HI", "percent": branch_total["ps_re_pct"]},
     ]
     now_label = datetime.now().strftime("%Y-%m-%d %H:%M:%S WIB")
     return {
         "cards": cards,
         "rows": rows,
-        "totals": nasional_total,
-        "updated_regions": [
-            {"name": "PALANGKARAYA", "timestamp": now_label},
-            {"name": "PANGKALAN BUN", "timestamp": now_label},
-            {"name": "PONTIANAK", "timestamp": now_label},
-            {"name": "BANJARMASIN", "timestamp": now_label},
-        ],
+        "totals": branch_total,
+        "updated_regions": [{"name": "BRANCH PALANGKARAYA", "timestamp": now_label}],
     }
 
 
 def _is_filtered_value(value: str, expected: str) -> bool:
-    if not value:
+    if not value or _norm_text(expected) == "ALL":
         return True
     return _norm_text(value) == _norm_text(expected)
 
 
-def _order_record(row: Any) -> dict[str, Any]:
+def _order_record(row: Any, *, source: str, fallback_index: int) -> dict[str, Any]:
     obj = _row_object(row)
     indexed = _indexed(obj)
     sto = _norm_text(_pick(indexed, "sto")) or "UNKNOWN"
     key = _pick(indexed, "key")
-    fallback_key = f"ROW-{row.get('id', '')}" if isinstance(row, dict) else ""
+    fallback_id = row.get("id") if isinstance(row, dict) else None
+    fallback_key = f"ROW-{fallback_id if fallback_id not in (None, '') else fallback_index}"
     status = _norm_text(_pick(indexed, "status"))
     transaction = _norm_text(_pick(indexed, "transaction"))
     product = _norm_text(_pick(indexed, "product"))
     re_at = _parse_datetime(_pick(indexed, "re_date"))
     ps_at = _parse_datetime(_pick(indexed, "ps_date")) or re_at
-    manja = _norm_text(_pick(indexed, "manja")) or "LEWAT MANJA"
-    if manja not in MANJA_COLUMNS:
-        manja = "LEWAT MANJA" if "LEWAT" in manja else manja
+    schedule_at = _parse_datetime(_pick(indexed, "schedule_date"))
     return {
-        "key": key or fallback_key,
+        "key": _norm_text(key) if key else f"{source}-{fallback_key}",
+        "source": source,
         "transaction": transaction,
         "product": product,
         "status": status,
@@ -346,11 +373,52 @@ def _order_record(row: Any) -> dict[str, Any]:
         "ps_at": ps_at,
         "technician": _pick(indexed, "technician"),
         "technician_nik": _pick(indexed, "technician_nik"),
-        "manja": manja if manja in MANJA_COLUMNS else "LEWAT MANJA",
+        "schedule_at": schedule_at,
+        "manja": "",
+        "overdue_days": 0,
         "group": _norm_text(_pick(indexed, "group")),
         "error": _norm_text(_pick(indexed, "error")) or "-",
         "raw": obj,
     }
+
+
+def _merge_source_records(
+    bima_records: list[dict[str, Any]],
+    kpro_records: list[dict[str, Any]],
+) -> list[dict[str, Any]]:
+    """Merge the same order across BIMA and KPRO without double counting it."""
+    merged: dict[str, dict[str, Any]] = {}
+    for record in [*bima_records, *kpro_records]:
+        key = record["key"]
+        current = merged.get(key)
+        if current is None:
+            merged[key] = dict(record)
+            continue
+        result = dict(current)
+        result["source"] = "BIMA+KPRO"
+        # KPRO is authoritative for final status and TGL_MANJA. Other fields use
+        # whichever source provides a usable value.
+        if record.get("source") == "KPRO":
+            for field in ("status", "schedule_at"):
+                if record.get(field):
+                    result[field] = record[field]
+        for field in (
+            "transaction",
+            "product",
+            "sto",
+            "area",
+            "service_area",
+            "re_at",
+            "ps_at",
+            "technician",
+            "technician_nik",
+            "group",
+            "error",
+        ):
+            if not result.get(field) and record.get(field):
+                result[field] = record[field]
+        merged[key] = result
+    return list(merged.values())
 
 
 def build_bima_kpro_report(
@@ -372,12 +440,16 @@ def build_bima_kpro_report(
     else:
         target = date.today()
 
-    bima_records = [_order_record(row) for row in bima_rows]
-    kpro_records = [_order_record(row) for row in kpro_rows]
+    bima_records = [_order_record(row, source="BIMA", fallback_index=index) for index, row in enumerate(bima_rows)]
+    kpro_records = [_order_record(row, source="KPRO", fallback_index=index) for index, row in enumerate(kpro_rows)]
+    combined_records = _merge_source_records(bima_records, kpro_records)
+
+    for rec in combined_records:
+        rec["manja"], rec["overdue_days"] = _manja_bucket(rec.get("schedule_at"), target)
 
     filtered = [
         rec
-        for rec in bima_records
+        for rec in combined_records
         if _is_filtered_value(rec["transaction"], transaction)
         and _is_filtered_value(rec["product"], product)
         and rec["service_area"] in {"SA PALANGKARAYA", "SA MUARA TEWEH"}
@@ -388,7 +460,7 @@ def build_bima_kpro_report(
     issue_records = [
         rec
         for rec in filtered
-        if rec["status"] in {"WORKFAIL", "CANCLWORK"} and (_date_matches(rec["re_at"], target) or _date_matches(rec["ps_at"], target))
+        if rec["status"] in {"WORKFAIL", "CANCLWORK"} and _date_matches(rec["re_at"], target)
     ]
 
     progress_map: dict[tuple[str, str], dict[str, Any]] = {}
@@ -457,12 +529,23 @@ def build_bima_kpro_report(
 
     manja_counter: dict[tuple[str, str, str], Counter[str]] = defaultdict(Counter)
     for rec in re_records:
-        manja_counter[(rec["service_area"], rec["sto"], rec["area"])][rec["manja"]] += 1
+        if rec["manja"]:
+            manja_counter[(rec["service_area"], rec["sto"], rec["area"])][rec["manja"]] += 1
     manja_rows = []
     for (service_area, sto, area), counts in sorted(manja_counter.items(), key=lambda item: (item[0][0], STO_ORDER.index(item[0][1]) if item[0][1] in STO_ORDER else 99, item[0][2])):
         total = sum(counts.values())
         if total:
             manja_rows.append({"service_area": service_area, "sto": sto, "area": area, "counts": {col: counts.get(col, 0) for col in MANJA_COLUMNS}, "total": total})
+
+    overdue_age = {"1-3 hari": 0, "4-7 hari": 0, ">7 hari": 0}
+    for rec in re_records:
+        days = int(rec.get("overdue_days") or 0)
+        if 1 <= days <= 3:
+            overdue_age["1-3 hari"] += 1
+        elif 4 <= days <= 7:
+            overdue_age["4-7 hari"] += 1
+        elif days > 7:
+            overdue_age[">7 hari"] += 1
 
     kendala_counter: Counter[tuple[str, str, str, str]] = Counter()
     for rec in issue_records:
@@ -494,7 +577,7 @@ def build_bima_kpro_report(
         {"technician": name, "full_count": int(count), "shared_credit": round(productivity_shared[name], 2)}
         for name, count in productivity_full.most_common(20)
     ]
-    dashboard = _build_dashboard_view(re_records, ps_records)
+    dashboard = _build_dashboard_view(re_records, ps_records, target=target)
 
     return {
         "date": target,
@@ -516,6 +599,7 @@ def build_bima_kpro_report(
         "progress_total": grand,
         "trend": trend,
         "manja_rows": manja_rows,
+        "manja_age": overdue_age,
         "kendala_rows": kendala_rows,
         "source_audit": source_audit,
         "productivity_rows": productivity_rows,
