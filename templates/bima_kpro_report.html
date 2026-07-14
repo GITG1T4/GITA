@@ -19,9 +19,12 @@
     .report-kpis .metric-card { position: relative; overflow: hidden; min-height: 160px; }
     .report-kpis .metric-card::after { content: ""; position: absolute; right: -36px; top: -36px; width: 100px; height: 100px; border-radius: 50%; background: rgba(34, 211, 238, .07); }
     .report-kpis .metric-card.warn::after { background: rgba(245, 158, 11, .08); }
+    .report-detail-trigger { cursor: pointer; transition: transform .18s ease, border-color .18s ease; }
+    .report-detail-trigger:hover, .report-detail-trigger:focus-within { transform: translateY(-2px); border-color: rgba(34, 211, 238, .44); }
     .metric-context { display: block; margin-top: 9px; color: var(--muted); font-size: .78rem; line-height: 1.45; }
     .metric-parts { display: flex; gap: 7px; flex-wrap: wrap; margin-top: 12px; }
-    .metric-part { padding: 5px 8px; border: 1px solid var(--line); border-radius: 999px; color: var(--muted); font-size: .72rem; }
+    .metric-part { padding: 5px 8px; border: 1px solid var(--line); border-radius: 999px; color: var(--muted); font: inherit; font-size: .72rem; background: rgba(12,25,38,.72); cursor:pointer; }
+    .detail-number { border:0; padding:3px 6px; border-radius:8px; background:transparent; color:var(--accent); font:inherit; font-weight:800; cursor:pointer; text-decoration:underline; text-underline-offset:3px; }
     .report-table { min-width: 1000px; }
     .report-table td:not(:first-child), .report-table th:not(:first-child) { text-align: center; }
     .report-table .section-row td { color: var(--accent); background: rgba(34, 211, 238, .07); font-weight: 800; }
@@ -34,6 +37,19 @@
     .age-item strong { display: block; margin-top: 6px; font-size: 1.4rem; }
     .trend-table { min-width: 620px; }
     .source-note { color: var(--muted); margin: 8px 0 0; line-height: 1.55; }
+    .report-detail-dialog { width:min(1500px, 96vw); max-height:92vh; padding:0; border:1px solid var(--line); border-radius:22px; color:var(--ink); background:#08131f; box-shadow:var(--shadow); }
+    .report-detail-dialog::backdrop { background:rgba(1,7,13,.78); backdrop-filter:blur(4px); }
+    .detail-modal-head, .detail-modal-tools, .detail-modal-foot { display:flex; align-items:center; justify-content:space-between; gap:12px; padding:16px 20px; border-bottom:1px solid var(--line); }
+    .detail-modal-tools { flex-wrap:wrap; }
+    .detail-modal-tools label { display:flex; align-items:center; gap:8px; }
+    .detail-modal-tools select { width:auto; min-width:74px; }
+    .detail-modal-search { width:min(360px,100%); }
+    .detail-modal-body { padding:0 20px; max-height:64vh; overflow:auto; }
+    .detail-order-table { min-width:1450px; }
+    .detail-order-table td { max-width:260px; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
+    .detail-modal-foot { border-top:1px solid var(--line); border-bottom:0; }
+    .detail-close { width:auto; }
+    .detail-empty { padding:32px; text-align:center; color:var(--muted); }
     @media (max-width: 1280px) { .report-kpis { grid-template-columns: repeat(2, minmax(0, 1fr)); } .report-filter { grid-template-columns: repeat(2, minmax(150px, 1fr)); } }
     @media (max-width: 760px) { .report-kpis, .report-support-grid, .report-filter { grid-template-columns: 1fr; } .age-grid { grid-template-columns: 1fr; } }
 </style>
@@ -64,12 +80,13 @@
     </form>
 
     <section class="card-grid report-kpis" style="margin-top:20px">
+        {% set metric_map = {'RE HI':'RE_HI', 'MANJA':'MANJA', 'WFM KENDALA':'WFM', 'POTENSI':'POTENSI', 'PS HI':'PS_HI', 'ESTIMASI':'ESTIMASI', 'PS/RE':'PS_RE'} %}
         {% for card in report.dashboard_cards %}
-            <article class="metric-card {% if card.accent in ['red', 'orange'] %}warn{% endif %}">
+            <article class="metric-card report-detail-trigger {% if card.accent in ['red', 'orange'] %}warn{% endif %}" role="button" tabindex="0" data-metric="{{ metric_map[card.title] }}" data-title="Detail {{ card.title }}">
                 <span class="metric-label">{{ card.title }}</span>
                 <strong>{{ pct(card.value) if card.value_suffix == '%' else num(card.value) }}</strong>
                 <span class="metric-context">{{ card.subtitle }}{% if not card.parts %} · {{ pct(card.percent) }} dari RE{% endif %}</span>
-                {% if card.parts %}<div class="metric-parts">{% for part in card.parts %}<span class="metric-part">{{ part.label }}: <b>{{ num(part.value) }}</b></span>{% endfor %}</div>{% endif %}
+                {% if card.parts %}<div class="metric-parts">{% for part in card.parts %}{% if card.title == 'RE HI' %}{% set part_metric = 'RE_' ~ part.label|upper %}{% elif part.label == 'H-' %}{% set part_metric = 'MANJA_HMINUS' %}{% elif part.label == 'HI' %}{% set part_metric = 'MANJA_HI' %}{% else %}{% set part_metric = 'MANJA_PLUS' %}{% endif %}<button type="button" class="metric-part report-detail-trigger" data-metric="{{ part_metric }}" data-title="Detail {{ card.title }} {{ part.label }}">{{ part.label }}: <b>{{ num(part.value) }}</b></button>{% endfor %}</div>{% endif %}
             </article>
         {% endfor %}
     </section>
@@ -85,7 +102,14 @@
                             <tr class="section-row"><td colspan="8">{{ row.label }}</td></tr>
                         {% else %}
                             <tr class="{{ row.row_type }} {% if row.row_type == 'sto' and not row.re_total and not row.ps %}zero-row{% endif %}">
-                                <td>{{ row.label }}</td><td>{{ num(row.re_total) }}</td><td>{{ num(row.ps) }}</td><td>{{ pct(row.ps_re_pct) }}</td><td>{{ num(row.wfm) }}</td><td>{{ num(row.potensi_total) }}</td><td>{{ num(row.estimasi) }}</td><td>{{ pct(row.estimasi_pct) }}</td>
+                                <td>{{ row.label }}</td>
+                                <td><button type="button" class="detail-number report-detail-trigger" data-metric="RE_HI" data-title="Detail RE HI {{ row.label }}" data-service-area="{{ row.service_area }}" data-sto="{{ row.sto }}">{{ num(row.re_total) }}</button></td>
+                                <td><button type="button" class="detail-number report-detail-trigger" data-metric="PS_HI" data-title="Detail PS HI {{ row.label }}" data-service-area="{{ row.service_area }}" data-sto="{{ row.sto }}">{{ num(row.ps) }}</button></td>
+                                <td><button type="button" class="detail-number report-detail-trigger" data-metric="PS_RE" data-title="Detail PS/RE {{ row.label }}" data-service-area="{{ row.service_area }}" data-sto="{{ row.sto }}">{{ pct(row.ps_re_pct) }}</button></td>
+                                <td><button type="button" class="detail-number report-detail-trigger" data-metric="WFM" data-title="Detail WFM {{ row.label }}" data-service-area="{{ row.service_area }}" data-sto="{{ row.sto }}">{{ num(row.wfm) }}</button></td>
+                                <td><button type="button" class="detail-number report-detail-trigger" data-metric="POTENSI" data-title="Detail Potensi {{ row.label }}" data-service-area="{{ row.service_area }}" data-sto="{{ row.sto }}">{{ num(row.potensi_total) }}</button></td>
+                                <td><button type="button" class="detail-number report-detail-trigger" data-metric="ESTIMASI" data-title="Detail Estimasi {{ row.label }}" data-service-area="{{ row.service_area }}" data-sto="{{ row.sto }}">{{ num(row.estimasi) }}</button></td>
+                                <td><button type="button" class="detail-number report-detail-trigger" data-metric="ESTIMASI" data-title="Detail Estimasi {{ row.label }}" data-service-area="{{ row.service_area }}" data-sto="{{ row.sto }}">{{ pct(row.estimasi_pct) }}</button></td>
                             </tr>
                         {% endif %}
                     {% endfor %}
@@ -118,5 +142,94 @@
             <div class="table-wrap"><table class="dense-table"><thead><tr><th>Service Area</th><th>STO</th><th>Grup</th><th>Kendala</th><th>Total</th></tr></thead><tbody>{% for row in report.kendala_rows[:15] %}<tr><td>{{ row.service_area }}</td><td>{{ row.sto }}</td><td>{{ row.grup }}</td><td>{{ row.kendala }}</td><td>{{ num(row.total) }}</td></tr>{% else %}<tr><td colspan="5">Tidak ada CANCLWORK atau WORKFAIL pada tanggal report.</td></tr>{% endfor %}</tbody></table></div>
         </section>
     </div>
+
+    <dialog class="report-detail-dialog" id="reportDetailDialog">
+        <div class="detail-modal-head"><div><div class="eyebrow">Detail order</div><h3 id="detailModalTitle">Detail</h3></div><div class="report-filter-actions"><a class="primary-btn" id="detailExcelLink" href="#">Download Excel</a><button type="button" class="ghost-btn detail-close" id="detailCloseButton">Tutup</button></div></div>
+        <div class="detail-modal-tools"><label>Baris <select id="detailPerPage"><option>10</option><option>25</option><option>50</option><option>100</option></select></label><span class="pill" id="detailTotal">0 order</span><input class="detail-modal-search" id="detailSearch" type="search" placeholder="Cari nomor order, STO, status, teknisi..."></div>
+        <div class="detail-modal-body">
+            <table class="detail-order-table dense-table">
+                <thead><tr><th data-sort="order_no">Nomor Order</th><th data-sort="source">Sumber</th><th data-sort="service_area">Service Area</th><th data-sort="sto">STO</th><th data-sort="final_status">Final Status</th><th data-sort="date_created">Date Created</th><th data-sort="date_modified">Date Modified</th><th data-sort="schedule_date">TGL_MANJA / Booking</th><th data-sort="manja">MANJA</th><th>Umur</th><th>Teknisi</th><th>Pelanggan</th><th>Kendala</th></tr></thead>
+                <tbody id="detailTableBody"></tbody>
+            </table>
+            <div class="detail-empty" id="detailEmpty" hidden>Tidak ada order pada filter ini.</div>
+        </div>
+        <div class="detail-modal-foot"><button type="button" class="ghost-btn detail-close" id="detailPrev">Sebelumnya</button><span id="detailPageInfo">Halaman 1 / 1</span><button type="button" class="ghost-btn detail-close" id="detailNext">Berikutnya</button></div>
+    </dialog>
 </div>
+
+<script>
+(() => {
+    const dialog = document.getElementById('reportDetailDialog');
+    const body = document.getElementById('detailTableBody');
+    const empty = document.getElementById('detailEmpty');
+    const title = document.getElementById('detailModalTitle');
+    const total = document.getElementById('detailTotal');
+    const search = document.getElementById('detailSearch');
+    const perPage = document.getElementById('detailPerPage');
+    const pageInfo = document.getElementById('detailPageInfo');
+    const excel = document.getElementById('detailExcelLink');
+    const state = { metric: 'RE_HI', serviceArea: '', sto: '', page: 1, pageCount: 1, sort: 'date_created', order: 'desc' };
+    const apiUrl = {{ url_for('bima_kpro_report_details_api')|tojson }};
+    const excelUrl = {{ url_for('bima_kpro_report_details_excel')|tojson }};
+    let searchTimer;
+
+    const esc = (value) => String(value ?? '').replace(/[&<>'"]/g, char => ({'&':'&amp;','<':'&lt;','>':'&gt;',"'":'&#39;','"':'&quot;'}[char]));
+    const params = (includePage = true) => {
+        const query = new URLSearchParams(window.location.search);
+        query.set('metric', state.metric);
+        if (state.serviceArea) query.set('service_area', state.serviceArea); else query.delete('service_area');
+        if (state.sto) query.set('sto', state.sto); else query.delete('sto');
+        if (search.value.trim()) query.set('search', search.value.trim()); else query.delete('search');
+        query.set('sort', state.sort); query.set('order', state.order);
+        if (includePage) { query.set('page', state.page); query.set('per_page', perPage.value); }
+        else { query.delete('page'); query.delete('per_page'); }
+        return query;
+    };
+
+    async function loadRows() {
+        body.innerHTML = '<tr><td colspan="13">Memuat detail order...</td></tr>';
+        empty.hidden = true;
+        const response = await fetch(`${apiUrl}?${params()}`, {headers:{'Accept':'application/json'}});
+        if (!response.ok) throw new Error(`HTTP ${response.status}`);
+        const data = await response.json();
+        state.page = data.page; state.pageCount = data.page_count;
+        total.textContent = `${data.total} order`;
+        pageInfo.textContent = `Halaman ${data.page} / ${data.page_count}`;
+        document.getElementById('detailPrev').disabled = data.page <= 1;
+        document.getElementById('detailNext').disabled = data.page >= data.page_count;
+        excel.href = `${excelUrl}?${params(false)}`;
+        body.innerHTML = data.rows.map(row => `<tr>
+            <td title="${esc(row.order_no)}"><strong>${esc(row.order_no || '-')}</strong><br><small>${esc(row.sc_order || row.track_order)}</small></td>
+            <td>${esc(row.source)}</td><td>${esc(row.service_area)}</td><td>${esc(row.sto)}</td><td><span class="status-chip">${esc(row.final_status)}</span></td>
+            <td>${esc(row.date_created)}</td><td>${esc(row.date_modified)}</td><td>${esc(row.schedule_date)}</td><td>${esc(row.manja)}</td><td>${esc(row.overdue_days || 0)} hari</td>
+            <td title="${esc(row.technician)}">${esc(row.technician || '-')}</td><td title="${esc(row.customer)}">${esc(row.customer || '-')}</td><td title="${esc(row.kendala)}">${esc(row.kendala || '-')}</td>
+        </tr>`).join('');
+        empty.hidden = data.rows.length !== 0;
+    }
+
+    async function openDetail(trigger) {
+        state.metric = trigger.dataset.metric || 'RE_HI';
+        state.serviceArea = trigger.dataset.serviceArea || '';
+        state.sto = trigger.dataset.sto || '';
+        state.page = 1; search.value = '';
+        title.textContent = `${trigger.dataset.title || 'Detail Order'} — {{ report.date.isoformat() }}`;
+        dialog.showModal();
+        try { await loadRows(); } catch (error) { body.innerHTML = `<tr><td colspan="13">Gagal memuat detail: ${esc(error.message)}</td></tr>`; }
+    }
+
+    document.addEventListener('click', event => {
+        const trigger = event.target.closest('.report-detail-trigger');
+        if (trigger) { event.preventDefault(); event.stopPropagation(); openDetail(trigger); }
+    });
+    document.addEventListener('keydown', event => {
+        if ((event.key === 'Enter' || event.key === ' ') && event.target.matches('[role="button"].report-detail-trigger')) { event.preventDefault(); openDetail(event.target); }
+    });
+    document.getElementById('detailCloseButton').addEventListener('click', () => dialog.close());
+    document.getElementById('detailPrev').addEventListener('click', () => { if (state.page > 1) { state.page--; loadRows(); } });
+    document.getElementById('detailNext').addEventListener('click', () => { if (state.page < state.pageCount) { state.page++; loadRows(); } });
+    perPage.addEventListener('change', () => { state.page = 1; loadRows(); });
+    search.addEventListener('input', () => { clearTimeout(searchTimer); searchTimer = setTimeout(() => { state.page = 1; loadRows(); }, 350); });
+    dialog.querySelectorAll('th[data-sort]').forEach(header => header.addEventListener('click', () => { const key = header.dataset.sort; state.order = state.sort === key && state.order === 'asc' ? 'desc' : 'asc'; state.sort = key; state.page = 1; loadRows(); }));
+})();
+</script>
 {% endblock %}

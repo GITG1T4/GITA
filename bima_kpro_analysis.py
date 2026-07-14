@@ -61,6 +61,9 @@ ALIASES = {
     "schedule_date": ["TGL_MANJA", "TGL MANJA", "BOOKING DATE", "BOOKING_DATE", "BOOKINGDATE"],
     "technician": ["TEKNISI", "NAMA TEKNISI", "TECHNICIAN", "TECHNICIAN NAME", "CHIEF_NAME", "NAMA_TEKNISI"],
     "technician_nik": ["NIK", "NIK TEKNISI", "CHIEF_CODE", "TECHNICIAN_NIK"],
+    "sc_order": ["SCORDERNO", "SC ORDER", "SC_ORDER", "SCORDER"],
+    "track_order": ["TRACK ORDER", "TRACK_ORDER", "TRACKORDER", "ORDER CODE"],
+    "customer": ["CUSTOMER NAME", "CUSTOMER_NAME", "NAMA PELANGGAN", "CUSTOMER"],
     "manja": ["HISTORI MANJA", "KATEGORI_MANJA", "KATEGORI MANJA"],
     "error": ["ERRORCODE", "ERROR CODE", "SUBERRORCODE", "SUB ERROR CODE", "KENDALA"],
     "group": ["GROUP_STATUS", "GROUP STATUS", "STATUS_PROGRESS", "STATUS PROGRESS", "GROUPING"],
@@ -290,6 +293,8 @@ def _build_dashboard_view(
 
     muara_total = make_total("TOTAL SA MUARA TEWEH", muara_rows, level=0, row_type="service-total")
     palangka_total = make_total("TOTAL SA PALANGKARAYA", palangka_rows, level=0, row_type="service-total")
+    muara_total["service_area"] = "SA MUARA TEWEH"
+    palangka_total["service_area"] = "SA PALANGKARAYA"
     branch_total = make_total("BRANCH PALANGKARAYA", [palangka_total, muara_total], level=0, row_type="branch-total")
 
     rows = [
@@ -373,6 +378,9 @@ def _order_record(row: Any, *, source: str, fallback_index: int) -> dict[str, An
         "ps_at": ps_at,
         "technician": _pick(indexed, "technician"),
         "technician_nik": _pick(indexed, "technician_nik"),
+        "sc_order": _pick(indexed, "sc_order"),
+        "track_order": _pick(indexed, "track_order"),
+        "customer": _pick(indexed, "customer"),
         "schedule_at": schedule_at,
         "manja": "",
         "overdue_days": 0,
@@ -412,6 +420,9 @@ def _merge_source_records(
             "ps_at",
             "technician",
             "technician_nik",
+            "sc_order",
+            "track_order",
+            "customer",
             "group",
             "error",
         ):
@@ -607,4 +618,78 @@ def build_bima_kpro_report(
         "dashboard_rows": dashboard["rows"],
         "dashboard_totals": dashboard["totals"],
         "updated_regions": dashboard["updated_regions"],
+        "detail_records": filtered,
     }
+
+
+def select_bima_kpro_detail_rows(
+    report: dict[str, Any],
+    *,
+    metric: str,
+    service_area: str = "",
+    sto: str = "",
+) -> list[dict[str, Any]]:
+    """Select and serialize the orders behind a dashboard metric."""
+    target = report["date"]
+    metric_key = _norm_text(metric).replace(" ", "_")
+    wanted_area = _norm_text(service_area)
+    wanted_sto = _norm_text(sto)
+    rows: list[dict[str, Any]] = []
+
+    for rec in report.get("detail_records", []):
+        if wanted_area and rec.get("service_area") != wanted_area:
+            continue
+        if wanted_sto and rec.get("sto") != wanted_sto:
+            continue
+
+        is_re = _date_matches(rec.get("re_at"), target)
+        is_ps = rec.get("status") == "COMPWORK" and _date_matches(rec.get("ps_at"), target)
+        is_potential = is_re and rec.get("status") in POTENSI_STATUS_MAP
+        match = {
+            "RE": is_re,
+            "RE_HI": is_re,
+            "RE_PAGI": is_re and _re_bucket(rec.get("re_at")) == "re_pagi",
+            "RE_SIANG": is_re and _re_bucket(rec.get("re_at")) == "re_siang",
+            "RE_SORE": is_re and _re_bucket(rec.get("re_at")) == "re_sore",
+            "RE_MALAM": is_re and _re_bucket(rec.get("re_at")) == "re_malam",
+            "MANJA": is_re and bool(rec.get("manja")),
+            "MANJA_HMINUS": is_re and rec.get("manja") == "H-",
+            "MANJA_HI": is_re and rec.get("manja") == "HI",
+            "MANJA_PLUS": is_re and rec.get("manja") in {"H+", "H++", "H+++ DAN SETERUSNYA"},
+            "WFM": is_re and rec.get("status") in {"CANCLWORK", "WORKFAIL"},
+            "POTENSI": is_potential,
+            "PS": is_ps,
+            "PS_HI": is_ps,
+            "PS_RE": is_ps,
+            "ESTIMASI": is_ps or is_potential,
+        }.get(metric_key, False)
+        if not match:
+            continue
+
+        def dt_text(value: datetime | None) -> str:
+            return value.strftime("%d/%m/%Y %H:%M:%S") if value else ""
+
+        rows.append(
+            {
+                "order_no": rec.get("key") or "",
+                "sc_order": rec.get("sc_order") or "",
+                "track_order": rec.get("track_order") or "",
+                "source": rec.get("source") or "",
+                "service_area": rec.get("service_area") or "",
+                "sto": rec.get("sto") or "",
+                "area": rec.get("area") or "",
+                "final_status": rec.get("status") or "",
+                "transaction": rec.get("transaction") or "",
+                "product": rec.get("product") or "",
+                "date_created": dt_text(rec.get("re_at")),
+                "date_modified": dt_text(rec.get("ps_at")),
+                "schedule_date": dt_text(rec.get("schedule_at")),
+                "manja": rec.get("manja") or "",
+                "overdue_days": rec.get("overdue_days") or 0,
+                "technician": rec.get("technician") or "",
+                "technician_nik": rec.get("technician_nik") or "",
+                "customer": rec.get("customer") or "",
+                "kendala": rec.get("error") or "",
+            }
+        )
+    return rows

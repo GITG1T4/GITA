@@ -6,6 +6,7 @@ import concurrent.futures
 import io
 import json
 import os
+import re
 import secrets
 import time
 from datetime import datetime, timedelta
@@ -15,13 +16,13 @@ from typing import Any
 from urllib.parse import urlsplit
 
 from dotenv import load_dotenv
-from flask import Flask, abort, flash, jsonify, redirect, render_template, request, session, url_for
+from flask import Flask, abort, flash, jsonify, redirect, render_template, request, send_file, session, url_for
 from markupsafe import Markup
 from telegram import Bot as TelegramBot, InlineKeyboardButton, InlineKeyboardMarkup
 from werkzeug.security import check_password_hash
 
 import bot
-from bima_kpro_analysis import build_bima_kpro_report
+from bima_kpro_analysis import build_bima_kpro_report, select_bima_kpro_detail_rows
 from kpro_worker_api import init_kpro_worker_api
 
 try:
@@ -3157,10 +3158,8 @@ def integration_detail_page(run_id: int) -> str:
     )
 
 
-@app.route("/bima-kpro-report")
-def bima_kpro_report_page() -> str:
+def _build_bima_kpro_report_from_args() -> tuple[dict[str, Any], dict[str, Any], list[str], int, int]:
     page = build_page_context(parse_selected_date(request.args.get("date")))
-    selected_date = page["target_date"]
     transaction = request.args.get("transaction", "NEW SALES").strip() or "NEW SALES"
     product = request.args.get("product", "INDIHOME").strip() or "INDIHOME"
     try:
@@ -3213,26 +3212,111 @@ def bima_kpro_report_page() -> str:
     report = build_bima_kpro_report(
         bima_rows,
         kpro_rows,
-        report_date=selected_date,
+        report_date=page["target_date"],
         target_rate=target_rate,
         transaction=transaction,
         product=product,
     )
-    filters = {
-        "date": page["selected_date_value"],
-        "transaction": transaction,
-        "product": product,
-        "target_rate": f"{target_rate_percent:g}",
-        "limit": limit,
-    }
+    return report, page, data_warnings, len(bima_rows), len(kpro_rows)
+
+
+@app.route("/bima-kpro-report")
+def bima_kpro_report_page() -> str:
+    report, page, data_warnings, bima_count, kpro_count = _build_bima_kpro_report_from_args()
     return render_template(
         "bima_kpro_report.html",
         **page,
         report=report,
-        filters=filters,
         data_warnings=data_warnings,
-        bima_count=len(bima_rows),
-        kpro_count=len(kpro_rows),
+        bima_count=bima_count,
+        kpro_count=kpro_count,
+    )
+
+
+def _filtered_bima_kpro_detail_rows() -> tuple[list[dict[str, Any]], dict[str, Any]]:
+    report, _, _, _, _ = _build_bima_kpro_report_from_args()
+    rows = select_bima_kpro_detail_rows(
+        report,
+        metric=request.args.get("metric", "RE_HI"),
+        service_area=request.args.get("service_area", ""),
+        sto=request.args.get("sto", ""),
+    )
+    search = request.args.get("search", "").strip().casefold()
+    if search:
+        rows = [row for row in rows if any(search in str(value or "").casefold() for value in row.values())]
+    return rows, report
+
+
+@app.route("/api/bima-kpro-report/details")
+def bima_kpro_report_details_api():
+    rows, report = _filtered_bima_kpro_detail_rows()
+    sort_key = request.args.get("sort", "date_created")
+    allowed_sort = set(rows[0]) if rows else {"date_created"}
+    if sort_key not in allowed_sort:
+        sort_key = "date_created"
+    reverse = request.args.get("order", "desc").lower() != "asc"
+    rows.sort(key=lambda row: str(row.get(sort_key) or ""), reverse=reverse)
+    try:
+        page_number = max(1, int(request.args.get("page", "1") or "1"))
+        per_page = max(10, min(100, int(request.args.get("per_page", "10") or "10")))
+    except ValueError:
+        page_number, per_page = 1, 10
+    total = len(rows)
+    page_count = max(1, (total + per_page - 1) // per_page)
+    page_number = min(page_number, page_count)
+    start = (page_number - 1) * per_page
+    return jsonify(
+        {
+            "rows": rows[start : start + per_page],
+            "total": total,
+            "page": page_number,
+            "page_count": page_count,
+            "per_page": per_page,
+            "report_date": report["date"].isoformat(),
+        }
+    )
+
+
+@app.route("/bima-kpro-report/details.xlsx")
+def bima_kpro_report_details_excel():
+    from openpyxl import Workbook
+    from openpyxl.styles import Font, PatternFill
+
+    rows, report = _filtered_bima_kpro_detail_rows()
+    columns = [
+        ("order_no", "Nomor Order"), ("sc_order", "SC Order"), ("track_order", "Track Order"),
+        ("source", "Sumber"), ("service_area", "Service Area"), ("sto", "STO"), ("area", "Area"),
+        ("final_status", "Final Status"), ("transaction", "Transaksi"), ("product", "Produk"),
+        ("date_created", "Date Created"), ("date_modified", "Date Modified"),
+        ("schedule_date", "TGL_MANJA / Booking Date"), ("manja", "Kategori MANJA"),
+        ("overdue_days", "Umur Terlambat (hari)"), ("technician", "Teknisi"),
+        ("technician_nik", "NIK Teknisi"), ("customer", "Pelanggan"), ("kendala", "Kendala"),
+    ]
+    workbook = Workbook()
+    sheet = workbook.active
+    sheet.title = "Detail Order"
+    sheet.append([label for _, label in columns])
+    for row in rows:
+        sheet.append([row.get(key, "") for key, _ in columns])
+    header_fill = PatternFill("solid", fgColor="0E7490")
+    for cell in sheet[1]:
+        cell.font = Font(color="FFFFFF", bold=True)
+        cell.fill = header_fill
+    sheet.freeze_panes = "A2"
+    sheet.auto_filter.ref = sheet.dimensions
+    for column_cells in sheet.columns:
+        width = min(45, max(12, max(len(str(cell.value or "")) for cell in column_cells) + 2))
+        sheet.column_dimensions[column_cells[0].column_letter].width = width
+    output = io.BytesIO()
+    workbook.save(output)
+    output.seek(0)
+    metric = re.sub(r"[^A-Za-z0-9_-]+", "-", request.args.get("metric", "detail"))
+    filename = f"BIMA-KPRO-{metric}-{report['date'].isoformat()}.xlsx"
+    return send_file(
+        output,
+        as_attachment=True,
+        download_name=filename,
+        mimetype="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
     )
 
 

@@ -1,7 +1,7 @@
 from datetime import date
 import unittest
 
-from bima_kpro_analysis import build_bima_kpro_report
+from bima_kpro_analysis import build_bima_kpro_report, select_bima_kpro_detail_rows
 
 
 def _row(**raw):
@@ -70,6 +70,13 @@ class DailyReportTests(unittest.TestCase):
         self.assertIn("SA MUARA TEWEH", labels)
         self.assertIn("TOTAL SA MUARA TEWEH", labels)
         self.assertEqual(labels[-1], "BRANCH PALANGKARAYA")
+
+        self.assertEqual(len(select_bima_kpro_detail_rows(report, metric="RE_HI")), 5)
+        self.assertEqual(len(select_bima_kpro_detail_rows(report, metric="WFM")), 2)
+        self.assertEqual(len(select_bima_kpro_detail_rows(report, metric="POTENSI")), 2)
+        self.assertEqual(len(select_bima_kpro_detail_rows(report, metric="PS_HI")), 1)
+        self.assertEqual(len(select_bima_kpro_detail_rows(report, metric="ESTIMASI")), 3)
+        self.assertEqual(len(select_bima_kpro_detail_rows(report, metric="RE_HI", sto="PLK")), 1)
 
     def test_all_filters_do_not_exclude_real_values(self):
         rows = [_row(WONUM="WO-1", TRANSAKSI="NEW SALES", PRODUCT="INDIHOME", FINAL_STATUS="STARTWORK", STO="PLK", DATECREATED="13/07/2026")]
