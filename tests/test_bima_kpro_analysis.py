@@ -92,13 +92,21 @@ class DailyReportTests(unittest.TestCase):
         self.assertEqual(report["dashboard_totals"]["re_total"], 2)
 
     def test_customer_prefers_bima_when_sources_match_by_sc_order(self):
-        bima = [_row(WONUM="BIMA-1", SCORDERNO="SC-SHARED", CUSTOMER_NAME="NAMA PELANGGAN LENGKAP", STO="PLK", FINAL_STATUS="STARTWORK", DATECREATED="13/07/2026")]
-        kpro = [_row(WONUM="KPRO-9", SCORDERNO="SC-SHARED", CUSTOMER_NAME="N*** P********", STO="PLK", FINAL_STATUS="STARTWORK", DATECREATED="13/07/2026")]
+        bima = [_row(WONUM="BIMA-1", SCORDERNO="SC-SHARED", CUSTOMER_NAME="NAMA PELANGGAN LENGKAP", CRM_ORDER_TYPE="CREATE", STO="PLK", FINAL_STATUS="STARTWORK", DATECREATED="13/07/2026")]
+        kpro = [_row(WONUM="KPRO-9", SCORDERNO="SC-SHARED", CUSTOMER_NAME="N*** P********", CRMORDERTYPE="MODIFY", STO="PLK", FINAL_STATUS="STARTWORK", DATECREATED="13/07/2026")]
         report = build_bima_kpro_report(bima, kpro, report_date="13/07/2026")
         details = select_bima_kpro_detail_rows(report, metric="RE_HI")
         self.assertEqual(len(details), 1)
         self.assertEqual(details[0]["source"], "BIMA+KPRO")
         self.assertEqual(details[0]["customer"], "NAMA PELANGGAN LENGKAP")
+        self.assertEqual(details[0]["crm_order_type"], "CREATE")
+        self.assertEqual(build_bima_kpro_report(bima, kpro, report_date="13/07/2026", crm_order_type="MODIFY")["dashboard_totals"]["re_total"], 0)
+
+    def test_crm_order_type_uses_kpro_when_bima_is_empty(self):
+        rows = [_row(WONUM="KPRO-1", CRMORDERTYPE="MODIFY", STO="PLK", FINAL_STATUS="STARTWORK", DATECREATED="13/07/2026")]
+        report = build_bima_kpro_report([], rows, report_date="13/07/2026", crm_order_type="MODIFY")
+        self.assertEqual(report["dashboard_totals"]["re_total"], 1)
+        self.assertIn("MODIFY", report["crm_order_type_options"])
 
 
 if __name__ == "__main__":

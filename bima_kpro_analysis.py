@@ -53,6 +53,7 @@ ALIASES = {
     "key": ["WONUM", "WO", "WORK ORDER", "SC ORDER", "SCORDER", "SCORDERNO", "ORDER CODE", "ORDER_ID"],
     "transaction": ["TRANSAKSI", "CRM TYPE", "CRM_TYPE", "JENIS ORDER", "ORDER TYPE", "TYPE"],
     "product": ["PRODUCT", "PRODUK"],
+    "crm_order_type": ["CRM ORDER TYPE", "CRMORDERTYPE", "CRM_ORDER_TYPE"],
     "status": ["FINAL_STATUS", "FINAL STATUS", "STATUS", "STATUS_BIMA", "NEW STATUS", "ORDER STATUS", "STATUS ORDER"],
     "sto": ["STO", "STO2", "WORKZONE", "WORKZONEID", "WORKZONE ID"],
     "area": ["AREA", "AREA NAME", "WORKZONE_NAME", "LOKASI"],
@@ -370,6 +371,7 @@ def _order_record(row: Any, *, source: str, fallback_index: int) -> dict[str, An
         "source": source,
         "transaction": transaction,
         "product": product,
+        "crm_order_type": _norm_text(_pick(indexed, "crm_order_type")),
         "status": status,
         "sto": sto,
         "area": _pick(indexed, "area") or sto,
@@ -424,9 +426,12 @@ def _merge_source_records(
                     result[field] = record[field]
         elif record.get("source") == "BIMA" and record.get("customer"):
             result["customer"] = record["customer"]
+        if record.get("source") == "BIMA" and record.get("crm_order_type"):
+            result["crm_order_type"] = record["crm_order_type"]
         for field in (
             "transaction",
             "product",
+            "crm_order_type",
             "sto",
             "area",
             "service_area",
@@ -456,6 +461,7 @@ def build_bima_kpro_report(
     target_rate: float = 0.85,
     transaction: str = "NEW SALES",
     product: str = "INDIHOME",
+    crm_order_type: str = "ALL",
 ) -> dict[str, Any]:
     if isinstance(report_date, datetime):
         target = report_date.date()
@@ -474,12 +480,18 @@ def build_bima_kpro_report(
     for rec in combined_records:
         rec["manja"], rec["overdue_days"] = _manja_bucket(rec.get("schedule_at"), target)
 
-    filtered = [
+    scoped_records = [
         rec
         for rec in combined_records
+        if rec["service_area"] in {"SA PALANGKARAYA", "SA MUARA TEWEH"}
+    ]
+    crm_order_type_options = sorted({rec["crm_order_type"] for rec in scoped_records if rec.get("crm_order_type")})
+    filtered = [
+        rec
+        for rec in scoped_records
         if _is_filtered_value(rec["transaction"], transaction)
         and _is_filtered_value(rec["product"], product)
-        and rec["service_area"] in {"SA PALANGKARAYA", "SA MUARA TEWEH"}
+        and _is_filtered_value(rec["crm_order_type"], crm_order_type)
     ]
 
     re_records = [rec for rec in filtered if _date_matches(rec["re_at"], target)]
@@ -611,6 +623,8 @@ def build_bima_kpro_report(
         "target_rate": target_rate,
         "transaction": transaction,
         "product": product,
+        "crm_order_type": crm_order_type,
+        "crm_order_type_options": crm_order_type_options,
         "summary": {
             "re": grand["re"],
             "ps_bima": grand["ps_bima"],
@@ -697,6 +711,7 @@ def select_bima_kpro_detail_rows(
                 "final_status": rec.get("status") or "",
                 "transaction": rec.get("transaction") or "",
                 "product": rec.get("product") or "",
+                "crm_order_type": rec.get("crm_order_type") or "",
                 "date_created": dt_text(rec.get("re_at")),
                 "date_modified": dt_text(rec.get("ps_at")),
                 "schedule_date": dt_text(rec.get("schedule_at")),

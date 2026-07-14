@@ -3165,6 +3165,7 @@ def _build_bima_kpro_report_from_args() -> tuple[dict[str, Any], dict[str, Any],
     page = build_page_context(parse_selected_date(request.args.get("date")))
     transaction = request.args.get("transaction", "NEW SALES").strip() or "NEW SALES"
     product = request.args.get("product", "INDIHOME").strip() or "INDIHOME"
+    crm_order_type = request.args.get("crm_order_type", "ALL").strip() or "ALL"
     try:
         target_rate_percent = float(request.args.get("target_rate", "85") or "85")
     except ValueError:
@@ -3175,7 +3176,7 @@ def _build_bima_kpro_report_from_args() -> tuple[dict[str, Any], dict[str, Any],
     except ValueError:
         limit = 50000
     limit = max(100, min(limit, 50000))
-    cache_key = (page["selected_date_value"], transaction, product, target_rate, limit)
+    cache_key = (page["selected_date_value"], transaction, product, crm_order_type, target_rate, limit)
     cache_ttl = max(15, int(os.getenv("BIMA_KPRO_REPORT_CACHE_SECONDS", "90") or "90"))
     cached = _BIMA_KPRO_REPORT_CACHE.get(cache_key)
     if cached and time.monotonic() - cached[0] <= cache_ttl:
@@ -3225,6 +3226,7 @@ def _build_bima_kpro_report_from_args() -> tuple[dict[str, Any], dict[str, Any],
         target_rate=target_rate,
         transaction=transaction,
         product=product,
+        crm_order_type=crm_order_type,
     )
     _BIMA_KPRO_REPORT_CACHE[cache_key] = (time.monotonic(), report, list(data_warnings), len(bima_rows), len(kpro_rows))
     if len(_BIMA_KPRO_REPORT_CACHE) > 8:
@@ -3254,12 +3256,12 @@ def _filtered_bima_kpro_detail_rows() -> tuple[list[dict[str, Any]], dict[str, A
         service_area=request.args.get("service_area", ""),
         sto=request.args.get("sto", ""),
     )
-    facet_fields = ("source", "service_area", "sto", "final_status", "manja")
+    facet_fields = ("source", "service_area", "sto", "final_status", "manja", "crm_order_type")
     facets = {field: sorted({str(row.get(field) or "") for row in rows if row.get(field)}) for field in facet_fields}
     exact_fields = set(facet_fields)
     filter_fields = (
         "order_no", "source", "service_area", "sto", "final_status", "date_created",
-        "date_modified", "schedule_date", "manja", "overdue_days", "technician", "customer", "kendala",
+        "date_modified", "schedule_date", "manja", "overdue_days", "technician", "customer", "crm_order_type", "kendala",
     )
     for field in filter_fields:
         expected = request.args.get(f"filter_{field}", "").strip()
@@ -3315,6 +3317,7 @@ def bima_kpro_report_details_excel():
         ("order_no", "Nomor Order"), ("sc_order", "SC Order"), ("track_order", "Track Order"),
         ("source", "Sumber"), ("service_area", "Service Area"), ("sto", "STO"), ("area", "Area"),
         ("final_status", "Final Status"), ("transaction", "Transaksi"), ("product", "Produk"),
+        ("crm_order_type", "CRM Order Type"),
         ("date_created", "Date Created"), ("date_modified", "Date Modified"),
         ("schedule_date", "TGL_MANJA / Booking Date"), ("manja", "Kategori MANJA"),
         ("overdue_days", "Umur Terlambat (hari)"), ("technician", "Teknisi"),

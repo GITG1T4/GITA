@@ -13,7 +13,7 @@
 {% block content %}
 <style>
     .daily-report-page { min-width: 0; }
-    .report-filter { grid-template-columns: repeat(4, minmax(150px, 1fr)) auto; align-items: end; }
+    .report-filter { grid-template-columns: repeat(5, minmax(145px, 1fr)) auto; align-items: end; }
     .report-filter-actions { display: flex; gap: 10px; }
     .report-kpis { grid-template-columns: repeat(4, minmax(0, 1fr)); }
     .report-kpis .metric-card { position: relative; overflow: hidden; min-height: 160px; }
@@ -77,6 +77,7 @@
         <label><span class="filter-label">Tanggal report</span><input type="date" name="date" value="{{ report.date.isoformat() }}"></label>
         <label><span class="filter-label">Transaksi</span><select name="transaction"><option value="NEW SALES" {% if report.transaction == 'NEW SALES' %}selected{% endif %}>NEW SALES</option><option value="ALL" {% if report.transaction == 'ALL' %}selected{% endif %}>SEMUA</option></select></label>
         <label><span class="filter-label">Produk</span><select name="product"><option value="INDIHOME" {% if report.product == 'INDIHOME' %}selected{% endif %}>INDIHOME</option><option value="ALL" {% if report.product == 'ALL' %}selected{% endif %}>SEMUA</option></select></label>
+        <label><span class="filter-label">CRM Order Type</span><select name="crm_order_type"><option value="ALL">SEMUA</option>{% for value in report.crm_order_type_options %}<option value="{{ value }}" {% if report.crm_order_type == value %}selected{% endif %}>{{ value }}</option>{% endfor %}</select></label>
         <label><span class="filter-label">Target minimal</span><select name="target_rate"><option value="85" {% if report.target_rate == 0.85 %}selected{% endif %}>85%</option><option value="80" {% if report.target_rate == 0.8 %}selected{% endif %}>80%</option><option value="90" {% if report.target_rate == 0.9 %}selected{% endif %}>90%</option><option value="100" {% if report.target_rate == 1 %}selected{% endif %}>100%</option></select></label>
         <div class="report-filter-actions"><button class="primary-btn" type="submit">Terapkan</button><a class="ghost-btn" href="{{ url_for('bima_kpro_report_page') }}">Reset</a></div>
     </form>
@@ -151,13 +152,14 @@
         <div class="detail-modal-body">
             <table class="detail-order-table dense-table">
                 <thead>
-                    <tr><th data-sort="order_no">Nomor Order</th><th data-sort="source">Sumber</th><th data-sort="service_area">Service Area</th><th data-sort="sto">STO</th><th data-sort="final_status">Final Status</th><th data-sort="date_created">Date Created</th><th data-sort="date_modified">Date Modified</th><th data-sort="schedule_date">TGL_MANJA / Booking</th><th data-sort="manja">MANJA</th><th>Umur</th><th>Teknisi</th><th>Pelanggan</th><th>Kendala</th></tr>
+                    <tr><th data-sort="order_no">Nomor Order</th><th data-sort="source">Sumber</th><th data-sort="service_area">Service Area</th><th data-sort="sto">STO</th><th data-sort="final_status">Final Status</th><th data-sort="crm_order_type">CRM Order Type</th><th data-sort="date_created">Date Created</th><th data-sort="date_modified">Date Modified</th><th data-sort="schedule_date">TGL_MANJA / Booking</th><th data-sort="manja">MANJA</th><th>Umur</th><th>Teknisi</th><th>Pelanggan</th><th>Kendala</th></tr>
                     <tr class="detail-filter-row">
                         <th><input class="detail-column-filter" data-filter="order_no" placeholder="Filter order"></th>
                         <th><select class="detail-column-filter" data-filter="source"><option value="">Semua</option></select></th>
                         <th><select class="detail-column-filter" data-filter="service_area"><option value="">Semua</option></select></th>
                         <th><select class="detail-column-filter" data-filter="sto"><option value="">Semua</option></select></th>
                         <th><select class="detail-column-filter" data-filter="final_status"><option value="">Semua</option></select></th>
+                        <th><select class="detail-column-filter" data-filter="crm_order_type"><option value="">Semua</option></select></th>
                         <th><input class="detail-column-filter" data-filter="date_created" placeholder="Tanggal/jam"></th>
                         <th><input class="detail-column-filter" data-filter="date_modified" placeholder="Tanggal/jam"></th>
                         <th><input class="detail-column-filter" data-filter="schedule_date" placeholder="Tanggal/jam"></th>
@@ -210,7 +212,7 @@
     };
 
     async function loadRows() {
-        body.innerHTML = '<tr><td colspan="13">Memuat detail order...</td></tr>';
+        body.innerHTML = '<tr><td colspan="14">Memuat detail order...</td></tr>';
         empty.hidden = true;
         const response = await fetch(`${apiUrl}?${params()}`, {headers:{'Accept':'application/json'}});
         if (!response.ok) throw new Error(`HTTP ${response.status}`);
@@ -230,7 +232,7 @@
         });
         body.innerHTML = data.rows.map(row => `<tr>
             <td title="${esc(row.order_no)}"><strong>${esc(row.order_no || '-')}</strong><br><small>${esc(row.sc_order || row.track_order)}</small></td>
-            <td>${esc(row.source)}</td><td>${esc(row.service_area)}</td><td>${esc(row.sto)}</td><td><span class="status-chip">${esc(row.final_status)}</span></td>
+            <td>${esc(row.source)}</td><td>${esc(row.service_area)}</td><td>${esc(row.sto)}</td><td><span class="status-chip">${esc(row.final_status)}</span></td><td>${esc(row.crm_order_type || '-')}</td>
             <td>${esc(row.date_created)}</td><td>${esc(row.date_modified)}</td><td>${esc(row.schedule_date)}</td><td>${esc(row.manja)}</td><td>${esc(row.overdue_days || 0)} hari</td>
             <td title="${esc(row.technician)}">${esc(row.technician || '-')}</td><td title="${esc(row.customer)}">${esc(row.customer || '-')}</td><td title="${esc(row.kendala)}">${esc(row.kendala || '-')}</td>
         </tr>`).join('');
@@ -245,7 +247,7 @@
         dialog.querySelectorAll('[data-filter]').forEach(control => { control.value = ''; });
         title.textContent = `${trigger.dataset.title || 'Detail Order'} — {{ report.date.isoformat() }}`;
         dialog.showModal();
-        try { await loadRows(); } catch (error) { body.innerHTML = `<tr><td colspan="13">Gagal memuat detail: ${esc(error.message)}</td></tr>`; }
+        try { await loadRows(); } catch (error) { body.innerHTML = `<tr><td colspan="14">Gagal memuat detail: ${esc(error.message)}</td></tr>`; }
     }
 
     document.addEventListener('click', event => {
