@@ -47,6 +47,8 @@
     .detail-modal-body { padding:0 20px; max-height:64vh; overflow:auto; }
     .detail-order-table { min-width:1450px; }
     .detail-order-table td { max-width:260px; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
+    .detail-filter-row th { padding:6px 5px; background:rgba(8,18,29,.98); }
+    .detail-column-filter { min-width:92px; width:100%; padding:8px 9px; border-radius:9px; font-size:.72rem; }
     .detail-modal-foot { border-top:1px solid var(--line); border-bottom:0; }
     .detail-close { width:auto; }
     .detail-empty { padding:32px; text-align:center; color:var(--muted); }
@@ -148,7 +150,24 @@
         <div class="detail-modal-tools"><label>Baris <select id="detailPerPage"><option>10</option><option>25</option><option>50</option><option>100</option></select></label><span class="pill" id="detailTotal">0 order</span><input class="detail-modal-search" id="detailSearch" type="search" placeholder="Cari nomor order, STO, status, teknisi..."></div>
         <div class="detail-modal-body">
             <table class="detail-order-table dense-table">
-                <thead><tr><th data-sort="order_no">Nomor Order</th><th data-sort="source">Sumber</th><th data-sort="service_area">Service Area</th><th data-sort="sto">STO</th><th data-sort="final_status">Final Status</th><th data-sort="date_created">Date Created</th><th data-sort="date_modified">Date Modified</th><th data-sort="schedule_date">TGL_MANJA / Booking</th><th data-sort="manja">MANJA</th><th>Umur</th><th>Teknisi</th><th>Pelanggan</th><th>Kendala</th></tr></thead>
+                <thead>
+                    <tr><th data-sort="order_no">Nomor Order</th><th data-sort="source">Sumber</th><th data-sort="service_area">Service Area</th><th data-sort="sto">STO</th><th data-sort="final_status">Final Status</th><th data-sort="date_created">Date Created</th><th data-sort="date_modified">Date Modified</th><th data-sort="schedule_date">TGL_MANJA / Booking</th><th data-sort="manja">MANJA</th><th>Umur</th><th>Teknisi</th><th>Pelanggan</th><th>Kendala</th></tr>
+                    <tr class="detail-filter-row">
+                        <th><input class="detail-column-filter" data-filter="order_no" placeholder="Filter order"></th>
+                        <th><select class="detail-column-filter" data-filter="source"><option value="">Semua</option></select></th>
+                        <th><select class="detail-column-filter" data-filter="service_area"><option value="">Semua</option></select></th>
+                        <th><select class="detail-column-filter" data-filter="sto"><option value="">Semua</option></select></th>
+                        <th><select class="detail-column-filter" data-filter="final_status"><option value="">Semua</option></select></th>
+                        <th><input class="detail-column-filter" data-filter="date_created" placeholder="Tanggal/jam"></th>
+                        <th><input class="detail-column-filter" data-filter="date_modified" placeholder="Tanggal/jam"></th>
+                        <th><input class="detail-column-filter" data-filter="schedule_date" placeholder="Tanggal/jam"></th>
+                        <th><select class="detail-column-filter" data-filter="manja"><option value="">Semua</option></select></th>
+                        <th><input class="detail-column-filter" data-filter="overdue_days" placeholder="Hari"></th>
+                        <th><input class="detail-column-filter" data-filter="technician" placeholder="Teknisi"></th>
+                        <th><input class="detail-column-filter" data-filter="customer" placeholder="Pelanggan"></th>
+                        <th><input class="detail-column-filter" data-filter="kendala" placeholder="Kendala"></th>
+                    </tr>
+                </thead>
                 <tbody id="detailTableBody"></tbody>
             </table>
             <div class="detail-empty" id="detailEmpty" hidden>Tidak ada order pada filter ini.</div>
@@ -180,6 +199,10 @@
         if (state.serviceArea) query.set('service_area', state.serviceArea); else query.delete('service_area');
         if (state.sto) query.set('sto', state.sto); else query.delete('sto');
         if (search.value.trim()) query.set('search', search.value.trim()); else query.delete('search');
+        dialog.querySelectorAll('[data-filter]').forEach(control => {
+            const key = `filter_${control.dataset.filter}`;
+            if (control.value.trim()) query.set(key, control.value.trim()); else query.delete(key);
+        });
         query.set('sort', state.sort); query.set('order', state.order);
         if (includePage) { query.set('page', state.page); query.set('per_page', perPage.value); }
         else { query.delete('page'); query.delete('per_page'); }
@@ -198,6 +221,13 @@
         document.getElementById('detailPrev').disabled = data.page <= 1;
         document.getElementById('detailNext').disabled = data.page >= data.page_count;
         excel.href = `${excelUrl}?${params(false)}`;
+        Object.entries(data.facets || {}).forEach(([field, values]) => {
+            const control = dialog.querySelector(`select[data-filter="${field}"]`);
+            if (!control) return;
+            const selected = control.value;
+            control.innerHTML = '<option value="">Semua</option>' + values.map(value => `<option value="${esc(value)}">${esc(value)}</option>`).join('');
+            control.value = selected;
+        });
         body.innerHTML = data.rows.map(row => `<tr>
             <td title="${esc(row.order_no)}"><strong>${esc(row.order_no || '-')}</strong><br><small>${esc(row.sc_order || row.track_order)}</small></td>
             <td>${esc(row.source)}</td><td>${esc(row.service_area)}</td><td>${esc(row.sto)}</td><td><span class="status-chip">${esc(row.final_status)}</span></td>
@@ -212,6 +242,7 @@
         state.serviceArea = trigger.dataset.serviceArea || '';
         state.sto = trigger.dataset.sto || '';
         state.page = 1; search.value = '';
+        dialog.querySelectorAll('[data-filter]').forEach(control => { control.value = ''; });
         title.textContent = `${trigger.dataset.title || 'Detail Order'} — {{ report.date.isoformat() }}`;
         dialog.showModal();
         try { await loadRows(); } catch (error) { body.innerHTML = `<tr><td colspan="13">Gagal memuat detail: ${esc(error.message)}</td></tr>`; }
@@ -229,6 +260,7 @@
     document.getElementById('detailNext').addEventListener('click', () => { if (state.page < state.pageCount) { state.page++; loadRows(); } });
     perPage.addEventListener('change', () => { state.page = 1; loadRows(); });
     search.addEventListener('input', () => { clearTimeout(searchTimer); searchTimer = setTimeout(() => { state.page = 1; loadRows(); }, 350); });
+    dialog.querySelectorAll('[data-filter]').forEach(control => control.addEventListener(control.tagName === 'SELECT' ? 'change' : 'input', () => { clearTimeout(searchTimer); searchTimer = setTimeout(() => { state.page = 1; loadRows(); }, control.tagName === 'SELECT' ? 0 : 350); }));
     dialog.querySelectorAll('th[data-sort]').forEach(header => header.addEventListener('click', () => { const key = header.dataset.sort; state.order = state.sort === key && state.order === 'asc' ? 'desc' : 'asc'; state.sort = key; state.page = 1; loadRows(); }));
 })();
 </script>

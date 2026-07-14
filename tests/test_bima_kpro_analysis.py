@@ -91,6 +91,15 @@ class DailyReportTests(unittest.TestCase):
         report = build_bima_kpro_report(rows, [], report_date="13/07/2026")
         self.assertEqual(report["dashboard_totals"]["re_total"], 2)
 
+    def test_customer_prefers_bima_when_sources_match_by_sc_order(self):
+        bima = [_row(WONUM="BIMA-1", SCORDERNO="SC-SHARED", CUSTOMER_NAME="NAMA PELANGGAN LENGKAP", STO="PLK", FINAL_STATUS="STARTWORK", DATECREATED="13/07/2026")]
+        kpro = [_row(WONUM="KPRO-9", SCORDERNO="SC-SHARED", CUSTOMER_NAME="N*** P********", STO="PLK", FINAL_STATUS="STARTWORK", DATECREATED="13/07/2026")]
+        report = build_bima_kpro_report(bima, kpro, report_date="13/07/2026")
+        details = select_bima_kpro_detail_rows(report, metric="RE_HI")
+        self.assertEqual(len(details), 1)
+        self.assertEqual(details[0]["source"], "BIMA+KPRO")
+        self.assertEqual(details[0]["customer"], "NAMA PELANGGAN LENGKAP")
+
 
 if __name__ == "__main__":
     unittest.main()

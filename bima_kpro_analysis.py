@@ -396,11 +396,23 @@ def _merge_source_records(
 ) -> list[dict[str, Any]]:
     """Merge the same order across BIMA and KPRO without double counting it."""
     merged: dict[str, dict[str, Any]] = {}
+    identity_index: dict[str, str] = {}
+
+    def identities(record: dict[str, Any]) -> set[str]:
+        return {
+            _norm_text(value)
+            for value in (record.get("key"), record.get("sc_order"), record.get("track_order"))
+            if value and not str(value).startswith(("BIMA-ROW-", "KPRO-ROW-"))
+        }
+
     for record in [*bima_records, *kpro_records]:
-        key = record["key"]
+        tokens = identities(record)
+        key = next((identity_index[token] for token in tokens if token in identity_index), record["key"])
         current = merged.get(key)
         if current is None:
             merged[key] = dict(record)
+            for token in tokens:
+                identity_index[token] = key
             continue
         result = dict(current)
         result["source"] = "BIMA+KPRO"
@@ -410,6 +422,8 @@ def _merge_source_records(
             for field in ("status", "schedule_at"):
                 if record.get(field):
                     result[field] = record[field]
+        elif record.get("source") == "BIMA" and record.get("customer"):
+            result["customer"] = record["customer"]
         for field in (
             "transaction",
             "product",
@@ -429,6 +443,8 @@ def _merge_source_records(
             if not result.get(field) and record.get(field):
                 result[field] = record[field]
         merged[key] = result
+        for token in tokens | identities(result):
+            identity_index[token] = key
     return list(merged.values())
 
 

@@ -3158,6 +3158,9 @@ def integration_detail_page(run_id: int) -> str:
     )
 
 
+_BIMA_KPRO_REPORT_CACHE: dict[tuple[Any, ...], tuple[float, dict[str, Any], list[str], int, int]] = {}
+
+
 def _build_bima_kpro_report_from_args() -> tuple[dict[str, Any], dict[str, Any], list[str], int, int]:
     page = build_page_context(parse_selected_date(request.args.get("date")))
     transaction = request.args.get("transaction", "NEW SALES").strip() or "NEW SALES"
@@ -3172,6 +3175,12 @@ def _build_bima_kpro_report_from_args() -> tuple[dict[str, Any], dict[str, Any],
     except ValueError:
         limit = 50000
     limit = max(100, min(limit, 50000))
+    cache_key = (page["selected_date_value"], transaction, product, target_rate, limit)
+    cache_ttl = max(15, int(os.getenv("BIMA_KPRO_REPORT_CACHE_SECONDS", "90") or "90"))
+    cached = _BIMA_KPRO_REPORT_CACHE.get(cache_key)
+    if cached and time.monotonic() - cached[0] <= cache_ttl:
+        _, report, warnings, bima_count, kpro_count = cached
+        return report, page, list(warnings), bima_count, kpro_count
 
     data_warnings: list[str] = []
     bima_rows: list[dict[str, Any]] = []
@@ -3217,6 +3226,10 @@ def _build_bima_kpro_report_from_args() -> tuple[dict[str, Any], dict[str, Any],
         transaction=transaction,
         product=product,
     )
+    _BIMA_KPRO_REPORT_CACHE[cache_key] = (time.monotonic(), report, list(data_warnings), len(bima_rows), len(kpro_rows))
+    if len(_BIMA_KPRO_REPORT_CACHE) > 8:
+        oldest_key = min(_BIMA_KPRO_REPORT_CACHE, key=lambda key: _BIMA_KPRO_REPORT_CACHE[key][0])
+        _BIMA_KPRO_REPORT_CACHE.pop(oldest_key, None)
     return report, page, data_warnings, len(bima_rows), len(kpro_rows)
 
 
@@ -3233,7 +3246,7 @@ def bima_kpro_report_page() -> str:
     )
 
 
-def _filtered_bima_kpro_detail_rows() -> tuple[list[dict[str, Any]], dict[str, Any]]:
+def _filtered_bima_kpro_detail_rows() -> tuple[list[dict[str, Any]], dict[str, Any], dict[str, list[str]]]:
     report, _, _, _, _ = _build_bima_kpro_report_from_args()
     rows = select_bima_kpro_detail_rows(
         report,
@@ -3241,15 +3254,30 @@ def _filtered_bima_kpro_detail_rows() -> tuple[list[dict[str, Any]], dict[str, A
         service_area=request.args.get("service_area", ""),
         sto=request.args.get("sto", ""),
     )
+    facet_fields = ("source", "service_area", "sto", "final_status", "manja")
+    facets = {field: sorted({str(row.get(field) or "") for row in rows if row.get(field)}) for field in facet_fields}
+    exact_fields = set(facet_fields)
+    filter_fields = (
+        "order_no", "source", "service_area", "sto", "final_status", "date_created",
+        "date_modified", "schedule_date", "manja", "overdue_days", "technician", "customer", "kendala",
+    )
+    for field in filter_fields:
+        expected = request.args.get(f"filter_{field}", "").strip()
+        if not expected:
+            continue
+        if field in exact_fields:
+            rows = [row for row in rows if str(row.get(field) or "").casefold() == expected.casefold()]
+        else:
+            rows = [row for row in rows if expected.casefold() in str(row.get(field) or "").casefold()]
     search = request.args.get("search", "").strip().casefold()
     if search:
         rows = [row for row in rows if any(search in str(value or "").casefold() for value in row.values())]
-    return rows, report
+    return rows, report, facets
 
 
 @app.route("/api/bima-kpro-report/details")
 def bima_kpro_report_details_api():
-    rows, report = _filtered_bima_kpro_detail_rows()
+    rows, report, facets = _filtered_bima_kpro_detail_rows()
     sort_key = request.args.get("sort", "date_created")
     allowed_sort = set(rows[0]) if rows else {"date_created"}
     if sort_key not in allowed_sort:
@@ -3273,6 +3301,7 @@ def bima_kpro_report_details_api():
             "page_count": page_count,
             "per_page": per_page,
             "report_date": report["date"].isoformat(),
+            "facets": facets,
         }
     )
 
@@ -3282,7 +3311,7 @@ def bima_kpro_report_details_excel():
     from openpyxl import Workbook
     from openpyxl.styles import Font, PatternFill
 
-    rows, report = _filtered_bima_kpro_detail_rows()
+    rows, report, _ = _filtered_bima_kpro_detail_rows()
     columns = [
         ("order_no", "Nomor Order"), ("sc_order", "SC Order"), ("track_order", "Track Order"),
         ("source", "Sumber"), ("service_area", "Service Area"), ("sto", "STO"), ("area", "Area"),
