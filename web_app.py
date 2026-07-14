@@ -16,7 +16,7 @@ from typing import Any
 from urllib.parse import urlsplit
 
 from dotenv import load_dotenv
-from flask import Flask, abort, flash, jsonify, redirect, render_template, request, send_file, session, url_for
+from flask import Flask, Response, abort, flash, jsonify, redirect, render_template, request, session, url_for
 from markupsafe import Markup
 from telegram import Bot as TelegramBot, InlineKeyboardButton, InlineKeyboardMarkup
 from werkzeug.security import check_password_hash
@@ -3309,7 +3309,6 @@ def bima_kpro_report_details_api():
 @app.route("/bima-kpro-report/details.xlsx")
 def bima_kpro_report_details_excel():
     from openpyxl import Workbook
-    from openpyxl.styles import Font, PatternFill
 
     rows, report, _ = _filtered_bima_kpro_detail_rows()
     columns = [
@@ -3321,31 +3320,22 @@ def bima_kpro_report_details_excel():
         ("overdue_days", "Umur Terlambat (hari)"), ("technician", "Teknisi"),
         ("technician_nik", "NIK Teknisi"), ("customer", "Pelanggan"), ("kendala", "Kendala"),
     ]
-    workbook = Workbook()
-    sheet = workbook.active
-    sheet.title = "Detail Order"
+    workbook = Workbook(write_only=True)
+    sheet = workbook.create_sheet("Detail Order")
     sheet.append([label for _, label in columns])
     for row in rows:
         sheet.append([row.get(key, "") for key, _ in columns])
-    header_fill = PatternFill("solid", fgColor="0E7490")
-    for cell in sheet[1]:
-        cell.font = Font(color="FFFFFF", bold=True)
-        cell.fill = header_fill
-    sheet.freeze_panes = "A2"
-    sheet.auto_filter.ref = sheet.dimensions
-    for column_cells in sheet.columns:
-        width = min(45, max(12, max(len(str(cell.value or "")) for cell in column_cells) + 2))
-        sheet.column_dimensions[column_cells[0].column_letter].width = width
     output = io.BytesIO()
     workbook.save(output)
-    output.seek(0)
     metric = re.sub(r"[^A-Za-z0-9_-]+", "-", request.args.get("metric", "detail"))
     filename = f"BIMA-KPRO-{metric}-{report['date'].isoformat()}.xlsx"
-    return send_file(
-        output,
-        as_attachment=True,
-        download_name=filename,
+    return Response(
+        output.getvalue(),
         mimetype="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+        headers={
+            "Content-Disposition": f'attachment; filename="{filename}"',
+            "Cache-Control": "no-store",
+        },
     )
 
 
