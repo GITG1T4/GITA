@@ -62,8 +62,8 @@ ALIASES = {
     "schedule_date": ["TGL_MANJA", "TGL MANJA", "BOOKING DATE", "BOOKING_DATE", "BOOKINGDATE"],
     "technician": ["TEKNISI", "NAMA TEKNISI", "TECHNICIAN", "TECHNICIAN NAME", "CHIEF_NAME", "NAMA_TEKNISI"],
     "technician_nik": ["NIK", "NIK TEKNISI", "CHIEF_CODE", "TECHNICIAN_NIK"],
-    "sc_order": ["SCORDERNO", "SC ORDER", "SC_ORDER", "SCORDER"],
-    "track_order": ["TRACK ORDER", "TRACK_ORDER", "TRACKORDER", "ORDER CODE"],
+    "sc_order": ["SC ORDER NO/TRACK ID/CSRM NO", "SCORDERNO", "SC ORDER", "SC_ORDER", "SCORDER"],
+    "track_order": ["TRACK ID", "CSRM NO", "TRACK ORDER", "TRACK_ORDER", "TRACKORDER", "ORDER CODE"],
     "customer": ["CUSTOMER NAME", "CUSTOMER_NAME", "NAMA PELANGGAN", "CUSTOMER"],
     "manja": ["HISTORI MANJA", "KATEGORI_MANJA", "KATEGORI MANJA"],
     "error": ["ERRORCODE", "ERROR CODE", "SUBERRORCODE", "SUB ERROR CODE", "KENDALA"],
@@ -353,6 +353,23 @@ def _is_filtered_value(value: str, expected: str) -> bool:
     return _norm_text(value) == _norm_text(expected)
 
 
+def _canonical_order_id(*values: Any) -> str:
+    """Replicate the sheet rule: take the value between the first '-' and '_' ."""
+    clean_values = [str(value or "").strip() for value in values if str(value or "").strip()]
+    for value in clean_values:
+        start = value.find("-")
+        end = value.find("_", start + 1) if start >= 0 else -1
+        if start >= 0 and end > start + 1:
+            candidate = _norm_key(value[start + 1 : end])
+            if candidate:
+                return candidate
+    for value in clean_values:
+        candidate = _norm_key(value)
+        if candidate:
+            return candidate
+    return ""
+
+
 def _order_record(row: Any, *, source: str, fallback_index: int) -> dict[str, Any]:
     obj = _row_object(row)
     indexed = _indexed(obj)
@@ -366,8 +383,15 @@ def _order_record(row: Any, *, source: str, fallback_index: int) -> dict[str, An
     re_at = _parse_datetime(_pick(indexed, "re_date"))
     ps_at = _parse_datetime(_pick(indexed, "ps_date")) or re_at
     schedule_at = _parse_datetime(_pick(indexed, "schedule_date"))
+    sc_order = _pick(indexed, "sc_order")
+    track_order = _pick(indexed, "track_order")
+    work_order_no = _norm_text(key)
+    canonical_id = _canonical_order_id(sc_order, track_order, work_order_no)
+    imported_at = _parse_datetime(row.get("imported_at")) if isinstance(row, dict) else None
     return {
-        "key": _norm_text(key) if key else f"{source}-{fallback_key}",
+        "key": canonical_id or f"{source}-{fallback_key}",
+        "canonical_id": canonical_id or f"{source}-{fallback_key}",
+        "work_order_no": work_order_no,
         "source": source,
         "transaction": transaction,
         "product": product,
@@ -380,76 +404,77 @@ def _order_record(row: Any, *, source: str, fallback_index: int) -> dict[str, An
         "ps_at": ps_at,
         "technician": _pick(indexed, "technician"),
         "technician_nik": _pick(indexed, "technician_nik"),
-        "sc_order": _pick(indexed, "sc_order"),
-        "track_order": _pick(indexed, "track_order"),
+        "sc_order": sc_order,
+        "track_order": track_order,
         "customer": _pick(indexed, "customer"),
         "schedule_at": schedule_at,
         "manja": "",
         "overdue_days": 0,
         "group": _norm_text(_pick(indexed, "group")),
         "error": _norm_text(_pick(indexed, "error")) or "-",
+        "imported_at": imported_at,
+        "fallback_index": fallback_index,
+        "data_conflicts": [],
         "raw": obj,
     }
+
+
+def _dedupe_source_records(records: list[dict[str, Any]]) -> tuple[list[dict[str, Any]], int]:
+    latest: dict[str, dict[str, Any]] = {}
+
+    def recency(record: dict[str, Any]) -> tuple[float, float, float, int]:
+        def stamp(value: datetime | None) -> float:
+            if value is None:
+                return float("-inf")
+            try:
+                return value.timestamp()
+            except (OSError, OverflowError, ValueError):
+                return float("-inf")
+        return (
+            stamp(record.get("ps_at")),
+            stamp(record.get("re_at")),
+            stamp(record.get("imported_at")),
+            int(record.get("fallback_index") or 0),
+        )
+
+    for record in records:
+        key = record["canonical_id"]
+        current = latest.get(key)
+        if current is None or recency(record) >= recency(current):
+            latest[key] = record
+    return list(latest.values()), len(records) - len(latest)
 
 
 def _merge_source_records(
     bima_records: list[dict[str, Any]],
     kpro_records: list[dict[str, Any]],
 ) -> list[dict[str, Any]]:
-    """Merge the same order across BIMA and KPRO without double counting it."""
-    merged: dict[str, dict[str, Any]] = {}
-    identity_index: dict[str, str] = {}
-
-    def identities(record: dict[str, Any]) -> set[str]:
-        return {
-            _norm_text(value)
-            for value in (record.get("key"), record.get("sc_order"), record.get("track_order"))
-            if value and not str(value).startswith(("BIMA-ROW-", "KPRO-ROW-"))
-        }
-
-    for record in [*bima_records, *kpro_records]:
-        tokens = identities(record)
-        key = next((identity_index[token] for token in tokens if token in identity_index), record["key"])
+    """Left-merge KPRO into BIMA by canonical ID; BIMA wins per populated field."""
+    merged = {record["canonical_id"]: dict(record) for record in bima_records}
+    fill_fields = (
+        "work_order_no", "transaction", "product", "crm_order_type", "status", "sto", "area",
+        "service_area", "re_at", "ps_at", "schedule_at", "technician", "technician_nik",
+        "sc_order", "track_order", "customer", "group", "error",
+    )
+    conflict_fields = ("transaction", "product", "crm_order_type", "status", "sto", "re_at", "ps_at", "schedule_at", "customer")
+    for record in kpro_records:
+        key = record["canonical_id"]
         current = merged.get(key)
         if current is None:
             merged[key] = dict(record)
-            for token in tokens:
-                identity_index[token] = key
             continue
         result = dict(current)
         result["source"] = "BIMA+KPRO"
-        # KPRO is authoritative for final status and TGL_MANJA. Other fields use
-        # whichever source provides a usable value.
-        if record.get("source") == "KPRO":
-            for field in ("status", "schedule_at"):
-                if record.get(field):
-                    result[field] = record[field]
-        elif record.get("source") == "BIMA" and record.get("customer"):
-            result["customer"] = record["customer"]
-        if record.get("source") == "BIMA" and record.get("crm_order_type"):
-            result["crm_order_type"] = record["crm_order_type"]
-        for field in (
-            "transaction",
-            "product",
-            "crm_order_type",
-            "sto",
-            "area",
-            "service_area",
-            "re_at",
-            "ps_at",
-            "technician",
-            "technician_nik",
-            "sc_order",
-            "track_order",
-            "customer",
-            "group",
-            "error",
-        ):
+        conflicts = list(result.get("data_conflicts") or [])
+        for field in conflict_fields:
+            bima_value, kpro_value = result.get(field), record.get(field)
+            if bima_value and kpro_value and _norm_text(bima_value) != _norm_text(kpro_value):
+                conflicts.append(field)
+        result["data_conflicts"] = sorted(set(conflicts))
+        for field in fill_fields:
             if not result.get(field) and record.get(field):
                 result[field] = record[field]
         merged[key] = result
-        for token in tokens | identities(result):
-            identity_index[token] = key
     return list(merged.values())
 
 
@@ -475,6 +500,8 @@ def build_bima_kpro_report(
 
     bima_records = [_order_record(row, source="BIMA", fallback_index=index) for index, row in enumerate(bima_rows)]
     kpro_records = [_order_record(row, source="KPRO", fallback_index=index) for index, row in enumerate(kpro_rows)]
+    bima_records, bima_duplicates_removed = _dedupe_source_records(bima_records)
+    kpro_records, kpro_duplicates_removed = _dedupe_source_records(kpro_records)
     combined_records = _merge_source_records(bima_records, kpro_records)
 
     for rec in combined_records:
@@ -643,6 +670,12 @@ def build_bima_kpro_report(
         "manja_age": overdue_age,
         "kendala_rows": kendala_rows,
         "source_audit": source_audit,
+        "dedupe_audit": {
+            "bima_duplicates_removed": bima_duplicates_removed,
+            "kpro_duplicates_removed": kpro_duplicates_removed,
+            "canonical_orders": len(combined_records),
+            "conflicting_orders": sum(bool(rec.get("data_conflicts")) for rec in combined_records),
+        },
         "productivity_rows": productivity_rows,
         "dashboard_cards": dashboard["cards"],
         "dashboard_rows": dashboard["rows"],
@@ -701,7 +734,8 @@ def select_bima_kpro_detail_rows(
 
         rows.append(
             {
-                "order_no": rec.get("key") or "",
+                "order_no": rec.get("canonical_id") or rec.get("key") or "",
+                "work_order_no": rec.get("work_order_no") or "",
                 "sc_order": rec.get("sc_order") or "",
                 "track_order": rec.get("track_order") or "",
                 "source": rec.get("source") or "",
@@ -721,6 +755,7 @@ def select_bima_kpro_detail_rows(
                 "technician_nik": rec.get("technician_nik") or "",
                 "customer": rec.get("customer") or "",
                 "kendala": rec.get("error") or "",
+                "data_conflicts": ", ".join(rec.get("data_conflicts") or []),
             }
         )
     return rows

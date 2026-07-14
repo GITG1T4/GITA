@@ -3260,8 +3260,9 @@ def _filtered_bima_kpro_detail_rows() -> tuple[list[dict[str, Any]], dict[str, A
     facets = {field: sorted({str(row.get(field) or "") for row in rows if row.get(field)}) for field in facet_fields}
     exact_fields = set(facet_fields)
     filter_fields = (
-        "order_no", "source", "service_area", "sto", "final_status", "date_created",
+        "order_no", "work_order_no", "source", "service_area", "sto", "final_status", "date_created",
         "date_modified", "schedule_date", "manja", "overdue_days", "technician", "customer", "crm_order_type", "kendala",
+        "data_conflicts",
     )
     for field in filter_fields:
         expected = request.args.get(f"filter_{field}", "").strip()
@@ -3314,7 +3315,8 @@ def bima_kpro_report_details_excel():
 
     rows, report, _ = _filtered_bima_kpro_detail_rows()
     columns = [
-        ("order_no", "Nomor Order"), ("sc_order", "SC Order"), ("track_order", "Track Order"),
+        ("order_no", "Canonical Order ID"), ("work_order_no", "WONUM"),
+        ("sc_order", "SC Order"), ("track_order", "Track Order"),
         ("source", "Sumber"), ("service_area", "Service Area"), ("sto", "STO"), ("area", "Area"),
         ("final_status", "Final Status"), ("transaction", "Transaksi"), ("product", "Produk"),
         ("crm_order_type", "CRM Order Type"),
@@ -3322,6 +3324,7 @@ def bima_kpro_report_details_excel():
         ("schedule_date", "TGL_MANJA / Booking Date"), ("manja", "Kategori MANJA"),
         ("overdue_days", "Umur Terlambat (hari)"), ("technician", "Teknisi"),
         ("technician_nik", "NIK Teknisi"), ("customer", "Pelanggan"), ("kendala", "Kendala"),
+        ("data_conflicts", "Perbedaan BIMA-KPRO (BIMA dipakai)"),
     ]
     workbook = Workbook(write_only=True)
     sheet = workbook.create_sheet("Detail Order")

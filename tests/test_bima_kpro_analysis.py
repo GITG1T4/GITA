@@ -33,8 +33,8 @@ class DailyReportTests(unittest.TestCase):
             ),
         ]
         kpro = [
-            # Same order as BIMA: KPRO final status and TGL_MANJA must win, but
-            # the order must still be counted only once.
+            # Same order as BIMA: BIMA remains authoritative and the order is
+            # counted only once.
             _row(
                 WONUM="WO-1",
                 FINAL_STATUS="INSTCOMP",
@@ -53,14 +53,15 @@ class DailyReportTests(unittest.TestCase):
         self.assertEqual(totals["re_total"], 5)
         self.assertEqual(totals["ps"], 1)
         self.assertEqual(totals["wfm"], 2)
-        self.assertEqual(totals["potensi_total"], 2)
-        self.assertEqual(totals["estimasi"], 3)
+        self.assertEqual(totals["potensi_total"], 1)
+        self.assertEqual(totals["estimasi"], 2)
         self.assertAlmostEqual(totals["ps_re_pct"], 20.0)
-        self.assertAlmostEqual(totals["estimasi_pct"], 60.0)
+        self.assertAlmostEqual(totals["estimasi_pct"], 40.0)
 
         self.assertEqual(totals["manja_hminus"], 2)
         self.assertEqual(totals["manja_hi"], 1)
-        self.assertEqual(totals["manja_plusplus"], 1)
+        self.assertEqual(totals["manja_plus"], 1)
+        self.assertEqual(totals["manja_plusplus"], 0)
         self.assertEqual(totals["manja_plusplusplus"], 1)
         self.assertEqual(report["manja_age"], {"1-3 hari": 1, "4-7 hari": 0, ">7 hari": 1})
 
@@ -73,9 +74,9 @@ class DailyReportTests(unittest.TestCase):
 
         self.assertEqual(len(select_bima_kpro_detail_rows(report, metric="RE_HI")), 5)
         self.assertEqual(len(select_bima_kpro_detail_rows(report, metric="WFM")), 2)
-        self.assertEqual(len(select_bima_kpro_detail_rows(report, metric="POTENSI")), 2)
+        self.assertEqual(len(select_bima_kpro_detail_rows(report, metric="POTENSI")), 1)
         self.assertEqual(len(select_bima_kpro_detail_rows(report, metric="PS_HI")), 1)
-        self.assertEqual(len(select_bima_kpro_detail_rows(report, metric="ESTIMASI")), 3)
+        self.assertEqual(len(select_bima_kpro_detail_rows(report, metric="ESTIMASI")), 2)
         self.assertEqual(len(select_bima_kpro_detail_rows(report, metric="RE_HI", sto="PLK")), 1)
 
     def test_all_filters_do_not_exclude_real_values(self):
@@ -107,6 +108,28 @@ class DailyReportTests(unittest.TestCase):
         report = build_bima_kpro_report([], rows, report_date="13/07/2026", crm_order_type="MODIFY")
         self.assertEqual(report["dashboard_totals"]["re_total"], 1)
         self.assertIn("MODIFY", report["crm_order_type_options"])
+
+    def test_canonical_id_uses_value_between_dash_and_underscore_for_any_prefix(self):
+        bima = [_row(WONUM="BIMA-1", **{"SC Order No/Track ID/CSRM No": "DGPS123-PDAK4260102012594475657bd5ab0_6182"}, STO="PLK", FINAL_STATUS="STARTWORK", DATECREATED="13/07/2026")]
+        kpro = [_row(WONUM="KPRO-9", SCORDERNO="OTHER-PDAK4260102012594475657bd5ab0_9999", STO="PLK", FINAL_STATUS="WORKFAIL", DATECREATED="13/07/2026")]
+        report = build_bima_kpro_report(bima, kpro, report_date="13/07/2026")
+        details = select_bima_kpro_detail_rows(report, metric="RE_HI")
+        self.assertEqual(len(details), 1)
+        self.assertEqual(details[0]["order_no"], "PDAK4260102012594475657BD5AB0")
+        self.assertEqual(details[0]["final_status"], "STARTWORK")
+        self.assertEqual(details[0]["source"], "BIMA+KPRO")
+
+    def test_latest_bima_snapshot_wins_before_cross_source_merge(self):
+        composite = "DGPS123-MOK4260101095555611717a80c0_1234"
+        bima = [
+            _row(WONUM="OLD", **{"SC Order No/Track ID/CSRM No": composite, "Date Modified": "13/07/2026 08:00"}, STO="PLK", FINAL_STATUS="STARTWORK", DATECREATED="13/07/2026"),
+            _row(WONUM="NEW", **{"SC Order No/Track ID/CSRM No": composite, "Date Modified": "13/07/2026 10:00"}, STO="PLK", FINAL_STATUS="COMPWORK", DATECREATED="13/07/2026"),
+        ]
+        report = build_bima_kpro_report(bima, [], report_date="13/07/2026")
+        details = select_bima_kpro_detail_rows(report, metric="PS_HI")
+        self.assertEqual(len(details), 1)
+        self.assertEqual(details[0]["work_order_no"], "NEW")
+        self.assertEqual(report["dedupe_audit"]["bima_duplicates_removed"], 1)
 
 
 if __name__ == "__main__":
