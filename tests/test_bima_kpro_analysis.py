@@ -1,7 +1,7 @@
 from datetime import date
 import unittest
 
-from bima_kpro_analysis import build_bima_kpro_report, select_bima_kpro_detail_rows
+from bima_kpro_analysis import build_bima_kpro_report, build_reporting_month_snapshot, select_bima_kpro_detail_rows
 
 
 def _row(**raw):
@@ -130,6 +130,23 @@ class DailyReportTests(unittest.TestCase):
         self.assertEqual(len(details), 1)
         self.assertEqual(details[0]["work_order_no"], "NEW")
         self.assertEqual(report["dedupe_audit"]["bima_duplicates_removed"], 1)
+
+    def test_month_can_only_be_fixed_after_manual_validation_has_no_active_status(self):
+        bima = [
+            _row(WONUM="DONE", SCORDERNO="X-AO1_1", FINAL_STATUS="COMPWORK", DATECREATED="13/01/2026"),
+            _row(WONUM="REVIEW", SCORDERNO="X-MOK2_1", FINAL_STATUS="WORKFAIL", DATECREATED="14/01/2026"),
+        ]
+        snapshot = build_reporting_month_snapshot(bima, [], period_month=date(2026, 1, 1))
+        self.assertFalse(snapshot["validation"]["eligible"])
+        self.assertEqual(snapshot["validation"]["review_count"], 1)
+        self.assertEqual(snapshot["validation"]["status_counts"], {"COMPWORK": 1, "WORKFAIL": 1})
+        self.assertEqual(len(snapshot["rows"]), 2)
+
+    def test_month_snapshot_is_eligible_when_all_orders_are_compwork(self):
+        rows = [_row(WONUM="DONE", SCORDERNO="X-PDAK1_1", FINAL_STATUS="COMPWORK", DATECREATED="31/01/2026")]
+        snapshot = build_reporting_month_snapshot(rows, [], period_month=date(2026, 1, 1))
+        self.assertTrue(snapshot["validation"]["eligible"])
+        self.assertEqual(snapshot["validation"]["row_counts"]["canonical"], 1)
 
 
 if __name__ == "__main__":

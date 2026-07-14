@@ -37,6 +37,12 @@
     .age-item strong { display: block; margin-top: 6px; font-size: 1.4rem; }
     .trend-table { min-width: 620px; }
     .source-note { color: var(--muted); margin: 8px 0 0; line-height: 1.55; }
+    .sync-control-grid { display:grid; grid-template-columns:1fr 1fr; gap:18px; margin:20px 0; }
+    .sync-buttons { display:flex; flex-wrap:wrap; gap:10px; margin-top:14px; }
+    .period-row { display:flex; gap:10px; align-items:end; flex-wrap:wrap; }
+    .period-row label { min-width:180px; flex:1; }
+    .period-history { margin-top:14px; display:flex; gap:8px; flex-wrap:wrap; }
+    .period-result { margin-top:12px; color:var(--muted); white-space:pre-wrap; }
     .report-detail-dialog { width:min(1500px, 96vw); max-height:92vh; padding:0; border:1px solid var(--line); border-radius:22px; color:var(--ink); background:#08131f; box-shadow:var(--shadow); }
     .report-detail-dialog::backdrop { background:rgba(1,7,13,.78); backdrop-filter:blur(4px); }
     .detail-modal-head, .detail-modal-tools, .detail-modal-foot { display:flex; align-items:center; justify-content:space-between; gap:12px; padding:16px 20px; border-bottom:1px solid var(--line); }
@@ -53,7 +59,7 @@
     .detail-close { width:auto; }
     .detail-empty { padding:32px; text-align:center; color:var(--muted); }
     @media (max-width: 1280px) { .report-kpis { grid-template-columns: repeat(2, minmax(0, 1fr)); } .report-filter { grid-template-columns: repeat(2, minmax(150px, 1fr)); } }
-    @media (max-width: 760px) { .report-kpis, .report-support-grid, .report-filter { grid-template-columns: 1fr; } .age-grid { grid-template-columns: 1fr; } }
+    @media (max-width: 760px) { .report-kpis, .report-support-grid, .report-filter, .sync-control-grid { grid-template-columns: 1fr; } .age-grid { grid-template-columns: 1fr; } }
 </style>
 
 <div class="daily-report-page">
@@ -81,6 +87,30 @@
         <label><span class="filter-label">Target minimal</span><select name="target_rate"><option value="85" {% if report.target_rate == 0.85 %}selected{% endif %}>85%</option><option value="80" {% if report.target_rate == 0.8 %}selected{% endif %}>80%</option><option value="90" {% if report.target_rate == 0.9 %}selected{% endif %}>90%</option><option value="100" {% if report.target_rate == 1 %}selected{% endif %}>100%</option></select></label>
         <div class="report-filter-actions"><button class="primary-btn" type="submit">Terapkan</button><a class="ghost-btn" href="{{ url_for('bima_kpro_report_page') }}">Reset</a></div>
     </form>
+
+    <div class="sync-control-grid">
+        <section class="surface-card">
+            <div class="section-heading"><div><div class="eyebrow">Near real-time</div><h3>Sinkronisasi data</h3></div><span class="pill">Otomatis 30 menit</span></div>
+            <p class="source-note">BIMA berjalan menit :05 dan :35. KPRO menit :15 dan :45. Capture Telegram hanya pada siklus satu jam.</p>
+            <div class="sync-buttons">
+                <button type="button" class="ghost-btn manual-sync" data-source="BIMA">Sinkronkan BIMA</button>
+                <button type="button" class="ghost-btn manual-sync" data-source="KPRO">Sinkronkan KPRO</button>
+                <button type="button" class="primary-btn manual-sync" data-source="ALL">Sinkronkan Semua</button>
+            </div>
+            <div class="period-result" id="syncResult">Sinkronisasi manual tidak mengirim laporan Telegram.</div>
+        </section>
+        <section class="surface-card">
+            <div class="section-heading"><div><div class="eyebrow">Arsip bulanan</div><h3>Periode ACTIVE / FIXED</h3></div><span class="pill">Persetujuan manual</span></div>
+            <div class="period-row">
+                <label><span class="filter-label">Bulan</span><input id="periodMonth" type="month" max="{{ report.date.strftime('%Y-%m') }}" value="{{ report.date.strftime('%Y-%m') }}"></label>
+                <button type="button" class="ghost-btn period-action" data-action="validate">Validasi</button>
+                <button type="button" class="primary-btn period-action" data-action="fix">Tetapkan FIXED</button>
+                <button type="button" class="ghost-btn period-action" data-action="reopen">Buka Kembali</button>
+            </div>
+            <div class="period-history">{% for item in reporting_periods %}<span class="tag-chip {% if item.status != 'FIXED' %}muted{% endif %}">{{ item.period_month.strftime('%b %Y') }} · {{ item.status }}</span>{% else %}<span class="source-note">Belum ada periode yang divalidasi.</span>{% endfor %}</div>
+            <div class="period-result" id="periodResult">Klik Validasi terlebih dahulu. Hanya bulan tanpa order aktif yang dapat ditetapkan FIXED.</div>
+        </section>
+    </div>
 
     <section class="card-grid report-kpis" style="margin-top:20px">
         {% set metric_map = {'RE HI':'RE_HI', 'MANJA':'MANJA', 'WFM KENDALA':'WFM', 'POTENSI':'POTENSI', 'PS HI':'PS_HI', 'ESTIMASI':'ESTIMASI', 'PS/RE':'PS_RE'} %}
@@ -181,6 +211,46 @@
 
 <script>
 (() => {
+    const postForm = async (url, values) => {
+        const response = await fetch(url, {method:'POST', headers:{'Content-Type':'application/x-www-form-urlencoded'}, body:new URLSearchParams(values)});
+        const data = await response.json();
+        if (!response.ok || !data.ok) throw new Error(data.error || `HTTP ${response.status}`);
+        return data;
+    };
+    document.querySelectorAll('.manual-sync').forEach(button => button.addEventListener('click', async () => {
+        const output = document.getElementById('syncResult');
+        button.disabled = true; output.textContent = `Memasukkan sinkronisasi ${button.dataset.source} ke antrean...`;
+        try {
+            const data = await postForm({{ url_for('enqueue_bima_kpro_manual_sync')|tojson }}, {source:button.dataset.source});
+            output.textContent = `Berhasil masuk antrean. Rentang ${data.date_start} sampai ${data.date_end}. Tidak ada capture Telegram.`;
+        } catch (error) { output.textContent = `Gagal: ${error.message}`; }
+        finally { button.disabled = false; }
+    }));
+    document.querySelectorAll('.period-action').forEach(button => button.addEventListener('click', async () => {
+        const period = document.getElementById('periodMonth').value;
+        const output = document.getElementById('periodResult');
+        if (!period) return;
+        if (button.dataset.action === 'fix' && !confirm(`Tetapkan ${period} sebagai FIXED? Data akan disalin menjadi arsip permanen.`)) return;
+        if (button.dataset.action === 'reopen' && !confirm(`Buka kembali ${period}? Arsip FIXED bulan ini akan dilepas dan ikut sinkronisasi lagi.`)) return;
+        button.disabled = true; output.textContent = 'Memproses pemeriksaan data...';
+        try {
+            const endpoint = {
+                validate: {{ url_for('validate_bima_kpro_period')|tojson }},
+                fix: {{ url_for('fix_bima_kpro_period')|tojson }},
+                reopen: {{ url_for('reopen_bima_kpro_period')|tojson }}
+            }[button.dataset.action];
+            const data = await postForm(endpoint, {period});
+            if (button.dataset.action === 'validate') {
+                const statuses = Object.entries(data.status_counts || {}).map(([key,value]) => `${key}: ${value}`).join(', ');
+                output.textContent = `${data.eligible ? 'LAYAK FIXED' : 'BELUM LAYAK'} · ${data.row_counts?.canonical || 0} order · perlu review ${data.review_count || 0}\nStatus: ${statuses || '-'}`;
+            } else {
+                output.textContent = button.dataset.action === 'fix' ? `Periode FIXED. ${data.rows_saved} baris sumber diarsipkan.` : 'Periode kembali ACTIVE.';
+                setTimeout(() => location.reload(), 1000);
+            }
+        } catch (error) { output.textContent = `Gagal: ${error.message}`; }
+        finally { button.disabled = false; }
+    }));
+
     const dialog = document.getElementById('reportDetailDialog');
     const body = document.getElementById('detailTableBody');
     const empty = document.getElementById('detailEmpty');

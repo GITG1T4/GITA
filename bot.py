@@ -365,6 +365,22 @@ WFM_USERNAME = os.getenv("WFM_USERNAME", "")
 WFM_PASSWORD = os.getenv("WFM_PASSWORD", "")
 WFM_DATE_START = os.getenv("WFM_DATE_START", "")
 WFM_DATE_END = os.getenv("WFM_DATE_END", "")
+
+
+def reporting_sync_date_range(configured_start: str = "") -> tuple[str, str]:
+    """Use the earliest ACTIVE month; FIXED months remain in PostgreSQL snapshots."""
+    fallback_text = str(configured_start or "").strip() or "2026-01-01"
+    try:
+        fallback = date.fromisoformat(fallback_text[:10])
+    except ValueError:
+        fallback = date(2026, 1, 1)
+    start = fallback
+    if postgres_store is not None and postgres_store.is_read_enabled():
+        try:
+            start = postgres_store.earliest_active_reporting_date(fallback)
+        except Exception:
+            logger.warning("Gagal membaca periode ACTIVE; memakai tanggal awal konfigurasi", exc_info=True)
+    return start.isoformat(), datetime.now(LOCAL_TIMEZONE).date().isoformat()
 WFM_REGION_SITE = os.getenv("WFM_REGION_SITE", "PLK,PYM,KKN,KRI,KSO")
 WFM_USER_DATA_DIR = Path(os.getenv("WFM_USER_DATA_DIR", ".wfm-browser"))
 WFM_BROWSER = os.getenv("WFM_BROWSER", "edge")
@@ -17358,18 +17374,23 @@ async def send_session_watchdog_alerts(context: ContextTypes.DEFAULT_TYPE) -> No
         )
 
 
-async def send_wfm_auto_download(context: ContextTypes.DEFAULT_TYPE) -> None:
+WFM_SYNC_LOCK = asyncio.Lock()
+
+
+async def _send_wfm_auto_download_unlocked(context: ContextTypes.DEFAULT_TYPE) -> None:
     target_chat_ids = build_wfm_target_chat_ids()
     if not target_chat_ids:
         return
 
+    capture_report = not context.job or str(context.job.name or "").endswith("35")
     try:
+        dynamic_start, dynamic_end = reporting_sync_date_range(WFM_DATE_START)
         if BIMA_LOGIN_SESSIONS:
             session_key, active_session = next(iter(BIMA_LOGIN_SESSIONS.items()))
             batch_dir = get_wfm_download_dir() / datetime.now(LOCAL_TIMEZONE).strftime("%Y%m%d_%H%M%S")
             file_path = await active_session.download_workorders(
-                date_start=WFM_DATE_START,
-                date_end=WFM_DATE_END,
+                date_start=dynamic_start,
+                date_end=dynamic_end,
                 region_site=WFM_REGION_SITE,
                 download_dir=batch_dir,
                 timeout_ms=WFM_PAGE_TIMEOUT_SECONDS * 1000,
@@ -17377,8 +17398,8 @@ async def send_wfm_auto_download(context: ContextTypes.DEFAULT_TYPE) -> None:
             source_label = f"AUTO WFM SCHEDULER SESSION {session_key}"
         else:
             file_path, _ = await run_wfm_download(
-                date_start=WFM_DATE_START,
-                date_end=WFM_DATE_END,
+                date_start=dynamic_start,
+                date_end=dynamic_end,
                 region_site=WFM_REGION_SITE,
                 headless=WFM_HEADLESS,
                 fail_if_login_required=True,
@@ -17387,12 +17408,12 @@ async def send_wfm_auto_download(context: ContextTypes.DEFAULT_TYPE) -> None:
 
         caption = build_wfm_download_caption(
             source_label,
-            date_start=WFM_DATE_START,
-            date_end=WFM_DATE_END,
+            date_start=dynamic_start,
+            date_end=dynamic_end,
             region_site=WFM_REGION_SITE,
         )
         caption, sync_error = await append_wfm_gsheet_status_to_caption(file_path, caption)
-        for chat_id in target_chat_ids:
+        for chat_id in target_chat_ids if capture_report else ():
             try:
                 if WFM_AUTO_SEND_FILE_TO_TELEGRAM:
                     await send_wfm_document(context.bot, chat_id, file_path, caption)
@@ -17415,7 +17436,7 @@ async def send_wfm_auto_download(context: ContextTypes.DEFAULT_TYPE) -> None:
                     )
             except Exception as exc:
                 logger.warning("Gagal mengirim file WFM otomatis ke %s", chat_id, exc_info=exc)
-        if not sync_error:
+        if not sync_error and capture_report:
             try:
                 report_delay_seconds = max(
                     0,
@@ -17452,6 +17473,81 @@ async def send_wfm_auto_download(context: ContextTypes.DEFAULT_TYPE) -> None:
         )
 
 
+async def send_wfm_auto_download(context: ContextTypes.DEFAULT_TYPE) -> None:
+    if WFM_SYNC_LOCK.locked():
+        logger.warning("Auto BIMA dilewati karena sinkronisasi sebelumnya masih berjalan")
+        return
+    async with WFM_SYNC_LOCK:
+        await _send_wfm_auto_download_unlocked(context)
+
+
+async def process_manual_wfm_sync_jobs(context: ContextTypes.DEFAULT_TYPE) -> None:
+    if WFM_SYNC_LOCK.locked() or postgres_store is None or not postgres_store.is_write_enabled():
+        return
+    job = await asyncio.to_thread(
+        postgres_store.claim_integration_job,
+        "bot-wfm-manual",
+        job_types=["WFM_DOWNLOAD_MANUAL"],
+    )
+    if not job:
+        return
+    async with WFM_SYNC_LOCK:
+        try:
+            payload = job.get("payload") if isinstance(job.get("payload"), dict) else {}
+            dynamic_start, dynamic_end = reporting_sync_date_range(str(payload.get("date_start") or WFM_DATE_START))
+            file_path, _ = await run_wfm_download(
+                date_start=dynamic_start,
+                date_end=dynamic_end,
+                region_site=WFM_REGION_SITE,
+                headless=WFM_HEADLESS,
+                fail_if_login_required=True,
+            )
+            caption = build_wfm_download_caption(
+                "MANUAL WEB WFM",
+                date_start=dynamic_start,
+                date_end=dynamic_end,
+                region_site=WFM_REGION_SITE,
+            )
+            _, sync_error = await append_wfm_gsheet_status_to_caption(file_path, caption)
+            if sync_error:
+                raise RuntimeError(sync_error)
+            if payload.get("followup_kpro"):
+                await asyncio.to_thread(
+                    postgres_store.enqueue_integration_job,
+                    {
+                        "job_type": KPRO_REMOTE_WORKER_JOB_TYPE,
+                        "priority": 20,
+                        "dedupe_key": "KPRO_ENDSTATE_MANUAL",
+                        "requested_by": str(job.get("requested_by") or "MANUAL_WEB"),
+                        "max_attempts": 2,
+                        "payload": {
+                            "source": "MANUAL_WEB", "date_start": dynamic_start, "date_end": dynamic_end,
+                            "target_chat_ids": [], "send_file_to_telegram": False, "capture_report": False,
+                            "territory": KPRO_DEFAULT_TERRITORY, "area": KPRO_DEFAULT_AREA,
+                            "regional": KPRO_DEFAULT_REGIONAL, "branch": KPRO_DEFAULT_BRANCH,
+                            "mode": KPRO_DEFAULT_MODE, "transaksi": KPRO_DEFAULT_TRANSAKSI,
+                            "product": KPRO_DEFAULT_PRODUCT, "reseller": KPRO_DEFAULT_RESELLER,
+                            "tbg": KPRO_DEFAULT_TBG, "homepassid": KPRO_DEFAULT_HOMEPASSID,
+                        },
+                    },
+                )
+            await asyncio.to_thread(
+                postgres_store.complete_integration_job,
+                int(job["id"]),
+                "bot-wfm-manual",
+                {"status": "SUCCESS", "file": file_path.name, "date_start": dynamic_start, "date_end": dynamic_end},
+            )
+        except Exception as exc:
+            logger.exception("Sinkronisasi manual BIMA gagal")
+            await asyncio.to_thread(
+                postgres_store.fail_integration_job,
+                int(job["id"]),
+                "bot-wfm-manual",
+                str(exc),
+                retry_delay_seconds=120,
+            )
+
+
 async def send_kpro_auto_update(context: ContextTypes.DEFAULT_TYPE) -> None:
     target_chat_ids = build_kpro_target_chat_ids()
     if KPRO_REMOTE_WORKER_ENABLED:
@@ -17459,6 +17555,8 @@ async def send_kpro_auto_update(context: ContextTypes.DEFAULT_TYPE) -> None:
             logger.error("Auto KPRO remote tidak dapat enqueue karena database tidak aktif")
             return
         try:
+            dynamic_start, dynamic_end = reporting_sync_date_range(KPRO_DEFAULT_DATE_START)
+            capture_report = not context.job or str(context.job.name or "").endswith("45")
             queued = await asyncio.to_thread(
                 postgres_store.enqueue_integration_job,
                 {
@@ -17469,20 +17567,21 @@ async def send_kpro_auto_update(context: ContextTypes.DEFAULT_TYPE) -> None:
                     "max_attempts": 3,
                     "payload": {
                         "source": "AUTO_KPRO_UPDATE",
-                        "target_chat_ids": target_chat_ids,
+                        "target_chat_ids": target_chat_ids if capture_report else [],
                         "send_file_to_telegram": KPRO_AUTO_SEND_FILE_TO_TELEGRAM,
                         "territory": KPRO_DEFAULT_TERRITORY,
                         "area": KPRO_DEFAULT_AREA,
                         "regional": KPRO_DEFAULT_REGIONAL,
                         "branch": KPRO_DEFAULT_BRANCH,
                         "mode": KPRO_DEFAULT_MODE,
-                        "date_start": KPRO_DEFAULT_DATE_START,
-                        "date_end": KPRO_DEFAULT_DATE_END,
+                        "date_start": dynamic_start,
+                        "date_end": dynamic_end,
                         "transaksi": KPRO_DEFAULT_TRANSAKSI,
                         "product": KPRO_DEFAULT_PRODUCT,
                         "reseller": KPRO_DEFAULT_RESELLER,
                         "tbg": KPRO_DEFAULT_TBG,
                         "homepassid": KPRO_DEFAULT_HOMEPASSID,
+                        "capture_report": capture_report,
                     },
                 },
             )
@@ -17976,29 +18075,29 @@ def register_reminder_jobs(app: Application) -> None:
 
     if WFM_AUTO_DOWNLOAD_ENABLED and build_wfm_target_chat_ids():
         for hour in WFM_AUTO_DOWNLOAD_HOURS:
-            app.job_queue.run_daily(
-                send_wfm_auto_download,
-                time=dt_time(
-                    hour=hour,
-                    minute=WFM_AUTO_DOWNLOAD_MINUTE,
-                    second=0,
-                    tzinfo=LOCAL_TIMEZONE,
-                ),
-                name=f"wfm_auto_download_{hour:02d}{WFM_AUTO_DOWNLOAD_MINUTE:02d}",
-            )
+            for minute in (5, 35):
+                app.job_queue.run_daily(
+                    send_wfm_auto_download,
+                    time=dt_time(hour=hour, minute=minute, second=0, tzinfo=LOCAL_TIMEZONE),
+                    name=f"wfm_auto_download_{hour:02d}{minute:02d}",
+                )
+
+    if postgres_store is not None and postgres_store.is_write_enabled():
+        app.job_queue.run_repeating(
+            process_manual_wfm_sync_jobs,
+            interval=20,
+            first=20,
+            name="wfm_manual_sync_queue",
+        )
 
     if KPRO_AUTO_UPDATE_ENABLED and (build_kpro_target_chat_ids() or KPRO_SYNC_TO_GSHEET):
         for hour in KPRO_AUTO_UPDATE_HOURS:
-            app.job_queue.run_daily(
-                send_kpro_auto_update,
-                time=dt_time(
-                    hour=hour,
-                    minute=KPRO_AUTO_UPDATE_MINUTE,
-                    second=0,
-                    tzinfo=LOCAL_TIMEZONE,
-                ),
-                name=f"kpro_auto_update_{hour:02d}{KPRO_AUTO_UPDATE_MINUTE:02d}",
-            )
+            for minute in (15, 45):
+                app.job_queue.run_daily(
+                    send_kpro_auto_update,
+                    time=dt_time(hour=hour, minute=minute, second=0, tzinfo=LOCAL_TIMEZONE),
+                    name=f"kpro_auto_update_{hour:02d}{minute:02d}",
+                )
 
     if KPRO_ENDSTATED_BRANCH_DB_SYNC_ENABLED and KPRO_ENDSTATED_BRANCH_DB_PERIODIC_SYNC_ENABLED:
         app.job_queue.run_repeating(

@@ -369,7 +369,8 @@ async def process_kpro_job(telegram_bot: Bot, job: dict[str, Any]) -> dict[str, 
 
     sync_line = bot_app.build_kpro_gsheet_caption_line(sync_result, sync_error)
     report_sent = False
-    if not sync_error and sync_result and sync_result.get("enabled") is not False:
+    capture_report = payload_bool(payload, "capture_report", True)
+    if capture_report and not sync_error and sync_result and sync_result.get("enabled") is not False:
         delay_seconds = max(
             0,
             int(os.getenv("KPRO_REPORT_AFTER_SYNC_DELAY_SECONDS", "20")),

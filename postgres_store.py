@@ -2183,6 +2183,176 @@ def enqueue_integration_job(payload: dict[str, Any]) -> dict[str, Any] | None:
             } if row else None
 
 
+def list_reporting_periods(limit: int = 24) -> list[dict[str, Any]]:
+    if not is_read_enabled():
+        return []
+    schema = _schema_name()
+    with _connect() as conn:
+        with conn.cursor() as cur:
+            cur.execute(
+                sql.SQL(
+                    """
+                    select period_month, status, validated_at, validated_by, fixed_at, fixed_by,
+                           reopened_at, reopened_by, validation, row_counts, updated_at
+                    from {}.reporting_period_controls
+                    order by period_month desc
+                    limit %s
+                    """
+                ).format(sql.Identifier(schema)),
+                (max(1, min(int(limit), 120)),),
+            )
+            columns = [desc.name for desc in cur.description]
+            return [dict(zip(columns, row)) for row in cur.fetchall()]
+
+
+def fetch_reporting_fixed_rows(*, source: str = "") -> list[dict[str, Any]]:
+    if not is_read_enabled():
+        return []
+    schema = _schema_name()
+    source_text = str(source or "").strip().upper()
+    with _connect() as conn:
+        with conn.cursor() as cur:
+            cur.execute(
+                sql.SQL(
+                    """
+                    select raw_object, source, period_month, fixed_at
+                    from {}.reporting_fixed_rows
+                    where (%s = '' or upper(source) = %s)
+                    order by period_month, id
+                    """
+                ).format(sql.Identifier(schema)),
+                (source_text, source_text),
+            )
+            rows = []
+            for raw_object, row_source, period_month, fixed_at in cur.fetchall():
+                item = dict(raw_object or {})
+                item.setdefault("_fixed_source", row_source)
+                item.setdefault("_fixed_period", period_month.isoformat() if period_month else "")
+                item.setdefault("imported_at", fixed_at)
+                rows.append(item)
+            return rows
+
+
+def save_reporting_period_validation(period_month: date, *, actor: str, validation: dict[str, Any]) -> dict[str, Any]:
+    if not is_write_enabled():
+        raise RuntimeError("Database write belum aktif")
+    schema = _schema_name()
+    month = date(period_month.year, period_month.month, 1)
+    with _connect() as conn:
+        with conn.cursor() as cur:
+            cur.execute(
+                sql.SQL(
+                    """
+                    insert into {}.reporting_period_controls (
+                        period_month, status, validated_at, validated_by, validation, row_counts
+                    ) values (%s, 'ACTIVE', now(), %s, %s::jsonb, %s::jsonb)
+                    on conflict (period_month) do update set
+                        validated_at = now(), validated_by = excluded.validated_by,
+                        validation = excluded.validation, row_counts = excluded.row_counts,
+                        updated_at = now()
+                    returning period_month, status, validated_at, validated_by, validation, row_counts
+                    """
+                ).format(sql.Identifier(schema)),
+                (month, actor, _json_dump(validation), _json_dump(validation.get("row_counts") or {})),
+            )
+            columns = [desc.name for desc in cur.description]
+            return dict(zip(columns, cur.fetchone()))
+
+
+def fix_reporting_period(
+    period_month: date,
+    *,
+    actor: str,
+    validation: dict[str, Any],
+    rows: list[dict[str, Any]],
+) -> dict[str, Any]:
+    if not is_write_enabled():
+        raise RuntimeError("Database write belum aktif")
+    if not validation.get("eligible"):
+        raise ValueError("Periode belum layak FIXED; masih ada order yang perlu diperiksa")
+    schema = _schema_name()
+    month = date(period_month.year, period_month.month, 1)
+    with _connect() as conn:
+        with conn.cursor() as cur:
+            cur.execute(
+                sql.SQL(
+                    """
+                    insert into {}.reporting_period_controls (
+                        period_month, status, validated_at, validated_by, fixed_at, fixed_by,
+                        validation, row_counts
+                    ) values (%s, 'FIXED', now(), %s, now(), %s, %s::jsonb, %s::jsonb)
+                    on conflict (period_month) do update set
+                        status = 'FIXED', validated_at = now(), validated_by = excluded.validated_by,
+                        fixed_at = now(), fixed_by = excluded.fixed_by, validation = excluded.validation,
+                        row_counts = excluded.row_counts, updated_at = now()
+                    """
+                ).format(sql.Identifier(schema)),
+                (month, actor, actor, _json_dump(validation), _json_dump(validation.get("row_counts") or {})),
+            )
+            cur.execute(
+                sql.SQL("delete from {}.reporting_fixed_rows where period_month = %s").format(sql.Identifier(schema)),
+                (month,),
+            )
+            for row in rows:
+                cur.execute(
+                    sql.SQL(
+                        """
+                        insert into {}.reporting_fixed_rows(period_month, source, canonical_id, raw_object)
+                        values (%s, %s, %s, %s::jsonb)
+                        on conflict(period_month, source, canonical_id) do update set
+                            raw_object = excluded.raw_object, fixed_at = now()
+                        """
+                    ).format(sql.Identifier(schema)),
+                    (month, row["source"], row["canonical_id"], _json_dump(row["raw_object"])),
+                )
+    return {"period_month": month.isoformat(), "status": "FIXED", "rows_saved": len(rows)}
+
+
+def reopen_reporting_period(period_month: date, *, actor: str) -> dict[str, Any]:
+    if not is_write_enabled():
+        raise RuntimeError("Database write belum aktif")
+    schema = _schema_name()
+    month = date(period_month.year, period_month.month, 1)
+    with _connect() as conn:
+        with conn.cursor() as cur:
+            cur.execute(
+                sql.SQL(
+                    """
+                    insert into {}.reporting_period_controls(period_month, status, reopened_at, reopened_by)
+                    values (%s, 'ACTIVE', now(), %s)
+                    on conflict(period_month) do update set
+                        status = 'ACTIVE', reopened_at = now(), reopened_by = excluded.reopened_by,
+                        updated_at = now()
+                    """
+                ).format(sql.Identifier(schema)),
+                (month, actor),
+            )
+            cur.execute(
+                sql.SQL("delete from {}.reporting_fixed_rows where period_month = %s").format(sql.Identifier(schema)),
+                (month,),
+            )
+    return {"period_month": month.isoformat(), "status": "ACTIVE"}
+
+
+def earliest_active_reporting_date(default_date: date) -> date:
+    """Return the first day after the latest uninterrupted FIXED month sequence."""
+    if not is_read_enabled():
+        return default_date
+    schema = _schema_name()
+    with _connect() as conn:
+        with conn.cursor() as cur:
+            cur.execute(
+                sql.SQL(
+                    "select period_month from {}.reporting_period_controls where status = 'FIXED' order by period_month"
+                ).format(sql.Identifier(schema))
+            )
+            fixed = {row[0] for row in cur.fetchall()}
+    cursor = date(default_date.year, default_date.month, 1)
+    while cursor in fixed:
+        cursor = date(cursor.year + (1 if cursor.month == 12 else 0), 1 if cursor.month == 12 else cursor.month + 1, 1)
+    return cursor
+
+
 def claim_integration_job(
     worker_id: str,
     *,

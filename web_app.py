@@ -9,7 +9,7 @@ import os
 import re
 import secrets
 import time
-from datetime import datetime, timedelta
+from datetime import date, datetime, timedelta
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
@@ -22,7 +22,7 @@ from telegram import Bot as TelegramBot, InlineKeyboardButton, InlineKeyboardMar
 from werkzeug.security import check_password_hash
 
 import bot
-from bima_kpro_analysis import build_bima_kpro_report, select_bima_kpro_detail_rows
+from bima_kpro_analysis import build_bima_kpro_report, build_reporting_month_snapshot, select_bima_kpro_detail_rows
 from kpro_worker_api import init_kpro_worker_api
 
 try:
@@ -3200,6 +3200,7 @@ def _build_bima_kpro_report_from_args() -> tuple[dict[str, Any], dict[str, Any],
                 ],
                 limit=limit,
             )
+            bima_rows = postgres_store.fetch_reporting_fixed_rows(source="BIMA") + bima_rows
         except Exception as exc:
             data_warnings.append(f"Data BIMA belum bisa dibaca dari database: {exc}")
         try:
@@ -3214,6 +3215,7 @@ def _build_bima_kpro_report_from_args() -> tuple[dict[str, Any], dict[str, Any],
                 ],
                 limit=limit,
             )
+            kpro_rows = postgres_store.fetch_reporting_fixed_rows(source="KPRO") + kpro_rows
         except Exception as exc:
             data_warnings.append(f"Data KPRO belum bisa dibaca dari database: {exc}")
     else:
@@ -3238,6 +3240,8 @@ def _build_bima_kpro_report_from_args() -> tuple[dict[str, Any], dict[str, Any],
 @app.route("/bima-kpro-report")
 def bima_kpro_report_page() -> str:
     report, page, data_warnings, bima_count, kpro_count = _build_bima_kpro_report_from_args()
+    reporting_periods = postgres_store.list_reporting_periods() if postgres_store else []
+    latest_runs = postgres_store.fetch_latest_integration_runs() if postgres_store else {}
     return render_template(
         "bima_kpro_report.html",
         **page,
@@ -3245,7 +3249,105 @@ def bima_kpro_report_page() -> str:
         data_warnings=data_warnings,
         bima_count=bima_count,
         kpro_count=kpro_count,
+        reporting_periods=reporting_periods,
+        latest_runs=latest_runs,
     )
+
+
+def _report_source_rows(limit: int = 50000) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
+    if postgres_store is None:
+        raise RuntimeError("PostgreSQL belum aktif")
+    bima = postgres_store.fetch_latest_integration_data_rows(
+        ["BIMA", "WFM", "BIMA/WFM", "WFM/BIMA", "WFM_DOWNLOAD", "BIMA_DOWNLOAD", "AUTO_WFM_DOWNLOAD"],
+        limit=limit,
+    )
+    kpro = postgres_store.fetch_latest_integration_data_rows(
+        ["KPRO", "KPRO_DOWNLOAD", "KPRO_ENDSTATE", "KPRO_ENDSTATED", "KPRO_FULFILLMENT_ENDSTATE", "AUTO_KPRO_UPDATE"],
+        limit=limit,
+    )
+    return bima, kpro
+
+
+def _parse_period_month(value: str) -> date:
+    parsed = datetime.strptime(str(value or "").strip(), "%Y-%m").date()
+    return date(parsed.year, parsed.month, 1)
+
+
+@app.post("/api/bima-kpro-report/period/validate")
+def validate_bima_kpro_period():
+    try:
+        period = _parse_period_month(request.form.get("period", ""))
+        bima_rows, kpro_rows = _report_source_rows()
+        snapshot = build_reporting_month_snapshot(bima_rows, kpro_rows, period_month=period)
+        actor = str(session.get("web_username") or WEB_APPROVAL_ACTOR)
+        postgres_store.save_reporting_period_validation(period, actor=actor, validation=snapshot["validation"])
+        return jsonify({"ok": True, **snapshot["validation"]})
+    except Exception as exc:
+        app.logger.exception("Validasi periode BIMA KPRO gagal")
+        return jsonify({"ok": False, "error": str(exc)}), 400
+
+
+@app.post("/api/bima-kpro-report/period/fix")
+def fix_bima_kpro_period():
+    try:
+        period = _parse_period_month(request.form.get("period", ""))
+        bima_rows, kpro_rows = _report_source_rows()
+        snapshot = build_reporting_month_snapshot(bima_rows, kpro_rows, period_month=period)
+        actor = str(session.get("web_username") or WEB_APPROVAL_ACTOR)
+        result = postgres_store.fix_reporting_period(
+            period, actor=actor, validation=snapshot["validation"], rows=snapshot["rows"]
+        )
+        _BIMA_KPRO_REPORT_CACHE.clear()
+        return jsonify({"ok": True, **result, "validation": snapshot["validation"]})
+    except Exception as exc:
+        app.logger.exception("Penetapan periode FIXED gagal")
+        return jsonify({"ok": False, "error": str(exc)}), 400
+
+
+@app.post("/api/bima-kpro-report/period/reopen")
+def reopen_bima_kpro_period():
+    try:
+        period = _parse_period_month(request.form.get("period", ""))
+        actor = str(session.get("web_username") or WEB_APPROVAL_ACTOR)
+        result = postgres_store.reopen_reporting_period(period, actor=actor)
+        _BIMA_KPRO_REPORT_CACHE.clear()
+        return jsonify({"ok": True, **result})
+    except Exception as exc:
+        app.logger.exception("Buka kembali periode gagal")
+        return jsonify({"ok": False, "error": str(exc)}), 400
+
+
+@app.post("/api/bima-kpro-report/sync")
+def enqueue_bima_kpro_manual_sync():
+    if postgres_store is None or not postgres_store.is_write_enabled():
+        return jsonify({"ok": False, "error": "Database/antrean belum aktif"}), 503
+    source = str(request.form.get("source") or "ALL").strip().upper()
+    if source not in {"BIMA", "KPRO", "ALL"}:
+        return jsonify({"ok": False, "error": "Sumber tidak valid"}), 400
+    actor = str(session.get("web_username") or WEB_APPROVAL_ACTOR)
+    start, end = bot.reporting_sync_date_range(bot.KPRO_DEFAULT_DATE_START)
+    jobs = []
+    if source in {"BIMA", "ALL"}:
+        jobs.append(postgres_store.enqueue_integration_job({
+            "job_type": "WFM_DOWNLOAD_MANUAL", "priority": 20, "dedupe_key": "WFM_DOWNLOAD_MANUAL",
+            "requested_by": actor, "max_attempts": 2,
+            "payload": {"source": "MANUAL_WEB", "date_start": start, "date_end": end, "followup_kpro": source == "ALL"},
+        }))
+    if source == "KPRO":
+        jobs.append(postgres_store.enqueue_integration_job({
+            "job_type": bot.KPRO_REMOTE_WORKER_JOB_TYPE, "priority": 20, "dedupe_key": "KPRO_ENDSTATE_MANUAL",
+            "requested_by": actor, "max_attempts": 2,
+            "payload": {
+                "source": "MANUAL_WEB", "date_start": start, "date_end": end,
+                "target_chat_ids": [], "send_file_to_telegram": False, "capture_report": False,
+                "territory": bot.KPRO_DEFAULT_TERRITORY, "area": bot.KPRO_DEFAULT_AREA,
+                "regional": bot.KPRO_DEFAULT_REGIONAL, "branch": bot.KPRO_DEFAULT_BRANCH,
+                "mode": bot.KPRO_DEFAULT_MODE, "transaksi": bot.KPRO_DEFAULT_TRANSAKSI,
+                "product": bot.KPRO_DEFAULT_PRODUCT, "reseller": bot.KPRO_DEFAULT_RESELLER,
+                "tbg": bot.KPRO_DEFAULT_TBG, "homepassid": bot.KPRO_DEFAULT_HOMEPASSID,
+            },
+        }))
+    return jsonify({"ok": True, "jobs": jobs, "date_start": start, "date_end": end})
 
 
 def _filtered_bima_kpro_detail_rows() -> tuple[list[dict[str, Any]], dict[str, Any], dict[str, list[str]]]:

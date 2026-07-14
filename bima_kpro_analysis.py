@@ -478,6 +478,69 @@ def _merge_source_records(
     return list(merged.values())
 
 
+def build_reporting_month_snapshot(
+    bima_rows: list[Any],
+    kpro_rows: list[Any],
+    *,
+    period_month: date,
+    terminal_statuses: set[str] | None = None,
+) -> dict[str, Any]:
+    """Validate a month and prepare immutable source rows for manual FIXED approval."""
+    month_start = date(period_month.year, period_month.month, 1)
+    month_end = date(month_start.year + (1 if month_start.month == 12 else 0), 1 if month_start.month == 12 else month_start.month + 1, 1)
+    terminal = {_norm_text(value) for value in (terminal_statuses or {"COMPWORK"})}
+    bima_records, bima_removed = _dedupe_source_records(
+        [_order_record(row, source="BIMA", fallback_index=index) for index, row in enumerate(bima_rows)]
+    )
+    kpro_records, kpro_removed = _dedupe_source_records(
+        [_order_record(row, source="KPRO", fallback_index=index) for index, row in enumerate(kpro_rows)]
+    )
+
+    def in_month(record: dict[str, Any]) -> bool:
+        value = record.get("re_at") or record.get("ps_at")
+        return bool(value and month_start <= value.date() < month_end)
+
+    month_bima = [record for record in bima_records if in_month(record)]
+    month_kpro = [record for record in kpro_records if in_month(record)]
+    merged = _merge_source_records(month_bima, month_kpro)
+    status_counts: dict[str, int] = {}
+    review_orders: list[dict[str, str]] = []
+    for record in merged:
+        status = _norm_text(record.get("status")) or "KOSONG"
+        status_counts[status] = status_counts.get(status, 0) + 1
+        if status not in terminal:
+            review_orders.append(
+                {
+                    "canonical_id": str(record.get("canonical_id") or ""),
+                    "status": status,
+                    "source": str(record.get("source") or ""),
+                    "service_area": str(record.get("service_area") or ""),
+                    "sto": str(record.get("sto") or ""),
+                }
+            )
+    snapshot_rows = [
+        {"source": record["source"], "canonical_id": record["canonical_id"], "raw_object": record["raw"]}
+        for record in [*month_bima, *month_kpro]
+    ]
+    validation = {
+        "period_month": month_start.isoformat(),
+        "eligible": bool(merged) and not review_orders,
+        "terminal_statuses": sorted(terminal),
+        "status_counts": dict(sorted(status_counts.items())),
+        "review_count": len(review_orders),
+        "review_orders": review_orders[:200],
+        "conflicting_orders": sum(bool(record.get("data_conflicts")) for record in merged),
+        "row_counts": {
+            "bima": len(month_bima),
+            "kpro": len(month_kpro),
+            "canonical": len(merged),
+            "bima_duplicates_removed": bima_removed,
+            "kpro_duplicates_removed": kpro_removed,
+        },
+    }
+    return {"validation": validation, "rows": snapshot_rows}
+
+
 def build_bima_kpro_report(
     bima_rows: list[dict[str, Any]],
     kpro_rows: list[dict[str, Any]],
