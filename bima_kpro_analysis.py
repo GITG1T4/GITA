@@ -547,6 +547,7 @@ def build_bima_kpro_report(
     bima_rows: list[dict[str, Any]],
     kpro_rows: list[dict[str, Any]],
     *,
+    kpro_mapping_rows: list[dict[str, Any]] | None = None,
     report_date: date | datetime | str | None = None,
     target_rate: float = 0.85,
     transaction: str = "NEW SALES",
@@ -577,13 +578,31 @@ def build_bima_kpro_report(
         for rec in combined_records
         if rec["service_area"] in {"SA PALANGKARAYA", "SA MUARA TEWEH"}
     ]
-    saldo_wo_records = [
-        rec
-        for rec in scoped_records
-        if rec.get("crm_order_type") == "CREATE"
-        and rec.get("status") == "STARTWORK"
-        and rec.get("kpro_product") == "INDIHOME"
-    ]
+    mapping_by_order = {
+        _canonical_order_id(row.get("sc_order"), row.get("wonum")): row
+        for row in (kpro_mapping_rows or [])
+        if _canonical_order_id(row.get("sc_order"), row.get("wonum"))
+    }
+    saldo_wo_records: list[dict[str, Any]] = []
+    for rec in scoped_records:
+        if not (
+            rec.get("crm_order_type") == "CREATE"
+            and rec.get("status") == "STARTWORK"
+            and rec.get("kpro_product") == "INDIHOME"
+        ):
+            continue
+        mapped = mapping_by_order.get(rec.get("canonical_id"))
+        if kpro_mapping_rows is not None:
+            if not mapped or _norm_text(mapped.get("sub_branch")) != "PALANGKARAYA":
+                continue
+        saldo_rec = dict(rec)
+        if mapped:
+            saldo_rec["branch"] = _norm_text(mapped.get("branch"))
+            saldo_rec["sub_branch"] = _norm_text(mapped.get("sub_branch"))
+            saldo_rec["service_area"] = _norm_text(mapped.get("service_area")) or "SA PALANGKARAYA"
+            saldo_rec["sto"] = _norm_text(mapped.get("sto2")) or saldo_rec.get("sto")
+            saldo_rec["area"] = _norm_text(mapped.get("area")) or saldo_rec.get("area")
+        saldo_wo_records.append(saldo_rec)
     crm_order_type_options = sorted({rec["crm_order_type"] for rec in scoped_records if rec.get("crm_order_type")})
     filtered = [
         rec
@@ -717,12 +736,22 @@ def build_bima_kpro_report(
     ]
     dashboard = _build_dashboard_view(re_records, ps_records, target=target)
     saldo_by_sto = Counter(rec.get("sto") or "UNKNOWN" for rec in saldo_wo_records)
+    saldo_by_area = Counter(
+        (rec.get("service_area") or "-", rec.get("sto") or "UNKNOWN", rec.get("area") or "-")
+        for rec in saldo_wo_records
+    )
+    saldo_area_rows = [
+        {"service_area": service_area, "sto": sto, "area": area, "total": total}
+        for (service_area, sto, area), total in sorted(
+            saldo_by_area.items(), key=lambda item: (-item[1], item[0][1], item[0][2])
+        )
+    ]
     top_saldo_sto = saldo_by_sto.most_common(3)
     top_sto_card = {
         "title": "TOP 3 STO SALDO WO",
-        "value": sum(value for _, value in top_saldo_sto),
+        "value": len(saldo_wo_records),
         "accent": "orange",
-        "subtitle": "STO dengan SALDO WO terbanyak · lintas tanggal",
+        "subtitle": "Grand Total SALDO WO · tiga STO terbesar di bawah",
         "parts": [
             {"label": sto, "sto": sto, "value": value, "percent": 0.0}
             for sto, value in top_saldo_sto
@@ -785,6 +814,7 @@ def build_bima_kpro_report(
         "updated_regions": dashboard["updated_regions"],
         "detail_records": filtered,
         "saldo_wo_records": saldo_wo_records,
+        "saldo_area_rows": saldo_area_rows,
     }
 
 
@@ -794,12 +824,14 @@ def select_bima_kpro_detail_rows(
     metric: str,
     service_area: str = "",
     sto: str = "",
+    area: str = "",
 ) -> list[dict[str, Any]]:
     """Select and serialize the orders behind a dashboard metric."""
     target = report["date"]
     metric_key = _norm_text(metric).replace(" ", "_")
     wanted_area = _norm_text(service_area)
     wanted_sto = _norm_text(sto)
+    wanted_detail_area = _norm_text(area)
     rows: list[dict[str, Any]] = []
 
     source_records = report.get("saldo_wo_records", []) if metric_key == "SALDO_WO" else report.get("detail_records", [])
@@ -807,6 +839,8 @@ def select_bima_kpro_detail_rows(
         if wanted_area and rec.get("service_area") != wanted_area:
             continue
         if wanted_sto and rec.get("sto") != wanted_sto:
+            continue
+        if wanted_detail_area and rec.get("area") != wanted_detail_area:
             continue
 
         is_re = _date_matches(rec.get("re_at"), target)

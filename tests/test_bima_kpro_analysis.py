@@ -169,8 +169,26 @@ class DailyReportTests(unittest.TestCase):
         titles = [card["title"] for card in report["dashboard_cards"]]
         self.assertNotIn("MANJA", titles)
         top_card = next(card for card in report["dashboard_cards"] if card["title"] == "TOP 3 STO SALDO WO")
+        self.assertEqual(top_card["value"], 7)
         self.assertEqual([(part["sto"], part["value"]) for part in top_card["parts"]], [("KSO", 3), ("PLK", 2), ("PYM", 1)])
         self.assertEqual(len(select_bima_kpro_detail_rows(report, metric="SALDO_WO", sto="KSO")), 3)
+
+    def test_saldo_wo_uses_endstated_branch_sto_and_area_mapping(self):
+        kpro = [
+            _row(WONUM="WO-1", SCORDERNO="X-AO1_1", CRMORDERTYPE="CREATE", FINAL_STATUS="STARTWORK", PRODUCT="INDIHOME", STO="MTW", DATECREATED="01/01/2026"),
+            _row(WONUM="WO-2", SCORDERNO="X-AO2_1", CRMORDERTYPE="CREATE", FINAL_STATUS="STARTWORK", PRODUCT="INDIHOME", STO="MTW", DATECREATED="01/01/2026"),
+            _row(WONUM="WO-3", SCORDERNO="X-AO3_1", CRMORDERTYPE="CREATE", FINAL_STATUS="STARTWORK", PRODUCT="INDIHOME", STO="PLK", DATECREATED="01/01/2026"),
+        ]
+        mapping = [
+            {"wonum": "WO-1", "sc_order": "X-AO1_1", "sub_branch": "PALANGKARAYA", "service_area": "SA PALANGKARAYA", "sto2": "KRI", "area": "SAMBA DANUM"},
+            {"wonum": "WO-2", "sc_order": "X-AO2_1", "sub_branch": "PALANGKARAYA", "service_area": "SA PALANGKARAYA", "sto2": "KRI", "area": "KERENG PANGI"},
+            {"wonum": "WO-3", "sc_order": "X-AO3_1", "sub_branch": "BARITO KAPUAS", "service_area": "SA MUARA TEWEH", "sto2": "MTW", "area": "MUARA TEWEH"},
+        ]
+        report = build_bima_kpro_report([], kpro, kpro_mapping_rows=mapping, report_date="15/07/2026")
+        saldo_card = next(card for card in report["dashboard_cards"] if card["title"] == "SALDO WO")
+        self.assertEqual(saldo_card["value"], 2)
+        self.assertEqual([(row["sto"], row["area"], row["total"]) for row in report["saldo_area_rows"]], [("KRI", "KERENG PANGI", 1), ("KRI", "SAMBA DANUM", 1)])
+        self.assertEqual(len(select_bima_kpro_detail_rows(report, metric="SALDO_WO", sto="KRI", area="SAMBA DANUM")), 1)
 
 
 if __name__ == "__main__":

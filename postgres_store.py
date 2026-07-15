@@ -3143,7 +3143,7 @@ def upsert_kpro_endstated_branch_rows(
                 cur.execute(
                     sql.SQL(
                         """
-                        delete from {} stored
+                        delete from {}.kpro_endstated_branch_rows stored
                         where stored.source = %s
                           and not exists (
                               select 1
@@ -3155,6 +3155,27 @@ def upsert_kpro_endstated_branch_rows(
                     (source,),
                 )
     return len(normalized)
+
+
+def fetch_kpro_endstated_order_mapping() -> list[dict[str, Any]]:
+    """Return the current GSheet-backed SC ORDER to SUB BRANCH/STO2/AREA mapping."""
+    if not is_read_enabled():
+        return []
+    schema = _schema_name()
+    with _connect() as conn:
+        with conn.cursor() as cur:
+            cur.execute(
+                sql.SQL(
+                    """
+                    select wonum, sc_order, branch, sub_branch, service_area, sto2, area,
+                           status, product, transaksi, updated_at
+                    from {}.kpro_endstated_branch_rows
+                    where source = 'gsheet:ENDSTATED_BRANCH'
+                    """
+                ).format(sql.Identifier(schema))
+            )
+            columns = [desc.name for desc in cur.description]
+            return [dict(zip(columns, row)) for row in cur.fetchall()]
 
 
 def get_latest_success_integration_run(integration: str) -> dict[str, Any] | None:

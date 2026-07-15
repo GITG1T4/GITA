@@ -124,6 +124,11 @@
         {% endfor %}
     </section>
 
+    <section class="surface-card" style="margin-top:20px">
+        <div class="section-heading"><div><div class="eyebrow">Saldo lintas tanggal</div><h3>Breakdown SALDO WO per STO &amp; Area</h3></div><span class="pill">Grand Total {{ num(report.saldo_wo_records|length) }}</span></div>
+        <div class="table-wrap"><table class="dense-table"><thead><tr><th>Service Area</th><th>STO2</th><th>Area</th><th>Total WO</th></tr></thead><tbody>{% for row in report.saldo_area_rows %}<tr><td>{{ row.service_area }}</td><td>{{ row.sto }}</td><td>{{ row.area }}</td><td><button type="button" class="detail-number report-detail-trigger" data-metric="SALDO_WO" data-title="SALDO WO {{ row.sto }} · {{ row.area }}" data-service-area="{{ row.service_area }}" data-sto="{{ row.sto }}" data-area="{{ row.area }}">{{ num(row.total) }}</button></td></tr>{% else %}<tr><td colspan="4">Belum ada mapping SALDO WO dari ENDSTATED_BRANCH.</td></tr>{% endfor %}</tbody></table></div>
+    </section>
+
     <section class="surface-card">
         <div class="section-heading"><div><div class="eyebrow">Rekap operasional</div><h3>PS/RE per STO</h3></div><span class="pill">BRANCH PALANGKARAYA</span></div>
         <div class="table-wrap">
@@ -182,12 +187,13 @@
         <div class="detail-modal-body">
             <table class="detail-order-table dense-table">
                 <thead>
-                    <tr><th data-sort="order_no">Canonical Order ID</th><th data-sort="source">Sumber</th><th data-sort="service_area">Service Area</th><th data-sort="sto">STO</th><th data-sort="final_status">Final Status</th><th data-sort="crm_order_type">CRM Order Type</th><th data-sort="date_created">Date Created</th><th data-sort="date_modified">Date Modified</th><th data-sort="schedule_date">TGL_MANJA / Booking</th><th data-sort="manja">MANJA</th><th>Umur</th><th>Teknisi</th><th>Pelanggan</th><th>Kendala</th><th data-sort="data_conflicts">Perbedaan Data</th></tr>
+                    <tr><th data-sort="order_no">Canonical Order ID</th><th data-sort="source">Sumber</th><th data-sort="service_area">Service Area</th><th data-sort="sto">STO2</th><th data-sort="area">Area</th><th data-sort="final_status">Final Status</th><th data-sort="crm_order_type">CRM Order Type</th><th data-sort="date_created">Date Created</th><th data-sort="date_modified">Date Modified</th><th data-sort="schedule_date">TGL_MANJA / Booking</th><th data-sort="manja">MANJA</th><th>Umur</th><th>Teknisi</th><th>Pelanggan</th><th>Kendala</th><th data-sort="data_conflicts">Perbedaan Data</th></tr>
                     <tr class="detail-filter-row">
                         <th><input class="detail-column-filter" data-filter="order_no" placeholder="Filter order"></th>
                         <th><select class="detail-column-filter" data-filter="source"><option value="">Semua</option></select></th>
                         <th><select class="detail-column-filter" data-filter="service_area"><option value="">Semua</option></select></th>
                         <th><select class="detail-column-filter" data-filter="sto"><option value="">Semua</option></select></th>
+                        <th><input class="detail-column-filter" data-filter="area" placeholder="Area"></th>
                         <th><select class="detail-column-filter" data-filter="final_status"><option value="">Semua</option></select></th>
                         <th><select class="detail-column-filter" data-filter="crm_order_type"><option value="">Semua</option></select></th>
                         <th><input class="detail-column-filter" data-filter="date_created" placeholder="Tanggal/jam"></th>
@@ -260,7 +266,7 @@
     const perPage = document.getElementById('detailPerPage');
     const pageInfo = document.getElementById('detailPageInfo');
     const excel = document.getElementById('detailExcelLink');
-    const state = { metric: 'RE_HI', serviceArea: '', sto: '', page: 1, pageCount: 1, sort: 'date_created', order: 'desc' };
+    const state = { metric: 'RE_HI', serviceArea: '', sto: '', area: '', page: 1, pageCount: 1, sort: 'date_created', order: 'desc' };
     const apiUrl = {{ url_for('bima_kpro_report_details_api')|tojson }};
     const excelUrl = {{ url_for('bima_kpro_report_details_excel')|tojson }};
     let searchTimer;
@@ -271,6 +277,7 @@
         query.set('metric', state.metric);
         if (state.serviceArea) query.set('service_area', state.serviceArea); else query.delete('service_area');
         if (state.sto) query.set('sto', state.sto); else query.delete('sto');
+        if (state.area) query.set('area', state.area); else query.delete('area');
         if (search.value.trim()) query.set('search', search.value.trim()); else query.delete('search');
         dialog.querySelectorAll('[data-filter]').forEach(control => {
             const key = `filter_${control.dataset.filter}`;
@@ -283,7 +290,7 @@
     };
 
     async function loadRows() {
-        body.innerHTML = '<tr><td colspan="15">Memuat detail order...</td></tr>';
+        body.innerHTML = '<tr><td colspan="16">Memuat detail order...</td></tr>';
         empty.hidden = true;
         const response = await fetch(`${apiUrl}?${params()}`, {headers:{'Accept':'application/json'}});
         if (!response.ok) throw new Error(`HTTP ${response.status}`);
@@ -303,7 +310,7 @@
         });
         body.innerHTML = data.rows.map(row => `<tr>
             <td title="${esc(row.sc_order || row.track_order)}"><strong>${esc(row.order_no || '-')}</strong><br><small>WONUM: ${esc(row.work_order_no || '-')}</small></td>
-            <td>${esc(row.source)}</td><td>${esc(row.service_area)}</td><td>${esc(row.sto)}</td><td><span class="status-chip">${esc(row.final_status)}</span></td><td>${esc(row.crm_order_type || '-')}</td>
+            <td>${esc(row.source)}</td><td>${esc(row.service_area)}</td><td>${esc(row.sto)}</td><td>${esc(row.area || '-')}</td><td><span class="status-chip">${esc(row.final_status)}</span></td><td>${esc(row.crm_order_type || '-')}</td>
             <td>${esc(row.date_created)}</td><td>${esc(row.date_modified)}</td><td>${esc(row.schedule_date)}</td><td>${esc(row.manja)}</td><td>${esc(row.overdue_days || 0)} hari</td>
             <td title="${esc(row.technician)}">${esc(row.technician || '-')}</td><td title="${esc(row.customer)}">${esc(row.customer || '-')}</td><td title="${esc(row.kendala)}">${esc(row.kendala || '-')}</td><td title="${esc(row.data_conflicts)}">${esc(row.data_conflicts || '-')}</td>
         </tr>`).join('');
@@ -314,11 +321,12 @@
         state.metric = trigger.dataset.metric || 'RE_HI';
         state.serviceArea = trigger.dataset.serviceArea || '';
         state.sto = trigger.dataset.sto || '';
+        state.area = trigger.dataset.area || '';
         state.page = 1; search.value = '';
         dialog.querySelectorAll('[data-filter]').forEach(control => { control.value = ''; });
         title.textContent = `${trigger.dataset.title || 'Detail Order'} — {{ report.date.isoformat() }}`;
         dialog.showModal();
-        try { await loadRows(); } catch (error) { body.innerHTML = `<tr><td colspan="15">Gagal memuat detail: ${esc(error.message)}</td></tr>`; }
+        try { await loadRows(); } catch (error) { body.innerHTML = `<tr><td colspan="16">Gagal memuat detail: ${esc(error.message)}</td></tr>`; }
     }
 
     document.addEventListener('click', event => {

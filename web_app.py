@@ -3186,6 +3186,7 @@ def _build_bima_kpro_report_from_args() -> tuple[dict[str, Any], dict[str, Any],
     data_warnings: list[str] = []
     bima_rows: list[dict[str, Any]] = []
     kpro_rows: list[dict[str, Any]] = []
+    kpro_mapping_rows: list[dict[str, Any]] | None = None
     if postgres_store:
         try:
             bima_rows = postgres_store.fetch_latest_integration_data_rows(
@@ -3216,6 +3217,7 @@ def _build_bima_kpro_report_from_args() -> tuple[dict[str, Any], dict[str, Any],
                 limit=limit,
             )
             kpro_rows = postgres_store.fetch_reporting_fixed_rows(source="KPRO") + kpro_rows
+            kpro_mapping_rows = postgres_store.fetch_kpro_endstated_order_mapping()
         except Exception as exc:
             data_warnings.append(f"Data KPRO belum bisa dibaca dari database: {exc}")
     else:
@@ -3224,6 +3226,7 @@ def _build_bima_kpro_report_from_args() -> tuple[dict[str, Any], dict[str, Any],
     report = build_bima_kpro_report(
         bima_rows,
         kpro_rows,
+        kpro_mapping_rows=kpro_mapping_rows,
         report_date=page["target_date"],
         target_rate=target_rate,
         transaction=transaction,
@@ -3357,12 +3360,13 @@ def _filtered_bima_kpro_detail_rows() -> tuple[list[dict[str, Any]], dict[str, A
         metric=request.args.get("metric", "RE_HI"),
         service_area=request.args.get("service_area", ""),
         sto=request.args.get("sto", ""),
+        area=request.args.get("area", ""),
     )
     facet_fields = ("source", "service_area", "sto", "final_status", "manja", "crm_order_type")
     facets = {field: sorted({str(row.get(field) or "") for row in rows if row.get(field)}) for field in facet_fields}
     exact_fields = set(facet_fields)
     filter_fields = (
-        "order_no", "work_order_no", "source", "service_area", "sto", "final_status", "date_created",
+        "order_no", "work_order_no", "source", "service_area", "sto", "area", "final_status", "date_created",
         "date_modified", "schedule_date", "manja", "overdue_days", "technician", "customer", "crm_order_type", "kendala",
         "data_conflicts",
     )
