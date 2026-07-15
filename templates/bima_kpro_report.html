@@ -131,6 +131,11 @@
     </section>
 
     <section class="surface-card" style="margin-top:20px">
+        <div class="section-heading"><div><div class="eyebrow">Final status</div><h3>Kendala WFM</h3></div><button type="button" class="pill report-detail-trigger" data-metric="WFM" data-title="Grand Total Kendala WFM">CANCLWORK + WORKFAIL · {{ num(report.summary.kendala_total) }} order</button></div>
+        <div class="table-wrap"><table class="dense-table report-table"><thead><tr><th>Canonical Order ID</th><th>Service Area</th><th>STO</th><th>Final Status</th><th>Grup</th><th>Kendala</th><th>SUBERRORCODE (KPRO)</th><th>CATATAN_TEKNISI (KPRO)</th></tr></thead><tbody>{% for row in report.kendala_rows[:50] %}<tr><td>{{ row.canonical_id }}</td><td>{{ row.service_area }}</td><td>{{ row.sto }}</td><td>{{ row.final_status }}</td><td>{{ row.grup }}</td><td>{{ row.kendala }}</td><td>{{ row.suberrorcode }}</td><td>{{ row.catatan_teknisi }}</td></tr>{% else %}<tr><td colspan="8">Tidak ada CANCLWORK atau WORKFAIL pada tanggal report.</td></tr>{% endfor %}{% if report.kendala_rows %}<tr class="grand-total-row"><td colspan="7">GRAND TOTAL KENDALA WFM</td><td><button type="button" class="detail-number report-detail-trigger" data-metric="WFM" data-title="Grand Total Kendala WFM">{{ num(report.summary.kendala_total) }}</button></td></tr>{% endif %}</tbody></table></div>
+    </section>
+
+    <section class="surface-card" style="margin-top:20px">
         <div class="section-heading"><div><div class="eyebrow">Saldo lintas tanggal · gabungan BIMA+KPRO</div><h3>Breakdown SALDO WO per STO &amp; Area</h3></div><span class="pill">Grand Total {{ num(report.saldo_mapping_audit.total) }} · Belum mapping {{ num(report.saldo_mapping_audit.unmapped) }}</span></div>
         <div class="table-wrap">
             <table class="dense-table report-table">
@@ -204,16 +209,10 @@
             <p class="source-note">H- berarti jadwal TGL_MANJA KPRO atau Booking Date BIMA telah terlewati.</p>
     </section>
 
-    <div class="report-support-grid">
-        <section class="surface-card">
+    <section class="surface-card">
             <div class="section-heading"><div><div class="eyebrow">Kumulatif harian</div><h3>Trend Waktu</h3></div></div>
             <div class="table-wrap"><table class="trend-table dense-table"><thead><tr><th>Jam</th><th>RE</th><th>PS</th><th>Target {{ pct(report.target_rate * 100) }}</th></tr></thead><tbody>{% for item in report.trend %}<tr><td>{{ item.bucket }}</td><td>{{ num(item.re) }}</td><td>{{ num(item.ps) }}</td><td>{{ num(item.target) }}</td></tr>{% endfor %}</tbody></table></div>
-        </section>
-        <section class="surface-card">
-            <div class="section-heading"><div><div class="eyebrow">Final status</div><h3>Kendala WFM</h3></div><span class="pill">CANCLWORK + WORKFAIL</span></div>
-            <div class="table-wrap"><table class="dense-table"><thead><tr><th>Canonical Order ID</th><th>Service Area</th><th>STO</th><th>Final Status</th><th>Grup</th><th>Kendala</th><th>SUBERRORCODE (KPRO)</th><th>CATATAN_TEKNISI (KPRO)</th></tr></thead><tbody>{% for row in report.kendala_rows[:50] %}<tr><td>{{ row.canonical_id }}</td><td>{{ row.service_area }}</td><td>{{ row.sto }}</td><td>{{ row.final_status }}</td><td>{{ row.grup }}</td><td>{{ row.kendala }}</td><td>{{ row.suberrorcode }}</td><td>{{ row.catatan_teknisi }}</td></tr>{% else %}<tr><td colspan="8">Tidak ada CANCLWORK atau WORKFAIL pada tanggal report.</td></tr>{% endfor %}</tbody></table></div>
-        </section>
-    </div>
+    </section>
 
     <dialog class="report-detail-dialog" id="reportDetailDialog">
         <div class="detail-modal-head"><div><div class="eyebrow">Detail order</div><h3 id="detailModalTitle">Detail</h3></div><div class="report-filter-actions"><a class="primary-btn" id="detailExcelLink" href="#">Download Excel</a><button type="button" class="ghost-btn detail-close" id="detailCloseButton">Tutup</button></div></div>
@@ -221,7 +220,7 @@
         <div class="detail-modal-body">
             <table class="detail-order-table dense-table">
                 <thead>
-                    <tr><th data-sort="order_no">Canonical Order ID</th><th data-sort="source">Sumber</th><th data-sort="service_area">Service Area</th><th data-sort="sto">STO2</th><th data-sort="area">Area</th><th data-sort="final_status">Final Status</th><th data-sort="crm_order_type">CRM Order Type</th><th data-sort="date_created">Date Created</th><th data-sort="date_modified">Date Modified</th><th data-sort="schedule_date">TGL_MANJA / Booking</th><th data-sort="manja">MANJA</th><th>Umur</th><th>Teknisi</th><th>Pelanggan</th><th>Kendala</th><th data-sort="data_conflicts">Perbedaan Data</th></tr>
+                    <tr><th data-sort="order_no">Canonical Order ID</th><th data-sort="source">Sumber</th><th data-sort="service_area">Service Area</th><th data-sort="sto">STO2</th><th data-sort="area">Area</th><th data-sort="final_status">Final Status</th><th data-sort="crm_order_type">CRM Order Type</th><th data-sort="date_created">Date Created</th><th data-sort="date_modified">Date Modified</th><th data-sort="schedule_date">TGL_MANJA / Booking</th><th data-sort="manja">MANJA</th><th>Umur</th><th>Teknisi</th><th>Pelanggan</th><th>Kendala</th><th>SUBERRORCODE</th><th>CATATAN_TEKNISI</th><th data-sort="data_conflicts">Perbedaan Data</th></tr>
                     <tr class="detail-filter-row">
                         <th><input class="detail-column-filter" data-filter="order_no" placeholder="Filter order"></th>
                         <th><select class="detail-column-filter" data-filter="source"><option value="">Semua</option></select></th>
@@ -238,6 +237,8 @@
                         <th><input class="detail-column-filter" data-filter="technician" placeholder="Teknisi"></th>
                         <th><input class="detail-column-filter" data-filter="customer" placeholder="Pelanggan"></th>
                         <th><input class="detail-column-filter" data-filter="kendala" placeholder="Kendala"></th>
+                        <th><input class="detail-column-filter" data-filter="suberrorcode" placeholder="Suberror"></th>
+                        <th><input class="detail-column-filter" data-filter="catatan_teknisi" placeholder="Catatan"></th>
                         <th><input class="detail-column-filter" data-filter="data_conflicts" placeholder="Kolom berbeda"></th>
                     </tr>
                 </thead>
@@ -325,7 +326,7 @@
     };
 
     async function loadRows() {
-        body.innerHTML = '<tr><td colspan="16">Memuat detail order...</td></tr>';
+        body.innerHTML = '<tr><td colspan="18">Memuat detail order...</td></tr>';
         empty.hidden = true;
         const response = await fetch(`${apiUrl}?${params()}`, {headers:{'Accept':'application/json'}});
         if (!response.ok) throw new Error(`HTTP ${response.status}`);
@@ -347,7 +348,7 @@
             <td title="${esc(row.sc_order || row.track_order)}"><strong>${esc(row.order_no || '-')}</strong><br><small>WONUM: ${esc(row.work_order_no || '-')}</small></td>
             <td>${esc(row.source)}</td><td>${esc(row.service_area)}</td><td>${esc(row.sto)}</td><td>${esc(row.area || '-')}</td><td><span class="status-chip">${esc(row.final_status)}</span></td><td>${esc(row.crm_order_type || '-')}</td>
             <td>${esc(row.date_created)}</td><td>${esc(row.date_modified)}</td><td>${esc(row.schedule_date)}</td><td>${esc(row.manja)}</td><td>${esc(row.overdue_days || 0)} hari</td>
-            <td title="${esc(row.technician)}">${esc(row.technician || '-')}</td><td title="${esc(row.customer)}">${esc(row.customer || '-')}</td><td title="${esc(row.kendala)}">${esc(row.kendala || '-')}</td><td title="${esc(row.data_conflicts)}">${esc(row.data_conflicts || '-')}</td>
+            <td title="${esc(row.technician)}">${esc(row.technician || '-')}</td><td title="${esc(row.customer)}">${esc(row.customer || '-')}</td><td title="${esc(row.kendala)}">${esc(row.kendala || '-')}</td><td title="${esc(row.suberrorcode)}">${esc(row.suberrorcode || '-')}</td><td title="${esc(row.catatan_teknisi)}">${esc(row.catatan_teknisi || '-')}</td><td title="${esc(row.data_conflicts)}">${esc(row.data_conflicts || '-')}</td>
         </tr>`).join('');
         empty.hidden = data.rows.length !== 0;
     }
@@ -362,7 +363,7 @@
         dialog.querySelectorAll('[data-filter]').forEach(control => { control.value = ''; });
         title.textContent = `${trigger.dataset.title || 'Detail Order'} — {{ report.date.isoformat() }}`;
         dialog.showModal();
-        try { await loadRows(); } catch (error) { body.innerHTML = `<tr><td colspan="16">Gagal memuat detail: ${esc(error.message)}</td></tr>`; }
+        try { await loadRows(); } catch (error) { body.innerHTML = `<tr><td colspan="18">Gagal memuat detail: ${esc(error.message)}</td></tr>`; }
     }
 
     document.addEventListener('click', event => {
