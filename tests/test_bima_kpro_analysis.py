@@ -188,6 +188,10 @@ class DailyReportTests(unittest.TestCase):
         saldo_card = next(card for card in report["dashboard_cards"] if card["title"] == "SALDO WO")
         self.assertEqual(saldo_card["value"], 3)
         self.assertEqual([(row["sto"], row["area"], row["total"]) for row in report["saldo_area_rows"]], [("KRI", "KERENG PANGI", 1), ("KRI", "SAMBA DANUM", 1), ("MTW", "MUARA TEWEH", 1)])
+        self.assertEqual(
+            [(section["service_area"], section["total"]) for section in report["saldo_area_sections"]],
+            [("SA MUARA TEWEH", 1), ("SA PALANGKARAYA", 2)],
+        )
         self.assertEqual(len(select_bima_kpro_detail_rows(report, metric="SALDO_WO", sto="KRI", area="SAMBA DANUM")), 1)
 
     def test_saldo_wo_filter_uses_bima_values_first_when_sources_differ(self):

@@ -28,6 +28,8 @@
     .report-table { min-width: 1000px; }
     .report-table td:not(:first-child), .report-table th:not(:first-child) { text-align: center; }
     .report-table .section-row td { color: var(--accent); background: rgba(34, 211, 238, .07); font-weight: 800; }
+    .report-table .total-row td { background: rgba(148, 163, 184, .10); font-weight: 800; border-top: 1px solid rgba(148, 163, 184, .28); }
+    .report-table .grand-total-row td { background: rgba(34, 211, 238, .13); color: var(--accent); font-weight: 900; border-top: 2px solid rgba(34, 211, 238, .48); }
     .report-table .service-total td { background: rgba(245, 158, 11, .08); font-weight: 800; }
     .report-table .branch-total td { background: rgba(74, 222, 128, .12); color: #dcfce7; font-weight: 900; }
     .report-table .zero-row { opacity: .56; }
@@ -126,7 +128,23 @@
 
     <section class="surface-card" style="margin-top:20px">
         <div class="section-heading"><div><div class="eyebrow">Saldo lintas tanggal · gabungan BIMA+KPRO</div><h3>Breakdown SALDO WO per STO &amp; Area</h3></div><span class="pill">Grand Total {{ num(report.saldo_mapping_audit.total) }} · Belum mapping {{ num(report.saldo_mapping_audit.unmapped) }}</span></div>
-        <div class="table-wrap"><table class="dense-table"><thead><tr><th>Service Area</th><th>STO2</th><th>Area</th><th>Total WO</th></tr></thead><tbody>{% for row in report.saldo_area_rows %}<tr><td>{{ row.service_area }}</td><td>{{ row.sto }}</td><td>{{ row.area }}</td><td><button type="button" class="detail-number report-detail-trigger" data-metric="SALDO_WO" data-title="SALDO WO {{ row.sto }} · {{ row.area }}" data-service-area="{{ row.service_area }}" data-sto="{{ row.sto }}" data-area="{{ row.area }}">{{ num(row.total) }}</button></td></tr>{% else %}<tr><td colspan="4">Belum ada order SALDO WO pada data gabungan saat ini.</td></tr>{% endfor %}</tbody></table></div>
+        <div class="table-wrap">
+            <table class="dense-table report-table">
+                <thead><tr><th>Service Area</th><th>STO2</th><th>Area</th><th>Total WO</th></tr></thead>
+                <tbody>
+                    {% for section in report.saldo_area_sections %}
+                        <tr class="section-row"><td colspan="4">{{ section.service_area }}</td></tr>
+                        {% for row in section.rows %}
+                            <tr><td>{{ row.service_area }}</td><td>{{ row.sto }}</td><td>{{ row.area }}</td><td><button type="button" class="detail-number report-detail-trigger" data-metric="SALDO_WO" data-title="SALDO WO {{ row.sto }} · {{ row.area }}" data-service-area="{{ row.service_area }}" data-sto="{{ row.sto }}" data-area="{{ row.area }}">{{ num(row.total) }}</button></td></tr>
+                        {% endfor %}
+                        <tr class="total-row"><td colspan="3">TOTAL {{ section.service_area }}</td><td><button type="button" class="detail-number report-detail-trigger" data-metric="SALDO_WO" data-title="Total SALDO WO {{ section.service_area }}" data-service-area="{{ section.service_area }}">{{ num(section.total) }}</button></td></tr>
+                    {% else %}
+                        <tr><td colspan="4">Belum ada order SALDO WO pada data gabungan saat ini.</td></tr>
+                    {% endfor %}
+                    {% if report.saldo_area_sections %}<tr class="grand-total-row"><td colspan="3">GRAND TOTAL BRANCH PALANGKARAYA</td><td><button type="button" class="detail-number report-detail-trigger" data-metric="SALDO_WO" data-title="Grand Total SALDO WO BRANCH PALANGKARAYA">{{ num(report.saldo_mapping_audit.total) }}</button></td></tr>{% endif %}
+                </tbody>
+            </table>
+        </div>
     </section>
 
     <section class="surface-card">

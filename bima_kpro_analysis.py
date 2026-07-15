@@ -774,6 +774,19 @@ def build_bima_kpro_report(
             saldo_by_area.items(), key=lambda item: (-item[1], item[0][1], item[0][2])
         )
     ]
+    saldo_area_sections = []
+    service_area_order = ["SA MUARA TEWEH", "SA PALANGKARAYA", "BELUM TERMAPPING"]
+    for service_area in service_area_order:
+        rows = [row for row in saldo_area_rows if row["service_area"] == service_area]
+        if rows:
+            saldo_area_sections.append(
+                {"service_area": service_area, "rows": rows, "total": sum(row["total"] for row in rows)}
+            )
+    for service_area in sorted({row["service_area"] for row in saldo_area_rows} - set(service_area_order)):
+        rows = [row for row in saldo_area_rows if row["service_area"] == service_area]
+        saldo_area_sections.append(
+            {"service_area": service_area, "rows": rows, "total": sum(row["total"] for row in rows)}
+        )
     top_saldo_sto = saldo_by_sto.most_common(3)
     saldo_unmapped = sum(rec.get("mapping_status") != "TERMAPPING" for rec in saldo_wo_records)
     top_sto_card = {
@@ -844,6 +857,7 @@ def build_bima_kpro_report(
         "detail_records": filtered,
         "saldo_wo_records": saldo_wo_records,
         "saldo_area_rows": saldo_area_rows,
+        "saldo_area_sections": saldo_area_sections,
         "saldo_mapping_audit": {
             "total": len(saldo_wo_records),
             "mapped": len(saldo_wo_records) - saldo_unmapped,
