@@ -148,6 +148,18 @@ class DailyReportTests(unittest.TestCase):
         self.assertTrue(snapshot["validation"]["eligible"])
         self.assertEqual(snapshot["validation"]["row_counts"]["canonical"], 1)
 
+    def test_saldo_wo_uses_kpro_product_and_is_not_bound_to_report_date(self):
+        kpro = [
+            _row(WONUM="SALDO", SCORDERNO="X-AO-SALDO_1", CRMORDERTYPE="CREATE", FINAL_STATUS="STARTWORK", PRODUCT="INDIHOME", STO="PLK", DATECREATED="01/01/2026"),
+            _row(WONUM="WRONG-PRODUCT", SCORDERNO="X-AO-WRONG_1", CRMORDERTYPE="CREATE", FINAL_STATUS="STARTWORK", PRODUCT="DATIN", STO="PLK", DATECREATED="01/01/2026"),
+            _row(WONUM="WRONG-STATUS", SCORDERNO="X-AO-DONE_1", CRMORDERTYPE="CREATE", FINAL_STATUS="COMPWORK", PRODUCT="INDIHOME", STO="PLK", DATECREATED="01/01/2026"),
+        ]
+        report = build_bima_kpro_report([], kpro, report_date="15/07/2026")
+        saldo_card = next(card for card in report["dashboard_cards"] if card["title"] == "SALDO WO")
+        self.assertEqual(saldo_card["value"], 1)
+        details = select_bima_kpro_detail_rows(report, metric="SALDO_WO")
+        self.assertEqual([row["work_order_no"] for row in details], ["SALDO"])
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -113,12 +113,12 @@
     </div>
 
     <section class="card-grid report-kpis" style="margin-top:20px">
-        {% set metric_map = {'RE HI':'RE_HI', 'MANJA':'MANJA', 'WFM KENDALA':'WFM', 'POTENSI':'POTENSI', 'PS HI':'PS_HI', 'ESTIMASI':'ESTIMASI', 'PS/RE':'PS_RE'} %}
+        {% set metric_map = {'RE HI':'RE_HI', 'MANJA':'MANJA', 'WFM KENDALA':'WFM', 'POTENSI':'POTENSI', 'PS HI':'PS_HI', 'ESTIMASI':'ESTIMASI', 'PS/RE':'PS_RE', 'SALDO WO':'SALDO_WO'} %}
         {% for card in report.dashboard_cards %}
             <article class="metric-card report-detail-trigger {% if card.accent in ['red', 'orange'] %}warn{% endif %}" role="button" tabindex="0" data-metric="{{ metric_map[card.title] }}" data-title="Detail {{ card.title }}">
                 <span class="metric-label">{{ card.title }}</span>
                 <strong>{{ pct(card.value) if card.value_suffix == '%' else num(card.value) }}</strong>
-                <span class="metric-context">{{ card.subtitle }}{% if not card.parts %} · {{ pct(card.percent) }} dari RE{% endif %}</span>
+                <span class="metric-context">{{ card.subtitle }}{% if not card.parts and not card.hide_percent %} · {{ pct(card.percent) }} dari RE{% endif %}</span>
                 {% if card.parts %}<div class="metric-parts">{% for part in card.parts %}{% if card.title == 'RE HI' %}{% set part_metric = 'RE_' ~ part.label|upper %}{% elif part.label == 'H-' %}{% set part_metric = 'MANJA_HMINUS' %}{% elif part.label == 'HI' %}{% set part_metric = 'MANJA_HI' %}{% else %}{% set part_metric = 'MANJA_PLUS' %}{% endif %}<button type="button" class="metric-part report-detail-trigger" data-metric="{{ part_metric }}" data-title="Detail {{ card.title }} {{ part.label }}">{{ part.label }}: <b>{{ num(part.value) }}</b></button>{% endfor %}</div>{% endif %}
             </article>
         {% endfor %}

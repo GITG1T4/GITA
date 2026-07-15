@@ -395,6 +395,8 @@ def _order_record(row: Any, *, source: str, fallback_index: int) -> dict[str, An
         "source": source,
         "transaction": transaction,
         "product": product,
+        "bima_product": product if source == "BIMA" else "",
+        "kpro_product": product if source == "KPRO" else "",
         "crm_order_type": _norm_text(_pick(indexed, "crm_order_type")),
         "status": status,
         "sto": sto,
@@ -452,7 +454,7 @@ def _merge_source_records(
     """Left-merge KPRO into BIMA by canonical ID; BIMA wins per populated field."""
     merged = {record["canonical_id"]: dict(record) for record in bima_records}
     fill_fields = (
-        "work_order_no", "transaction", "product", "crm_order_type", "status", "sto", "area",
+        "work_order_no", "transaction", "product", "bima_product", "kpro_product", "crm_order_type", "status", "sto", "area",
         "service_area", "re_at", "ps_at", "schedule_at", "technician", "technician_nik",
         "sc_order", "track_order", "customer", "group", "error",
     )
@@ -574,6 +576,13 @@ def build_bima_kpro_report(
         rec
         for rec in combined_records
         if rec["service_area"] in {"SA PALANGKARAYA", "SA MUARA TEWEH"}
+    ]
+    saldo_wo_records = [
+        rec
+        for rec in scoped_records
+        if rec.get("crm_order_type") == "CREATE"
+        and rec.get("status") == "STARTWORK"
+        and rec.get("kpro_product") == "INDIHOME"
     ]
     crm_order_type_options = sorted({rec["crm_order_type"] for rec in scoped_records if rec.get("crm_order_type")})
     filtered = [
@@ -707,6 +716,16 @@ def build_bima_kpro_report(
         for name, count in productivity_full.most_common(20)
     ]
     dashboard = _build_dashboard_view(re_records, ps_records, target=target)
+    dashboard["cards"].append(
+        {
+            "title": "SALDO WO",
+            "value": len(saldo_wo_records),
+            "accent": "cyan",
+            "subtitle": "CRM CREATE · STARTWORK · PRODUCT KPRO INDIHOME · lintas tanggal",
+            "percent": 0.0,
+            "hide_percent": True,
+        }
+    )
 
     return {
         "date": target,
@@ -745,6 +764,7 @@ def build_bima_kpro_report(
         "dashboard_totals": dashboard["totals"],
         "updated_regions": dashboard["updated_regions"],
         "detail_records": filtered,
+        "saldo_wo_records": saldo_wo_records,
     }
 
 
@@ -762,7 +782,8 @@ def select_bima_kpro_detail_rows(
     wanted_sto = _norm_text(sto)
     rows: list[dict[str, Any]] = []
 
-    for rec in report.get("detail_records", []):
+    source_records = report.get("saldo_wo_records", []) if metric_key == "SALDO_WO" else report.get("detail_records", [])
+    for rec in source_records:
         if wanted_area and rec.get("service_area") != wanted_area:
             continue
         if wanted_sto and rec.get("sto") != wanted_sto:
@@ -788,6 +809,7 @@ def select_bima_kpro_detail_rows(
             "PS_HI": is_ps,
             "PS_RE": is_ps,
             "ESTIMASI": is_ps or is_potential,
+            "SALDO_WO": True,
         }.get(metric_key, False)
         if not match:
             continue
