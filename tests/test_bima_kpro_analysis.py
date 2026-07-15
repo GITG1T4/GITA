@@ -180,9 +180,9 @@ class DailyReportTests(unittest.TestCase):
             _row(WONUM="WO-3", SCORDERNO="X-AO3_1", CRMORDERTYPE="CREATE", FINAL_STATUS="STARTWORK", PRODUCT="INDIHOME", STO="PLK", DATECREATED="01/01/2026"),
         ]
         mapping = [
-            {"wonum": "WO-1", "sc_order": "X-AO1_1", "sub_branch": "PALANGKARAYA", "service_area": "SA PALANGKARAYA", "sto2": "KRI", "area": "SAMBA DANUM"},
-            {"wonum": "WO-2", "sc_order": "X-AO2_1", "sub_branch": "PALANGKARAYA", "service_area": "SA PALANGKARAYA", "sto2": "KRI", "area": "KERENG PANGI"},
-            {"wonum": "WO-3", "sc_order": "X-AO3_1", "sub_branch": "BARITO KAPUAS", "service_area": "SA MUARA TEWEH", "sto2": "MTW", "area": "MUARA TEWEH"},
+            {"wonum": "WO-1", "sc_order": "X-AO1_1", "transaksi": "NEW SALES", "status": "STARTWORK", "sub_branch": "PALANGKARAYA", "service_area": "SA PALANGKARAYA", "sto2": "KRI", "area": "SAMBA DANUM"},
+            {"wonum": "WO-2", "sc_order": "X-AO2_1", "transaksi": "NEW SALES", "status": "STARTWORK", "sub_branch": "PALANGKARAYA", "service_area": "SA PALANGKARAYA", "sto2": "KRI", "area": "KERENG PANGI"},
+            {"wonum": "WO-3", "sc_order": "X-AO3_1", "transaksi": "NEW SALES", "status": "STARTWORK", "sub_branch": "BARITO KAPUAS", "service_area": "SA MUARA TEWEH", "sto2": "MTW", "area": "MUARA TEWEH"},
         ]
         report = build_bima_kpro_report([], kpro, kpro_mapping_rows=mapping, report_date="15/07/2026")
         saldo_card = next(card for card in report["dashboard_cards"] if card["title"] == "SALDO WO")
@@ -194,7 +194,7 @@ class DailyReportTests(unittest.TestCase):
         sc_order = "X-AO-SAME_1"
         bima = [_row(WONUM="BIMA", **{"SC Order No/Track ID/CSRM No": sc_order, "CRM Order Type": "MODIFY"}, FINAL_STATUS="COMPWORK", PRODUCT="DATIN", STO="PLK", DATECREATED="01/01/2026")]
         kpro = [_row(WONUM="KPRO", SCORDERNO=sc_order, CRMORDERTYPE="CREATE", FINAL_STATUS="STARTWORK", PRODUCT="INDIHOME", STO="PLK", DATECREATED="01/01/2026")]
-        mapping = [{"wonum": "KPRO", "sc_order": sc_order, "sub_branch": "PALANGKARAYA", "service_area": "SA PALANGKARAYA", "sto2": "PLK", "area": "PALANGKARAYA"}]
+        mapping = [{"wonum": "KPRO", "sc_order": sc_order, "transaksi": "NEW SALES", "status": "STARTWORK", "sub_branch": "PALANGKARAYA", "service_area": "SA PALANGKARAYA", "sto2": "PLK", "area": "PALANGKARAYA"}]
         report = build_bima_kpro_report(bima, kpro, kpro_mapping_rows=mapping, report_date="15/07/2026")
         details = select_bima_kpro_detail_rows(report, metric="SALDO_WO")
         self.assertEqual(len(details), 1)
