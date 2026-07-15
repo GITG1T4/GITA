@@ -134,35 +134,35 @@
         <div class="section-heading"><div><div class="eyebrow">Saldo lintas tanggal · gabungan BIMA+KPRO</div><h3>Breakdown SALDO WO per STO &amp; Area</h3></div><span class="pill">Grand Total {{ num(report.saldo_mapping_audit.total) }} · Belum mapping {{ num(report.saldo_mapping_audit.unmapped) }}</span></div>
         <div class="table-wrap">
             <table class="dense-table report-table">
-                <thead><tr><th>Service Area</th><th>STO2</th><th>Area</th><th>Lewat MANJA</th><th>MANJA +</th><th>MANJA ++</th><th>MANJA +++</th><th>MANJA HI</th><th>Grand Total</th></tr></thead>
+                <thead><tr><th>Service Area</th><th>STO2</th><th>Area</th><th>Lewat MANJA</th><th>MANJA HI</th><th>MANJA +</th><th>MANJA ++</th><th>MANJA +++</th><th>Grand Total</th></tr></thead>
                 <tbody>
                     {% for section in report.saldo_area_sections %}
                         <tr class="section-row"><td colspan="9">{{ section.service_area }}</td></tr>
                         {% for row in section.rows %}
                             <tr><td>{{ row.service_area }}</td><td>{{ row.sto }}</td><td>{{ row.area }}</td>
                                 <td>{{ saldo_detail(row.manja_hminus, 'Lewat MANJA ' ~ row.sto ~ ' · ' ~ row.area, row.service_area, row.sto, row.area, 'H-') }}</td>
+                                <td>{{ saldo_detail(row.manja_hi, 'MANJA HI ' ~ row.sto ~ ' · ' ~ row.area, row.service_area, row.sto, row.area, 'HI') }}</td>
                                 <td>{{ saldo_detail(row.manja_plus, 'MANJA + ' ~ row.sto ~ ' · ' ~ row.area, row.service_area, row.sto, row.area, 'H+') }}</td>
                                 <td>{{ saldo_detail(row.manja_plusplus, 'MANJA ++ ' ~ row.sto ~ ' · ' ~ row.area, row.service_area, row.sto, row.area, 'H++') }}</td>
                                 <td>{{ saldo_detail(row.manja_plusplusplus, 'MANJA +++ ' ~ row.sto ~ ' · ' ~ row.area, row.service_area, row.sto, row.area, 'H+++ DAN SETERUSNYA') }}</td>
-                                <td>{{ saldo_detail(row.manja_hi, 'MANJA HI ' ~ row.sto ~ ' · ' ~ row.area, row.service_area, row.sto, row.area, 'HI') }}</td>
                                 <td>{{ saldo_detail(row.total, 'SALDO WO ' ~ row.sto ~ ' · ' ~ row.area, row.service_area, row.sto, row.area) }}</td></tr>
                         {% endfor %}
                         <tr class="total-row"><td colspan="3">TOTAL {{ section.service_area }}</td>
                             <td>{{ saldo_detail(section.manja_hminus, 'Total Lewat MANJA ' ~ section.service_area, section.service_area, manja='H-') }}</td>
+                            <td>{{ saldo_detail(section.manja_hi, 'Total MANJA HI ' ~ section.service_area, section.service_area, manja='HI') }}</td>
                             <td>{{ saldo_detail(section.manja_plus, 'Total MANJA + ' ~ section.service_area, section.service_area, manja='H+') }}</td>
                             <td>{{ saldo_detail(section.manja_plusplus, 'Total MANJA ++ ' ~ section.service_area, section.service_area, manja='H++') }}</td>
                             <td>{{ saldo_detail(section.manja_plusplusplus, 'Total MANJA +++ ' ~ section.service_area, section.service_area, manja='H+++ DAN SETERUSNYA') }}</td>
-                            <td>{{ saldo_detail(section.manja_hi, 'Total MANJA HI ' ~ section.service_area, section.service_area, manja='HI') }}</td>
                             <td>{{ saldo_detail(section.total, 'Total SALDO WO ' ~ section.service_area, section.service_area) }}</td></tr>
                     {% else %}
                         <tr><td colspan="9">Belum ada order SALDO WO pada data gabungan saat ini.</td></tr>
                     {% endfor %}
                     {% if report.saldo_area_sections %}<tr class="grand-total-row"><td colspan="3">GRAND TOTAL BRANCH PALANGKARAYA</td>
                         <td>{{ saldo_detail(report.saldo_mapping_audit.manja_hminus, 'Grand Total Lewat MANJA', manja='H-') }}</td>
+                        <td>{{ saldo_detail(report.saldo_mapping_audit.manja_hi, 'Grand Total MANJA HI', manja='HI') }}</td>
                         <td>{{ saldo_detail(report.saldo_mapping_audit.manja_plus, 'Grand Total MANJA +', manja='H+') }}</td>
                         <td>{{ saldo_detail(report.saldo_mapping_audit.manja_plusplus, 'Grand Total MANJA ++', manja='H++') }}</td>
                         <td>{{ saldo_detail(report.saldo_mapping_audit.manja_plusplusplus, 'Grand Total MANJA +++', manja='H+++ DAN SETERUSNYA') }}</td>
-                        <td>{{ saldo_detail(report.saldo_mapping_audit.manja_hi, 'Grand Total MANJA HI', manja='HI') }}</td>
                         <td>{{ saldo_detail(report.saldo_mapping_audit.total, 'Grand Total SALDO WO BRANCH PALANGKARAYA') }}</td></tr>{% endif %}
                 </tbody>
             </table>
