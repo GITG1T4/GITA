@@ -716,6 +716,26 @@ def build_bima_kpro_report(
         for name, count in productivity_full.most_common(20)
     ]
     dashboard = _build_dashboard_view(re_records, ps_records, target=target)
+    saldo_by_sto = Counter(rec.get("sto") or "UNKNOWN" for rec in saldo_wo_records)
+    top_saldo_sto = saldo_by_sto.most_common(3)
+    top_sto_card = {
+        "title": "TOP 3 STO SALDO WO",
+        "value": sum(value for _, value in top_saldo_sto),
+        "accent": "orange",
+        "subtitle": "STO dengan SALDO WO terbanyak · lintas tanggal",
+        "parts": [
+            {"label": sto, "sto": sto, "value": value, "percent": 0.0}
+            for sto, value in top_saldo_sto
+        ],
+    }
+    manja_card_index = next(
+        (index for index, card in enumerate(dashboard["cards"]) if card.get("title") == "MANJA"),
+        None,
+    )
+    if manja_card_index is not None:
+        dashboard["cards"][manja_card_index] = top_sto_card
+    else:
+        dashboard["cards"].append(top_sto_card)
     dashboard["cards"].append(
         {
             "title": "SALDO WO",

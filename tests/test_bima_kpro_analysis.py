@@ -160,6 +160,18 @@ class DailyReportTests(unittest.TestCase):
         details = select_bima_kpro_detail_rows(report, metric="SALDO_WO")
         self.assertEqual([row["work_order_no"] for row in details], ["SALDO"])
 
+    def test_manja_card_is_replaced_by_top_three_saldo_wo_sto(self):
+        kpro = [
+            _row(WONUM=f"WO-{index}", SCORDERNO=f"X-AO-{index}_{index}", CRMORDERTYPE="CREATE", FINAL_STATUS="STARTWORK", PRODUCT="INDIHOME", STO=sto, DATECREATED="01/01/2026")
+            for index, sto in enumerate(["PLK", "PLK", "PYM", "KSO", "KSO", "KSO", "KKN"], start=1)
+        ]
+        report = build_bima_kpro_report([], kpro, report_date="15/07/2026")
+        titles = [card["title"] for card in report["dashboard_cards"]]
+        self.assertNotIn("MANJA", titles)
+        top_card = next(card for card in report["dashboard_cards"] if card["title"] == "TOP 3 STO SALDO WO")
+        self.assertEqual([(part["sto"], part["value"]) for part in top_card["parts"]], [("KSO", 3), ("PLK", 2), ("PYM", 1)])
+        self.assertEqual(len(select_bima_kpro_detail_rows(report, metric="SALDO_WO", sto="KSO")), 3)
+
 
 if __name__ == "__main__":
     unittest.main()
