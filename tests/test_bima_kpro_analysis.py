@@ -228,6 +228,22 @@ class DailyReportTests(unittest.TestCase):
         details = select_bima_kpro_detail_rows(report, metric="SALDO_WO", manja="H-")
         self.assertEqual([row["work_order_no"] for row in details], ["LATE"])
 
+    def test_kendala_wfm_exposes_kpro_suberror_and_technician_note(self):
+        kpro = [_row(
+            WONUM="FAIL-1", SCORDERNO="X-AO-FAIL_1", TRANSAKSI="NEW SALES", PRODUCT="INDIHOME",
+            FINAL_STATUS="WORKFAIL", STO="PLK", DATECREATED="15/07/2026 10:00",
+            ERRORCODE="KENDALA TEKNIK", SUBERRORCODE="ODP PENUH", CATATAN_TEKNISI="Perlu tambah splitter",
+        )]
+        report = build_bima_kpro_report([], kpro, report_date="15/07/2026")
+        self.assertEqual(len(report["kendala_rows"]), 1)
+        row = report["kendala_rows"][0]
+        self.assertEqual(row["canonical_id"], "AOFAIL")
+        self.assertEqual(row["suberrorcode"], "ODP PENUH")
+        self.assertEqual(row["catatan_teknisi"], "Perlu tambah splitter")
+        detail = select_bima_kpro_detail_rows(report, metric="WFM")[0]
+        self.assertEqual(detail["suberrorcode"], "ODP PENUH")
+        self.assertEqual(detail["catatan_teknisi"], "Perlu tambah splitter")
+
 
 if __name__ == "__main__":
     unittest.main()

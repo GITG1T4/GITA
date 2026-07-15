@@ -196,19 +196,13 @@
         </div>
     </section>
 
-    <div class="report-support-grid" style="margin-top:20px">
-        <section class="surface-card">
+    <section class="surface-card" style="margin-top:20px">
             <div class="section-heading"><div><div class="eyebrow">Order terlambat</div><h3>Umur MANJA H-</h3></div></div>
             <div class="age-grid">
                 {% for label, value in report.manja_age.items() %}<div class="age-item"><span class="metric-label">{{ label }}</span><strong>{{ num(value) }}</strong></div>{% endfor %}
             </div>
             <p class="source-note">H- berarti jadwal TGL_MANJA KPRO atau Booking Date BIMA telah terlewati.</p>
-        </section>
-        <section class="surface-card">
-            <div class="section-heading"><div><div class="eyebrow">Jadwal order</div><h3>Distribusi MANJA</h3></div></div>
-            <div class="table-wrap"><table class="dense-table"><thead><tr><th>STO</th>{% for label in ['H-', 'HI', 'H+', 'H++', 'H+++ DAN SETERUSNYA'] %}<th>{{ label }}</th>{% endfor %}<th>Total</th></tr></thead><tbody>{% for row in report.manja_rows %}<tr><td>{{ row.sto }}</td>{% for label in ['H-', 'HI', 'H+', 'H++', 'H+++ DAN SETERUSNYA'] %}<td>{{ num(row.counts[label]) }}</td>{% endfor %}<td><strong>{{ num(row.total) }}</strong></td></tr>{% else %}<tr><td colspan="7">Belum ada order dengan jadwal MANJA pada tanggal ini.</td></tr>{% endfor %}</tbody></table></div>
-        </section>
-    </div>
+    </section>
 
     <div class="report-support-grid">
         <section class="surface-card">
@@ -217,7 +211,7 @@
         </section>
         <section class="surface-card">
             <div class="section-heading"><div><div class="eyebrow">Final status</div><h3>Kendala WFM</h3></div><span class="pill">CANCLWORK + WORKFAIL</span></div>
-            <div class="table-wrap"><table class="dense-table"><thead><tr><th>Service Area</th><th>STO</th><th>Grup</th><th>Kendala</th><th>Total</th></tr></thead><tbody>{% for row in report.kendala_rows[:15] %}<tr><td>{{ row.service_area }}</td><td>{{ row.sto }}</td><td>{{ row.grup }}</td><td>{{ row.kendala }}</td><td>{{ num(row.total) }}</td></tr>{% else %}<tr><td colspan="5">Tidak ada CANCLWORK atau WORKFAIL pada tanggal report.</td></tr>{% endfor %}</tbody></table></div>
+            <div class="table-wrap"><table class="dense-table"><thead><tr><th>Canonical Order ID</th><th>Service Area</th><th>STO</th><th>Final Status</th><th>Grup</th><th>Kendala</th><th>SUBERRORCODE (KPRO)</th><th>CATATAN_TEKNISI (KPRO)</th></tr></thead><tbody>{% for row in report.kendala_rows[:50] %}<tr><td>{{ row.canonical_id }}</td><td>{{ row.service_area }}</td><td>{{ row.sto }}</td><td>{{ row.final_status }}</td><td>{{ row.grup }}</td><td>{{ row.kendala }}</td><td>{{ row.suberrorcode }}</td><td>{{ row.catatan_teknisi }}</td></tr>{% else %}<tr><td colspan="8">Tidak ada CANCLWORK atau WORKFAIL pada tanggal report.</td></tr>{% endfor %}</tbody></table></div>
         </section>
     </div>
 

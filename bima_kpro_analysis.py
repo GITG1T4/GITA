@@ -68,6 +68,8 @@ ALIASES = {
     "customer": ["CUSTOMER NAME", "CUSTOMER_NAME", "NAMA PELANGGAN", "CUSTOMER"],
     "manja": ["HISTORI MANJA", "KATEGORI_MANJA", "KATEGORI MANJA"],
     "error": ["ERRORCODE", "ERROR CODE", "SUBERRORCODE", "SUB ERROR CODE", "KENDALA"],
+    "suberrorcode": ["SUBERRORCODE", "SUB ERROR CODE", "SUB_ERROR_CODE"],
+    "technician_note": ["CATATAN_TEKNISI", "CATATAN TEKNISI", "TECHNICIAN_NOTE", "TECHNICIAN NOTE"],
     "group": ["GROUP_STATUS", "GROUP STATUS", "STATUS_PROGRESS", "STATUS PROGRESS", "GROUPING"],
 }
 
@@ -392,6 +394,8 @@ def _order_record(row: Any, *, source: str, fallback_index: int) -> dict[str, An
     transaction = _norm_text(_pick(indexed, "transaction"))
     product = _norm_text(_pick(indexed, "product"))
     odp = _pick(indexed, "odp")
+    suberrorcode = _pick(indexed, "suberrorcode")
+    technician_note = _pick(indexed, "technician_note")
     re_at = _parse_datetime(_pick(indexed, "re_date"))
     ps_at = _parse_datetime(_pick(indexed, "ps_date")) or re_at
     schedule_at = _parse_datetime(_pick(indexed, "schedule_date"))
@@ -430,6 +434,8 @@ def _order_record(row: Any, *, source: str, fallback_index: int) -> dict[str, An
         "overdue_days": 0,
         "group": _norm_text(_pick(indexed, "group")),
         "error": _norm_text(_pick(indexed, "error")) or "-",
+        "kpro_suberrorcode": _norm_text(suberrorcode) if source == "KPRO" else "",
+        "kpro_technician_note": str(technician_note or "").strip() if source == "KPRO" else "",
         "imported_at": imported_at,
         "fallback_index": fallback_index,
         "data_conflicts": [],
@@ -472,7 +478,7 @@ def _merge_source_records(
     fill_fields = (
         "work_order_no", "transaction", "product", "bima_product", "kpro_product", "odp", "kpro_odp", "crm_order_type", "kpro_crm_order_type", "status", "kpro_status", "sto", "area",
         "service_area", "re_at", "ps_at", "schedule_at", "technician", "technician_nik",
-        "sc_order", "track_order", "customer", "group", "error",
+        "sc_order", "track_order", "customer", "group", "error", "kpro_suberrorcode", "kpro_technician_note",
     )
     conflict_fields = ("transaction", "product", "crm_order_type", "status", "sto", "re_at", "ps_at", "schedule_at", "customer")
     for record in kpro_records:
@@ -732,15 +738,20 @@ def build_bima_kpro_report(
         elif days > 7:
             overdue_age[">7 hari"] += 1
 
-    kendala_counter: Counter[tuple[str, str, str, str]] = Counter()
+    kendala_rows = []
     for rec in issue_records:
         grup = "KENDALA PELANGGAN" if "PLGN" in rec["error"] or "PELANGGAN" in rec["group"] else "KENDALA TEKNIK"
-        kendala_counter[(rec["service_area"], rec["sto"], grup, rec["error"])] += 1
-    kendala_rows = [
-        {"service_area": service_area, "sto": sto, "grup": grup, "kendala": kendala, "total": total}
-        for (service_area, sto, grup, kendala), total in kendala_counter.most_common()
-        if total
-    ]
+        kendala_rows.append({
+            "canonical_id": rec.get("canonical_id") or rec.get("key") or "-",
+            "service_area": rec["service_area"],
+            "sto": rec["sto"],
+            "final_status": rec["status"],
+            "grup": grup,
+            "kendala": rec["error"],
+            "suberrorcode": rec.get("kpro_suberrorcode") or "-",
+            "catatan_teknisi": rec.get("kpro_technician_note") or "-",
+        })
+    kendala_rows.sort(key=lambda row: (row["service_area"], row["sto"], row["canonical_id"]))
 
     bima_keys = {rec["key"] for rec in bima_records if rec["key"]}
     kpro_keys = {rec["key"] for rec in kpro_records if rec["key"]}
@@ -864,7 +875,7 @@ def build_bima_kpro_report(
             "startwork": sum(row.get("startwork", 0) for row in progress_rows),
             "workfail": sum(row.get("workfail", 0) for row in progress_rows),
             "cancel": sum(row.get("cancel", 0) for row in progress_rows),
-            "kendala_total": sum(row["total"] for row in kendala_rows),
+            "kendala_total": len(kendala_rows),
         },
         "progress_sections": progress_sections,
         "progress_total": grand,
@@ -982,6 +993,8 @@ def select_bima_kpro_detail_rows(
                 "technician_nik": rec.get("technician_nik") or "",
                 "customer": rec.get("customer") or "",
                 "kendala": rec.get("error") or "",
+                "suberrorcode": rec.get("kpro_suberrorcode") or "",
+                "catatan_teknisi": rec.get("kpro_technician_note") or "",
                 "data_conflicts": ", ".join(rec.get("data_conflicts") or []),
             }
         )
