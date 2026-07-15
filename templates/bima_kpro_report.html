@@ -131,11 +131,6 @@
     </section>
 
     <section class="surface-card" style="margin-top:20px">
-        <div class="section-heading"><div><div class="eyebrow">Final status</div><h3>Kendala WFM</h3></div><button type="button" class="pill report-detail-trigger" data-metric="WFM" data-title="Grand Total Kendala WFM">CANCLWORK + WORKFAIL · {{ num(report.summary.kendala_total) }} order</button></div>
-        <div class="table-wrap"><table class="dense-table report-table"><thead><tr><th>Canonical Order ID</th><th>Service Area</th><th>STO</th><th>Final Status</th><th>Grup</th><th>Kendala</th><th>SUBERRORCODE (KPRO)</th><th>CATATAN_TEKNISI (KPRO)</th></tr></thead><tbody>{% for row in report.kendala_rows[:50] %}<tr><td>{{ row.canonical_id }}</td><td>{{ row.service_area }}</td><td>{{ row.sto }}</td><td>{{ row.final_status }}</td><td>{{ row.grup }}</td><td>{{ row.kendala }}</td><td>{{ row.suberrorcode }}</td><td>{{ row.catatan_teknisi }}</td></tr>{% else %}<tr><td colspan="8">Tidak ada CANCLWORK atau WORKFAIL pada tanggal report.</td></tr>{% endfor %}{% if report.kendala_rows %}<tr class="grand-total-row"><td colspan="7">GRAND TOTAL KENDALA WFM</td><td><button type="button" class="detail-number report-detail-trigger" data-metric="WFM" data-title="Grand Total Kendala WFM">{{ num(report.summary.kendala_total) }}</button></td></tr>{% endif %}</tbody></table></div>
-    </section>
-
-    <section class="surface-card" style="margin-top:20px">
         <div class="section-heading"><div><div class="eyebrow">Saldo lintas tanggal · gabungan BIMA+KPRO</div><h3>Breakdown SALDO WO per STO &amp; Area</h3></div><span class="pill">Grand Total {{ num(report.saldo_mapping_audit.total) }} · Belum mapping {{ num(report.saldo_mapping_audit.unmapped) }}</span></div>
         <div class="table-wrap">
             <table class="dense-table report-table">
@@ -202,6 +197,12 @@
     </section>
 
     <section class="surface-card" style="margin-top:20px">
+        <div class="section-heading"><div><div class="eyebrow">Final status</div><h3>Kendala WFM</h3></div><button type="button" class="pill report-detail-trigger" data-metric="WFM" data-title="Grand Total Kendala WFM">CANCLWORK + WORKFAIL · {{ num(report.summary.kendala_total) }} order</button></div>
+        <div class="table-wrap"><table class="dense-table report-table"><thead><tr><th>Canonical Order ID</th><th>Service Area</th><th>STO</th><th>Final Status</th><th>Grup</th><th>Kendala</th><th>SUBERRORCODE (KPRO)</th><th>CATATAN_TEKNISI (KPRO)</th></tr></thead><tbody>{% for row in report.kendala_rows[:50] %}<tr><td>{{ row.canonical_id }}</td><td>{{ row.service_area }}</td><td>{{ row.sto }}</td><td>{{ row.final_status }}</td><td>{{ row.grup }}</td><td>{{ row.kendala }}</td><td>{{ row.suberrorcode }}</td><td>{{ row.catatan_teknisi }}</td></tr>{% else %}<tr><td colspan="8">Tidak ada CANCLWORK atau WORKFAIL pada tanggal report.</td></tr>{% endfor %}{% if report.kendala_rows %}<tr class="grand-total-row"><td colspan="7">GRAND TOTAL KENDALA WFM</td><td><button type="button" class="detail-number report-detail-trigger" data-metric="WFM" data-title="Grand Total Kendala WFM">{{ num(report.summary.kendala_total) }}</button></td></tr>{% endif %}</tbody></table></div>
+    </section>
+
+    <div class="report-support-grid" style="margin-top:20px">
+    <section class="surface-card">
             <div class="section-heading"><div><div class="eyebrow">Order terlambat</div><h3>Umur MANJA H-</h3></div></div>
             <div class="age-grid">
                 {% for label, value in report.manja_age.items() %}<div class="age-item"><span class="metric-label">{{ label }}</span><strong>{{ num(value) }}</strong></div>{% endfor %}
@@ -213,6 +214,7 @@
             <div class="section-heading"><div><div class="eyebrow">Kumulatif harian</div><h3>Trend Waktu</h3></div></div>
             <div class="table-wrap"><table class="trend-table dense-table"><thead><tr><th>Jam</th><th>RE</th><th>PS</th><th>Target {{ pct(report.target_rate * 100) }}</th></tr></thead><tbody>{% for item in report.trend %}<tr><td>{{ item.bucket }}</td><td>{{ num(item.re) }}</td><td>{{ num(item.ps) }}</td><td>{{ num(item.target) }}</td></tr>{% endfor %}</tbody></table></div>
     </section>
+    </div>
 
     <dialog class="report-detail-dialog" id="reportDetailDialog">
         <div class="detail-modal-head"><div><div class="eyebrow">Detail order</div><h3 id="detailModalTitle">Detail</h3></div><div class="report-filter-actions"><a class="primary-btn" id="detailExcelLink" href="#">Download Excel</a><button type="button" class="ghost-btn detail-close" id="detailCloseButton">Tutup</button></div></div>
