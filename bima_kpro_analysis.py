@@ -53,6 +53,7 @@ ALIASES = {
     "key": ["WONUM", "WO", "WORK ORDER", "SC ORDER", "SCORDER", "SCORDERNO", "ORDER CODE", "ORDER_ID"],
     "transaction": ["TRANSAKSI", "CRM TYPE", "CRM_TYPE", "JENIS ORDER", "ORDER TYPE", "TYPE"],
     "product": ["PRODUCT", "PRODUK"],
+    "odp": ["ODP", "ODP_NAME", "ODP NAME", "ODP_ID", "ODP ID"],
     "crm_order_type": ["CRM ORDER TYPE", "CRMORDERTYPE", "CRM_ORDER_TYPE"],
     "status": ["FINAL_STATUS", "FINAL STATUS", "STATUS", "STATUS_BIMA", "NEW STATUS", "ORDER STATUS", "STATUS ORDER"],
     "sto": ["STO", "STO2", "WORKZONE", "WORKZONEID", "WORKZONE ID"],
@@ -370,6 +371,16 @@ def _canonical_order_id(*values: Any) -> str:
     return ""
 
 
+def _odp_key(value: Any) -> str:
+    text = _norm_text(value).split(" ", 1)[0]
+    return re.sub(r"[^A-Z0-9/-]+", "", text)
+
+
+def _sto_from_odp(value: Any) -> str:
+    match = re.match(r"^ODP-([A-Z0-9]+)-", _odp_key(value))
+    return match.group(1) if match else ""
+
+
 def _order_record(row: Any, *, source: str, fallback_index: int) -> dict[str, Any]:
     obj = _row_object(row)
     indexed = _indexed(obj)
@@ -380,6 +391,7 @@ def _order_record(row: Any, *, source: str, fallback_index: int) -> dict[str, An
     status = _norm_text(_pick(indexed, "status"))
     transaction = _norm_text(_pick(indexed, "transaction"))
     product = _norm_text(_pick(indexed, "product"))
+    odp = _pick(indexed, "odp")
     re_at = _parse_datetime(_pick(indexed, "re_date"))
     ps_at = _parse_datetime(_pick(indexed, "ps_date")) or re_at
     schedule_at = _parse_datetime(_pick(indexed, "schedule_date"))
@@ -397,6 +409,8 @@ def _order_record(row: Any, *, source: str, fallback_index: int) -> dict[str, An
         "product": product,
         "bima_product": product if source == "BIMA" else "",
         "kpro_product": product if source == "KPRO" else "",
+        "odp": odp,
+        "kpro_odp": odp if source == "KPRO" else "",
         "crm_order_type": _norm_text(_pick(indexed, "crm_order_type")),
         "kpro_crm_order_type": _norm_text(_pick(indexed, "crm_order_type")) if source == "KPRO" else "",
         "status": status,
@@ -456,7 +470,7 @@ def _merge_source_records(
     """Left-merge KPRO into BIMA by canonical ID; BIMA wins per populated field."""
     merged = {record["canonical_id"]: dict(record) for record in bima_records}
     fill_fields = (
-        "work_order_no", "transaction", "product", "bima_product", "kpro_product", "crm_order_type", "kpro_crm_order_type", "status", "kpro_status", "sto", "area",
+        "work_order_no", "transaction", "product", "bima_product", "kpro_product", "odp", "kpro_odp", "crm_order_type", "kpro_crm_order_type", "status", "kpro_status", "sto", "area",
         "service_area", "re_at", "ps_at", "schedule_at", "technician", "technician_nik",
         "sc_order", "track_order", "customer", "group", "error",
     )
@@ -580,56 +594,43 @@ def build_bima_kpro_report(
         for rec in combined_records
         if rec["service_area"] in {"SA PALANGKARAYA", "SA MUARA TEWEH"}
     ]
+    # Historical ENDSTATED_BRANCH rows enrich mapping only; live canonical
+    # BIMA+KPRO records remain the sole SALDO WO population.
+    mapping_by_order: dict[str, dict[str, Any]] = {}
+    mapping_by_odp: dict[str, dict[str, Any]] = {}
+    for mapped in kpro_mapping_rows or []:
+        canonical_id = _canonical_order_id(mapped.get("sc_order"), mapped.get("wonum"))
+        if canonical_id:
+            mapping_by_order.setdefault(canonical_id, mapped)
+        odp_key = _odp_key(mapped.get("odp"))
+        if odp_key and (_norm_text(mapped.get("sto2")) or _norm_text(mapped.get("area"))):
+            mapping_by_odp.setdefault(odp_key, mapped)
+
     saldo_wo_records: list[dict[str, Any]] = []
-    if kpro_mapping_rows is not None:
-        combined_by_order = {rec.get("canonical_id"): rec for rec in combined_records}
-        for mapped in kpro_mapping_rows:
-            if not (
-                _norm_text(mapped.get("transaksi")) == "NEW SALES"
-                and _norm_text(mapped.get("status")) == "STARTWORK"
-                and _norm_text(mapped.get("sub_branch")) in {"", "PALANGKARAYA"}
-            ):
-                continue
-            canonical_id = _canonical_order_id(mapped.get("sc_order"), mapped.get("wonum"))
-            if not canonical_id:
-                continue
-            base = combined_by_order.get(canonical_id) or {
-                "canonical_id": canonical_id,
-                "key": canonical_id,
-                "work_order_no": _norm_text(mapped.get("wonum")),
-                "sc_order": mapped.get("sc_order") or "",
-                "track_order": "",
-                "source": "KPRO MAPPING",
-                "re_at": None,
-                "ps_at": None,
-                "schedule_at": None,
-                "technician": "",
-                "technician_nik": "",
-                "customer": "",
-                "error": "-",
-                "data_conflicts": [],
-            }
-            saldo_rec = dict(base)
+    for rec in combined_records:
+        if not (
+            rec.get("crm_order_type") == "CREATE"
+            and rec.get("status") == "STARTWORK"
+            and rec.get("kpro_product") == "INDIHOME"
+        ):
+            continue
+        saldo_rec = dict(rec)
+        odp = saldo_rec.get("kpro_odp") or saldo_rec.get("odp")
+        mapped = mapping_by_order.get(saldo_rec.get("canonical_id")) or mapping_by_odp.get(_odp_key(odp))
+        if mapped:
             saldo_rec["branch"] = _norm_text(mapped.get("branch"))
             saldo_rec["sub_branch"] = _norm_text(mapped.get("sub_branch"))
-            saldo_rec["service_area"] = _norm_text(mapped.get("service_area")) or "SA PALANGKARAYA"
             saldo_rec["sto"] = _norm_text(mapped.get("sto2")) or saldo_rec.get("sto")
-            saldo_rec["area"] = _norm_text(mapped.get("area")) or saldo_rec.get("area")
-            saldo_rec["transaction"] = _norm_text(mapped.get("transaksi"))
-            saldo_rec["product"] = _norm_text(mapped.get("product"))
-            saldo_rec["status"] = _norm_text(mapped.get("status"))
-            saldo_rec["crm_order_type"] = saldo_rec.get("kpro_crm_order_type") or saldo_rec.get("crm_order_type") or "-"
-            saldo_rec.setdefault("manja", "")
-            saldo_rec.setdefault("overdue_days", 0)
+            saldo_rec["area"] = _norm_text(mapped.get("area")) or "BELUM TERMAPPING"
+            saldo_rec["service_area"] = _norm_text(mapped.get("service_area")) or _service_area_for_sto(saldo_rec.get("sto"))
+            saldo_rec["mapping_status"] = "TERMAPPING"
+        else:
+            saldo_rec["sto"] = _sto_from_odp(odp) or saldo_rec.get("sto") or "UNKNOWN"
+            saldo_rec["service_area"] = saldo_rec.get("service_area") or _service_area_for_sto(saldo_rec["sto"]) or "BELUM TERMAPPING"
+            saldo_rec["area"] = "BELUM TERMAPPING"
+            saldo_rec["mapping_status"] = "BELUM TERMAPPING"
+        if saldo_rec.get("service_area") in {"SA PALANGKARAYA", "SA MUARA TEWEH", "BELUM TERMAPPING"}:
             saldo_wo_records.append(saldo_rec)
-    else:
-        saldo_wo_records = [
-            dict(rec)
-            for rec in scoped_records
-            if rec.get("kpro_crm_order_type") == "CREATE"
-            and rec.get("kpro_status") == "STARTWORK"
-            and rec.get("kpro_product") == "INDIHOME"
-        ]
     crm_order_type_options = sorted({rec["crm_order_type"] for rec in scoped_records if rec.get("crm_order_type")})
     filtered = [
         rec
@@ -774,6 +775,7 @@ def build_bima_kpro_report(
         )
     ]
     top_saldo_sto = saldo_by_sto.most_common(3)
+    saldo_unmapped = sum(rec.get("mapping_status") != "TERMAPPING" for rec in saldo_wo_records)
     top_sto_card = {
         "title": "TOP 3 STO SALDO WO",
         "value": len(saldo_wo_records),
@@ -842,6 +844,11 @@ def build_bima_kpro_report(
         "detail_records": filtered,
         "saldo_wo_records": saldo_wo_records,
         "saldo_area_rows": saldo_area_rows,
+        "saldo_mapping_audit": {
+            "total": len(saldo_wo_records),
+            "mapped": len(saldo_wo_records) - saldo_unmapped,
+            "unmapped": saldo_unmapped,
+        },
     }
 
 
@@ -908,6 +915,7 @@ def select_bima_kpro_detail_rows(
                 "service_area": rec.get("service_area") or "",
                 "sto": rec.get("sto") or "",
                 "area": rec.get("area") or "",
+                "mapping_status": rec.get("mapping_status") or "",
                 "final_status": rec.get("status") or "",
                 "transaction": rec.get("transaction") or "",
                 "product": rec.get("product") or "",

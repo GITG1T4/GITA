@@ -125,8 +125,8 @@
     </section>
 
     <section class="surface-card" style="margin-top:20px">
-        <div class="section-heading"><div><div class="eyebrow">Saldo lintas tanggal</div><h3>Breakdown SALDO WO per STO &amp; Area</h3></div><span class="pill">Grand Total {{ num(report.saldo_wo_records|length) }}</span></div>
-        <div class="table-wrap"><table class="dense-table"><thead><tr><th>Service Area</th><th>STO2</th><th>Area</th><th>Total WO</th></tr></thead><tbody>{% for row in report.saldo_area_rows %}<tr><td>{{ row.service_area }}</td><td>{{ row.sto }}</td><td>{{ row.area }}</td><td><button type="button" class="detail-number report-detail-trigger" data-metric="SALDO_WO" data-title="SALDO WO {{ row.sto }} · {{ row.area }}" data-service-area="{{ row.service_area }}" data-sto="{{ row.sto }}" data-area="{{ row.area }}">{{ num(row.total) }}</button></td></tr>{% else %}<tr><td colspan="4">Belum ada mapping SALDO WO dari ENDSTATED_BRANCH.</td></tr>{% endfor %}</tbody></table></div>
+        <div class="section-heading"><div><div class="eyebrow">Saldo lintas tanggal · gabungan BIMA+KPRO</div><h3>Breakdown SALDO WO per STO &amp; Area</h3></div><span class="pill">Grand Total {{ num(report.saldo_mapping_audit.total) }} · Belum mapping {{ num(report.saldo_mapping_audit.unmapped) }}</span></div>
+        <div class="table-wrap"><table class="dense-table"><thead><tr><th>Service Area</th><th>STO2</th><th>Area</th><th>Total WO</th></tr></thead><tbody>{% for row in report.saldo_area_rows %}<tr><td>{{ row.service_area }}</td><td>{{ row.sto }}</td><td>{{ row.area }}</td><td><button type="button" class="detail-number report-detail-trigger" data-metric="SALDO_WO" data-title="SALDO WO {{ row.sto }} · {{ row.area }}" data-service-area="{{ row.service_area }}" data-sto="{{ row.sto }}" data-area="{{ row.area }}">{{ num(row.total) }}</button></td></tr>{% else %}<tr><td colspan="4">Belum ada order SALDO WO pada data gabungan saat ini.</td></tr>{% endfor %}</tbody></table></div>
     </section>
 
     <section class="surface-card">

@@ -3167,7 +3167,7 @@ def fetch_kpro_endstated_order_mapping() -> list[dict[str, Any]]:
             cur.execute(
                 sql.SQL(
                     """
-                    select wonum, sc_order, branch, sub_branch, service_area, sto2, area,
+                    select wonum, sc_order, odp, branch, sub_branch, service_area, sto2, area,
                            status, product, transaksi, updated_at
                     from {}.kpro_endstated_branch_rows
                     where source = 'gsheet:ENDSTATED_BRANCH'
