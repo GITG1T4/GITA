@@ -211,7 +211,22 @@ class DailyReportTests(unittest.TestCase):
         self.assertEqual(details[0]["sto"], "KRI")
         self.assertEqual(details[0]["area"], "BELUM TERMAPPING")
         self.assertEqual(details[0]["mapping_status"], "BELUM TERMAPPING")
-        self.assertEqual(report["saldo_mapping_audit"], {"total": 1, "mapped": 0, "unmapped": 1})
+        self.assertEqual(
+            {key: report["saldo_mapping_audit"][key] for key in ("total", "mapped", "unmapped")},
+            {"total": 1, "mapped": 0, "unmapped": 1},
+        )
+
+    def test_saldo_wo_breakdown_counts_manja_and_filters_detail(self):
+        kpro = [
+            _row(WONUM="LATE", SCORDERNO="X-AO-LATE_1", CRMORDERTYPE="CREATE", FINAL_STATUS="STARTWORK", PRODUCT="INDIHOME", STO="PLK", TGL_MANJA="14/07/2026"),
+            _row(WONUM="TODAY", SCORDERNO="X-AO-TODAY_1", CRMORDERTYPE="CREATE", FINAL_STATUS="STARTWORK", PRODUCT="INDIHOME", STO="PLK", TGL_MANJA="15/07/2026"),
+            _row(WONUM="PLUS", SCORDERNO="X-AO-PLUS_1", CRMORDERTYPE="CREATE", FINAL_STATUS="STARTWORK", PRODUCT="INDIHOME", STO="PLK", TGL_MANJA="16/07/2026"),
+        ]
+        report = build_bima_kpro_report([], kpro, report_date="15/07/2026")
+        audit = report["saldo_mapping_audit"]
+        self.assertEqual((audit["manja_hminus"], audit["manja_hi"], audit["manja_plus"]), (1, 1, 1))
+        details = select_bima_kpro_detail_rows(report, metric="SALDO_WO", manja="H-")
+        self.assertEqual([row["work_order_no"] for row in details], ["LATE"])
 
 
 if __name__ == "__main__":

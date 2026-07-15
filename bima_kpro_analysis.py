@@ -768,8 +768,22 @@ def build_bima_kpro_report(
         (rec.get("service_area") or "-", rec.get("sto") or "UNKNOWN", rec.get("area") or "-")
         for rec in saldo_wo_records
     )
+    saldo_manja_by_area = Counter(
+        (rec.get("service_area") or "-", rec.get("sto") or "UNKNOWN", rec.get("area") or "-", rec.get("manja") or "")
+        for rec in saldo_wo_records
+    )
     saldo_area_rows = [
-        {"service_area": service_area, "sto": sto, "area": area, "total": total}
+        {
+            "service_area": service_area,
+            "sto": sto,
+            "area": area,
+            "manja_hminus": saldo_manja_by_area[(service_area, sto, area, "H-")],
+            "manja_plus": saldo_manja_by_area[(service_area, sto, area, "H+")],
+            "manja_plusplus": saldo_manja_by_area[(service_area, sto, area, "H++")],
+            "manja_plusplusplus": saldo_manja_by_area[(service_area, sto, area, "H+++ DAN SETERUSNYA")],
+            "manja_hi": saldo_manja_by_area[(service_area, sto, area, "HI")],
+            "total": total,
+        }
         for (service_area, sto, area), total in sorted(
             saldo_by_area.items(), key=lambda item: (-item[1], item[0][1], item[0][2])
         )
@@ -780,13 +794,29 @@ def build_bima_kpro_report(
         rows = [row for row in saldo_area_rows if row["service_area"] == service_area]
         if rows:
             saldo_area_sections.append(
-                {"service_area": service_area, "rows": rows, "total": sum(row["total"] for row in rows)}
+                {
+                    "service_area": service_area,
+                    "rows": rows,
+                    "manja_hminus": sum(row["manja_hminus"] for row in rows),
+                    "manja_plus": sum(row["manja_plus"] for row in rows),
+                    "manja_plusplus": sum(row["manja_plusplus"] for row in rows),
+                    "manja_plusplusplus": sum(row["manja_plusplusplus"] for row in rows),
+                    "manja_hi": sum(row["manja_hi"] for row in rows),
+                    "total": sum(row["total"] for row in rows),
+                }
             )
     for service_area in sorted({row["service_area"] for row in saldo_area_rows} - set(service_area_order)):
         rows = [row for row in saldo_area_rows if row["service_area"] == service_area]
-        saldo_area_sections.append(
-            {"service_area": service_area, "rows": rows, "total": sum(row["total"] for row in rows)}
-        )
+        saldo_area_sections.append({
+            "service_area": service_area,
+            "rows": rows,
+            "manja_hminus": sum(row["manja_hminus"] for row in rows),
+            "manja_plus": sum(row["manja_plus"] for row in rows),
+            "manja_plusplus": sum(row["manja_plusplus"] for row in rows),
+            "manja_plusplusplus": sum(row["manja_plusplusplus"] for row in rows),
+            "manja_hi": sum(row["manja_hi"] for row in rows),
+            "total": sum(row["total"] for row in rows),
+        })
     top_saldo_sto = saldo_by_sto.most_common(3)
     saldo_unmapped = sum(rec.get("mapping_status") != "TERMAPPING" for rec in saldo_wo_records)
     top_sto_card = {
@@ -862,6 +892,11 @@ def build_bima_kpro_report(
             "total": len(saldo_wo_records),
             "mapped": len(saldo_wo_records) - saldo_unmapped,
             "unmapped": saldo_unmapped,
+            "manja_hminus": sum(row["manja_hminus"] for row in saldo_area_rows),
+            "manja_plus": sum(row["manja_plus"] for row in saldo_area_rows),
+            "manja_plusplus": sum(row["manja_plusplus"] for row in saldo_area_rows),
+            "manja_plusplusplus": sum(row["manja_plusplusplus"] for row in saldo_area_rows),
+            "manja_hi": sum(row["manja_hi"] for row in saldo_area_rows),
         },
     }
 
@@ -873,6 +908,7 @@ def select_bima_kpro_detail_rows(
     service_area: str = "",
     sto: str = "",
     area: str = "",
+    manja: str = "",
 ) -> list[dict[str, Any]]:
     """Select and serialize the orders behind a dashboard metric."""
     target = report["date"]
@@ -880,6 +916,7 @@ def select_bima_kpro_detail_rows(
     wanted_area = _norm_text(service_area)
     wanted_sto = _norm_text(sto)
     wanted_detail_area = _norm_text(area)
+    wanted_manja = _norm_text(manja)
     rows: list[dict[str, Any]] = []
 
     source_records = report.get("saldo_wo_records", []) if metric_key == "SALDO_WO" else report.get("detail_records", [])
@@ -889,6 +926,8 @@ def select_bima_kpro_detail_rows(
         if wanted_sto and rec.get("sto") != wanted_sto:
             continue
         if wanted_detail_area and rec.get("area") != wanted_detail_area:
+            continue
+        if wanted_manja and rec.get("manja") != wanted_manja:
             continue
 
         is_re = _date_matches(rec.get("re_at"), target)
