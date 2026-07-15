@@ -190,6 +190,17 @@ class DailyReportTests(unittest.TestCase):
         self.assertEqual([(row["sto"], row["area"], row["total"]) for row in report["saldo_area_rows"]], [("KRI", "KERENG PANGI", 1), ("KRI", "SAMBA DANUM", 1)])
         self.assertEqual(len(select_bima_kpro_detail_rows(report, metric="SALDO_WO", sto="KRI", area="SAMBA DANUM")), 1)
 
+    def test_saldo_wo_filter_uses_kpro_values_when_bima_differs(self):
+        sc_order = "X-AO-SAME_1"
+        bima = [_row(WONUM="BIMA", **{"SC Order No/Track ID/CSRM No": sc_order, "CRM Order Type": "MODIFY"}, FINAL_STATUS="COMPWORK", PRODUCT="DATIN", STO="PLK", DATECREATED="01/01/2026")]
+        kpro = [_row(WONUM="KPRO", SCORDERNO=sc_order, CRMORDERTYPE="CREATE", FINAL_STATUS="STARTWORK", PRODUCT="INDIHOME", STO="PLK", DATECREATED="01/01/2026")]
+        mapping = [{"wonum": "KPRO", "sc_order": sc_order, "sub_branch": "PALANGKARAYA", "service_area": "SA PALANGKARAYA", "sto2": "PLK", "area": "PALANGKARAYA"}]
+        report = build_bima_kpro_report(bima, kpro, kpro_mapping_rows=mapping, report_date="15/07/2026")
+        details = select_bima_kpro_detail_rows(report, metric="SALDO_WO")
+        self.assertEqual(len(details), 1)
+        self.assertEqual(details[0]["crm_order_type"], "CREATE")
+        self.assertEqual(details[0]["final_status"], "STARTWORK")
+
 
 if __name__ == "__main__":
     unittest.main()

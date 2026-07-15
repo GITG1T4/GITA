@@ -398,7 +398,9 @@ def _order_record(row: Any, *, source: str, fallback_index: int) -> dict[str, An
         "bima_product": product if source == "BIMA" else "",
         "kpro_product": product if source == "KPRO" else "",
         "crm_order_type": _norm_text(_pick(indexed, "crm_order_type")),
+        "kpro_crm_order_type": _norm_text(_pick(indexed, "crm_order_type")) if source == "KPRO" else "",
         "status": status,
+        "kpro_status": status if source == "KPRO" else "",
         "sto": sto,
         "area": _pick(indexed, "area") or sto,
         "service_area": _service_area_for_sto(sto),
@@ -454,7 +456,7 @@ def _merge_source_records(
     """Left-merge KPRO into BIMA by canonical ID; BIMA wins per populated field."""
     merged = {record["canonical_id"]: dict(record) for record in bima_records}
     fill_fields = (
-        "work_order_no", "transaction", "product", "bima_product", "kpro_product", "crm_order_type", "status", "sto", "area",
+        "work_order_no", "transaction", "product", "bima_product", "kpro_product", "crm_order_type", "kpro_crm_order_type", "status", "kpro_status", "sto", "area",
         "service_area", "re_at", "ps_at", "schedule_at", "technician", "technician_nik",
         "sc_order", "track_order", "customer", "group", "error",
     )
@@ -586,8 +588,8 @@ def build_bima_kpro_report(
     saldo_wo_records: list[dict[str, Any]] = []
     for rec in scoped_records:
         if not (
-            rec.get("crm_order_type") == "CREATE"
-            and rec.get("status") == "STARTWORK"
+            rec.get("kpro_crm_order_type") == "CREATE"
+            and rec.get("kpro_status") == "STARTWORK"
             and rec.get("kpro_product") == "INDIHOME"
         ):
             continue
@@ -602,6 +604,8 @@ def build_bima_kpro_report(
             saldo_rec["service_area"] = _norm_text(mapped.get("service_area")) or "SA PALANGKARAYA"
             saldo_rec["sto"] = _norm_text(mapped.get("sto2")) or saldo_rec.get("sto")
             saldo_rec["area"] = _norm_text(mapped.get("area")) or saldo_rec.get("area")
+        saldo_rec["crm_order_type"] = saldo_rec.get("kpro_crm_order_type") or saldo_rec.get("crm_order_type")
+        saldo_rec["status"] = saldo_rec.get("kpro_status") or saldo_rec.get("status")
         saldo_wo_records.append(saldo_rec)
     crm_order_type_options = sorted({rec["crm_order_type"] for rec in scoped_records if rec.get("crm_order_type")})
     filtered = [
