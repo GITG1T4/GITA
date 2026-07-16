@@ -14234,7 +14234,7 @@ async def bima_otp_input(update: Update, context: ContextTypes.DEFAULT_TYPE) -> 
                 await update.message.reply_photo(
                     photo=photo,
                     caption=(
-                        "⚠️ OTP belum diterima B.I.M.A.\n"
+                        "⚠️ OTP belum dapat diproses B.I.M.A.\n"
                         f"{result.message[:500]}"
                     ),
                 )

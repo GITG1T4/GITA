@@ -138,6 +138,19 @@ class BimaLoginSession:
 
         try:
             await self._fill_otp(otp_text)
+        except RuntimeError as exc:
+            try:
+                screenshot_path = await self.capture_page("bima_otp_field_not_ready")
+            except Exception:
+                screenshot_path = None
+            return BimaAuthResult(
+                "otp_required",
+                f"Kolom OTP B.I.M.A belum siap atau tampilan SSO berubah. {str(exc)[:350]}",
+                screenshot_path=screenshot_path,
+                current_url=self.page.url,
+            )
+
+        try:
             await self._submit_otp_form()
             await self._wait_after_navigation()
         except Exception as exc:
@@ -840,31 +853,40 @@ class BimaLoginSession:
             "input[name*='otp' i]",
             "input[id*='otp' i]",
             "input[placeholder*='OTP' i]",
+            "input[autocomplete='one-time-code']",
+            "input[inputmode='numeric']",
+            "input[maxlength='1']",
             "input[type='tel']",
             "input[type='text']",
+            "[contenteditable='true'][inputmode='numeric']",
         ]
-        for frame in self._frames():
-            for selector in selectors:
-                try:
-                    locator = frame.locator(selector)
-                    count = await locator.count()
-                    visible_inputs = []
-                    for index in range(count):
-                        item = locator.nth(index)
-                        if await item.is_visible(timeout=700):
-                            visible_inputs.append(item)
-                    if len(visible_inputs) >= len(value) and len(value) <= 8:
-                        for digit, item in zip(value, visible_inputs):
-                            await self._type_into_locator(item, digit)
-                        return
-                    if visible_inputs:
-                        await self._type_into_locator(visible_inputs[0], value)
-                        return
-                except Exception:
-                    continue
-        if await self._js_fill_otp(value):
-            return
-        raise RuntimeError("Field OTP B.I.M.A tidak ditemukan.")
+        deadline = time.monotonic() + min(30, max(10, self.timeout_ms // 4000))
+        while time.monotonic() < deadline:
+            for frame in self._frames():
+                for selector in selectors:
+                    try:
+                        locator = frame.locator(selector)
+                        count = await locator.count()
+                        visible_inputs = []
+                        for index in range(count):
+                            item = locator.nth(index)
+                            if await item.is_visible(timeout=500):
+                                visible_inputs.append(item)
+                        if len(visible_inputs) >= len(value) and len(value) <= 8:
+                            for digit, item in zip(value, visible_inputs):
+                                await self._type_into_locator(item, digit)
+                            return
+                        if visible_inputs:
+                            await self._type_into_locator(visible_inputs[0], value)
+                            return
+                    except Exception:
+                        continue
+            if await self._js_fill_otp(value):
+                return
+            if self.page is not None:
+                await self.page.wait_for_timeout(750)
+        current_url = self.page.url if self.page is not None else "-"
+        raise RuntimeError(f"Field OTP tidak ditemukan setelah menunggu 30 detik. URL: {current_url}")
 
     async def _type_into_locator(self, locator: Any, value: str) -> None:
         await locator.click(timeout=5000)
@@ -905,7 +927,14 @@ class BimaLoginSession:
                 const rect = el.getBoundingClientRect();
                 return style.display !== 'none' && style.visibility !== 'hidden' && rect.width > 0 && rect.height > 0;
             };
-            const candidates = [...document.querySelectorAll('input')]
+            const deepElements = (root) => {
+                const output = [...root.querySelectorAll('input, [contenteditable="true"]')];
+                for (const element of root.querySelectorAll('*')) {
+                    if (element.shadowRoot) output.push(...deepElements(element.shadowRoot));
+                }
+                return output;
+            };
+            const candidates = deepElements(document)
                 .filter(visible)
                 .filter((el) => !['hidden', 'checkbox', 'radio', 'submit', 'button'].includes(String(el.type || '').toLowerCase()));
             const lower = (el) => [
@@ -914,8 +943,13 @@ class BimaLoginSession:
                 el.placeholder,
                 el.getAttribute('aria-label'),
                 el.autocomplete,
+                el.getAttribute('inputmode'),
+                el.getAttribute('maxlength'),
             ].map((item) => String(item || '').toLowerCase()).join(' ');
-            const otpCandidates = candidates.filter((el) => lower(el).includes('otp'));
+            const otpCandidates = candidates.filter((el) => {
+                const meta = lower(el);
+                return meta.includes('otp') || meta.includes('one-time-code') || meta.includes('numeric') || meta.endsWith(' 1');
+            });
             const targets = otpCandidates.length ? otpCandidates : candidates;
             if (!targets.length) return false;
             if (targets.length >= String(value).length && String(value).length <= 8) {
@@ -923,7 +957,8 @@ class BimaLoginSession:
                     const input = targets[index];
                     if (!input) return;
                     input.focus();
-                    input.value = digit;
+                    if (input.isContentEditable) input.textContent = digit;
+                    else input.value = digit;
                     input.dispatchEvent(new Event('input', { bubbles: true }));
                     input.dispatchEvent(new Event('change', { bubbles: true }));
                     input.dispatchEvent(new KeyboardEvent('keyup', { bubbles: true, key: digit }));
@@ -932,7 +967,8 @@ class BimaLoginSession:
             }
             const input = targets[0];
             input.focus();
-            input.value = String(value);
+            if (input.isContentEditable) input.textContent = String(value);
+            else input.value = String(value);
             input.dispatchEvent(new Event('input', { bubbles: true }));
             input.dispatchEvent(new Event('change', { bubbles: true }));
             input.dispatchEvent(new KeyboardEvent('keyup', { bubbles: true, key: String(value).slice(-1) || '0' }));
