@@ -495,6 +495,11 @@ KPRO_AUTO_UPDATE_TARGET_CHAT_IDS = tuple(
     if chat_id.strip()
 )
 KPRO_REPORT_CAPTURE_ENABLED = parse_env_bool("KPRO_REPORT_CAPTURE_ENABLED", True)
+KPRO_REPORT_CAPTURE_SCHEDULED_ENABLED = parse_env_bool("KPRO_REPORT_CAPTURE_SCHEDULED_ENABLED", True)
+KPRO_REPORT_CAPTURE_HOURS = parse_env_hour_tuple(
+    "KPRO_REPORT_CAPTURE_HOURS",
+    (0, 8, 10, 12, 14, 16, 18, 20, 22),
+)
 KPRO_REPORT_CAPTURE_WATCH_ENABLED = parse_env_bool(
     "KPRO_REPORT_CAPTURE_WATCH_ENABLED",
     True,
@@ -540,6 +545,9 @@ KPRO_REPORT_CAPTURE_CROP_WHITE_THRESHOLD = min(
 SESSION_WATCHDOG_ENABLED = parse_env_bool("SESSION_WATCHDOG_ENABLED", True)
 SESSION_WATCHDOG_INTERVAL_MINUTES = parse_env_int("SESSION_WATCHDOG_INTERVAL_MINUTES", 30)
 SESSION_WATCHDOG_NOTIFY_RECOVERY = parse_env_bool("SESSION_WATCHDOG_NOTIFY_RECOVERY", True)
+SESSION_WATCHDOG_STATE_FILE = Path(os.getenv("SESSION_WATCHDOG_STATE_FILE", "cache/session_watchdog_state.json"))
+if not SESSION_WATCHDOG_STATE_FILE.is_absolute():
+    SESSION_WATCHDOG_STATE_FILE = BOT_ROOT / SESSION_WATCHDOG_STATE_FILE
 SESSION_WATCHDOG_TARGET_CHAT_IDS = tuple(
     chat_id.strip()
     for chat_id in os.getenv("SESSION_WATCHDOG_TARGET_CHAT_IDS", "").split(",")
@@ -5565,6 +5573,18 @@ async def kpro_report_capture_watch_job(context: ContextTypes.DEFAULT_TYPE) -> N
         await send_kpro_report_capture_to_targets(context.bot, source="watch")
     except Exception as exc:
         logger.warning("Watch KPRO report capture gagal", exc_info=exc)
+
+
+async def scheduled_kpro_report_capture_job(context: ContextTypes.DEFAULT_TYPE) -> None:
+    """Single authoritative Telegram capture, every configured two-hour slot."""
+    try:
+        await send_kpro_report_capture_to_targets(
+            context.bot,
+            force_send=True,
+            source="scheduled_2_hourly",
+        )
+    except Exception as exc:
+        logger.warning("Schedule KPRO report capture gagal", exc_info=exc)
 
 
 async def test_kpro_report_capture(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
@@ -13253,7 +13273,34 @@ async def kirim_file_command(update: Update, context: ContextTypes.DEFAULT_TYPE)
 TACTICAL_LOGIN_SESSIONS: dict[str, TacticalLoginSession] = {}
 BIMA_LOGIN_SESSIONS: dict[str, BimaLoginSession] = {}
 KPRO_LOGIN_SESSIONS: dict[str, KproLoginSession] = {}
-SESSION_WATCHDOG_LAST_STATUSES: dict[str, str] = {}
+def load_session_watchdog_statuses() -> dict[str, str]:
+    try:
+        if SESSION_WATCHDOG_STATE_FILE.exists():
+            payload = json.loads(SESSION_WATCHDOG_STATE_FILE.read_text(encoding="utf-8"))
+            statuses = payload.get("statuses") if isinstance(payload, dict) else None
+            if isinstance(statuses, dict):
+                return {str(key): str(value) for key, value in statuses.items()}
+    except Exception as exc:
+        logger.warning("Gagal membaca state session watchdog", exc_info=exc)
+    return {}
+
+
+def save_session_watchdog_statuses(statuses: dict[str, str]) -> None:
+    try:
+        SESSION_WATCHDOG_STATE_FILE.parent.mkdir(parents=True, exist_ok=True)
+        SESSION_WATCHDOG_STATE_FILE.write_text(
+            json.dumps(
+                {"statuses": statuses, "updated_at": datetime.now(LOCAL_TIMEZONE).isoformat()},
+                ensure_ascii=False,
+                indent=2,
+            ),
+            encoding="utf-8",
+        )
+    except Exception as exc:
+        logger.warning("Gagal menyimpan state session watchdog", exc_info=exc)
+
+
+SESSION_WATCHDOG_LAST_STATUSES: dict[str, str] = load_session_watchdog_statuses()
 SESSION_WATCHDOG_LOCK = asyncio.Lock()
 
 
@@ -17334,10 +17381,11 @@ async def send_session_watchdog_alerts(context: ContextTypes.DEFAULT_TYPE) -> No
         for result in results:
             key = result["key"]
             status = result["status"]
+            status_class = "success" if status == "success" else "unhealthy"
             previous_status = SESSION_WATCHDOG_LAST_STATUSES.get(key)
-            SESSION_WATCHDOG_LAST_STATUSES[key] = status
+            SESSION_WATCHDOG_LAST_STATUSES[key] = status_class
 
-            should_alert_expired = status != "success" and previous_status != status
+            should_alert_expired = status_class == "unhealthy" and previous_status != "unhealthy"
             should_alert_recovery = (
                 status == "success"
                 and SESSION_WATCHDOG_NOTIFY_RECOVERY
@@ -17364,6 +17412,8 @@ async def send_session_watchdog_alerts(context: ContextTypes.DEFAULT_TYPE) -> No
                 except Exception as exc:
                     logger.warning("Gagal mengirim session watchdog ke %s", chat_id, exc_info=exc)
 
+        save_session_watchdog_statuses(SESSION_WATCHDOG_LAST_STATUSES)
+
         await log_bot_usage(
             None,
             "SESSION_WATCHDOG",
@@ -17382,7 +17432,9 @@ async def _send_wfm_auto_download_unlocked(context: ContextTypes.DEFAULT_TYPE) -
     if not target_chat_ids:
         return
 
-    capture_report = not context.job or str(context.job.name or "").endswith("35")
+    # Scheduled sync only refreshes data. Telegram capture has one dedicated
+    # two-hour scheduler to prevent duplicate reports from WFM, KPRO and watcher.
+    capture_report = context.job is None
     try:
         dynamic_start, dynamic_end = reporting_sync_date_range(WFM_DATE_START)
         if BIMA_LOGIN_SESSIONS:
@@ -17556,7 +17608,7 @@ async def send_kpro_auto_update(context: ContextTypes.DEFAULT_TYPE) -> None:
             return
         try:
             dynamic_start, dynamic_end = reporting_sync_date_range(KPRO_DEFAULT_DATE_START)
-            capture_report = not context.job or str(context.job.name or "").endswith("45")
+            capture_report = context.job is None
             queued = await asyncio.to_thread(
                 postgres_store.enqueue_integration_job,
                 {
@@ -17707,7 +17759,7 @@ async def send_kpro_auto_update(context: ContextTypes.DEFAULT_TYPE) -> None:
             except Exception as exc:
                 logger.warning("Gagal mengirim auto KPRO ke %s", chat_id, exc_info=exc)
 
-        if not sync_error and sync_result and sync_result.get("enabled") is not False:
+        if context.job is None and not sync_error and sync_result and sync_result.get("enabled") is not False:
             try:
                 await send_kpro_report_capture_to_targets(
                     context.bot,
@@ -18126,8 +18178,17 @@ def register_reminder_jobs(app: Application) -> None:
             name="tactical_attendance_sync",
         )
 
+    if KPRO_REPORT_CAPTURE_ENABLED and KPRO_REPORT_CAPTURE_SCHEDULED_ENABLED:
+        for hour in KPRO_REPORT_CAPTURE_HOURS:
+            app.job_queue.run_daily(
+                scheduled_kpro_report_capture_job,
+                time=dt_time(hour=hour, minute=0, second=0, tzinfo=LOCAL_TIMEZONE),
+                name=f"kpro_report_capture_{hour:02d}00",
+            )
+
     if (
         KPRO_REPORT_CAPTURE_ENABLED
+        and not KPRO_REPORT_CAPTURE_SCHEDULED_ENABLED
         and KPRO_REPORT_CAPTURE_WATCH_ENABLED
         and KPRO_REPORT_CAPTURE_TARGET_CHAT_IDS
     ):
