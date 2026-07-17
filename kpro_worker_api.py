@@ -21,6 +21,7 @@ def init_kpro_worker_api(app: Flask, bot_module: Any, store: Any) -> set[str]:
         "kpro_worker_claim",
         "kpro_worker_complete",
         "kpro_worker_fail",
+        "kpro_worker_heartbeat",
         "kpro_worker_recover",
         "kpro_worker_persist",
     }
@@ -90,6 +91,17 @@ def init_kpro_worker_api(app: Flask, bot_module: Any, store: Any) -> set[str]:
             stale_minutes=max(5, int(data.get("stale_minutes") or 45))
         )
         return jsonify({"ok": True, "recovered": int(recovered or 0)})
+
+    @app.post("/api/internal/kpro-worker/heartbeat")
+    def kpro_worker_heartbeat():
+        if not authorized():
+            return reject()
+        data = payload()
+        updated = store.heartbeat_integration_job(
+            int(data.get("job_id") or 0),
+            str(data.get("worker_id") or ""),
+        )
+        return jsonify({"ok": True, "updated": bool(updated)})
 
     @app.post("/api/internal/kpro-worker/persist")
     def kpro_worker_persist():

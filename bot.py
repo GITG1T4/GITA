@@ -4255,6 +4255,29 @@ def looks_like_html_table(file_path: Path) -> bool:
 def load_html_table_values(file_path: Path) -> list[list[Any]]:
     raw = file_path.read_bytes()
     text = raw.decode("utf-8-sig", errors="replace")
+
+    # KPRO exports an HTML table with an .xls extension. Feeding a 20-30 MB
+    # export character-by-character through HTMLParser can take many minutes
+    # and makes the VPN worker appear stuck. Its rows/cells are regular, so use
+    # a compiled block parser first and retain HTMLParser as a compatibility
+    # fallback for unusual exports.
+    row_pattern = re.compile(r"<tr\b[^>]*>(.*?)</tr\s*>", re.IGNORECASE | re.DOTALL)
+    cell_pattern = re.compile(r"<t[dh]\b[^>]*>(.*?)</t[dh]\s*>", re.IGNORECASE | re.DOTALL)
+    br_pattern = re.compile(r"<br\s*/?>", re.IGNORECASE)
+    tag_pattern = re.compile(r"<[^>]+>")
+    rows: list[list[Any]] = []
+    for row_html in row_pattern.findall(text):
+        row = []
+        for cell_html in cell_pattern.findall(row_html):
+            cell_text = br_pattern.sub("\n", cell_html)
+            cell_text = tag_pattern.sub("", cell_text)
+            cell_text = " ".join(unescape(cell_text).split())
+            row.append(normalize_wfm_sheet_cell(cell_text))
+        if row and not is_empty_wfm_row(row):
+            rows.append(row)
+    if rows:
+        return normalize_table_rows(rows)
+
     parser = SimpleHTMLTableParser()
     parser.feed(text)
     parser.close()
@@ -14130,12 +14153,13 @@ async def bima_login_command(update: Update, context: ContextTypes.DEFAULT_TYPE)
 
     if result.status == "success":
         context.user_data.pop("bima_session_id", None)
+        await cleanup_bima_session(session_key)
         await update.message.reply_text(
             "✅ Session B.I.M.A/WFM sudah aktif.\n"
-            "Sekarang /downloadwfm bisa memakai browser/session yang sama tanpa login ulang.\n"
-            "Kalau sudah selesai, gunakan /bimaclose."
+            "Session sudah disimpan ke profil browser dan browser ditutup normal.\n"
+            "Sekarang /downloadwfm dapat memakai session tersimpan tanpa login ulang."
         )
-        await log_bot_usage(update, "/bimalogin", status="SUCCESS", detail="Session WFM aktif dan tetap terbuka", bot=context.bot)
+        await log_bot_usage(update, "/bimalogin", status="SUCCESS", detail="Session WFM tersimpan dan browser ditutup normal", bot=context.bot)
         return ConversationHandler.END
 
     if result.status == "otp_required":
@@ -14202,12 +14226,13 @@ async def bima_otp_input(update: Update, context: ContextTypes.DEFAULT_TYPE) -> 
                     f"Detail: {sync_error[:500]}"
                 )
             context.user_data.pop("bima_session_id", None)
+            await cleanup_bima_session(str(session_key))
             await update.message.reply_text(
-                "✅ Session B.I.M.A tetap aktif.\n"
-                "Kamu bisa pakai /downloadwfm lagi tanpa login ulang selama browser/session belum ditutup.\n"
-                "Kalau sudah selesai, gunakan /bimaclose."
+                "✅ Session B.I.M.A sudah disimpan.\n"
+                "Browser ditutup normal untuk menyimpan cookie dan menghemat memori.\n"
+                "Kamu bisa memakai /downloadwfm lagi tanpa login ulang selama cookie masih berlaku."
             )
-            await log_bot_usage(update, "/bimalogin", status="SUCCESS", detail="Login dan download WFM selesai, session tetap aktif", bot=context.bot)
+            await log_bot_usage(update, "/bimalogin", status="SUCCESS", detail="Login dan download WFM selesai, session disimpan", bot=context.bot)
             return ConversationHandler.END
         except Exception as exc:
             logger.exception("Login B.I.M.A berhasil tetapi download WFM gagal", exc_info=exc)
@@ -14216,9 +14241,11 @@ async def bima_otp_input(update: Update, context: ContextTypes.DEFAULT_TYPE) -> 
                 screenshot_path = await session.capture_page("bima_download_failed")
             except Exception:
                 screenshot_path = None
+            await cleanup_bima_session(str(session_key))
+            context.user_data.pop("bima_session_id", None)
             message = (
                 "⚠️ Login B.I.M.A berhasil, tapi download WFM belum selesai.\n"
-                "Browser saya biarkan terbuka untuk dicek.\n\n"
+                "Session sudah disimpan dan browser ditutup normal.\n\n"
                 f"Detail: {str(exc)[:700]}"
             )
             if screenshot_path and screenshot_path.exists():
@@ -17438,25 +17465,16 @@ async def _send_wfm_auto_download_unlocked(context: ContextTypes.DEFAULT_TYPE) -
     try:
         dynamic_start, dynamic_end = reporting_sync_date_range(WFM_DATE_START)
         if BIMA_LOGIN_SESSIONS:
-            session_key, active_session = next(iter(BIMA_LOGIN_SESSIONS.items()))
-            batch_dir = get_wfm_download_dir() / datetime.now(LOCAL_TIMEZONE).strftime("%Y%m%d_%H%M%S")
-            file_path = await active_session.download_workorders(
-                date_start=dynamic_start,
-                date_end=dynamic_end,
-                region_site=WFM_REGION_SITE,
-                download_dir=batch_dir,
-                timeout_ms=WFM_PAGE_TIMEOUT_SECONDS * 1000,
-            )
-            source_label = f"AUTO WFM SCHEDULER SESSION {session_key}"
-        else:
-            file_path, _ = await run_wfm_download(
-                date_start=dynamic_start,
-                date_end=dynamic_end,
-                region_site=WFM_REGION_SITE,
-                headless=WFM_HEADLESS,
-                fail_if_login_required=True,
-            )
-            source_label = "AUTO WFM SCHEDULER"
+            logger.info("Auto WFM dilewati karena login BIMA interaktif sedang aktif")
+            return
+        file_path, _ = await run_wfm_download(
+            date_start=dynamic_start,
+            date_end=dynamic_end,
+            region_site=WFM_REGION_SITE,
+            headless=WFM_HEADLESS,
+            fail_if_login_required=True,
+        )
+        source_label = "AUTO WFM SCHEDULER"
 
         caption = build_wfm_download_caption(
             source_label,

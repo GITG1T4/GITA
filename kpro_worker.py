@@ -68,6 +68,7 @@ TELEGRAM_UPLOAD_ATTEMPTS = max(1, min(env_int("KPRO_TELEGRAM_UPLOAD_ATTEMPTS", 2
 WORKER_API_BASE_URL = os.getenv("KPRO_WORKER_API_BASE_URL", "").strip().rstrip("/")
 WORKER_API_TOKEN = os.getenv("KPRO_WORKER_API_TOKEN", "").strip()
 WORKER_API_TIMEOUT_SECONDS = max(10, env_int("KPRO_WORKER_API_TIMEOUT_SECONDS", 180))
+HEARTBEAT_SECONDS = max(10, env_int("KPRO_WORKER_HEARTBEAT_SECONDS", 30))
 WORKER_LOCK_HANDLE: Any = None
 
 
@@ -197,6 +198,29 @@ def recover_jobs() -> int:
             or 0
         )
     return postgres_store.recover_stale_integration_jobs(stale_minutes=STALE_MINUTES)
+
+
+def heartbeat_job(job_id: int) -> bool:
+    if WORKER_API_BASE_URL:
+        return bool(
+            worker_api_request(
+                "/api/internal/kpro-worker/heartbeat",
+                {"worker_id": WORKER_ID, "job_id": job_id},
+            ).get("updated")
+        )
+    return postgres_store.heartbeat_integration_job(job_id, WORKER_ID)
+
+
+async def keep_job_alive(job_id: int) -> None:
+    """Keep long browser, XLS parsing and database stages from becoming stale."""
+    while True:
+        await asyncio.sleep(HEARTBEAT_SECONDS)
+        try:
+            updated = await asyncio.to_thread(heartbeat_job, job_id)
+            if not updated:
+                logger.warning("Heartbeat KPRO job #%s tidak memperbarui antrean", job_id)
+        except Exception:
+            logger.warning("Heartbeat KPRO job #%s gagal", job_id, exc_info=True)
 
 
 def persist_kpro_to_primary_database(values: list[list[Any]], payload: dict[str, Any]) -> dict[str, Any]:
@@ -350,8 +374,16 @@ async def process_kpro_job(telegram_bot: Bot, job: dict[str, Any]) -> dict[str, 
     sync_result: dict[str, Any] | None = None
     sync_error: str | None = None
     if result.download_path and result.download_path.exists():
+        logger.info(
+            "KPRO job #%s file terunduh: %s (%.1f MB); membaca XLS",
+            job_id,
+            result.download_path.name,
+            result.download_path.stat().st_size / (1024 * 1024),
+        )
         values = await asyncio.to_thread(bot_app.load_wfm_xlsx_values, result.download_path)
+        logger.info("KPRO job #%s XLS terbaca %s baris; menyimpan ke ArenHost", job_id, len(values))
         db_result = await asyncio.to_thread(persist_kpro_to_primary_database, values, payload)
+        logger.info("KPRO job #%s tersimpan ke ArenHost: %s", job_id, db_result)
         if bot_app.KPRO_SYNC_TO_GSHEET:
             sync_result, sync_error = await bot_app.run_gsheet_sync_with_retry(
                 "KPRO", bot_app.sync_kpro_values_to_gsheet, values
@@ -500,6 +532,7 @@ async def run_worker() -> None:
                     await asyncio.sleep(POLL_SECONDS)
                     continue
                 logger.info("Memproses KPRO job #%s attempt=%s", job["id"], job["attempts"])
+                heartbeat_task = asyncio.create_task(keep_job_alive(int(job["id"])))
                 try:
                     result = await process_kpro_job(telegram_bot, job)
                     await asyncio.to_thread(complete_job, int(job["id"]), result)
@@ -550,6 +583,12 @@ async def run_worker() -> None:
                                 )
                             except TelegramError:
                                 pass
+                finally:
+                    heartbeat_task.cancel()
+                    try:
+                        await heartbeat_task
+                    except asyncio.CancelledError:
+                        pass
             except KeyboardInterrupt:
                 raise
             except Exception:
