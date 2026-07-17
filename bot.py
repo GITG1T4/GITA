@@ -14201,16 +14201,21 @@ async def bima_otp_input(update: Update, context: ContextTypes.DEFAULT_TYPE) -> 
     if result.status == "success":
         await update.message.reply_text(
             "✅ Login B.I.M.A/WFM berhasil.\n"
-            "Saya lanjutkan download WFM di browser yang sama. Jangan tutup browser sampai file selesai dikirim."
+            "Session sedang disimpan. Download WFM dilanjutkan oleh proses terpisah agar bot tetap hidup."
         )
+        # Persist the authenticated browser profile before starting the heavy
+        # export. Running the export in a child process isolates Chromium and a
+        # large WFM file from the Telegram bot; an OOM/browser crash can no
+        # longer kill the conversation handler together with the download.
+        await cleanup_bima_session(str(session_key))
+        context.user_data.pop("bima_session_id", None)
         try:
-            batch_dir = get_wfm_download_dir() / datetime.now(LOCAL_TIMEZONE).strftime("%Y%m%d_%H%M%S")
-            file_path = await session.download_workorders(
+            file_path, _ = await run_wfm_download(
                 date_start=WFM_DATE_START,
                 date_end=WFM_DATE_END,
                 region_site=WFM_REGION_SITE,
-                download_dir=batch_dir,
-                timeout_ms=WFM_PAGE_TIMEOUT_SECONDS * 1000,
+                headless=WFM_HEADLESS,
+                fail_if_login_required=True,
             )
             caption = build_wfm_download_caption(
                 "B.I.M.A LOGIN OTOMATIS",
@@ -14225,8 +14230,6 @@ async def bima_otp_input(update: Update, context: ContextTypes.DEFAULT_TYPE) -> 
                     "⚠️ File WFM sudah terkirim, tapi sync ke Google Sheet belum berhasil.\n"
                     f"Detail: {sync_error[:500]}"
                 )
-            context.user_data.pop("bima_session_id", None)
-            await cleanup_bima_session(str(session_key))
             await update.message.reply_text(
                 "✅ Session B.I.M.A sudah disimpan.\n"
                 "Browser ditutup normal untuk menyimpan cookie dan menghemat memori.\n"
@@ -14236,23 +14239,12 @@ async def bima_otp_input(update: Update, context: ContextTypes.DEFAULT_TYPE) -> 
             return ConversationHandler.END
         except Exception as exc:
             logger.exception("Login B.I.M.A berhasil tetapi download WFM gagal", exc_info=exc)
-            screenshot_path = None
-            try:
-                screenshot_path = await session.capture_page("bima_download_failed")
-            except Exception:
-                screenshot_path = None
-            await cleanup_bima_session(str(session_key))
-            context.user_data.pop("bima_session_id", None)
             message = (
                 "⚠️ Login B.I.M.A berhasil, tapi download WFM belum selesai.\n"
                 "Session sudah disimpan dan browser ditutup normal.\n\n"
                 f"Detail: {str(exc)[:700]}"
             )
-            if screenshot_path and screenshot_path.exists():
-                with screenshot_path.open("rb") as photo:
-                    await update.message.reply_photo(photo=photo, caption=message[:1000])
-            else:
-                await update.message.reply_text(message)
+            await update.message.reply_text(message)
             return ConversationHandler.END
 
     if result.status == "otp_required":
