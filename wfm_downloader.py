@@ -1,4 +1,5 @@
 import argparse
+import json
 import os
 import re
 import sys
@@ -72,6 +73,11 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument(
         "--user-data-dir",
         default=os.getenv("WFM_USER_DATA_DIR", ".wfm-browser").strip() or ".wfm-browser",
+    )
+    parser.add_argument(
+        "--storage-state",
+        default=os.getenv("WFM_STORAGE_STATE", ".wfm-browser/storage_state.json").strip()
+        or ".wfm-browser/storage_state.json",
     )
     parser.add_argument(
         "--browser",
@@ -1503,6 +1509,7 @@ def download_workorders(args: argparse.Namespace) -> Path:
         raise RuntimeError("WFM_WORKORDER_URL belum diisi.")
 
     user_data_dir = resolve_path(args.user_data_dir)
+    storage_state_path = resolve_path(args.storage_state)
     download_dir = resolve_path(args.download_dir)
     download_dir.mkdir(parents=True, exist_ok=True)
     timeout_ms = max(args.timeout, 10) * 1000
@@ -1545,6 +1552,28 @@ def download_workorders(args: argparse.Namespace) -> Path:
             launch_options.pop("channel", None)
             context = playwright.chromium.launch_persistent_context(**launch_options)
         page = context.pages[0] if context.pages else context.new_page()
+        if storage_state_path.exists():
+            try:
+                saved_state = json.loads(storage_state_path.read_text(encoding="utf-8"))
+                cookies = saved_state.get("cookies") if isinstance(saved_state, dict) else None
+                if isinstance(cookies, list) and cookies:
+                    context.add_cookies(cookies)
+                    print(f"Memuat {len(cookies)} cookie session WFM tersimpan.")
+                origins = saved_state.get("origins") if isinstance(saved_state, dict) else None
+                if isinstance(origins, list) and origins:
+                    local_storage_by_origin = {
+                        str(item.get("origin") or ""): item.get("localStorage") or []
+                        for item in origins
+                        if isinstance(item, dict) and item.get("origin")
+                    }
+                    encoded_state = json.dumps(local_storage_by_origin, ensure_ascii=False)
+                    context.add_init_script(
+                        "const state = " + encoded_state + ";"
+                        "const entries = state[location.origin] || [];"
+                        "for (const item of entries) localStorage.setItem(item.name, item.value);"
+                    )
+            except Exception as exc:
+                print(f"Storage state WFM tidak dapat dimuat: {exc}")
         def dismiss_dialog(dialog) -> None:
             try:
                 dialog.dismiss()

@@ -35,6 +35,7 @@ class BimaLoginSession:
         password: str,
         user_data_dir: Path,
         screenshot_dir: Path,
+        storage_state_path: Path | None = None,
         browser_name: str = "edge",
         headless: bool = True,
         timeout_ms: int = 120_000,
@@ -46,6 +47,7 @@ class BimaLoginSession:
         self.username = username
         self.password = password
         self.user_data_dir = Path(user_data_dir)
+        self.storage_state_path = Path(storage_state_path) if storage_state_path else self.user_data_dir / "storage_state.json"
         self.screenshot_dir = Path(screenshot_dir)
         self.browser_name = (browser_name or "edge").strip().lower()
         self.headless = headless
@@ -193,6 +195,11 @@ class BimaLoginSession:
 
     async def close(self) -> None:
         if self.context is not None:
+            try:
+                self.storage_state_path.parent.mkdir(parents=True, exist_ok=True)
+                await self.context.storage_state(path=str(self.storage_state_path))
+            except Exception:
+                pass
             try:
                 await self.context.close()
             except Exception:
