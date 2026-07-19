@@ -3245,6 +3245,24 @@ def bima_kpro_report_page() -> str:
     report, page, data_warnings, bima_count, kpro_count = _build_bima_kpro_report_from_args()
     reporting_periods = postgres_store.list_reporting_periods() if postgres_store else []
     latest_runs = postgres_store.fetch_latest_integration_runs() if postgres_store else {}
+    successful_runs = postgres_store.fetch_integration_runs(status="SUCCESS", limit=200) if postgres_store else []
+
+    def latest_run_text(names: tuple[str, ...]) -> str:
+        accepted = set(names)
+        candidates = [
+            row
+            for row in successful_runs
+            if str(row.get("integration") or "").strip().upper() in accepted
+        ]
+        if not candidates:
+            return "Belum ada"
+        latest = max(
+            candidates,
+            key=lambda row: row.get("run_time") or datetime.min.replace(tzinfo=LOCAL_TIMEZONE),
+        )
+        run_time = latest.get("run_time")
+        return run_time.strftime("%d/%m/%Y %H:%M") if run_time else "Belum ada"
+
     return render_template(
         "bima_kpro_report.html",
         **page,
@@ -3254,6 +3272,12 @@ def bima_kpro_report_page() -> str:
         kpro_count=kpro_count,
         reporting_periods=reporting_periods,
         latest_runs=latest_runs,
+        bima_last_update=latest_run_text(
+            ("BIMA", "WFM", "BIMA/WFM", "WFM/BIMA", "WFM_DOWNLOAD", "BIMA_DOWNLOAD", "AUTO_WFM_DOWNLOAD")
+        ),
+        kpro_last_update=latest_run_text(
+            ("KPRO", "KPRO_DOWNLOAD", "KPRO_ENDSTATE", "KPRO_ENDSTATED", "KPRO_FULFILLMENT_ENDSTATE", "AUTO_KPRO_UPDATE")
+        ),
     )
 
 

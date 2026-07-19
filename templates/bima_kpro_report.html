@@ -82,6 +82,8 @@
             <div class="screen-row"><span class="screen-label">Tanggal report</span><strong>{{ report.date.strftime('%d/%m/%Y') }}</strong></div>
             <div class="screen-row"><span class="screen-label">Target minimal</span><strong>{{ pct(report.target_rate * 100) }}</strong></div>
             <div class="screen-row"><span class="screen-label">Data terbaca</span><strong>BIMA {{ num(bima_count) }} · KPRO {{ num(kpro_count) }}</strong></div>
+            <div class="screen-row"><span class="screen-label">Update BIMA</span><strong>{{ bima_last_update }}</strong></div>
+            <div class="screen-row"><span class="screen-label">Update KPRO</span><strong>{{ kpro_last_update }}</strong></div>
         </div>
     </section>
 
