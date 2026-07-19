@@ -340,6 +340,8 @@ def mark_db_write_error(exc: Exception, label: str = "PostgreSQL ArenHost write"
 
 
 WFM_AUTO_DOWNLOAD_ENABLED = parse_env_bool("WFM_AUTO_DOWNLOAD_ENABLED", True)
+WFM_SESSION_KEEPALIVE_ENABLED = parse_env_bool("WFM_SESSION_KEEPALIVE_ENABLED", True)
+WFM_SESSION_KEEPALIVE_MINUTES = max(5, parse_env_int("WFM_SESSION_KEEPALIVE_MINUTES", 10))
 WFM_AUTO_DOWNLOAD_MINUTE = parse_env_int("WFM_AUTO_DOWNLOAD_MINUTE", 5)
 WFM_AUTO_DOWNLOAD_HOURS = parse_env_hour_tuple(
     "WFM_AUTO_DOWNLOAD_HOURS",
@@ -5693,6 +5695,38 @@ async def run_wfm_download(
         )
 
     return downloaded_files[0], combined_output
+
+
+async def run_wfm_session_keepalive() -> str:
+    script_path = Path(__file__).resolve().parent / "wfm_downloader.py"
+    command = [
+        sys.executable,
+        str(script_path),
+        "--browser",
+        WFM_BROWSER,
+        "--session-only",
+        "--fail-if-login-required",
+    ]
+    if WFM_HEADLESS:
+        command.append("--headless")
+    process = await asyncio.create_subprocess_exec(
+        *command,
+        cwd=str(script_path.parent),
+        stdout=asyncio.subprocess.PIPE,
+        stderr=asyncio.subprocess.PIPE,
+    )
+    stdout_bytes, stderr_bytes = await process.communicate()
+    output = "\n".join(
+        part
+        for part in (
+            stdout_bytes.decode("utf-8", errors="replace").strip(),
+            stderr_bytes.decode("utf-8", errors="replace").strip(),
+        )
+        if part
+    )
+    if process.returncode != 0:
+        raise RuntimeError(output or "Keepalive session WFM gagal tanpa detail.")
+    return output
 
 
 def get_active_bima_session_for_update(update: Update) -> tuple[str | None, BimaLoginSession | None]:
@@ -17543,6 +17577,17 @@ async def send_wfm_auto_download(context: ContextTypes.DEFAULT_TYPE) -> None:
         await _send_wfm_auto_download_unlocked(context)
 
 
+async def keep_wfm_session_alive(context: ContextTypes.DEFAULT_TYPE) -> None:
+    if WFM_SYNC_LOCK.locked() or BIMA_LOGIN_SESSIONS:
+        return
+    async with WFM_SYNC_LOCK:
+        try:
+            output = await run_wfm_session_keepalive()
+            logger.info("Keepalive session WFM berhasil: %s", output.splitlines()[-1:] or "ok")
+        except Exception as exc:
+            logger.warning("Keepalive session WFM gagal: %s", str(exc)[:500])
+
+
 async def process_manual_wfm_sync_jobs(context: ContextTypes.DEFAULT_TYPE) -> None:
     if WFM_SYNC_LOCK.locked() or postgres_store is None or not postgres_store.is_write_enabled():
         return
@@ -18143,6 +18188,13 @@ def register_reminder_jobs(app: Application) -> None:
                     time=dt_time(hour=hour, minute=minute, second=0, tzinfo=LOCAL_TIMEZONE),
                     name=f"wfm_auto_download_{hour:02d}{minute:02d}",
                 )
+        if WFM_SESSION_KEEPALIVE_ENABLED:
+            app.job_queue.run_repeating(
+                keep_wfm_session_alive,
+                interval=WFM_SESSION_KEEPALIVE_MINUTES * 60,
+                first=180,
+                name="wfm_session_keepalive",
+            )
 
     if postgres_store is not None and postgres_store.is_write_enabled():
         app.job_queue.run_repeating(

@@ -80,6 +80,11 @@ def parse_args() -> argparse.Namespace:
         or ".wfm-browser/storage_state.json",
     )
     parser.add_argument(
+        "--session-only",
+        action="store_true",
+        help="Validasi/perbarui session WFM tanpa menjalankan Show dan download file.",
+    )
+    parser.add_argument(
         "--browser",
         default=os.getenv("WFM_BROWSER", "edge").strip().lower() or "edge",
         choices=["edge", "chrome", "chromium"],
@@ -1497,7 +1502,18 @@ def save_debug_artifacts(page, download_dir: Path, label: str) -> None:
         print(f"Gagal menyimpan screenshot debug: {exc}")
 
 
-def safe_context_close(context) -> None:
+def save_storage_state(context, storage_state_path: Path) -> None:
+    try:
+        storage_state_path.parent.mkdir(parents=True, exist_ok=True)
+        context.storage_state(path=str(storage_state_path))
+        print(f"Storage state WFM diperbarui: {storage_state_path}")
+    except Exception as exc:
+        print(f"Gagal memperbarui storage state WFM: {exc}")
+
+
+def safe_context_close(context, storage_state_path: Path | None = None) -> None:
+    if storage_state_path is not None:
+        save_storage_state(context, storage_state_path)
     try:
         context.close()
     except Exception as exc:
@@ -1614,6 +1630,12 @@ def download_workorders(args: argparse.Namespace) -> Path:
                     "Sesi belum aktif, OTP belum selesai, atau akun belum punya akses Workorder."
                 )
 
+            if args.session_only:
+                save_storage_state(context, storage_state_path)
+                print("Session WFM masih aktif; keepalive selesai tanpa download.")
+                safe_context_close(context)
+                return storage_state_path
+
             apply_filters(page, args)
             click_show_button(page)
             try:
@@ -1665,7 +1687,7 @@ def download_workorders(args: argparse.Namespace) -> Path:
             if args.keep_open:
                 print("Browser dibiarkan terbuka sesuai permintaan.")
                 input("Tekan Enter untuk menutup browser...")
-            safe_context_close(context)
+            safe_context_close(context, storage_state_path)
             return target_path
         except Exception:
             save_debug_artifacts(page, download_dir, "wfm_error")
