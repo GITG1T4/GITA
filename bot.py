@@ -5682,7 +5682,12 @@ async def run_wfm_download(
     combined_output = "\n".join(part for part in [stdout_text, stderr_text] if part).strip()
 
     if process.returncode != 0:
-        raise RuntimeError(combined_output or "Proses download WFM gagal tanpa detail error.")
+        if not combined_output:
+            raise RuntimeError(
+                f"Proses download WFM berhenti dengan exit code {process.returncode}. "
+                "Kemungkinan Chromium dihentikan oleh batas resource hosting."
+            )
+        raise RuntimeError(combined_output)
 
     downloaded_files = sorted(
         [path for path in batch_dir.iterdir() if path.is_file()],
@@ -5727,6 +5732,22 @@ async def run_wfm_session_keepalive() -> str:
     if process.returncode != 0:
         raise RuntimeError(output or "Keepalive session WFM gagal tanpa detail.")
     return output
+
+
+async def run_wfm_download_exclusive(**kwargs: Any) -> tuple[Path, str]:
+    if BROWSER_AUTOMATION_LOCK.locked():
+        raise RuntimeError(
+            "Otomasi browser lain masih berjalan. Tunggu proses sebelumnya selesai lalu coba lagi."
+        )
+    async with BROWSER_AUTOMATION_LOCK:
+        return await run_wfm_download(**kwargs)
+
+
+async def run_wfm_session_keepalive_exclusive() -> str:
+    if BROWSER_AUTOMATION_LOCK.locked():
+        return "Keepalive dilewati karena otomasi browser lain sedang berjalan."
+    async with BROWSER_AUTOMATION_LOCK:
+        return await run_wfm_session_keepalive()
 
 
 def get_active_bima_session_for_update(update: Update) -> tuple[str | None, BimaLoginSession | None]:
@@ -13180,6 +13201,12 @@ async def download_wfm_command(update: Update, context: ContextTypes.DEFAULT_TYP
         await update.message.reply_text("⛔ Menu ini khusus owner.")
         return
 
+    if BROWSER_AUTOMATION_LOCK.locked():
+        await update.message.reply_text(
+            "⏳ Browser sedang dipakai proses lain. Tunggu proses sebelumnya selesai lalu jalankan /downloadwfm lagi."
+        )
+        return
+
     date_start, date_end, region_site = parse_wfm_command_args(context.args)
     command_detail = " | ".join(value for value in [date_start, date_end, region_site] if value)
     await log_bot_usage(update, "/downloadwfm", detail=command_detail, bot=context.bot)
@@ -13202,7 +13229,7 @@ async def download_wfm_command(update: Update, context: ContextTypes.DEFAULT_TYP
             )
             source_label = f"BOT /downloadwfm SESSION {active_session_key}"
         else:
-            file_path, _ = await run_wfm_download(
+            file_path, _ = await run_wfm_download_exclusive(
                 date_start=date_start,
                 date_end=date_end,
                 region_site=region_site,
@@ -14142,6 +14169,12 @@ async def bima_login_command(update: Update, context: ContextTypes.DEFAULT_TYPE)
         await update.message.reply_text("⛔ Menu ini khusus owner.")
         return ConversationHandler.END
 
+    if BROWSER_AUTOMATION_LOCK.locked():
+        await update.message.reply_text(
+            "⏳ Browser sedang dipakai proses lain. Tunggu proses selesai lalu jalankan /bimalogin lagi."
+        )
+        return ConversationHandler.END
+
     if update.effective_chat is None or update.effective_chat.type != "private":
         await update.message.reply_text(
             "🔒 Login B.I.M.A/WFM hanya boleh dijalankan lewat chat private owner, bukan grup."
@@ -14244,7 +14277,7 @@ async def bima_otp_input(update: Update, context: ContextTypes.DEFAULT_TYPE) -> 
         await cleanup_bima_session(str(session_key))
         context.user_data.pop("bima_session_id", None)
         try:
-            file_path, _ = await run_wfm_download(
+            file_path, _ = await run_wfm_download_exclusive(
                 date_start=WFM_DATE_START,
                 date_end=WFM_DATE_END,
                 region_site=WFM_REGION_SITE,
@@ -17426,10 +17459,10 @@ async def send_session_watchdog_alerts(context: ContextTypes.DEFAULT_TYPE) -> No
     if not target_chat_ids:
         return
 
-    if SESSION_WATCHDOG_LOCK.locked():
+    if SESSION_WATCHDOG_LOCK.locked() or BROWSER_AUTOMATION_LOCK.locked() or BIMA_LOGIN_SESSIONS:
         return
 
-    async with SESSION_WATCHDOG_LOCK:
+    async with SESSION_WATCHDOG_LOCK, BROWSER_AUTOMATION_LOCK:
         results = await run_session_watchdog_checks()
         for result in results:
             key = result["key"]
@@ -17478,6 +17511,7 @@ async def send_session_watchdog_alerts(context: ContextTypes.DEFAULT_TYPE) -> No
 
 
 WFM_SYNC_LOCK = asyncio.Lock()
+BROWSER_AUTOMATION_LOCK = asyncio.Lock()
 
 
 async def _send_wfm_auto_download_unlocked(context: ContextTypes.DEFAULT_TYPE) -> None:
@@ -17493,7 +17527,7 @@ async def _send_wfm_auto_download_unlocked(context: ContextTypes.DEFAULT_TYPE) -
         if BIMA_LOGIN_SESSIONS:
             logger.info("Auto WFM dilewati karena login BIMA interaktif sedang aktif")
             return
-        file_path, _ = await run_wfm_download(
+        file_path, _ = await run_wfm_download_exclusive(
             date_start=dynamic_start,
             date_end=dynamic_end,
             region_site=WFM_REGION_SITE,
@@ -17582,14 +17616,20 @@ async def keep_wfm_session_alive(context: ContextTypes.DEFAULT_TYPE) -> None:
         return
     async with WFM_SYNC_LOCK:
         try:
-            output = await run_wfm_session_keepalive()
+            output = await run_wfm_session_keepalive_exclusive()
             logger.info("Keepalive session WFM berhasil: %s", output.splitlines()[-1:] or "ok")
         except Exception as exc:
             logger.warning("Keepalive session WFM gagal: %s", str(exc)[:500])
 
 
 async def process_manual_wfm_sync_jobs(context: ContextTypes.DEFAULT_TYPE) -> None:
-    if WFM_SYNC_LOCK.locked() or postgres_store is None or not postgres_store.is_write_enabled():
+    if (
+        WFM_SYNC_LOCK.locked()
+        or BROWSER_AUTOMATION_LOCK.locked()
+        or BIMA_LOGIN_SESSIONS
+        or postgres_store is None
+        or not postgres_store.is_write_enabled()
+    ):
         return
     job = await asyncio.to_thread(
         postgres_store.claim_integration_job,
@@ -17602,7 +17642,7 @@ async def process_manual_wfm_sync_jobs(context: ContextTypes.DEFAULT_TYPE) -> No
         try:
             payload = job.get("payload") if isinstance(job.get("payload"), dict) else {}
             dynamic_start, dynamic_end = reporting_sync_date_range(str(payload.get("date_start") or WFM_DATE_START))
-            file_path, _ = await run_wfm_download(
+            file_path, _ = await run_wfm_download_exclusive(
                 date_start=dynamic_start,
                 date_end=dynamic_end,
                 region_site=WFM_REGION_SITE,
@@ -17875,8 +17915,12 @@ async def send_tactical_auto_summary_all(context: ContextTypes.DEFAULT_TYPE) -> 
 
 
 async def tactical_attendance_sync_job(context: ContextTypes.DEFAULT_TYPE) -> None:
+    if BROWSER_AUTOMATION_LOCK.locked() or BIMA_LOGIN_SESSIONS:
+        logger.info("Tactical attendance sync dilewati karena browser sedang dipakai")
+        return
     try:
-        imported, message = await sync_tactical_attendance_rows()
+        async with BROWSER_AUTOMATION_LOCK:
+            imported, message = await sync_tactical_attendance_rows()
         if imported:
             logger.info("Tactical attendance sync: %s", message)
         else:

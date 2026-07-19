@@ -1547,8 +1547,13 @@ def download_workorders(args: argparse.Namespace) -> Path:
         "user_data_dir": str(user_data_dir),
         "headless": args.headless,
         "accept_downloads": True,
-        "viewport": None,
-        "args": ["--start-maximized", "--window-size=1920,1080"],
+        "viewport": {"width": 1440, "height": 900},
+        "args": [
+            "--window-size=1440,900",
+            "--disable-extensions",
+            "--disable-background-networking",
+            "--renderer-process-limit=2",
+        ],
     }
     if args.browser == "edge":
         launch_options["channel"] = "msedge"
