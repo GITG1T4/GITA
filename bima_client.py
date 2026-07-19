@@ -128,7 +128,12 @@ class BimaLoginSession:
                 current_url=self.page.url,
             )
         finally:
-            await self.close()
+            # A watchdog check is read-only.  The short-lived checker context
+            # may only contain the SSO/login cookies after navigation.  Saving
+            # that partial state here overwrites the reusable WFM cookies from
+            # the real login/download context and makes the next download look
+            # logged out.
+            await self.close(save_storage_state=False)
 
     async def submit_otp(self, otp_text: str) -> BimaAuthResult:
         if self.page is None:
@@ -193,13 +198,14 @@ class BimaLoginSession:
             current_url=self.page.url,
         )
 
-    async def close(self) -> None:
+    async def close(self, *, save_storage_state: bool = True) -> None:
         if self.context is not None:
-            try:
-                self.storage_state_path.parent.mkdir(parents=True, exist_ok=True)
-                await self.context.storage_state(path=str(self.storage_state_path))
-            except Exception:
-                pass
+            if save_storage_state:
+                try:
+                    self.storage_state_path.parent.mkdir(parents=True, exist_ok=True)
+                    await self.context.storage_state(path=str(self.storage_state_path))
+                except Exception:
+                    pass
             try:
                 await self.context.close()
             except Exception:
