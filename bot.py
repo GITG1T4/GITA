@@ -383,7 +383,10 @@ def reporting_sync_date_range(configured_start: str = "") -> tuple[str, str]:
         except Exception:
             logger.warning("Gagal membaca periode ACTIVE; memakai tanggal awal konfigurasi", exc_info=True)
     return start.isoformat(), datetime.now(LOCAL_TIMEZONE).date().isoformat()
-WFM_REGION_SITE = os.getenv("WFM_REGION_SITE", "PLK,PYM,KKN,KRI,KSO")
+WFM_REGION_SITE = os.getenv(
+    "WFM_REGION_SITE",
+    "PLK,PYM,KKN,KRI,KSO,AMP,BNT,MTW,KKP,PPS,TML,PRC",
+)
 WFM_USER_DATA_DIR = Path(os.getenv("WFM_USER_DATA_DIR", ".wfm-browser"))
 WFM_BROWSER = os.getenv("WFM_BROWSER", "edge")
 WFM_HEADLESS = parse_env_bool("WFM_HEADLESS", False)
