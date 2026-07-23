@@ -13,6 +13,9 @@
 {% macro saldo_detail(value, title, service_area='', sto='', area='', manja='') -%}
     <button type="button" class="detail-number report-detail-trigger" data-metric="SALDO_WO" data-title="{{ title }}"{% if service_area %} data-service-area="{{ service_area }}"{% endif %}{% if sto %} data-sto="{{ sto }}"{% endif %}{% if area %} data-area="{{ area }}"{% endif %}{% if manja %} data-manja="{{ manja }}"{% endif %}>{{ num(value) }}</button>
 {%- endmacro %}
+{% macro trend_detail(value, title, period, service_area='', sto='') -%}
+    <button type="button" class="detail-number report-detail-trigger" data-metric="RE_HI" data-title="{{ title }}" data-re-period="{{ period }}"{% if service_area %} data-service-area="{{ service_area }}"{% endif %}{% if sto %} data-sto="{{ sto }}"{% endif %}>{{ num(value) }}</button>
+{%- endmacro %}
 
 {% block content %}
 <style>
@@ -42,6 +45,13 @@
     .age-item { padding: 14px; border: 1px solid var(--line); border-radius: 16px; background: rgba(12, 25, 38, .72); }
     .age-item strong { display: block; margin-top: 6px; font-size: 1.4rem; }
     .trend-table { min-width: 620px; }
+    .trend-section + .trend-section { margin-top: 18px; }
+    .trend-section-title { margin: 0 0 10px; font-size: .92rem; color: var(--cyan); letter-spacing: .04em; }
+    .trend-sto-table th, .trend-sto-table td { text-align: center; white-space: nowrap; }
+    .trend-sto-table th:first-child, .trend-sto-table td:first-child { text-align: left; }
+    .trend-branch-table { min-width: 760px; }
+    .status-gap { color: #ff8f8f; }
+    .status-achieved { color: #58d68d; }
     .source-note { color: var(--muted); margin: 8px 0 0; line-height: 1.55; }
     .sync-control-grid { display:grid; grid-template-columns:1fr 1fr; gap:18px; margin:20px 0; }
     .sync-buttons { display:flex; flex-wrap:wrap; gap:10px; margin-top:14px; }
@@ -175,11 +185,11 @@
         <div class="section-heading"><div><div class="eyebrow">Rekap operasional</div><h3>PS/RE per STO</h3></div><span class="pill">BRANCH PALANGKARAYA</span></div>
         <div class="table-wrap">
             <table class="report-table dense-table">
-                <thead><tr><th>Service Area / STO</th><th>RE HI</th><th>PS HI</th><th>PS/RE</th><th>WFM</th><th>Potensi</th><th>Estimasi</th><th>Estimasi %</th></tr></thead>
+                <thead><tr><th>Service Area / STO</th><th>RE HI</th><th>PS HI</th><th>PS/RE</th><th>WFM</th><th>Potensi</th><th>Estimasi</th><th>Estimasi %</th><th>Target PS {{ pct(report.target_rate * 100) }}</th><th>Gap PS</th></tr></thead>
                 <tbody>
                     {% for row in report.dashboard_rows %}
                         {% if row.row_type == 'section' %}
-                            <tr class="section-row"><td colspan="8">{{ row.label }}</td></tr>
+                            <tr class="section-row"><td colspan="10">{{ row.label }}</td></tr>
                         {% else %}
                             <tr class="{{ row.row_type }} {% if row.row_type == 'sto' and not row.re_total and not row.ps %}zero-row{% endif %}">
                                 <td>{{ row.label }}</td>
@@ -190,6 +200,8 @@
                                 <td><button type="button" class="detail-number report-detail-trigger" data-metric="POTENSI" data-title="Detail Potensi {{ row.label }}" data-service-area="{{ row.service_area }}" data-sto="{{ row.sto }}">{{ num(row.potensi_total) }}</button></td>
                                 <td><button type="button" class="detail-number report-detail-trigger" data-metric="ESTIMASI" data-title="Detail Estimasi {{ row.label }}" data-service-area="{{ row.service_area }}" data-sto="{{ row.sto }}">{{ num(row.estimasi) }}</button></td>
                                 <td><button type="button" class="detail-number report-detail-trigger" data-metric="ESTIMASI" data-title="Detail Estimasi {{ row.label }}" data-service-area="{{ row.service_area }}" data-sto="{{ row.sto }}">{{ pct(row.estimasi_pct) }}</button></td>
+                                <td>{{ num(row.target_ps) }}</td>
+                                <td><strong class="{% if row.gap_ps %}status-gap{% else %}status-achieved{% endif %}">{{ num(row.gap_ps) }}</strong></td>
                             </tr>
                         {% endif %}
                     {% endfor %}
@@ -203,8 +215,7 @@
         <div class="table-wrap"><table class="dense-table report-table"><thead><tr><th>Canonical Order ID</th><th>Service Area</th><th>STO</th><th>Final Status</th><th>Grup</th><th>Kendala</th><th>SUBERRORCODE (KPRO)</th><th>CATATAN_TEKNISI (KPRO)</th></tr></thead><tbody>{% for row in report.kendala_rows[:50] %}<tr><td>{{ row.canonical_id }}</td><td>{{ row.service_area }}</td><td>{{ row.sto }}</td><td>{{ row.final_status }}</td><td>{{ row.grup }}</td><td>{{ row.kendala }}</td><td>{{ row.suberrorcode }}</td><td>{{ row.catatan_teknisi }}</td></tr>{% else %}<tr><td colspan="8">Tidak ada CANCLWORK atau WORKFAIL pada tanggal report.</td></tr>{% endfor %}{% if report.kendala_rows %}<tr class="grand-total-row"><td colspan="7">GRAND TOTAL KENDALA WFM</td><td><button type="button" class="detail-number report-detail-trigger" data-metric="WFM" data-title="Grand Total Kendala WFM">{{ num(report.summary.kendala_total) }}</button></td></tr>{% endif %}</tbody></table></div>
     </section>
 
-    <div class="report-support-grid" style="margin-top:20px">
-    <section class="surface-card">
+    <section class="surface-card" style="margin-top:20px">
             <div class="section-heading"><div><div class="eyebrow">Order terlambat</div><h3>Umur MANJA H-</h3></div></div>
             <div class="age-grid">
                 {% for label, value in report.manja_age.items() %}<div class="age-item"><span class="metric-label">{{ label }}</span><strong>{{ num(value) }}</strong></div>{% endfor %}
@@ -212,11 +223,50 @@
             <p class="source-note">H- berarti jadwal TGL_MANJA KPRO atau Booking Date BIMA telah terlewati.</p>
     </section>
 
-    <section class="surface-card">
-            <div class="section-heading"><div><div class="eyebrow">Kumulatif harian</div><h3>Trend Waktu</h3></div></div>
-            <div class="table-wrap"><table class="trend-table dense-table"><thead><tr><th>Jam</th><th>RE</th><th>PS</th><th>Target {{ pct(report.target_rate * 100) }}</th></tr></thead><tbody>{% for item in report.trend %}<tr><td>{{ item.bucket }}</td><td>{{ num(item.re) }}</td><td>{{ num(item.ps) }}</td><td>{{ num(item.target) }}</td></tr>{% endfor %}</tbody></table></div>
+    <section class="surface-card" style="margin-top:20px">
+        <div class="section-heading"><div><div class="eyebrow">Kumulatif harian · distribusi 24 jam</div><h3>Trend Waktu RE per SA &amp; STO</h3></div><span class="pill">Date Created BIMA / DATECREATED KPRO</span></div>
+        {% for section in report.trend_sections %}
+        <div class="trend-section">
+            <h4 class="trend-section-title">{{ section.service_area }}</h4>
+            <div class="table-wrap">
+                <table class="dense-table trend-sto-table">
+                    <thead><tr><th>Periode RE</th>{% for sto in section.stos %}<th>{{ sto }}</th>{% endfor %}<th>Total RE</th></tr></thead>
+                    <tbody>
+                    {% for item in section.rows %}
+                        <tr>
+                            <td><strong>{{ item.range }}</strong><br><span class="source-note">{{ item.label }}</span></td>
+                            {% for sto in section.stos %}<td>{{ trend_detail(item.sto_counts[sto], 'RE ' ~ section.service_area ~ ' · ' ~ sto ~ ' · ' ~ item.range, item.key, section.service_area, sto) }}</td>{% endfor %}
+                            <td>{{ trend_detail(item.total, 'Total RE ' ~ section.service_area ~ ' · ' ~ item.range, item.key, section.service_area) }}</td>
+                        </tr>
+                    {% endfor %}
+                        <tr class="total-row"><td>TOTAL {{ section.service_area }}</td>{% for sto in section.stos %}<td>{{ trend_detail(section.sto_totals[sto], 'Total RE ' ~ section.service_area ~ ' · ' ~ sto, '', section.service_area, sto) }}</td>{% endfor %}<td>{{ trend_detail(section.total, 'Total RE ' ~ section.service_area, '', section.service_area) }}</td></tr>
+                    </tbody>
+                </table>
+            </div>
+        </div>
+        {% endfor %}
+
+        <div class="trend-section">
+            <h4 class="trend-section-title">REKAP BRANCH PALANGKARAYA</h4>
+            <div class="table-wrap">
+                <table class="dense-table trend-branch-table">
+                    <thead><tr><th>Periode RE</th><th>SA Muara Teweh</th><th>SA Palangkaraya</th><th>Total Branch</th><th>Persentase RE</th></tr></thead>
+                    <tbody>
+                    {% for item in report.trend_branch %}
+                        <tr><td><strong>{{ item.range }}</strong><br><span class="source-note">{{ item.label }}</span></td>
+                            <td>{{ trend_detail(item.area_counts['SA MUARA TEWEH'], 'RE SA Muara Teweh · ' ~ item.range, item.key, 'SA MUARA TEWEH') }}</td>
+                            <td>{{ trend_detail(item.area_counts['SA PALANGKARAYA'], 'RE SA Palangkaraya · ' ~ item.range, item.key, 'SA PALANGKARAYA') }}</td>
+                            <td>{{ trend_detail(item.total, 'RE Branch Palangkaraya · ' ~ item.range, item.key) }}</td><td>{{ pct(item.percent) }}</td></tr>
+                    {% endfor %}
+                        <tr class="grand-total-row"><td>TOTAL 24 JAM</td>
+                            <td>{{ trend_detail(report.trend_sections[0].total, 'Total RE SA Muara Teweh 24 jam', '', 'SA MUARA TEWEH') }}</td>
+                            <td>{{ trend_detail(report.trend_sections[1].total, 'Total RE SA Palangkaraya 24 jam', '', 'SA PALANGKARAYA') }}</td>
+                            <td>{{ trend_detail(report.dashboard_totals.re_total, 'Total RE Branch Palangkaraya 24 jam', '') }}</td><td>100,00%</td></tr>
+                    </tbody>
+                </table>
+            </div>
+        </div>
     </section>
-    </div>
 
     <dialog class="report-detail-dialog" id="reportDetailDialog">
         <div class="detail-modal-head"><div><div class="eyebrow">Detail order</div><h3 id="detailModalTitle">Detail</h3></div><div class="report-filter-actions"><a class="primary-btn" id="detailExcelLink" href="#">Download Excel</a><button type="button" class="ghost-btn detail-close" id="detailCloseButton">Tutup</button></div></div>
@@ -305,7 +355,7 @@
     const perPage = document.getElementById('detailPerPage');
     const pageInfo = document.getElementById('detailPageInfo');
     const excel = document.getElementById('detailExcelLink');
-    const state = { metric: 'RE_HI', serviceArea: '', sto: '', area: '', manja: '', page: 1, pageCount: 1, sort: 'date_created', order: 'desc' };
+    const state = { metric: 'RE_HI', serviceArea: '', sto: '', area: '', manja: '', rePeriod: '', page: 1, pageCount: 1, sort: 'date_created', order: 'desc' };
     const apiUrl = {{ url_for('bima_kpro_report_details_api')|tojson }};
     const excelUrl = {{ url_for('bima_kpro_report_details_excel')|tojson }};
     let searchTimer;
@@ -318,6 +368,7 @@
         if (state.sto) query.set('sto', state.sto); else query.delete('sto');
         if (state.area) query.set('area', state.area); else query.delete('area');
         if (state.manja) query.set('manja', state.manja); else query.delete('manja');
+        if (state.rePeriod) query.set('re_period', state.rePeriod); else query.delete('re_period');
         if (search.value.trim()) query.set('search', search.value.trim()); else query.delete('search');
         dialog.querySelectorAll('[data-filter]').forEach(control => {
             const key = `filter_${control.dataset.filter}`;
@@ -363,6 +414,7 @@
         state.sto = trigger.dataset.sto || '';
         state.area = trigger.dataset.area || '';
         state.manja = trigger.dataset.manja || '';
+        state.rePeriod = trigger.dataset.rePeriod || '';
         state.page = 1; search.value = '';
         dialog.querySelectorAll('[data-filter]').forEach(control => { control.value = ''; });
         title.textContent = `${trigger.dataset.title || 'Detail Order'} — {{ report.date.isoformat() }}`;

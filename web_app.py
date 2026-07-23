@@ -3386,6 +3386,7 @@ def _filtered_bima_kpro_detail_rows() -> tuple[list[dict[str, Any]], dict[str, A
         sto=request.args.get("sto", ""),
         area=request.args.get("area", ""),
         manja=request.args.get("manja", ""),
+        re_period=request.args.get("re_period", ""),
     )
     facet_fields = ("source", "service_area", "sto", "final_status", "manja", "crm_order_type")
     facets = {field: sorted({str(row.get(field) or "") for row in rows if row.get(field)}) for field in facet_fields}

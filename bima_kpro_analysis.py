@@ -10,7 +10,13 @@ from typing import Any
 PALANGKARAYA_STO = {"PLK", "PYM", "KKN", "KRI", "KSO"}
 STO_ORDER = ["AMP", "BNT", "PPS", "MTW", "KKP", "PRC", "TML", "KSO", "KRI", "PLK", "PYM", "KKN"]
 MANJA_COLUMNS = ["H-", "HI", "H+", "H++", "H+++ DAN SETERUSNYA"]
-TREND_BUCKETS = ["08:00", "10:00", "12:00", "14:00", "16:00", "18:00", "20:00"]
+RE_TIME_PERIODS = (
+    ("DINI_HARI", "00:00-07:00", "Dini hari"),
+    ("PAGI", "07:00-10:00", "Pagi"),
+    ("SIANG", "10:00-15:00", "Siang"),
+    ("SORE", "15:00-17:00", "Sore"),
+    ("MALAM", "17:00-00:00", "Malam"),
+)
 MUARA_TEWEH_STO = ["AMP", "BNT", "PPS", "MTW", "KKP", "PRC", "TML"]
 PALANGKARAYA_STO_ORDER = ["KSO", "KRI", "PLK", "PYM", "KKN"]
 DASHBOARD_METRIC_KEYS = (
@@ -164,15 +170,19 @@ def _split_technicians(name_text: str) -> list[str]:
     return result or ["TIDAK TERISI"]
 
 
-def _trend_bucket(dt: datetime | None) -> str | None:
+def _re_period_key(dt: datetime | None) -> str | None:
     if not dt:
         return None
     minutes = dt.hour * 60 + dt.minute
-    for label in TREND_BUCKETS:
-        hour, minute = [int(part) for part in label.split(":", 1)]
-        if minutes <= hour * 60 + minute:
-            return label
-    return TREND_BUCKETS[-1]
+    if minutes < 7 * 60:
+        return "DINI_HARI"
+    if minutes < 10 * 60:
+        return "PAGI"
+    if minutes < 15 * 60:
+        return "SIANG"
+    if minutes < 17 * 60:
+        return "SORE"
+    return "MALAM"
 
 
 def _re_bucket(dt: datetime | None) -> str:
@@ -249,6 +259,7 @@ def _build_dashboard_view(
     ps_records: list[dict[str, Any]],
     *,
     target: date,
+    target_rate: float,
 ) -> dict[str, Any]:
     sto_metrics: dict[str, dict[str, Any]] = {}
     for sto in STO_ORDER:
@@ -310,6 +321,11 @@ def _build_dashboard_view(
         muara_total,
         branch_total,
     ]
+    for row in rows:
+        if row.get("row_type") == "section":
+            continue
+        row["target_ps"] = math.ceil(row.get("re_total", 0) * target_rate)
+        row["gap_ps"] = max(0, row["target_ps"] - row.get("ps", 0))
 
     cards = [
         {
@@ -712,11 +728,63 @@ def build_bima_kpro_report(
     grand["gap"] = max(0, grand["target_ps"] - grand["ps_bima"])
     grand["ach"] = (grand["ps_bima"] / grand["re"] * 100) if grand["re"] else 0.0
 
-    trend = []
-    for label in TREND_BUCKETS:
-        re_count = sum(1 for rec in re_records if _trend_bucket(rec["re_at"]) and TREND_BUCKETS.index(_trend_bucket(rec["re_at"])) <= TREND_BUCKETS.index(label))
-        ps_count = sum(1 for rec in ps_records if _trend_bucket(rec["ps_at"]) and TREND_BUCKETS.index(_trend_bucket(rec["ps_at"])) <= TREND_BUCKETS.index(label))
-        trend.append({"bucket": label, "re": re_count, "ps": ps_count, "target": math.ceil(re_count * target_rate)})
+    trend_sections = []
+    period_keys = [period[0] for period in RE_TIME_PERIODS]
+    for service_area, stos in (
+        ("SA MUARA TEWEH", MUARA_TEWEH_STO),
+        ("SA PALANGKARAYA", PALANGKARAYA_STO_ORDER),
+    ):
+        rows = []
+        sto_totals = {sto: 0 for sto in stos}
+        for period_key, period_range, period_label in RE_TIME_PERIODS:
+            sto_counts = {
+                sto: sum(
+                    1
+                    for rec in re_records
+                    if rec.get("service_area") == service_area
+                    and rec.get("sto") == sto
+                    and _re_period_key(rec.get("re_at")) == period_key
+                )
+                for sto in stos
+            }
+            for sto, count in sto_counts.items():
+                sto_totals[sto] += count
+            rows.append(
+                {
+                    "key": period_key,
+                    "range": period_range,
+                    "label": period_label,
+                    "sto_counts": sto_counts,
+                    "total": sum(sto_counts.values()),
+                }
+            )
+        trend_sections.append(
+            {
+                "service_area": service_area,
+                "stos": list(stos),
+                "rows": rows,
+                "sto_totals": sto_totals,
+                "total": sum(sto_totals.values()),
+            }
+        )
+
+    trend_branch = []
+    for period_key, period_range, period_label in RE_TIME_PERIODS:
+        area_counts = {
+            section["service_area"]: next(row["total"] for row in section["rows"] if row["key"] == period_key)
+            for section in trend_sections
+        }
+        total = sum(area_counts.values())
+        trend_branch.append(
+            {
+                "key": period_key,
+                "range": period_range,
+                "label": period_label,
+                "area_counts": area_counts,
+                "total": total,
+                "percent": _percent(total, len(re_records)),
+            }
+        )
 
     manja_counter: dict[tuple[str, str, str], Counter[str]] = defaultdict(Counter)
     for rec in re_records:
@@ -773,7 +841,7 @@ def build_bima_kpro_report(
         {"technician": name, "full_count": int(count), "shared_credit": round(productivity_shared[name], 2)}
         for name, count in productivity_full.most_common(20)
     ]
-    dashboard = _build_dashboard_view(re_records, ps_records, target=target)
+    dashboard = _build_dashboard_view(re_records, ps_records, target=target, target_rate=target_rate)
     saldo_by_sto = Counter(rec.get("sto") or "UNKNOWN" for rec in saldo_wo_records)
     saldo_by_area = Counter(
         (rec.get("service_area") or "-", rec.get("sto") or "UNKNOWN", rec.get("area") or "-")
@@ -879,7 +947,9 @@ def build_bima_kpro_report(
         },
         "progress_sections": progress_sections,
         "progress_total": grand,
-        "trend": trend,
+        "trend_sections": trend_sections,
+        "trend_branch": trend_branch,
+        "trend_period_keys": period_keys,
         "manja_rows": manja_rows,
         "manja_age": overdue_age,
         "kendala_rows": kendala_rows,
@@ -920,6 +990,7 @@ def select_bima_kpro_detail_rows(
     sto: str = "",
     area: str = "",
     manja: str = "",
+    re_period: str = "",
 ) -> list[dict[str, Any]]:
     """Select and serialize the orders behind a dashboard metric."""
     target = report["date"]
@@ -928,6 +999,7 @@ def select_bima_kpro_detail_rows(
     wanted_sto = _norm_text(sto)
     wanted_detail_area = _norm_text(area)
     wanted_manja = _norm_text(manja)
+    wanted_re_period = _norm_text(re_period).replace(" ", "_")
     rows: list[dict[str, Any]] = []
 
     source_records = report.get("saldo_wo_records", []) if metric_key == "SALDO_WO" else report.get("detail_records", [])
@@ -939,6 +1011,8 @@ def select_bima_kpro_detail_rows(
         if wanted_detail_area and rec.get("area") != wanted_detail_area:
             continue
         if wanted_manja and rec.get("manja") != wanted_manja:
+            continue
+        if wanted_re_period and _re_period_key(rec.get("re_at")) != wanted_re_period:
             continue
 
         is_re = _date_matches(rec.get("re_at"), target)

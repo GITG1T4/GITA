@@ -84,6 +84,34 @@ class DailyReportTests(unittest.TestCase):
         report = build_bima_kpro_report(rows, [], report_date="13/07/2026", transaction="ALL", product="ALL")
         self.assertEqual(report["dashboard_totals"]["re_total"], 1)
 
+    def test_operational_target_gap_and_24_hour_re_distribution(self):
+        rows = [
+            _row(WONUM="MTW-1", STO="MTW", FINAL_STATUS="STARTWORK", DATECREATED="13/07/2026 02:30"),
+            _row(WONUM="MTW-2", STO="MTW", FINAL_STATUS="STARTWORK", DATECREATED="13/07/2026 09:59"),
+            _row(WONUM="KKP-1", STO="KKP", FINAL_STATUS="STARTWORK", DATECREATED="13/07/2026 10:00"),
+            _row(WONUM="PLK-1", STO="PLK", FINAL_STATUS="COMPWORK", DATECREATED="13/07/2026 14:59", **{"Date Modified": "13/07/2026 16:00"}),
+            _row(WONUM="KRI-1", STO="KRI", FINAL_STATUS="STARTWORK", DATECREATED="13/07/2026 15:00"),
+            _row(WONUM="KSO-1", STO="KSO", FINAL_STATUS="STARTWORK", DATECREATED="13/07/2026 17:00"),
+        ]
+        report = build_bima_kpro_report(rows, [], report_date="13/07/2026", target_rate=0.85)
+
+        plk = next(row for row in report["dashboard_rows"] if row.get("sto") == "PLK")
+        self.assertEqual((plk["re_total"], plk["ps"], plk["target_ps"], plk["gap_ps"]), (1, 1, 1, 0))
+        self.assertEqual(
+            (report["dashboard_totals"]["target_ps"], report["dashboard_totals"]["gap_ps"]),
+            (6, 5),
+        )
+
+        muara, palangka = report["trend_sections"]
+        self.assertEqual(muara["service_area"], "SA MUARA TEWEH")
+        self.assertEqual([row["total"] for row in muara["rows"]], [1, 1, 1, 0, 0])
+        self.assertEqual([row["total"] for row in palangka["rows"]], [0, 0, 1, 1, 1])
+        self.assertEqual([row["total"] for row in report["trend_branch"]], [1, 1, 2, 1, 1])
+        self.assertEqual(
+            len(select_bima_kpro_detail_rows(report, metric="RE_HI", service_area="SA PALANGKARAYA", re_period="MALAM")),
+            1,
+        )
+
     def test_rows_without_order_number_are_not_collapsed(self):
         rows = [
             _row(FINAL_STATUS="STARTWORK", STO="PLK", DATECREATED="13/07/2026"),
