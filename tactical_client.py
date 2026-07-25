@@ -69,7 +69,15 @@ class TacticalLoginSession:
 
         self.playwright = await async_playwright().start()
         browser_launcher = self.playwright.chromium
-        launch_kwargs: dict[str, Any] = {"headless": self.headless}
+        launch_kwargs: dict[str, Any] = {
+            "headless": self.headless,
+            "args": [
+                "--disable-dev-shm-usage",
+                "--disable-gpu",
+                "--renderer-process-limit=1",
+                "--no-zygote",
+            ],
+        }
         if self.browser_name == "edge":
             launch_kwargs["channel"] = "msedge"
         elif self.browser_name == "chrome":
@@ -204,6 +212,24 @@ class TacticalLoginSession:
         url = (self.page.url or "").lower()
         if "/auth/otp" in url:
             return True
+        otp_selectors = (
+            "input[name*='otp' i]",
+            "input[id*='otp' i]",
+            "input[placeholder*='otp' i]",
+        )
+        for selector in otp_selectors:
+            try:
+                locator = self.page.locator(selector)
+                if await locator.count() and await locator.first.is_visible(timeout=800):
+                    return True
+            except Exception:
+                continue
+        try:
+            digit_boxes = self.page.locator("input[maxlength='1']")
+            if await digit_boxes.count() >= 4:
+                return True
+        except Exception:
+            pass
         text = await self._body_text()
         return "one time password" in text or "ketik 6 kode otp" in text or "enter otp" in text
 

@@ -406,6 +406,7 @@ TACTICAL_PASSWORD = os.getenv("TACTICAL_PASSWORD", "")
 TACTICAL_BROWSER = os.getenv("TACTICAL_BROWSER", "chromium")
 TACTICAL_HEADLESS = parse_env_bool("TACTICAL_HEADLESS", True)
 TACTICAL_PAGE_TIMEOUT_SECONDS = parse_env_int("TACTICAL_PAGE_TIMEOUT_SECONDS", 120)
+TACTICAL_STEP_TIMEOUT_SECONDS = parse_env_int("TACTICAL_STEP_TIMEOUT_SECONDS", 45)
 TACTICAL_STORAGE_STATE_PATH = Path(os.getenv("TACTICAL_STORAGE_STATE", "sessions/tactical_storage_state.json"))
 TACTICAL_SCREENSHOT_DIR = Path(os.getenv("TACTICAL_SCREENSHOT_DIR", "downloads/tactical"))
 TACTICAL_DEFAULT_UNIT = os.getenv("TACTICAL_DEFAULT_UNIT", "B2C")
@@ -13402,7 +13403,10 @@ async def cleanup_tactical_session(session_key: str | None) -> None:
         return
     session = TACTICAL_LOGIN_SESSIONS.pop(session_key, None)
     if session is not None:
-        await session.close()
+        try:
+            await asyncio.wait_for(session.close(), timeout=15)
+        except asyncio.TimeoutError:
+            logger.warning("Timeout saat menutup browser Tactical session=%s", session_key)
 
 
 def is_tactical_env_ready() -> bool:
@@ -13453,7 +13457,17 @@ async def tactical_login_command(update: Update, context: ContextTypes.DEFAULT_T
     TACTICAL_LOGIN_SESSIONS[session_key] = session
 
     try:
-        result = await session.start()
+        result = await asyncio.wait_for(
+            session.start(),
+            timeout=max(TACTICAL_STEP_TIMEOUT_SECONDS, TACTICAL_PAGE_TIMEOUT_SECONDS + 15),
+        )
+    except asyncio.TimeoutError:
+        await cleanup_tactical_session(session_key)
+        await update.message.reply_text(
+            "❌ Browser Tactical melewati batas waktu dan sudah ditutup. "
+            "Bot tetap aktif; silakan ulangi /tacticallogin."
+        )
+        return ConversationHandler.END
     except Exception as exc:
         await cleanup_tactical_session(session_key)
         logger.exception("Gagal memulai login Tactical", exc_info=exc)
@@ -13497,7 +13511,18 @@ async def tactical_captcha_input(update: Update, context: ContextTypes.DEFAULT_T
     captcha_text = (update.message.text or "").strip()
     await update.message.reply_text("⏳ Mengirim captcha ke Tactical...")
     try:
-        result = await session.submit_captcha(captcha_text)
+        result = await asyncio.wait_for(
+            session.submit_captcha(captcha_text),
+            timeout=TACTICAL_STEP_TIMEOUT_SECONDS,
+        )
+    except asyncio.TimeoutError:
+        await cleanup_tactical_session(str(session_key))
+        context.user_data.pop("tactical_session_id", None)
+        await update.message.reply_text(
+            "❌ Proses captcha Tactical timeout dan browser sudah ditutup. "
+            "Bot tetap aktif; ulangi /tacticallogin."
+        )
+        return ConversationHandler.END
     except Exception as exc:
         logger.exception("Gagal submit captcha Tactical", exc_info=exc)
         await update.message.reply_text(f"❌ Gagal submit captcha Tactical.\n{str(exc)[:700]}")
@@ -13547,7 +13572,18 @@ async def tactical_otp_input(update: Update, context: ContextTypes.DEFAULT_TYPE)
     otp_text = (update.message.text or "").strip()
     await update.message.reply_text("⏳ Mengirim OTP ke Tactical...")
     try:
-        result = await session.submit_otp(otp_text)
+        result = await asyncio.wait_for(
+            session.submit_otp(otp_text),
+            timeout=TACTICAL_STEP_TIMEOUT_SECONDS,
+        )
+    except asyncio.TimeoutError:
+        await cleanup_tactical_session(str(session_key))
+        context.user_data.pop("tactical_session_id", None)
+        await update.message.reply_text(
+            "❌ Proses OTP Tactical timeout dan browser sudah ditutup. "
+            "Bot tetap aktif; ulangi /tacticallogin."
+        )
+        return ConversationHandler.END
     except Exception as exc:
         logger.exception("Gagal submit OTP Tactical", exc_info=exc)
         await update.message.reply_text(f"❌ Gagal submit OTP Tactical.\n{str(exc)[:700]}")
