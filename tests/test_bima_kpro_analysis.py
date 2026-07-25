@@ -266,6 +266,27 @@ class DailyReportTests(unittest.TestCase):
 
         self.assertEqual(report["saldo_wo_records"], [])
 
+    def test_saldo_wo_only_counts_canonical_order_ids_starting_with_ao(self):
+        prefixes = ["AOI", "AOS", "PDA", "MO", "DO", "SC"]
+        kpro = [
+            _row(
+                WONUM=f"{prefix}-WO",
+                SCORDERNO=f"X-{prefix}426072500000{index}_1",
+                CRMORDERTYPE="CREATE",
+                FINAL_STATUS="STARTWORK",
+                PRODUCT="INDIHOME",
+                STO="PLK",
+            )
+            for index, prefix in enumerate(prefixes, start=1)
+        ]
+
+        report = build_bima_kpro_report([], kpro, report_date="25/07/2026")
+
+        self.assertEqual(
+            [record["canonical_id"] for record in report["saldo_wo_records"]],
+            ["AOI4260725000001", "AOS4260725000002"],
+        )
+
     def test_explicit_newer_kpro_product_overrides_bima_owner_group_inference(self):
         sc_order = "X-AO-FBB-EXPLICIT-KPRO_1"
         bima = [{

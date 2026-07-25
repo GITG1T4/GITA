@@ -733,13 +733,15 @@ def build_bima_kpro_report(
 
     saldo_wo_records: list[dict[str, Any]] = []
     for rec in combined_records:
+        is_indihome_order = _norm_text(rec.get("canonical_id")).startswith("AO")
         effective_product = rec.get("product") or rec.get("kpro_product") or rec.get("bima_product")
         product_inferred = False
         if not effective_product and "FBB FFM" in _norm_text(rec.get("bima_owner_group")):
             effective_product = "INDIHOME"
             product_inferred = True
         if not (
-            rec.get("crm_order_type") == "CREATE"
+            is_indihome_order
+            and rec.get("crm_order_type") == "CREATE"
             and rec.get("status") == "STARTWORK"
             and effective_product == "INDIHOME"
         ):
