@@ -52,6 +52,10 @@
     .trend-branch-table { min-width: 760px; }
     .status-gap { color: #ff8f8f; }
     .status-achieved { color: #58d68d; }
+    .source-health { display:flex; gap:8px; flex-wrap:wrap; margin-top:12px; }
+    .source-health .normal { border-color:rgba(88,214,141,.45); color:#58d68d; }
+    .source-health .late { border-color:rgba(255,193,7,.45); color:#ffd166; }
+    .source-health .stale { border-color:rgba(255,99,99,.5); color:#ff8f8f; }
     .source-note { color: var(--muted); margin: 8px 0 0; line-height: 1.55; }
     .sync-control-grid { display:grid; grid-template-columns:1fr 1fr; gap:18px; margin:20px 0; }
     .sync-buttons { display:flex; flex-wrap:wrap; gap:10px; margin-top:14px; }
@@ -86,7 +90,13 @@
                 <span class="tag-chip muted">BRANCH PALANGKARAYA</span>
             </div>
             <h3>Daily Report PS/RE</h3>
-            <p class="source-note">Gabungan SA Palangkaraya dan SA Muara Teweh. Order BIMA dan KPRO dipadankan berdasarkan nomor order agar tidak dihitung ganda.</p>
+            <p class="source-note">Gabungan SA Palangkaraya dan SA Muara Teweh. Identitas pelanggan mengutamakan BIMA; status operasional mengikuti snapshot sumber terbaru.</p>
+            <div class="source-health">
+                {% for source in ['BIMA', 'KPRO'] %}
+                {% set health = report.source_freshness[source] %}
+                <span class="tag-chip {{ health.status|lower }}">{{ source }} · {{ health.label }} · {{ health.latest_text }}</span>
+                {% endfor %}
+            </div>
         </div>
         <div class="hero-screen compact-screen">
             <div class="screen-row"><span class="screen-label">Tanggal report</span><strong>{{ report.date.strftime('%d/%m/%Y') }}</strong></div>

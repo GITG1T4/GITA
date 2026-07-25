@@ -213,9 +213,10 @@ class DailyReportTests(unittest.TestCase):
     def test_saldo_wo_prefers_kpro_product_when_both_sources_exist(self):
         sc_order = "X-AO-SHARED-PRODUCT_1"
         bima = [
-            _row(
-                WONUM="BIMA",
-                **{
+            {
+                "imported_at": "13/07/2026 08:00",
+                "raw_object": {
+                    "WONUM": "BIMA",
                     "SC Order No/Track ID/CSRM No": sc_order,
                     "CRM Order Type": "CREATE",
                     "Product Name": "INDIHOME",
@@ -223,22 +224,119 @@ class DailyReportTests(unittest.TestCase):
                     "Workzone": "PLK",
                     "Date Created": "13/07/2026",
                 },
-            )
+            }
         ]
         kpro = [
-            _row(
-                WONUM="KPRO",
-                SCORDERNO=sc_order,
-                CRMORDERTYPE="CREATE",
-                PRODUCT="ORBIT",
-                FINAL_STATUS="STARTWORK",
-                STO="PLK",
-                DATECREATED="13/07/2026",
-            )
+            {
+                "imported_at": "13/07/2026 12:00",
+                "raw_object": {
+                    "WONUM": "KPRO",
+                    "SCORDERNO": sc_order,
+                    "CRMORDERTYPE": "CREATE",
+                    "PRODUCT": "ORBIT",
+                    "FINAL_STATUS": "STARTWORK",
+                    "STO": "PLK",
+                    "DATECREATED": "13/07/2026",
+                },
+            }
         ]
         report = build_bima_kpro_report(bima, kpro, report_date="15/07/2026")
 
         self.assertEqual(select_bima_kpro_detail_rows(report, metric="SALDO_WO"), [])
+
+    def test_newer_kpro_snapshot_owns_operational_fields_but_customer_stays_from_bima(self):
+        sc_order = "X-AO-FRESH-KPRO_1"
+        bima = {
+            "imported_at": "13/07/2026 08:00",
+            "raw_object": {
+                "Workorder": "BIMA-WO",
+                "SC Order No/Track ID/CSRM No": sc_order,
+                "CRM Order Type": "CREATE",
+                "Product Name": "INDIHOME",
+                "Status": "STARTWORK",
+                "Workzone": "PLK",
+                "Customer Name": "PELANGGAN LENGKAP",
+                "Date Created": "13/07/2026 07:00",
+                "Date Modified": "13/07/2026 08:00",
+            },
+        }
+        kpro = {
+            "imported_at": "13/07/2026 12:00",
+            "raw_object": {
+                "WONUM": "KPRO-WO",
+                "SCORDERNO": sc_order,
+                "CRMORDERTYPE": "CREATE",
+                "PRODUCT": "INDIHOME",
+                "FINAL_STATUS": "COMPWORK",
+                "STO": "PLK",
+                "CUSTOMER_NAME": "P********",
+                "DATECREATED": "13/07/2026 07:00",
+                "DATE MODIFIED": "13/07/2026 11:30",
+            },
+        }
+
+        report = build_bima_kpro_report([bima], [kpro], report_date="13/07/2026")
+        details = select_bima_kpro_detail_rows(report, metric="PS_HI")
+
+        self.assertEqual(len(details), 1)
+        self.assertEqual(details[0]["final_status"], "COMPWORK")
+        self.assertEqual(details[0]["customer"], "PELANGGAN LENGKAP")
+        self.assertIn("KPRO terbaru", details[0]["source"])
+        self.assertEqual(select_bima_kpro_detail_rows(report, metric="SALDO_WO"), [])
+
+    def test_newer_bima_snapshot_keeps_operational_authority_when_kpro_is_stale(self):
+        sc_order = "X-AO-FRESH-BIMA_1"
+        bima = {
+            "imported_at": "13/07/2026 12:00",
+            "raw_object": {
+                "Workorder": "BIMA-WO",
+                "SC Order No/Track ID/CSRM No": sc_order,
+                "CRM Order Type": "CREATE",
+                "Product Name": "INDIHOME",
+                "Status": "STARTWORK",
+                "Workzone": "KRI",
+                "Date Created": "13/07/2026 11:00",
+            },
+        }
+        kpro = {
+            "imported_at": "13/07/2026 08:00",
+            "raw_object": {
+                "WONUM": "KPRO-WO",
+                "SCORDERNO": sc_order,
+                "CRMORDERTYPE": "CREATE",
+                "PRODUCT": "INDIHOME",
+                "FINAL_STATUS": "COMPWORK",
+                "STO": "KRI",
+                "DATECREATED": "13/07/2026 07:00",
+                "DATE MODIFIED": "13/07/2026 07:30",
+            },
+        }
+
+        report = build_bima_kpro_report([bima], [kpro], report_date="13/07/2026")
+        saldo = select_bima_kpro_detail_rows(report, metric="SALDO_WO")
+
+        self.assertEqual(len(saldo), 1)
+        self.assertEqual(saldo[0]["final_status"], "STARTWORK")
+        self.assertIn("BIMA terbaru", saldo[0]["source"])
+
+    def test_kpro_only_order_remains_available_when_bima_has_no_snapshot(self):
+        kpro = {
+            "imported_at": "13/07/2026 12:00",
+            "raw_object": {
+                "WONUM": "KPRO-ONLY",
+                "SCORDERNO": "X-AO-KPRO-ONLY_1",
+                "CRMORDERTYPE": "CREATE",
+                "PRODUCT": "INDIHOME",
+                "FINAL_STATUS": "STARTWORK",
+                "STO": "AMP",
+                "DATECREATED": "13/07/2026 11:00",
+            },
+        }
+        report = build_bima_kpro_report([], [kpro], report_date="13/07/2026")
+        details = select_bima_kpro_detail_rows(report, metric="SALDO_WO")
+
+        self.assertEqual(len(details), 1)
+        self.assertTrue(details[0]["source"].startswith("KPRO"))
 
     def test_manja_card_is_replaced_by_top_three_saldo_wo_sto(self):
         kpro = [

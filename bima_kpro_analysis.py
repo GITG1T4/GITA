@@ -218,6 +218,72 @@ def _percent(part: float, total: float) -> float:
     return (part / total * 100) if total else 0.0
 
 
+def _datetime_stamp(value: datetime | None) -> float:
+    if value is None:
+        return float("-inf")
+    try:
+        return value.timestamp()
+    except (OSError, OverflowError, ValueError):
+        return float("-inf")
+
+
+def _source_freshness(records: list[dict[str, Any]], *, now: datetime | None = None) -> dict[str, Any]:
+    latest = max(
+        (record.get("imported_at") for record in records if record.get("imported_at")),
+        key=_datetime_stamp,
+        default=None,
+    )
+    if latest is None:
+        return {
+            "status": "UNKNOWN",
+            "label": "Belum diketahui",
+            "latest_at": None,
+            "latest_text": "Belum ada",
+            "age_minutes": None,
+            "age_text": "-",
+        }
+    reference_stamp = _datetime_stamp(now or datetime.now().astimezone())
+    age_minutes = max(0, int((reference_stamp - _datetime_stamp(latest)) / 60))
+    if age_minutes <= 60:
+        status, label = "NORMAL", "Normal"
+    elif age_minutes <= 120:
+        status, label = "LATE", "Terlambat"
+    else:
+        status, label = "STALE", "Stale"
+    return {
+        "status": status,
+        "label": label,
+        "latest_at": latest,
+        "latest_text": latest.strftime("%d/%m/%Y %H:%M"),
+        "age_minutes": age_minutes,
+        "age_text": f"{age_minutes} menit",
+    }
+
+
+def _apply_source_status(
+    records: list[dict[str, Any]],
+    source_freshness: dict[str, dict[str, Any]],
+) -> None:
+    bima_status = source_freshness.get("BIMA", {}).get("status")
+    kpro_status = source_freshness.get("KPRO", {}).get("status")
+    for record in records:
+        source = record.get("source")
+        if source == "BIMA+KPRO":
+            if bima_status == "STALE" and kpro_status in {"NORMAL", "LATE"}:
+                record["source_status"] = "BIMA STALE · KPRO aktif"
+            elif kpro_status == "STALE" and bima_status in {"NORMAL", "LATE"}:
+                record["source_status"] = "KPRO STALE · BIMA aktif"
+            elif record.get("operational_source") == "KPRO":
+                record["source_status"] = "BIMA+KPRO · KPRO terbaru"
+            elif record.get("operational_source") == "BIMA":
+                record["source_status"] = "BIMA+KPRO · BIMA terbaru"
+            else:
+                record["source_status"] = "BIMA+KPRO"
+        elif source in {"BIMA", "KPRO"}:
+            state = source_freshness.get(source, {}).get("status")
+            record["source_status"] = f"{source} · {state}" if state in {"LATE", "STALE"} else source
+
+
 def _empty_dashboard_metric(label: str, *, level: int = 0, row_type: str = "data") -> dict[str, Any]:
     row = {"label": label, "level": level, "row_type": row_type, "service_area": "", "sto": "", "area": ""}
     for key in DASHBOARD_METRIC_KEYS:
@@ -425,6 +491,8 @@ def _order_record(row: Any, *, source: str, fallback_index: int) -> dict[str, An
         "canonical_id": canonical_id or f"{source}-{fallback_key}",
         "work_order_no": work_order_no,
         "source": source,
+        "source_status": source,
+        "operational_source": source,
         "transaction": transaction,
         "product": product,
         "bima_product": product if source == "BIMA" else "",
@@ -489,7 +557,7 @@ def _merge_source_records(
     bima_records: list[dict[str, Any]],
     kpro_records: list[dict[str, Any]],
 ) -> list[dict[str, Any]]:
-    """Left-merge KPRO into BIMA by canonical ID; BIMA wins per populated field."""
+    """Merge sources by canonical ID while the newest snapshot owns operational fields."""
     merged = {record["canonical_id"]: dict(record) for record in bima_records}
     fill_fields = (
         "work_order_no", "transaction", "product", "bima_product", "kpro_product", "odp", "kpro_odp", "crm_order_type", "kpro_crm_order_type", "status", "kpro_status", "sto", "area",
@@ -497,6 +565,10 @@ def _merge_source_records(
         "sc_order", "track_order", "customer", "group", "error", "kpro_suberrorcode", "kpro_technician_note",
     )
     conflict_fields = ("transaction", "product", "crm_order_type", "status", "sto", "re_at", "ps_at", "schedule_at", "customer")
+    operational_fields = (
+        "transaction", "product", "crm_order_type", "status", "sto", "area", "service_area",
+        "re_at", "ps_at", "schedule_at", "technician", "technician_nik", "group", "error",
+    )
     for record in kpro_records:
         key = record["canonical_id"]
         current = merged.get(key)
@@ -505,6 +577,16 @@ def _merge_source_records(
             continue
         result = dict(current)
         result["source"] = "BIMA+KPRO"
+        bima_stamp = _datetime_stamp(current.get("imported_at"))
+        kpro_stamp = _datetime_stamp(record.get("imported_at"))
+        kpro_is_newer = kpro_stamp > bima_stamp
+        freshness_known = bima_stamp != float("-inf") or kpro_stamp != float("-inf")
+        result["operational_source"] = ("KPRO" if kpro_is_newer else "BIMA") if freshness_known else ""
+        result["source_status"] = (
+            "BIMA+KPRO · KPRO terbaru" if kpro_is_newer
+            else "BIMA+KPRO · BIMA terbaru" if freshness_known and bima_stamp != kpro_stamp
+            else "BIMA+KPRO"
+        )
         conflicts = list(result.get("data_conflicts") or [])
         for field in conflict_fields:
             bima_value, kpro_value = result.get(field), record.get(field)
@@ -514,6 +596,15 @@ def _merge_source_records(
         for field in fill_fields:
             if not result.get(field) and record.get(field):
                 result[field] = record[field]
+        if kpro_is_newer:
+            for field in operational_fields:
+                if record.get(field) not in (None, ""):
+                    result[field] = record[field]
+        result["imported_at"] = max(
+            (value for value in (current.get("imported_at"), record.get("imported_at")) if value),
+            key=_datetime_stamp,
+            default=None,
+        )
         merged[key] = result
     return list(merged.values())
 
@@ -607,6 +698,11 @@ def build_bima_kpro_report(
     bima_records, bima_duplicates_removed = _dedupe_source_records(bima_records)
     kpro_records, kpro_duplicates_removed = _dedupe_source_records(kpro_records)
     combined_records = _merge_source_records(bima_records, kpro_records)
+    source_freshness = {
+        "BIMA": _source_freshness(bima_records),
+        "KPRO": _source_freshness(kpro_records),
+    }
+    _apply_source_status(combined_records, source_freshness)
 
     for rec in combined_records:
         rec["manja"], rec["overdue_days"] = _manja_bucket(rec.get("schedule_at"), target)
@@ -630,11 +726,7 @@ def build_bima_kpro_report(
 
     saldo_wo_records: list[dict[str, Any]] = []
     for rec in combined_records:
-        effective_product = (
-            rec.get("kpro_product")
-            or rec.get("bima_product")
-            or rec.get("product")
-        )
+        effective_product = rec.get("product") or rec.get("kpro_product") or rec.get("bima_product")
         if not (
             rec.get("crm_order_type") == "CREATE"
             and rec.get("status") == "STARTWORK"
@@ -960,6 +1052,7 @@ def build_bima_kpro_report(
         "manja_age": overdue_age,
         "kendala_rows": kendala_rows,
         "source_audit": source_audit,
+        "source_freshness": source_freshness,
         "dedupe_audit": {
             "bima_duplicates_removed": bima_duplicates_removed,
             "kpro_duplicates_removed": kpro_duplicates_removed,
@@ -1055,7 +1148,7 @@ def select_bima_kpro_detail_rows(
                 "work_order_no": rec.get("work_order_no") or "",
                 "sc_order": rec.get("sc_order") or "",
                 "track_order": rec.get("track_order") or "",
-                "source": rec.get("source") or "",
+                "source": rec.get("source_status") or rec.get("source") or "",
                 "service_area": rec.get("service_area") or "",
                 "sto": rec.get("sto") or "",
                 "area": rec.get("area") or "",
