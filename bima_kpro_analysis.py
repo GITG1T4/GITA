@@ -909,7 +909,7 @@ def build_bima_kpro_report(
             manja_rows.append({"service_area": service_area, "sto": sto, "area": area, "counts": {col: counts.get(col, 0) for col in MANJA_COLUMNS}, "total": total})
 
     overdue_age = {"1-3 hari": 0, "4-7 hari": 0, ">7 hari": 0}
-    for rec in re_records:
+    for rec in saldo_wo_records:
         days = int(rec.get("overdue_days") or 0)
         if 1 <= days <= 3:
             overdue_age["1-3 hari"] += 1

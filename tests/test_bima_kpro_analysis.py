@@ -63,7 +63,7 @@ class DailyReportTests(unittest.TestCase):
         self.assertEqual(totals["manja_plus"], 1)
         self.assertEqual(totals["manja_plusplus"], 0)
         self.assertEqual(totals["manja_plusplusplus"], 1)
-        self.assertEqual(report["manja_age"], {"1-3 hari": 1, "4-7 hari": 0, ">7 hari": 1})
+        self.assertEqual(report["manja_age"], {"1-3 hari": 0, "4-7 hari": 0, ">7 hari": 0})
 
         labels = [row["label"] for row in report["dashboard_rows"]]
         self.assertIn("SA PALANGKARAYA", labels)
@@ -286,6 +286,44 @@ class DailyReportTests(unittest.TestCase):
             [record["canonical_id"] for record in report["saldo_wo_records"]],
             ["AOI4260725000001", "AOS4260725000002"],
         )
+
+    def test_manja_age_uses_all_cross_date_ao_saldo_orders_not_only_selected_date_re(self):
+        kpro = [
+            _row(
+                WONUM="OLD-SALDO",
+                SCORDERNO="X-AOI4260722000001_1",
+                CRMORDERTYPE="CREATE",
+                FINAL_STATUS="STARTWORK",
+                PRODUCT="INDIHOME",
+                STO="PLK",
+                DATECREATED="01/07/2026",
+                TGL_MANJA="22/07/2026",
+            ),
+            _row(
+                WONUM="PDA-NOT-INDIHOME",
+                SCORDERNO="X-PDA4260722000002_1",
+                CRMORDERTYPE="CREATE",
+                FINAL_STATUS="STARTWORK",
+                PRODUCT="INDIHOME",
+                STO="PLK",
+                DATECREATED="25/07/2026",
+                TGL_MANJA="10/07/2026",
+            ),
+            _row(
+                WONUM="AO-NOT-SALDO",
+                SCORDERNO="X-AOI4260722000003_1",
+                CRMORDERTYPE="CREATE",
+                FINAL_STATUS="COMPWORK",
+                PRODUCT="INDIHOME",
+                STO="PLK",
+                DATECREATED="25/07/2026",
+                TGL_MANJA="10/07/2026",
+            ),
+        ]
+
+        report = build_bima_kpro_report([], kpro, report_date="25/07/2026")
+
+        self.assertEqual(report["manja_age"], {"1-3 hari": 1, "4-7 hari": 0, ">7 hari": 0})
 
     def test_explicit_newer_kpro_product_overrides_bima_owner_group_inference(self):
         sc_order = "X-AO-FBB-EXPLICIT-KPRO_1"
