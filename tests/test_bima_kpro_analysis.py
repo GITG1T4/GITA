@@ -188,6 +188,58 @@ class DailyReportTests(unittest.TestCase):
         details = select_bima_kpro_detail_rows(report, metric="SALDO_WO")
         self.assertEqual([row["work_order_no"] for row in details], ["SALDO"])
 
+    def test_saldo_wo_uses_bima_product_name_when_kpro_order_is_missing(self):
+        bima = [
+            _row(
+                WONUM="BIMA-ONLY",
+                **{
+                    "SC Order No/Track ID/CSRM No": "X-AO-BIMA-ONLY_1",
+                    "CRM Order Type": "CREATE",
+                    "Product Name": "INDIHOME",
+                    "Status": "STARTWORK",
+                    "Workzone": "MTW",
+                    "Date Created": "13/07/2026 09:00",
+                },
+            )
+        ]
+        report = build_bima_kpro_report(bima, [], report_date="15/07/2026")
+        details = select_bima_kpro_detail_rows(report, metric="SALDO_WO")
+
+        self.assertEqual(len(details), 1)
+        self.assertEqual(details[0]["work_order_no"], "BIMA-ONLY")
+        self.assertEqual(details[0]["source"], "BIMA")
+        self.assertEqual(report["saldo_wo_records"][0]["effective_product"], "INDIHOME")
+
+    def test_saldo_wo_prefers_kpro_product_when_both_sources_exist(self):
+        sc_order = "X-AO-SHARED-PRODUCT_1"
+        bima = [
+            _row(
+                WONUM="BIMA",
+                **{
+                    "SC Order No/Track ID/CSRM No": sc_order,
+                    "CRM Order Type": "CREATE",
+                    "Product Name": "INDIHOME",
+                    "Status": "STARTWORK",
+                    "Workzone": "PLK",
+                    "Date Created": "13/07/2026",
+                },
+            )
+        ]
+        kpro = [
+            _row(
+                WONUM="KPRO",
+                SCORDERNO=sc_order,
+                CRMORDERTYPE="CREATE",
+                PRODUCT="ORBIT",
+                FINAL_STATUS="STARTWORK",
+                STO="PLK",
+                DATECREATED="13/07/2026",
+            )
+        ]
+        report = build_bima_kpro_report(bima, kpro, report_date="15/07/2026")
+
+        self.assertEqual(select_bima_kpro_detail_rows(report, metric="SALDO_WO"), [])
+
     def test_manja_card_is_replaced_by_top_three_saldo_wo_sto(self):
         kpro = [
             _row(WONUM=f"WO-{index}", SCORDERNO=f"X-AO-{index}_{index}", CRMORDERTYPE="CREATE", FINAL_STATUS="STARTWORK", PRODUCT="INDIHOME", STO=sto, DATECREATED="01/01/2026")

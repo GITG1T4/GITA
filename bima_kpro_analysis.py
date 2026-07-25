@@ -58,7 +58,7 @@ POTENSI_STATUS_MAP = {
 ALIASES = {
     "key": ["WONUM", "WO", "WORK ORDER", "SC ORDER", "SCORDER", "SCORDERNO", "ORDER CODE", "ORDER_ID"],
     "transaction": ["TRANSAKSI", "CRM TYPE", "CRM_TYPE", "JENIS ORDER", "ORDER TYPE", "TYPE"],
-    "product": ["PRODUCT", "PRODUK"],
+    "product": ["PRODUCT", "PRODUK", "PRODUCT NAME"],
     "odp": ["ODP", "ODP_NAME", "ODP NAME", "ODP_ID", "ODP ID"],
     "crm_order_type": ["CRM ORDER TYPE", "CRMORDERTYPE", "CRM_ORDER_TYPE"],
     "status": ["FINAL_STATUS", "FINAL STATUS", "STATUS", "STATUS_BIMA", "NEW STATUS", "ORDER STATUS", "STATUS ORDER"],
@@ -630,13 +630,19 @@ def build_bima_kpro_report(
 
     saldo_wo_records: list[dict[str, Any]] = []
     for rec in combined_records:
+        effective_product = (
+            rec.get("kpro_product")
+            or rec.get("bima_product")
+            or rec.get("product")
+        )
         if not (
             rec.get("crm_order_type") == "CREATE"
             and rec.get("status") == "STARTWORK"
-            and rec.get("kpro_product") == "INDIHOME"
+            and effective_product == "INDIHOME"
         ):
             continue
         saldo_rec = dict(rec)
+        saldo_rec["effective_product"] = effective_product
         odp = saldo_rec.get("kpro_odp") or saldo_rec.get("odp")
         mapped = mapping_by_order.get(saldo_rec.get("canonical_id")) or mapping_by_odp.get(_odp_key(odp))
         if mapped:
