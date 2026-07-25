@@ -20,6 +20,7 @@ RE_TIME_PERIODS = (
 MUARA_TEWEH_STO = ["AMP", "BNT", "PPS", "MTW", "KKP", "PRC", "TML"]
 PALANGKARAYA_STO_ORDER = ["KSO", "KRI", "PLK", "PYM", "KKN"]
 DASHBOARD_METRIC_KEYS = (
+    "re_dini_hari",
     "re_pagi",
     "re_siang",
     "re_sore",
@@ -77,6 +78,7 @@ ALIASES = {
     "suberrorcode": ["SUBERRORCODE", "SUB ERROR CODE", "SUB_ERROR_CODE"],
     "technician_note": ["CATATAN_TEKNISI", "CATATAN TEKNISI", "TECHNICIAN_NOTE", "TECHNICIAN NOTE"],
     "group": ["GROUP_STATUS", "GROUP STATUS", "STATUS_PROGRESS", "STATUS PROGRESS", "GROUPING"],
+    "owner_group": ["OWNER GROUP", "OWNER_GROUP", "OWNERGROUP"],
 }
 
 
@@ -188,12 +190,14 @@ def _re_period_key(dt: datetime | None) -> str | None:
 def _re_bucket(dt: datetime | None) -> str:
     if not dt:
         return "re_malam"
-    current = dt.time()
-    if current <= time(10, 0):
+    period_key = _re_period_key(dt)
+    if period_key == "DINI_HARI":
+        return "re_dini_hari"
+    if period_key == "PAGI":
         return "re_pagi"
-    if current <= time(15, 0):
+    if period_key == "SIANG":
         return "re_siang"
-    if current <= time(20, 0):
+    if period_key == "SORE":
         return "re_sore"
     return "re_malam"
 
@@ -400,6 +404,7 @@ def _build_dashboard_view(
             "accent": "orange",
             "subtitle": "Total order RE hari ini",
             "parts": [
+                {"label": "Dini hari", "value": branch_total["re_dini_hari"], "percent": _percent(branch_total["re_dini_hari"], branch_total["re_total"])},
                 {"label": "Pagi", "value": branch_total["re_pagi"], "percent": _percent(branch_total["re_pagi"], branch_total["re_total"])},
                 {"label": "Siang", "value": branch_total["re_siang"], "percent": _percent(branch_total["re_siang"], branch_total["re_total"])},
                 {"label": "Sore", "value": branch_total["re_sore"], "percent": _percent(branch_total["re_sore"], branch_total["re_total"])},
@@ -497,6 +502,8 @@ def _order_record(row: Any, *, source: str, fallback_index: int) -> dict[str, An
         "product": product,
         "bima_product": product if source == "BIMA" else "",
         "kpro_product": product if source == "KPRO" else "",
+        "owner_group": _norm_text(_pick(indexed, "owner_group")),
+        "bima_owner_group": _norm_text(_pick(indexed, "owner_group")) if source == "BIMA" else "",
         "odp": odp,
         "kpro_odp": odp if source == "KPRO" else "",
         "crm_order_type": _norm_text(_pick(indexed, "crm_order_type")),
@@ -560,13 +567,13 @@ def _merge_source_records(
     """Merge sources by canonical ID while the newest snapshot owns operational fields."""
     merged = {record["canonical_id"]: dict(record) for record in bima_records}
     fill_fields = (
-        "work_order_no", "transaction", "product", "bima_product", "kpro_product", "odp", "kpro_odp", "crm_order_type", "kpro_crm_order_type", "status", "kpro_status", "sto", "area",
+        "work_order_no", "transaction", "product", "bima_product", "kpro_product", "owner_group", "bima_owner_group", "odp", "kpro_odp", "crm_order_type", "kpro_crm_order_type", "status", "kpro_status", "sto", "area",
         "service_area", "re_at", "ps_at", "schedule_at", "technician", "technician_nik",
         "sc_order", "track_order", "customer", "group", "error", "kpro_suberrorcode", "kpro_technician_note",
     )
     conflict_fields = ("transaction", "product", "crm_order_type", "status", "sto", "re_at", "ps_at", "schedule_at", "customer")
     operational_fields = (
-        "transaction", "product", "crm_order_type", "status", "sto", "area", "service_area",
+        "transaction", "product", "owner_group", "crm_order_type", "status", "sto", "area", "service_area",
         "re_at", "ps_at", "schedule_at", "technician", "technician_nik", "group", "error",
     )
     for record in kpro_records:
@@ -727,6 +734,10 @@ def build_bima_kpro_report(
     saldo_wo_records: list[dict[str, Any]] = []
     for rec in combined_records:
         effective_product = rec.get("product") or rec.get("kpro_product") or rec.get("bima_product")
+        product_inferred = False
+        if not effective_product and "FBB FFM" in _norm_text(rec.get("bima_owner_group")):
+            effective_product = "INDIHOME"
+            product_inferred = True
         if not (
             rec.get("crm_order_type") == "CREATE"
             and rec.get("status") == "STARTWORK"
@@ -735,6 +746,7 @@ def build_bima_kpro_report(
             continue
         saldo_rec = dict(rec)
         saldo_rec["effective_product"] = effective_product
+        saldo_rec["effective_product_inferred"] = product_inferred
         odp = saldo_rec.get("kpro_odp") or saldo_rec.get("odp")
         mapped = mapping_by_order.get(saldo_rec.get("canonical_id")) or mapping_by_odp.get(_odp_key(odp))
         if mapped:
@@ -1019,7 +1031,7 @@ def build_bima_kpro_report(
             "title": "SALDO WO",
             "value": len(saldo_wo_records),
             "accent": "cyan",
-            "subtitle": "CRM CREATE · STARTWORK · PRODUCT KPRO INDIHOME · lintas tanggal",
+            "subtitle": "CRM CREATE · STARTWORK · PRODUK EFEKTIF INDIHOME · lintas tanggal",
             "percent": 0.0,
             "hide_percent": True,
         }
@@ -1120,6 +1132,7 @@ def select_bima_kpro_detail_rows(
         match = {
             "RE": is_re,
             "RE_HI": is_re,
+            "RE_DINI_HARI": is_re and _re_bucket(rec.get("re_at")) == "re_dini_hari",
             "RE_PAGI": is_re and _re_bucket(rec.get("re_at")) == "re_pagi",
             "RE_SIANG": is_re and _re_bucket(rec.get("re_at")) == "re_siang",
             "RE_SORE": is_re and _re_bucket(rec.get("re_at")) == "re_sore",

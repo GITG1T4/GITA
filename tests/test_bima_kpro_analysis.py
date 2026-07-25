@@ -108,6 +108,21 @@ class DailyReportTests(unittest.TestCase):
         self.assertEqual([row["total"] for row in palangka["rows"]], [0, 0, 1, 1, 1])
         self.assertEqual([row["total"] for row in report["trend_branch"]], [1, 1, 2, 1, 1])
         self.assertEqual(
+            (
+                report["dashboard_totals"]["re_dini_hari"],
+                report["dashboard_totals"]["re_pagi"],
+                report["dashboard_totals"]["re_siang"],
+                report["dashboard_totals"]["re_sore"],
+                report["dashboard_totals"]["re_malam"],
+            ),
+            (1, 1, 2, 1, 1),
+        )
+        self.assertEqual(
+            [(part["label"], part["value"]) for part in report["dashboard_cards"][0]["parts"]],
+            [("Dini hari", 1), ("Pagi", 1), ("Siang", 2), ("Sore", 1), ("Malam", 1)],
+        )
+        self.assertEqual(len(select_bima_kpro_detail_rows(report, metric="RE_DINI_HARI")), 1)
+        self.assertEqual(
             len(select_bima_kpro_detail_rows(report, metric="RE_HI", service_area="SA PALANGKARAYA", re_period="MALAM")),
             1,
         )
@@ -209,6 +224,77 @@ class DailyReportTests(unittest.TestCase):
         self.assertEqual(details[0]["work_order_no"], "BIMA-ONLY")
         self.assertEqual(details[0]["source"], "BIMA")
         self.assertEqual(report["saldo_wo_records"][0]["effective_product"], "INDIHOME")
+
+    def test_saldo_wo_infers_indihome_from_bima_fbb_ffm_owner_group_when_product_is_blank(self):
+        bima = [
+            _row(
+                WONUM="BIMA-FBB-FFM",
+                **{
+                    "SC Order No/Track ID/CSRM No": "X-AO-BIMA-FBB-FFM_1",
+                    "CRM Order Type": "CREATE",
+                    "Product Name": "",
+                    "Owner Group": "TIF FBB FFM DISTRICT PALANGKARAYA",
+                    "Status": "STARTWORK",
+                    "Workzone": "PLK",
+                    "Date Created": "13/07/2026 09:00",
+                },
+            )
+        ]
+
+        report = build_bima_kpro_report(bima, [], report_date="15/07/2026")
+
+        self.assertEqual(len(report["saldo_wo_records"]), 1)
+        self.assertEqual(report["saldo_wo_records"][0]["effective_product"], "INDIHOME")
+        self.assertTrue(report["saldo_wo_records"][0]["effective_product_inferred"])
+
+    def test_saldo_wo_does_not_infer_blank_bima_product_for_unrelated_owner_group(self):
+        bima = [
+            _row(
+                WONUM="BIMA-NON-FBB",
+                **{
+                    "SC Order No/Track ID/CSRM No": "X-AO-BIMA-NON-FBB_1",
+                    "CRM Order Type": "CREATE",
+                    "Product Name": "",
+                    "Owner Group": "ENTERPRISE ASSURANCE",
+                    "Status": "STARTWORK",
+                    "Workzone": "PLK",
+                },
+            )
+        ]
+
+        report = build_bima_kpro_report(bima, [], report_date="15/07/2026")
+
+        self.assertEqual(report["saldo_wo_records"], [])
+
+    def test_explicit_newer_kpro_product_overrides_bima_owner_group_inference(self):
+        sc_order = "X-AO-FBB-EXPLICIT-KPRO_1"
+        bima = [{
+            "imported_at": "13/07/2026 08:00",
+            "raw_object": {
+                "WONUM": "BIMA-FBB",
+                "SC Order No/Track ID/CSRM No": sc_order,
+                "CRM Order Type": "CREATE",
+                "Product Name": "",
+                "Owner Group": "TIF FBB FFM DISTRICT PALANGKARAYA",
+                "Status": "STARTWORK",
+                "Workzone": "PLK",
+            },
+        }]
+        kpro = [{
+            "imported_at": "13/07/2026 12:00",
+            "raw_object": {
+                "WONUM": "KPRO-ORBIT",
+                "SCORDERNO": sc_order,
+                "CRMORDERTYPE": "CREATE",
+                "PRODUCT": "ORBIT",
+                "FINAL_STATUS": "STARTWORK",
+                "STO": "PLK",
+            },
+        }]
+
+        report = build_bima_kpro_report(bima, kpro, report_date="15/07/2026")
+
+        self.assertEqual(report["saldo_wo_records"], [])
 
     def test_saldo_wo_prefers_kpro_product_when_both_sources_exist(self):
         sc_order = "X-AO-SHARED-PRODUCT_1"
