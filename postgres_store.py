@@ -1841,6 +1841,37 @@ def fetch_tactical_status_for_date(target_date: Any) -> list[dict[str, Any]]:
             return [dict(zip(columns, row)) for row in cur.fetchall()]
 
 
+def fetch_latest_tactical_status() -> tuple[Any, list[dict[str, Any]]]:
+    """Return the newest Tactical snapshot date and all rows in that snapshot."""
+    if not is_read_enabled():
+        return None, []
+    schema = _schema_name()
+    with _connect() as conn:
+        with conn.cursor() as cur:
+            cur.execute(
+                sql.SQL("select max(status_date) from {}.tactical_daily_status").format(
+                    sql.Identifier(schema)
+                )
+            )
+            row = cur.fetchone()
+            latest_date = row[0] if row else None
+            if latest_date is None:
+                return None, []
+            cur.execute(
+                sql.SQL(
+                    """
+                    select *
+                    from {}.tactical_daily_status
+                    where status_date = %s
+                    order by full_name, nik
+                    """
+                ).format(sql.Identifier(schema)),
+                (latest_date,),
+            )
+            columns = [desc.name for desc in cur.description]
+            return latest_date, [dict(zip(columns, item)) for item in cur.fetchall()]
+
+
 def fetch_technician_360(technician_id: int, target_date: Any = None) -> dict[str, Any] | None:
     technician = get_technician_by_id(technician_id)
     if not technician:

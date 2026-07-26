@@ -4,7 +4,7 @@
     <meta charset="utf-8">
     <meta name="viewport" content="width=device-width, initial-scale=1">
     <title>{{ app_title }}</title>
-    <link rel="stylesheet" href="{{ url_for('static', filename='web.css', v='20260609-login2') }}">
+    <link rel="stylesheet" href="{{ url_for('static', filename='web.css', v='20260726-master-teknisi') }}">
 </head>
 <body>
     <div class="ambient ambient-one"></div>
@@ -23,6 +23,7 @@
 
             <nav class="nav">
                 <a href="{{ url_for('dashboard', date=selected_date_value) }}" class="nav-link {% if request.endpoint == 'dashboard' %}active{% endif %}">Dashboard</a>
+                <a href="{{ url_for('master_teknisi_page', date=selected_date_value) }}" class="nav-link {% if request.endpoint in ['master_teknisi_page', 'teknisi_edit'] %}active{% endif %}">Master Data</a>
                 <a href="{{ url_for('teknisi_list', date=selected_date_value) }}" class="nav-link {% if request.endpoint == 'teknisi_list' %}active{% endif %}">Teknisi</a>
                 <a href="{{ url_for('jadwal_kehadiran_page', month=selected_month_value) }}" class="nav-link {% if request.endpoint == 'jadwal_kehadiran_page' %}active{% endif %}">Jadwal Kehadiran</a>
                 <a href="{{ url_for('ops_page', date=selected_date_value) }}" class="nav-link {% if request.endpoint == 'ops_page' %}active{% endif %}">OPS Panel</a>

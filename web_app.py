@@ -2712,6 +2712,158 @@ def teknisi_list() -> str:
     )
 
 
+def _master_tactical_comparison() -> tuple[list[dict[str, Any]], dict[str, int], Any]:
+    technicians = postgres_store.fetch_technicians(active_only=False)
+    tactical_date, tactical_rows = postgres_store.fetch_latest_tactical_status()
+    tactical_by_nik = {
+        postgres_store.normalize_nik(row.get("nik")): row
+        for row in tactical_rows
+        if postgres_store.normalize_nik(row.get("nik"))
+    }
+    master_niks: set[str] = set()
+    rows: list[dict[str, Any]] = []
+
+    def normalized(value: Any) -> str:
+        return " ".join(str(value or "").upper().split())
+
+    comparison_fields = (
+        ("nama", "full_name", "full_name"),
+        ("service_area", "service_area", "service_area"),
+        ("sto", "sto", "sto"),
+        ("unit", "unit", "unit"),
+        ("craft", "craft", "craft"),
+    )
+    for technician in technicians:
+        clean_nik = postgres_store.normalize_nik(technician.get("nik"))
+        if clean_nik:
+            master_niks.add(clean_nik)
+        tactical = tactical_by_nik.get(clean_nik) if clean_nik else None
+        differences: list[str] = []
+        if tactical:
+            for label, master_key, tactical_key in comparison_fields:
+                master_value = normalized(technician.get(master_key))
+                tactical_value = normalized(tactical.get(tactical_key))
+                if (master_value or tactical_value) and master_value != tactical_value:
+                    differences.append(label)
+        status = "COCOK"
+        if not clean_nik:
+            status = "NIK KOSONG"
+        elif not tactical:
+            status = "MASTER SAJA"
+        elif differences:
+            status = "BERBEDA"
+        rows.append(
+            {
+                "id": technician.get("id"),
+                "nik": str(technician.get("nik") or ""),
+                "nama": str(technician.get("full_name") or ""),
+                "active": bool(technician.get("active")),
+                "service_area_db": str(technician.get("service_area") or ""),
+                "sto_db": str(technician.get("sto") or ""),
+                "job_tactical_db": str(technician.get("job_tactical") or ""),
+                "unit_db": str(technician.get("unit") or ""),
+                "craft_db": str(technician.get("craft") or ""),
+                "vehicle_plate": str(technician.get("vehicle_plate") or ""),
+                "source": str(technician.get("source_key") or technician.get("source_row") or "DATABASE"),
+                "tactical": tactical or {},
+                "status": status,
+                "differences": differences,
+            }
+        )
+
+    for tactical in tactical_rows:
+        clean_nik = postgres_store.normalize_nik(tactical.get("nik"))
+        if clean_nik and clean_nik in master_niks:
+            continue
+        rows.append(
+            {
+                "id": None,
+                "nik": str(tactical.get("nik") or ""),
+                "nama": str(tactical.get("full_name") or ""),
+                "active": False,
+                "service_area_db": "",
+                "sto_db": "",
+                "job_tactical_db": "",
+                "unit_db": "",
+                "craft_db": "",
+                "vehicle_plate": "",
+                "source": "TACTICAL",
+                "tactical": tactical,
+                "status": "TACTICAL SAJA",
+                "differences": [],
+            }
+        )
+    status_order = {"BERBEDA": 0, "NIK KOSONG": 1, "MASTER SAJA": 2, "TACTICAL SAJA": 3, "COCOK": 4}
+    rows.sort(key=lambda item: (status_order.get(item["status"], 9), item["nama"]))
+    summary = {
+        "master": len(technicians),
+        "tactical": len(tactical_rows),
+        "nik_cocok": sum(1 for item in rows if item["status"] in {"COCOK", "BERBEDA"}),
+        "cocok": sum(1 for item in rows if item["status"] == "COCOK"),
+        "berbeda": sum(1 for item in rows if item["status"] == "BERBEDA"),
+        "master_saja": sum(1 for item in rows if item["status"] == "MASTER SAJA"),
+        "tactical_saja": sum(1 for item in rows if item["status"] == "TACTICAL SAJA"),
+        "nik_kosong": sum(1 for item in rows if item["status"] == "NIK KOSONG"),
+    }
+    return rows, summary, tactical_date
+
+
+@app.route("/master-teknisi")
+def master_teknisi_page() -> str:
+    if not web_db_read_enabled():
+        abort(503)
+    rows, summary, tactical_date = _master_tactical_comparison()
+    query = request.args.get("q", "").strip().lower()
+    status_filter = request.args.get("status", "all").strip().upper()
+    if query:
+        rows = [
+            row for row in rows
+            if query in row["nama"].lower()
+            or query in row["nik"].lower()
+            or query in row["service_area_db"].lower()
+            or query in row["sto_db"].lower()
+            or query in str(row["tactical"].get("service_area") or "").lower()
+            or query in str(row["tactical"].get("sto") or "").lower()
+        ]
+    if status_filter != "ALL":
+        rows = [row for row in rows if row["status"] == status_filter]
+    return render_template(
+        "master_teknisi.html",
+        **build_page_context(parse_selected_date(request.args.get("date"))),
+        rows=rows,
+        summary=summary,
+        tactical_date=tactical_date,
+        query=query,
+        status_filter=status_filter,
+    )
+
+
+@app.route("/master-teknisi/new", methods=["POST"])
+def master_teknisi_create():
+    if not web_db_read_enabled():
+        abort(503)
+    payload = {
+        "nik": request.form.get("nik", ""),
+        "full_name": request.form.get("full_name", ""),
+        "service_area": request.form.get("service_area", ""),
+        "sto": request.form.get("sto", ""),
+        "job_tactical": request.form.get("job_tactical", ""),
+        "unit": request.form.get("unit", ""),
+        "craft": request.form.get("craft", ""),
+        "active": True,
+        "source": "WEB_MASTER",
+    }
+    try:
+        technician_id = postgres_store.upsert_technician(payload)
+    except ValueError as exc:
+        flash(str(exc), "error")
+        return redirect(url_for("master_teknisi_page"))
+    flash("Master teknisi berhasil ditambahkan.", "success")
+    if technician_id:
+        return redirect(url_for("teknisi_edit", technician_id=technician_id))
+    return redirect(url_for("master_teknisi_page"))
+
+
 @app.route("/teknisi/<path:nama>")
 def teknisi_detail(nama: str):
     technician = postgres_store.get_technician_by_name(nama) if web_db_read_enabled() else None

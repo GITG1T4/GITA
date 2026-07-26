@@ -1374,6 +1374,40 @@ th {
     grid-template-columns: repeat(6, minmax(0, 1fr));
 }
 
+.master-metrics {
+    grid-template-columns: repeat(auto-fit, minmax(150px, 1fr));
+}
+
+.master-filter-grid {
+    grid-template-columns: minmax(260px, 2fr) minmax(220px, 1fr) auto;
+    align-items: end;
+}
+
+.master-create-form {
+    margin-top: 18px;
+    padding-top: 18px;
+    border-top: 1px solid var(--line);
+}
+
+.master-table-wrap {
+    max-height: 68vh;
+}
+
+.master-compare-table {
+    min-width: 1900px;
+}
+
+.master-compare-table thead {
+    position: sticky;
+    top: 0;
+    z-index: 2;
+}
+
+.compare-diff {
+    background: rgba(251, 113, 133, 0.09);
+    color: #fecdd3;
+}
+
 .filter-grid label, .ai-form {
     display: grid;
     gap: 8px;

@@ -1,0 +1,116 @@
+{% extends "base.html" %}
+
+{% block page_title %}Master Data Teknisi{% endblock %}
+
+{% block content %}
+<section class="metric-grid master-metrics">
+    <article class="metric-card"><span>Master Database</span><strong>{{ summary.master }}</strong></article>
+    <article class="metric-card"><span>Tactical Terbaru</span><strong>{{ summary.tactical }}</strong></article>
+    <article class="metric-card"><span>NIK Cocok</span><strong>{{ summary.nik_cocok }}</strong></article>
+    <article class="metric-card"><span>Cocok Semua Kolom</span><strong>{{ summary.cocok }}</strong></article>
+    <article class="metric-card warn"><span>Perlu Validasi</span><strong>{{ summary.berbeda + summary.nik_kosong }}</strong></article>
+    <article class="metric-card"><span>Master Saja</span><strong>{{ summary.master_saja }}</strong></article>
+    <article class="metric-card"><span>Tactical Saja</span><strong>{{ summary.tactical_saja }}</strong></article>
+</section>
+
+<section class="surface-card filter-panel">
+    <div class="section-heading">
+        <div>
+            <div class="eyebrow">Rekonsiliasi Database + Tactical</div>
+            <h3>Snapshot Tactical {{ tactical_date.strftime('%d/%m/%Y') if tactical_date else 'belum tersedia' }}</h3>
+        </div>
+        <button type="button" class="primary-btn" onclick="document.getElementById('newTechnician').toggleAttribute('hidden')">Tambah Teknisi</button>
+    </div>
+    <form class="filter-grid master-filter-grid" method="get">
+        <label>
+            <span>Cari</span>
+            <input name="q" value="{{ query }}" placeholder="Nama, NIK, SA, STO">
+        </label>
+        <label>
+            <span>Status Perbandingan</span>
+            <select name="status">
+                {% for value, label in [('all','Semua'), ('COCOK','Cocok'), ('BERBEDA','Kolom Berbeda'), ('NIK KOSONG','NIK Kosong'), ('MASTER SAJA','Master Saja'), ('TACTICAL SAJA','Tactical Saja')] %}
+                <option value="{{ value }}" {% if status_filter == value.upper() %}selected{% endif %}>{{ label }}</option>
+                {% endfor %}
+            </select>
+        </label>
+        <button type="submit" class="primary-btn">Terapkan Filter</button>
+    </form>
+    <form id="newTechnician" hidden method="post" action="{{ url_for('master_teknisi_create') }}" class="profile-form-grid master-create-form">
+        <label><span>NIK</span><input name="nik" required></label>
+        <label><span>Nama Teknisi</span><input name="full_name" required></label>
+        <label><span>Service Area</span><input name="service_area"></label>
+        <label><span>STO</span><input name="sto"></label>
+        <label><span>Job Tactical</span><input name="job_tactical"></label>
+        <label><span>Unit</span><input name="unit"></label>
+        <label><span>Craft</span><input name="craft"></label>
+        <button type="submit" class="primary-btn">Simpan dan Lengkapi</button>
+    </form>
+</section>
+
+<section class="surface-card">
+    <div class="section-heading">
+        <div>
+            <div class="eyebrow">Perbandingan Langsung</div>
+            <h3>Master DB vs Tactical Terbaru</h3>
+        </div>
+        <span class="pill">{{ rows|length }} baris</span>
+    </div>
+    <div class="table-wrap master-table-wrap">
+        <table class="master-compare-table">
+            <thead>
+                <tr>
+                    <th>Status</th><th>NIK</th><th>Nama</th>
+                    <th>Service Area DB</th><th>Service Area Tactical</th>
+                    <th>STO DB</th><th>STO Tactical</th>
+                    <th>Job Tactical DB</th><th>New Tactical</th>
+                    <th>Unit DB</th><th>Unit Tactical</th>
+                    <th>Craft DB</th><th>Craft Tactical</th>
+                    <th>Plat KBM</th><th>Aksi</th>
+                </tr>
+            </thead>
+            <tbody>
+                {% for row in rows %}
+                <tr>
+                    <td>
+                        <span class="status-chip {% if row.status == 'COCOK' %}success{% elif row.status == 'BERBEDA' or row.status == 'NIK KOSONG' %}error{% else %}warn{% endif %}">{{ row.status }}</span>
+                        {% if row.differences %}<div class="subtle-meta">{{ row.differences|join(', ') }}</div>{% endif %}
+                    </td>
+                    <td>{{ row.nik or '-' }}</td>
+                    <td><strong>{{ row.nama or '-' }}</strong><div class="subtle-meta">{{ 'Aktif' if row.active else 'Nonaktif / belum master' }}</div></td>
+                    <td class="{{ 'compare-diff' if 'service_area' in row.differences }}">{{ row.service_area_db or '-' }}</td>
+                    <td class="{{ 'compare-diff' if 'service_area' in row.differences }}">{{ row.tactical.service_area or '-' }}</td>
+                    <td class="{{ 'compare-diff' if 'sto' in row.differences }}">{{ row.sto_db or '-' }}</td>
+                    <td class="{{ 'compare-diff' if 'sto' in row.differences }}">{{ row.tactical.sto or '-' }}</td>
+                    <td>{{ row.job_tactical_db or '-' }}</td>
+                    <td>{{ row.tactical.new_tactical or '-' }}</td>
+                    <td class="{{ 'compare-diff' if 'unit' in row.differences }}">{{ row.unit_db or '-' }}</td>
+                    <td class="{{ 'compare-diff' if 'unit' in row.differences }}">{{ row.tactical.unit or '-' }}</td>
+                    <td class="{{ 'compare-diff' if 'craft' in row.differences }}">{{ row.craft_db or '-' }}</td>
+                    <td class="{{ 'compare-diff' if 'craft' in row.differences }}">{{ row.tactical.craft or '-' }}</td>
+                    <td>{{ row.vehicle_plate or '-' }}</td>
+                    <td>
+                        {% if row.id %}
+                        <a class="ghost-btn slim-btn" href="{{ url_for('teknisi_edit', technician_id=row.id) }}">Edit</a>
+                        {% else %}
+                        <form method="post" action="{{ url_for('master_teknisi_create') }}">
+                            <input type="hidden" name="nik" value="{{ row.nik }}">
+                            <input type="hidden" name="full_name" value="{{ row.nama }}">
+                            <input type="hidden" name="service_area" value="{{ row.tactical.service_area or '' }}">
+                            <input type="hidden" name="sto" value="{{ row.tactical.sto or '' }}">
+                            <input type="hidden" name="job_tactical" value="{{ row.tactical.new_tactical or '' }}">
+                            <input type="hidden" name="unit" value="{{ row.tactical.unit or '' }}">
+                            <input type="hidden" name="craft" value="{{ row.tactical.craft or '' }}">
+                            <button class="primary-btn slim-btn" type="submit">Jadikan Master</button>
+                        </form>
+                        {% endif %}
+                    </td>
+                </tr>
+                {% else %}
+                <tr><td colspan="15">Tidak ada data yang cocok dengan filter.</td></tr>
+                {% endfor %}
+            </tbody>
+        </table>
+    </div>
+</section>
+{% endblock %}
