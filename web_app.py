@@ -2738,7 +2738,8 @@ def _master_tactical_comparison() -> tuple[list[dict[str, Any]], dict[str, int],
                 **{key: value for key, value in master.items() if value not in (None, "")},
                 "nik": clean_nik,
                 "full_name": master.get("full_name") or attendance.get("full_name") or "",
-                # STO comparison is intentionally sourced only from STO BD master.
+                # Operational STO stays sourced from the editable DB master.
+                # Tactical STO remains available only as a TACC reference column.
                 "sto": master.get("sto_bd") or "",
                 "craft": master.get("craft") or attendance.get("craft") or "",
                 "service_area": master.get("service_area") or attendance.get("service_area") or "",
@@ -2768,7 +2769,6 @@ def _master_tactical_comparison() -> tuple[list[dict[str, Any]], dict[str, int],
     comparison_fields = (
         ("nama", "full_name", "full_name"),
         ("service_area", "service_area", "service_area"),
-        ("sto", "sto", "sto"),
         ("unit", "unit", "unit"),
         ("job_tactical", "job_tactical", "craft"),
         ("craft", "craft", "craft"),
