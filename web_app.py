@@ -2712,7 +2712,7 @@ def teknisi_list() -> str:
     )
 
 
-def _master_tactical_comparison() -> tuple[list[dict[str, Any]], dict[str, int], Any]:
+def _master_tactical_comparison() -> tuple[list[dict[str, Any]], dict[str, int], Any, list[str]]:
     technicians = postgres_store.fetch_technicians(active_only=False)
     tactical_date, tactical_rows = postgres_store.fetch_latest_tactical_status()
     tactical_by_nik = {
@@ -2720,6 +2720,13 @@ def _master_tactical_comparison() -> tuple[list[dict[str, Any]], dict[str, int],
         for row in tactical_rows
         if postgres_store.normalize_nik(row.get("nik"))
     }
+    tacc_columns: list[str] = []
+    for tactical_row in tactical_rows:
+        raw = tactical_row.get("raw") if isinstance(tactical_row.get("raw"), dict) else {}
+        for key in raw:
+            label = str(key or "").strip()
+            if label and label not in tacc_columns:
+                tacc_columns.append(label)
     master_niks: set[str] = set()
     rows: list[dict[str, Any]] = []
 
@@ -2731,6 +2738,7 @@ def _master_tactical_comparison() -> tuple[list[dict[str, Any]], dict[str, int],
         ("service_area", "service_area", "service_area"),
         ("sto", "sto", "sto"),
         ("unit", "unit", "unit"),
+        ("job_tactical", "job_tactical", "craft"),
         ("craft", "craft", "craft"),
     )
     for technician in technicians:
@@ -2766,6 +2774,11 @@ def _master_tactical_comparison() -> tuple[list[dict[str, Any]], dict[str, int],
                 "vehicle_plate": str(technician.get("vehicle_plate") or ""),
                 "source": str(technician.get("source_key") or technician.get("source_row") or "DATABASE"),
                 "tactical": tactical or {},
+                "tacc_values": (
+                    tactical.get("raw")
+                    if tactical and isinstance(tactical.get("raw"), dict)
+                    else {}
+                ),
                 "status": status,
                 "differences": differences,
             }
@@ -2789,6 +2802,9 @@ def _master_tactical_comparison() -> tuple[list[dict[str, Any]], dict[str, int],
                 "vehicle_plate": "",
                 "source": "TACTICAL",
                 "tactical": tactical,
+                "tacc_values": (
+                    tactical.get("raw") if isinstance(tactical.get("raw"), dict) else {}
+                ),
                 "status": "TACTICAL SAJA",
                 "differences": [],
             }
@@ -2805,14 +2821,14 @@ def _master_tactical_comparison() -> tuple[list[dict[str, Any]], dict[str, int],
         "tactical_saja": sum(1 for item in rows if item["status"] == "TACTICAL SAJA"),
         "nik_kosong": sum(1 for item in rows if item["status"] == "NIK KOSONG"),
     }
-    return rows, summary, tactical_date
+    return rows, summary, tactical_date, tacc_columns
 
 
 @app.route("/master-teknisi")
 def master_teknisi_page() -> str:
     if not web_db_read_enabled():
         abort(503)
-    rows, summary, tactical_date = _master_tactical_comparison()
+    rows, summary, tactical_date, tacc_columns = _master_tactical_comparison()
     query = request.args.get("q", "").strip().lower()
     status_filter = request.args.get("status", "all").strip().upper()
     if query:
@@ -2833,6 +2849,7 @@ def master_teknisi_page() -> str:
         rows=rows,
         summary=summary,
         tactical_date=tactical_date,
+        tacc_columns=tacc_columns,
         query=query,
         status_filter=status_filter,
     )
@@ -2847,7 +2864,7 @@ def master_teknisi_create():
         "full_name": request.form.get("full_name", ""),
         "service_area": request.form.get("service_area", ""),
         "sto": request.form.get("sto", ""),
-        "job_tactical": request.form.get("job_tactical", ""),
+        "job_tactical": request.form.get("craft", "") or request.form.get("job_tactical", ""),
         "unit": request.form.get("unit", ""),
         "craft": request.form.get("craft", ""),
         "active": True,
@@ -2931,6 +2948,28 @@ def teknisi_edit(technician_id: int):
     technician = postgres_store.get_technician_by_id(technician_id)
     if not technician:
         abort(404)
+    latest_tactical_date, latest_tactical_rows = postgres_store.fetch_latest_tactical_status()
+    clean_technician_nik = postgres_store.normalize_nik(technician.get("nik"))
+    tactical_latest = next(
+        (
+            row
+            for row in latest_tactical_rows
+            if clean_technician_nik
+            and postgres_store.normalize_nik(row.get("nik")) == clean_technician_nik
+        ),
+        {},
+    )
+    tactical_raw = (
+        tactical_latest.get("raw")
+        if isinstance(tactical_latest.get("raw"), dict)
+        else {}
+    )
+    if request.method == "GET" and tactical_latest.get("craft"):
+        technician = dict(technician)
+        technician["job_tactical"] = (
+            technician.get("job_tactical") or tactical_latest.get("craft")
+        )
+        technician["craft"] = technician.get("craft") or tactical_latest.get("craft")
     if request.method == "POST":
         payload = {
             "nik": request.form.get("nik", ""),
@@ -2970,6 +3009,9 @@ def teknisi_edit(technician_id: int):
         **build_page_context(parse_selected_date(request.args.get("date"))),
         technician=technician,
         assets=postgres_store.fetch_technician_assets(technician_id),
+        tactical_latest=tactical_latest,
+        tactical_raw=tactical_raw,
+        latest_tactical_date=latest_tactical_date,
     )
 
 

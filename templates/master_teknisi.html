@@ -56,40 +56,46 @@
         </div>
         <span class="pill">{{ rows|length }} baris</span>
     </div>
+    <details class="column-picker">
+        <summary>Pilih / sembunyikan kolom</summary>
+        <div class="column-picker-grid" id="masterColumnPicker"></div>
+    </details>
     <div class="table-wrap master-table-wrap">
-        <table class="master-compare-table">
+        <table class="master-compare-table" id="masterCompareTable">
             <thead>
                 <tr>
-                    <th>Status</th><th>NIK</th><th>Nama</th>
-                    <th>Service Area DB</th><th>Service Area Tactical</th>
-                    <th>STO DB</th><th>STO Tactical</th>
-                    <th>Job Tactical DB</th><th>New Tactical</th>
-                    <th>Unit DB</th><th>Unit Tactical</th>
-                    <th>Craft DB</th><th>Craft Tactical</th>
-                    <th>Plat KBM</th><th>Aksi</th>
+                    <th data-column-key="status">Status</th>
+                    <th data-column-key="db_nik">DB · NIK</th>
+                    <th data-column-key="db_nama">DB · Nama</th>
+                    <th data-column-key="db_sa">DB · Service Area</th>
+                    <th data-column-key="db_sto">DB · STO</th>
+                    <th data-column-key="db_job">DB · Job ID / Craft</th>
+                    <th data-column-key="db_unit">DB · Unit</th>
+                    <th data-column-key="db_mitra">DB · Plat KBM</th>
+                    {% for column in tacc_columns %}
+                    <th data-column-key="tacc_{{ loop.index0 }}">TACC · {{ column }}</th>
+                    {% endfor %}
+                    <th data-column-key="aksi">Aksi</th>
                 </tr>
             </thead>
             <tbody>
                 {% for row in rows %}
                 <tr>
-                    <td>
+                    <td data-column-key="status">
                         <span class="status-chip {% if row.status == 'COCOK' %}success{% elif row.status == 'BERBEDA' or row.status == 'NIK KOSONG' %}error{% else %}warn{% endif %}">{{ row.status }}</span>
                         {% if row.differences %}<div class="subtle-meta">{{ row.differences|join(', ') }}</div>{% endif %}
                     </td>
-                    <td>{{ row.nik or '-' }}</td>
-                    <td><strong>{{ row.nama or '-' }}</strong><div class="subtle-meta">{{ 'Aktif' if row.active else 'Nonaktif / belum master' }}</div></td>
-                    <td class="{{ 'compare-diff' if 'service_area' in row.differences }}">{{ row.service_area_db or '-' }}</td>
-                    <td class="{{ 'compare-diff' if 'service_area' in row.differences }}">{{ row.tactical.service_area or '-' }}</td>
-                    <td class="{{ 'compare-diff' if 'sto' in row.differences }}">{{ row.sto_db or '-' }}</td>
-                    <td class="{{ 'compare-diff' if 'sto' in row.differences }}">{{ row.tactical.sto or '-' }}</td>
-                    <td>{{ row.job_tactical_db or '-' }}</td>
-                    <td>{{ row.tactical.new_tactical or '-' }}</td>
-                    <td class="{{ 'compare-diff' if 'unit' in row.differences }}">{{ row.unit_db or '-' }}</td>
-                    <td class="{{ 'compare-diff' if 'unit' in row.differences }}">{{ row.tactical.unit or '-' }}</td>
-                    <td class="{{ 'compare-diff' if 'craft' in row.differences }}">{{ row.craft_db or '-' }}</td>
-                    <td class="{{ 'compare-diff' if 'craft' in row.differences }}">{{ row.tactical.craft or '-' }}</td>
-                    <td>{{ row.vehicle_plate or '-' }}</td>
-                    <td>
+                    <td data-column-key="db_nik">{{ row.nik or '-' }}</td>
+                    <td data-column-key="db_nama"><strong>{{ row.nama or '-' }}</strong><div class="subtle-meta">{{ 'Aktif' if row.active else 'Nonaktif / belum master' }}</div></td>
+                    <td data-column-key="db_sa" class="{{ 'compare-diff' if 'service_area' in row.differences }}">{{ row.service_area_db or '-' }}</td>
+                    <td data-column-key="db_sto" class="{{ 'compare-diff' if 'sto' in row.differences }}">{{ row.sto_db or '-' }}</td>
+                    <td data-column-key="db_job" class="{{ 'compare-diff' if 'job_tactical' in row.differences }}">{{ row.job_tactical_db or '-' }}</td>
+                    <td data-column-key="db_unit" class="{{ 'compare-diff' if 'unit' in row.differences }}">{{ row.unit_db or '-' }}</td>
+                    <td data-column-key="db_mitra">{{ row.vehicle_plate or '-' }}</td>
+                    {% for column in tacc_columns %}
+                    <td data-column-key="tacc_{{ loop.index0 }}">{{ row.tacc_values.get(column) or '-' }}</td>
+                    {% endfor %}
+                    <td data-column-key="aksi">
                         {% if row.id %}
                         <a class="ghost-btn slim-btn" href="{{ url_for('teknisi_edit', technician_id=row.id) }}">Edit</a>
                         {% else %}
@@ -98,7 +104,7 @@
                             <input type="hidden" name="full_name" value="{{ row.nama }}">
                             <input type="hidden" name="service_area" value="{{ row.tactical.service_area or '' }}">
                             <input type="hidden" name="sto" value="{{ row.tactical.sto or '' }}">
-                            <input type="hidden" name="job_tactical" value="{{ row.tactical.new_tactical or '' }}">
+                            <input type="hidden" name="job_tactical" value="{{ row.tactical.craft or '' }}">
                             <input type="hidden" name="unit" value="{{ row.tactical.unit or '' }}">
                             <input type="hidden" name="craft" value="{{ row.tactical.craft or '' }}">
                             <button class="primary-btn slim-btn" type="submit">Jadikan Master</button>
@@ -107,10 +113,46 @@
                     </td>
                 </tr>
                 {% else %}
-                <tr><td colspan="15">Tidak ada data yang cocok dengan filter.</td></tr>
+                <tr><td colspan="{{ 9 + tacc_columns|length }}">Tidak ada data yang cocok dengan filter.</td></tr>
                 {% endfor %}
             </tbody>
         </table>
     </div>
 </section>
+<script>
+(() => {
+    const table = document.getElementById("masterCompareTable");
+    const picker = document.getElementById("masterColumnPicker");
+    if (!table || !picker) return;
+    const storageKey = "masterTeknisiHiddenColumns";
+    let hidden = new Set();
+    try { hidden = new Set(JSON.parse(localStorage.getItem(storageKey) || "[]")); } catch (_) {}
+    const columns = [...table.querySelectorAll("thead th[data-column-key]")].map((th) => ({
+        key: th.dataset.columnKey,
+        label: th.textContent.trim(),
+    }));
+    const apply = () => {
+        columns.forEach(({ key }) => {
+            table.querySelectorAll(`[data-column-key="${key}"]`).forEach((cell) => {
+                cell.hidden = hidden.has(key);
+            });
+        });
+        localStorage.setItem(storageKey, JSON.stringify([...hidden]));
+    };
+    columns.forEach(({ key, label }) => {
+        const item = document.createElement("label");
+        item.className = "checkline compact-check";
+        const input = document.createElement("input");
+        input.type = "checkbox";
+        input.checked = !hidden.has(key);
+        input.addEventListener("change", () => {
+            input.checked ? hidden.delete(key) : hidden.add(key);
+            apply();
+        });
+        item.append(input, document.createTextNode(label));
+        picker.appendChild(item);
+    });
+    apply();
+})();
+</script>
 {% endblock %}

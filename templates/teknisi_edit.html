@@ -16,7 +16,7 @@
             {% for key, label in [
                 ('full_name', 'Nama Teknisi'), ('nik', 'NIK'),
                 ('telegram_username', 'Username Telegram'), ('telegram_chat_id', 'Chat ID Telegram'),
-                ('job_id_real', 'Job ID Real'), ('job_tactical', 'Job ID Tactical'),
+                ('job_id_real', 'Job ID Real'), ('job_tactical', 'Job ID Tactical / Craft'),
                 ('stream', 'Stream'), ('sto', 'STO'), ('service_area', 'Service Area'),
                 ('sub_area', 'Sub Area'), ('sektor', 'Sektor'), ('mitra', 'Mitra'),
                 ('unit', 'Unit'), ('craft', 'Craft'), ('vehicle_plate', 'Plat KBM')
@@ -52,5 +52,28 @@
             <a class="ghost-btn" href="{{ url_for('teknisi_detail_by_id', technician_id=technician.id) }}">Batal</a>
         </div>
     </form>
+</section>
+
+<section class="surface-card">
+    <div class="section-heading">
+        <div>
+            <div class="eyebrow">TACC · Data Tactical Terbaru</div>
+            <h3>Perbandingan {{ latest_tactical_date.strftime('%d/%m/%Y') if latest_tactical_date else 'belum tersedia' }}</h3>
+        </div>
+        <span class="pill">{{ tactical_raw|length }} kolom Tactical</span>
+    </div>
+    {% if tactical_raw %}
+    <div class="tacc-detail-grid">
+        {% for key, value in tactical_raw.items() %}
+        <div class="tacc-detail-item">
+            <span>TACC · {{ key }}</span>
+            <strong>{{ value or '-' }}</strong>
+        </div>
+        {% endfor %}
+    </div>
+    <p class="subtle-meta">Job ID Tactical menggunakan nilai yang sama dengan Craft Tactical: <strong>{{ tactical_latest.craft or '-' }}</strong>.</p>
+    {% else %}
+    <p>Belum ditemukan data Tactical terbaru dengan NIK {{ technician.nik or '-' }}.</p>
+    {% endif %}
 </section>
 {% endblock %}
