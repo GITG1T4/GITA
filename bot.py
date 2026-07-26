@@ -13822,7 +13822,7 @@ async def sync_tactical_master_rows() -> tuple[int, str]:
     imported = await asyncio.to_thread(postgres_store.upsert_tactical_master_rows, rows)
     return imported, (
         f"{imported} master teknisi tersimpan dari TACTICAL_MASTER_EXCEL; "
-        "STO menggunakan STO BD dan Job ID menggunakan CRAFT"
+        "STO operasional tetap menggunakan STO DB dan Job ID menggunakan CRAFT"
     )
 
 
