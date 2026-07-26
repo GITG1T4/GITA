@@ -4313,7 +4313,16 @@ def load_wfm_xlsx_values(file_path: Path) -> list[list[Any]]:
             "Library openpyxl belum tersedia. Jalankan: pip install openpyxl"
         ) from exc
 
-    workbook = load_workbook(file_path, read_only=True, data_only=True)
+    # Tactical master export is an OpenXML workbook but is served with the
+    # legacy .xls suffix. openpyxl rejects it by suffix when given a path,
+    # so pass a binary stream after verifying the ZIP/OpenXML signature.
+    workbook_source: Any = file_path
+    try:
+        if file_path.suffix.lower() == ".xls" and file_path.read_bytes()[:4] == b"PK\x03\x04":
+            workbook_source = io.BytesIO(file_path.read_bytes())
+    except OSError:
+        workbook_source = file_path
+    workbook = load_workbook(workbook_source, read_only=True, data_only=True)
     try:
         worksheet = workbook.active
         rows: list[list[Any]] = []
