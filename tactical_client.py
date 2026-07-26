@@ -3,7 +3,7 @@ from __future__ import annotations
 import re
 import time
 from dataclasses import dataclass
-from datetime import datetime
+from datetime import date, datetime
 from pathlib import Path
 from typing import Any
 
@@ -90,7 +90,7 @@ class TacticalLoginSession:
             storage_state=str(self.storage_state_path) if self.storage_state_path.exists() else None,
         )
         self.page = await self.context.new_page()
-        await self.page.goto(self.login_url, wait_until="domcontentloaded", timeout=self.timeout_ms)
+        await self._goto_login_resilient()
         await self._wait_soft()
 
         if await self.is_authenticated():
@@ -232,6 +232,32 @@ class TacticalLoginSession:
             pass
         text = await self._body_text()
         return "one time password" in text or "ketik 6 kode otp" in text or "enter otp" in text
+
+    async def _goto_login_resilient(self) -> None:
+        if self.page is None:
+            raise RuntimeError("Page Tactical belum tersedia.")
+        try:
+            await self.page.goto(
+                self.login_url,
+                wait_until="domcontentloaded",
+                timeout=self.timeout_ms,
+            )
+            return
+        except Exception as first_exc:
+            if await self.is_login_page() or await self.is_authenticated():
+                return
+            try:
+                await self.page.goto(
+                    self.login_url,
+                    wait_until="commit",
+                    timeout=max(self.timeout_ms // 2, 30_000),
+                )
+                await self._wait_soft(1500)
+                if await self.is_login_page() or await self.is_authenticated():
+                    return
+            except Exception:
+                pass
+            raise first_exc
 
     async def is_authenticated(self) -> bool:
         if self.page is None:
@@ -409,10 +435,11 @@ class TacticalLoginSession:
                 const text = String(el.value || el.textContent || '').trim().toLowerCase();
                 if (wanted.some((item) => text === item || text.includes(item))) {
                     el.scrollIntoView({ block: 'center', inline: 'center' });
-                    el.dispatchEvent(new MouseEvent('mousedown', { bubbles: true }));
-                    el.dispatchEvent(new MouseEvent('mouseup', { bubbles: true }));
-                    el.dispatchEvent(new MouseEvent('click', { bubbles: true }));
-                    if (typeof el.click === 'function') el.click();
+                    if (typeof el.click === 'function') {
+                        el.click();
+                    } else {
+                        el.dispatchEvent(new MouseEvent('click', { bubbles: true }));
+                    }
                     return true;
                 }
             }
@@ -545,7 +572,11 @@ class TacticalSummaryClient:
         finally:
             await self.close()
 
-    async def fetch_technician_attendance(self, technician_url: str) -> TacticalCaptureResult:
+    async def fetch_technician_attendance(
+        self,
+        technician_url: str,
+        target_date: date | None = None,
+    ) -> TacticalCaptureResult:
         target_url = str(technician_url or "").strip()
         has_placeholder = bool(
             re.search(r"(?:service_area|craft_asal|craft)=index(?:&|$)", target_url, re.IGNORECASE)

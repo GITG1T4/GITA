@@ -26,6 +26,7 @@ except Exception as exc:  # pragma: no cover - best-effort fallback when zoneinf
 
 import gspread
 import requests
+from tactical_attendance_gsheet import sync_tactical_attendance_workbook
 from dotenv import load_dotenv
 from google.auth.transport.requests import Request
 from google.oauth2.service_account import Credentials
@@ -428,6 +429,14 @@ TACTICAL_ATTENDANCE_SYNC_INTERVAL_MINUTES = max(
     parse_env_int("TACTICAL_ATTENDANCE_SYNC_INTERVAL_MINUTES", 15),
     5,
 )
+TACTICAL_ATTENDANCE_GSHEET_SYNC_ENABLED = parse_env_bool(
+    "TACTICAL_ATTENDANCE_GSHEET_SYNC_ENABLED",
+    True,
+)
+TACTICAL_ATTENDANCE_GSHEET_ID = os.getenv(
+    "TACTICAL_ATTENDANCE_GSHEET_ID",
+    "1VBl1dBD5h9iwGxfmUCe9nVPf6zTG9p3wIvkHWDlq_AE",
+).strip()
 KPRO_LOGIN_URL = os.getenv("KPRO_LOGIN_URL", "https://kpro.telkom.co.id/kpro/public/login")
 KPRO_OTP_URL = os.getenv(
     "KPRO_OTP_URL",
@@ -11749,7 +11758,7 @@ def build_menu_message() -> str:
             "/tacticalassurance - capture Summary Assurance Tactical (owner)",
             "/tacticalsummaryall - capture Provisioning + Assurance Tactical (owner)",
             "/tacticalstatus - cek session Tactical (owner)",
-            "/tacticalabsensync - sync absen Tactical ke database (owner)",
+            "/tacticalabsensync [YYYY-MM-DD] - sync Tactical ke database + Google Sheets (owner)",
             "/kprologin - petunjuk login KPRO worker VPN lokal (owner)",
             "/kproendstate - capture Fulfillment Endstate KPRO (owner)",
             "/kprostatus - cek session KPRO (owner)",
@@ -13655,10 +13664,36 @@ async def tactical_absen_sync_command(update: Update, context: ContextTypes.DEFA
         await update.message.reply_text("⛔ Menu ini khusus owner.")
         return
 
-    await log_bot_usage(update, "/tacticalabsensync", bot=context.bot)
-    await update.message.reply_text("⏳ Mengambil data absen Tactical dan menyimpan ke database...")
+    target_date = datetime.now(LOCAL_TIMEZONE).date()
+    if context.args:
+        raw_date = context.args[0].strip()
+        parsed_date = None
+        for date_format in ("%Y-%m-%d", "%d/%m/%Y"):
+            try:
+                parsed_date = datetime.strptime(raw_date, date_format).date()
+                break
+            except ValueError:
+                continue
+        if parsed_date is None:
+            await update.message.reply_text(
+                "Format tanggal tidak dikenali.\n"
+                "Gunakan /tacticalabsensync atau /tacticalabsensync YYYY-MM-DD."
+            )
+            return
+        target_date = parsed_date
+
+    await log_bot_usage(
+        update,
+        "/tacticalabsensync",
+        detail=target_date.isoformat(),
+        bot=context.bot,
+    )
+    await update.message.reply_text(
+        "⏳ Mengambil data absen Tactical, menyimpan ke database, dan "
+        f"memperbarui Google Sheets untuk {target_date:%d/%m/%Y}..."
+    )
     try:
-        imported, message = await sync_tactical_attendance_rows()
+        imported, message = await sync_tactical_attendance_rows(target_date)
     except Exception as exc:
         logger.exception("Gagal sync absen Tactical manual", exc_info=exc)
         await log_bot_usage(
@@ -14512,7 +14547,24 @@ def parse_tactical_technician_table(values: list[list[Any]] | None) -> list[dict
     return parsed
 
 
-async def sync_tactical_attendance_rows() -> tuple[int, str]:
+def _sync_tactical_attendance_gsheet(
+    *,
+    target_date: date,
+    synced_at: datetime,
+) -> dict[str, Any]:
+    return sync_tactical_attendance_workbook(
+        google_client=get_google_client(),
+        spreadsheet_id=TACTICAL_ATTENDANCE_GSHEET_ID,
+        technicians=postgres_store.fetch_technicians(active_only=False),
+        tactical_rows=postgres_store.fetch_tactical_status_for_date(target_date),
+        target_date=target_date,
+        synced_at=synced_at,
+    )
+
+
+async def sync_tactical_attendance_rows(target_date: date | None = None) -> tuple[int, str]:
+    requested_date = target_date or datetime.now(LOCAL_TIMEZONE).date()
+    requested_at = datetime.now(LOCAL_TIMEZONE)
     client = TacticalSummaryClient(
         login_url=TACTICAL_LOGIN_URL,
         otp_url=TACTICAL_OTP_URL,
@@ -14523,7 +14575,10 @@ async def sync_tactical_attendance_rows() -> tuple[int, str]:
         headless=TACTICAL_HEADLESS,
         timeout_ms=TACTICAL_PAGE_TIMEOUT_SECONDS * 1000,
     )
-    result = await client.fetch_technician_attendance(TACTICAL_TECHNICIAN_URL)
+    result = await client.fetch_technician_attendance(
+        TACTICAL_TECHNICIAN_URL,
+        requested_date,
+    )
     if result.status != "success":
         return 0, result.message
     values = result.table_values
@@ -14541,10 +14596,66 @@ async def sync_tactical_attendance_rows() -> tuple[int, str]:
     rows = parse_tactical_technician_table(values)
     if not rows:
         return 0, "Header/detail teknisi Tactical tidak ditemukan"
+
+    source_timestamps = [
+        timestamp
+        for row in rows
+        for timestamp in (row.get("last_sync_at"), row.get("presence_at"))
+        if isinstance(timestamp, datetime)
+    ]
+    latest_source_at = max(source_timestamps) if source_timestamps else None
+    if latest_source_at is not None and latest_source_at.tzinfo is None:
+        latest_source_at = latest_source_at.replace(tzinfo=LOCAL_TIMEZONE)
+    source_is_fresh = bool(
+        latest_source_at
+        and timedelta(0) <= requested_at - latest_source_at <= timedelta(hours=24)
+    )
+    effective_date = (
+        requested_date
+        if source_is_fresh
+        else latest_source_at.date() if latest_source_at else requested_date
+    )
     for row in rows:
         row["source"] = source
+        row["status_date"] = effective_date
     imported = await asyncio.to_thread(postgres_store.upsert_tactical_daily_status_rows, rows)
-    return imported, f"{imported} status teknisi Tactical tersimpan dari {source}"
+    message = (
+        f"{imported} status teknisi Tactical tanggal sumber {effective_date:%d/%m/%Y} "
+        f"tersimpan dari {source}"
+    )
+    if not source_is_fresh:
+        source_label = (
+            latest_source_at.strftime("%d/%m/%Y %H:%M:%S WIB")
+            if latest_source_at
+            else "tidak tersedia"
+        )
+        message += (
+            f"; WARNING sumber Tactical tidak segar (update terakhir {source_label}). "
+            f"Data tidak dilabeli sebagai {requested_date:%d/%m/%Y}"
+        )
+    if (
+        imported > 0
+        and TACTICAL_ATTENDANCE_GSHEET_SYNC_ENABLED
+        and TACTICAL_ATTENDANCE_GSHEET_ID
+    ):
+        try:
+            sheet_result = await asyncio.to_thread(
+                _sync_tactical_attendance_gsheet,
+                target_date=effective_date,
+                synced_at=latest_source_at or requested_at,
+            )
+            message += (
+                f"; Google Sheets diperbarui: {sheet_result['tactical_rows']} Tactical, "
+                f"{sheet_result['database_rows']} database, "
+                f"{sheet_result['reconciliation_rows']} rekonsiliasi"
+            )
+        except Exception as exc:
+            logger.exception(
+                "Data Tactical tersimpan, tetapi sinkron Google Sheets gagal",
+                exc_info=exc,
+            )
+            message += f"; WARNING Google Sheets gagal diperbarui: {str(exc)[:250]}"
+    return imported, message
 
 
 async def send_tactical_summary_capture(
@@ -17959,7 +18070,9 @@ async def tactical_attendance_sync_job(context: ContextTypes.DEFAULT_TYPE) -> No
         return
     try:
         async with BROWSER_AUTOMATION_LOCK:
-            imported, message = await sync_tactical_attendance_rows()
+            imported, message = await sync_tactical_attendance_rows(
+                datetime.now(LOCAL_TIMEZONE).date()
+            )
         if imported:
             logger.info("Tactical attendance sync: %s", message)
         else:
