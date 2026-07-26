@@ -68,7 +68,7 @@
                     <th data-column-key="db_nik">DB · NIK</th>
                     <th data-column-key="db_nama">DB · Nama</th>
                     <th data-column-key="db_sa">DB · Service Area</th>
-                    <th data-column-key="db_sto">DB · STO</th>
+                    <th data-column-key="db_sto">STO Valid · DB</th>
                     <th data-column-key="db_job">DB · Job ID / Craft</th>
                     <th data-column-key="db_unit">DB · Unit</th>
                     <th data-column-key="db_mitra">DB · Plat KBM</th>
@@ -88,7 +88,7 @@
                     <td data-column-key="db_nik">{{ row.nik or '-' }}</td>
                     <td data-column-key="db_nama"><strong>{{ row.nama or '-' }}</strong><div class="subtle-meta">{{ 'Aktif' if row.active else 'Nonaktif / belum master' }}</div></td>
                     <td data-column-key="db_sa" class="{{ 'compare-diff' if 'service_area' in row.differences }}">{{ row.service_area_db or '-' }}</td>
-                    <td data-column-key="db_sto" class="{{ 'compare-diff' if 'sto' in row.differences }}">{{ row.sto_db or '-' }}</td>
+                    <td data-column-key="db_sto">{{ row.sto_db or '-' }}</td>
                     <td data-column-key="db_job" class="{{ 'compare-diff' if 'job_tactical' in row.differences }}">{{ row.job_tactical_db or '-' }}</td>
                     <td data-column-key="db_unit" class="{{ 'compare-diff' if 'unit' in row.differences }}">{{ row.unit_db or '-' }}</td>
                     <td data-column-key="db_mitra">{{ row.vehicle_plate or '-' }}</td>
@@ -103,7 +103,7 @@
                             <input type="hidden" name="nik" value="{{ row.nik }}">
                             <input type="hidden" name="full_name" value="{{ row.nama }}">
                             <input type="hidden" name="service_area" value="{{ row.tactical.service_area or '' }}">
-                            <input type="hidden" name="sto" value="{{ row.tactical.sto or '' }}">
+                            <input type="hidden" name="sto" value="">
                             <input type="hidden" name="job_tactical" value="{{ row.tactical.craft or '' }}">
                             <input type="hidden" name="unit" value="{{ row.tactical.unit or '' }}">
                             <input type="hidden" name="craft" value="{{ row.tactical.craft or '' }}">
