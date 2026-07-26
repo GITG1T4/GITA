@@ -651,6 +651,81 @@ class TacticalSummaryClient:
         finally:
             await self.close()
 
+    async def fetch_technician_master(self) -> TacticalCaptureResult:
+        """Download the New Tactical > Manajemen Teknisi master workbook."""
+        if not self.storage_state_path.exists():
+            return TacticalCaptureResult(
+                "needs_login",
+                "Session Tactical belum tersimpan. Jalankan /tacticallogin dulu.",
+            )
+        await self._open()
+        try:
+            master_url = "https://tacticalpro.co.id/teknisi/detail/index/index/tk_teknisi/index/index/index/index"
+            await self.page.goto(master_url, wait_until="domcontentloaded", timeout=self.timeout_ms)
+            await self._wait_soft(2500)
+            await self._wait_network_soft()
+            if await self._is_login_or_otp_page():
+                return TacticalCaptureResult(
+                    "needs_login",
+                    "Session Tactical expired saat membuka Manajemen Teknisi.",
+                    current_url=self.page.url,
+                )
+            try:
+                await self.page.wait_for_function(
+                    """() => {
+                        const text = document.body ? document.body.innerText.toUpperCase() : '';
+                        return text.includes('LIST TEKNISI')
+                            && text.includes('LABORCODE')
+                            && text.includes('SERVICE AREA');
+                    }""",
+                    timeout=self.timeout_ms,
+                )
+            except Exception:
+                await self._wait_soft(3000)
+            download_path = await self._download_master_excel()
+            if not download_path:
+                return TacticalCaptureResult(
+                    "error",
+                    "Tombol Download pada Manajemen Teknisi tidak ditemukan atau file gagal diunduh.",
+                    current_url=self.page.url,
+                )
+            return TacticalCaptureResult(
+                "success",
+                f"Master teknisi Tactical berhasil diunduh: {download_path.name}.",
+                current_url=self.page.url,
+                download_path=download_path,
+            )
+        finally:
+            await self.close()
+
+    async def _download_master_excel(self) -> Path | None:
+        if self.page is None:
+            return None
+        selectors = (
+            "a:has-text('Download')",
+            "button:has-text('Download')",
+            "a[href*='download' i]",
+            "button[title*='Download' i]",
+        )
+        for selector in selectors:
+            try:
+                locator = self.page.locator(selector).first
+                if not await locator.count() or not await locator.is_visible(timeout=1500):
+                    continue
+                async with self.page.expect_download(timeout=45_000) as download_info:
+                    await locator.click(timeout=8000)
+                download = await download_info.value
+                self.screenshot_dir.mkdir(parents=True, exist_ok=True)
+                stamp = datetime.now().strftime("%Y%m%d_%H%M%S")
+                suggested = Path(download.suggested_filename or "tactical_master.xlsx")
+                suffix = suggested.suffix if suggested.suffix.lower() in {".xlsx", ".xls", ".csv"} else ".xlsx"
+                target = self.screenshot_dir / f"tactical_master_{stamp}{suffix}"
+                await download.save_as(str(target))
+                return target
+            except Exception:
+                continue
+        return None
+
     async def _has_technician_headers(self) -> bool:
         if self.page is None:
             return False

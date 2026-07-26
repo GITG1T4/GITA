@@ -2714,7 +2714,39 @@ def teknisi_list() -> str:
 
 def _master_tactical_comparison() -> tuple[list[dict[str, Any]], dict[str, int], Any, list[str]]:
     technicians = postgres_store.fetch_technicians(active_only=False)
-    tactical_date, tactical_rows = postgres_store.fetch_latest_tactical_status()
+    attendance_date, attendance_rows = postgres_store.fetch_latest_tactical_status()
+    master_date, master_rows = postgres_store.fetch_latest_tactical_master_rows()
+    attendance_by_nik = {
+        postgres_store.normalize_nik(row.get("nik")): row
+        for row in attendance_rows
+        if postgres_store.normalize_nik(row.get("nik"))
+    }
+    master_by_nik = {
+        postgres_store.normalize_nik(row.get("nik")): row
+        for row in master_rows
+        if postgres_store.normalize_nik(row.get("nik"))
+    }
+    tactical_rows: list[dict[str, Any]] = []
+    for clean_nik in sorted(set(attendance_by_nik) | set(master_by_nik)):
+        attendance = attendance_by_nik.get(clean_nik, {})
+        master = master_by_nik.get(clean_nik, {})
+        attendance_raw = attendance.get("raw") if isinstance(attendance.get("raw"), dict) else {}
+        master_raw = master.get("raw") if isinstance(master.get("raw"), dict) else {}
+        tactical_rows.append(
+            {
+                **attendance,
+                **{key: value for key, value in master.items() if value not in (None, "")},
+                "nik": clean_nik,
+                "full_name": master.get("full_name") or attendance.get("full_name") or "",
+                # STO comparison is intentionally sourced only from STO BD master.
+                "sto": master.get("sto_bd") or "",
+                "craft": master.get("craft") or attendance.get("craft") or "",
+                "service_area": master.get("service_area") or attendance.get("service_area") or "",
+                "unit": master.get("unit") or attendance.get("unit") or "",
+                "raw": {**attendance_raw, **master_raw},
+            }
+        )
+    tactical_date = master_date or attendance_date
     tactical_by_nik = {
         postgres_store.normalize_nik(row.get("nik")): row
         for row in tactical_rows
@@ -2949,6 +2981,7 @@ def teknisi_edit(technician_id: int):
     if not technician:
         abort(404)
     latest_tactical_date, latest_tactical_rows = postgres_store.fetch_latest_tactical_status()
+    latest_master_date, latest_master_rows = postgres_store.fetch_latest_tactical_master_rows()
     clean_technician_nik = postgres_store.normalize_nik(technician.get("nik"))
     tactical_latest = next(
         (
@@ -2959,6 +2992,33 @@ def teknisi_edit(technician_id: int):
         ),
         {},
     )
+    tactical_master = next(
+        (
+            row
+            for row in latest_master_rows
+            if clean_technician_nik
+            and postgres_store.normalize_nik(row.get("nik")) == clean_technician_nik
+        ),
+        {},
+    )
+    if tactical_master:
+        attendance_raw = (
+            tactical_latest.get("raw")
+            if isinstance(tactical_latest.get("raw"), dict)
+            else {}
+        )
+        master_raw = (
+            tactical_master.get("raw")
+            if isinstance(tactical_master.get("raw"), dict)
+            else {}
+        )
+        tactical_latest = {
+            **tactical_latest,
+            **tactical_master,
+            "sto": tactical_master.get("sto_bd") or "",
+            "raw": {**attendance_raw, **master_raw},
+        }
+        latest_tactical_date = latest_master_date or latest_tactical_date
     tactical_raw = (
         tactical_latest.get("raw")
         if isinstance(tactical_latest.get("raw"), dict)

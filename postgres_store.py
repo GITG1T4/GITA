@@ -1872,6 +1872,92 @@ def fetch_latest_tactical_status() -> tuple[Any, list[dict[str, Any]]]:
             return latest_date, [dict(zip(columns, item)) for item in cur.fetchall()]
 
 
+def upsert_tactical_master_rows(payloads: list[dict[str, Any]]) -> int:
+    if not is_write_enabled() or not payloads:
+        return 0
+    schema = _schema_name()
+    prepared: list[tuple[Any, ...]] = []
+    for payload in payloads:
+        clean_nik = normalize_nik(payload.get("nik") or payload.get("NIK"))
+        if not clean_nik:
+            continue
+        raw = payload.get("raw") if isinstance(payload.get("raw"), dict) else payload
+        prepared.append(
+            (
+                _date_only(payload.get("snapshot_date") or datetime.now()),
+                clean_nik,
+                str(payload.get("full_name") or ""),
+                str(payload.get("sto_bd") or ""),
+                str(payload.get("craft") or ""),
+                str(payload.get("service_area") or ""),
+                str(payload.get("unit") or ""),
+                str(payload.get("mitra") or ""),
+                str(payload.get("source") or "TACTICAL_MASTER_EXCEL"),
+                _json_dump(raw),
+            )
+        )
+    if not prepared:
+        return 0
+    with _connect() as conn:
+        with conn.cursor() as cur:
+            cur.executemany(
+                sql.SQL(
+                    """
+                    insert into {}.tactical_master_rows (
+                        snapshot_date, nik, full_name, sto_bd, craft,
+                        service_area, unit, mitra, source, raw
+                    )
+                    values (%s, %s, nullif(%s, ''), nullif(%s, ''), nullif(%s, ''),
+                            nullif(%s, ''), nullif(%s, ''), nullif(%s, ''), %s, %s::jsonb)
+                    on conflict (snapshot_date, nik)
+                    do update set
+                        full_name = excluded.full_name,
+                        sto_bd = excluded.sto_bd,
+                        craft = excluded.craft,
+                        service_area = excluded.service_area,
+                        unit = excluded.unit,
+                        mitra = excluded.mitra,
+                        source = excluded.source,
+                        raw = excluded.raw,
+                        synced_at = now(),
+                        updated_at = now()
+                    """
+                ).format(sql.Identifier(schema)),
+                prepared,
+            )
+    return len(prepared)
+
+
+def fetch_latest_tactical_master_rows() -> tuple[Any, list[dict[str, Any]]]:
+    if not is_read_enabled():
+        return None, []
+    schema = _schema_name()
+    with _connect() as conn:
+        with conn.cursor() as cur:
+            cur.execute(
+                sql.SQL("select max(snapshot_date) from {}.tactical_master_rows").format(
+                    sql.Identifier(schema)
+                )
+            )
+            row = cur.fetchone()
+            latest_date = row[0] if row else None
+            if latest_date is None:
+                return None, []
+            cur.execute(
+                sql.SQL(
+                    """
+                    select *
+                    from {}.tactical_master_rows
+                    where snapshot_date = %s
+                    order by full_name, nik
+                    """
+                ).format(sql.Identifier(schema)),
+                (latest_date,),
+            )
+            columns = [desc.name for desc in cur.description]
+            return latest_date, [dict(zip(columns, item)) for item in cur.fetchall()]
+
+
 def fetch_technician_360(technician_id: int, target_date: Any = None) -> dict[str, Any] | None:
     technician = get_technician_by_id(technician_id)
     if not technician:

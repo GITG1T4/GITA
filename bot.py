@@ -429,6 +429,7 @@ TACTICAL_ATTENDANCE_SYNC_INTERVAL_MINUTES = max(
     parse_env_int("TACTICAL_ATTENDANCE_SYNC_INTERVAL_MINUTES", 15),
     5,
 )
+TACTICAL_MASTER_SYNC_ENABLED = parse_env_bool("TACTICAL_MASTER_SYNC_ENABLED", True)
 TACTICAL_ATTENDANCE_GSHEET_SYNC_ENABLED = parse_env_bool(
     "TACTICAL_ATTENDANCE_GSHEET_SYNC_ENABLED",
     True,
@@ -11759,6 +11760,8 @@ def build_menu_message() -> str:
             "/tacticalsummaryall - capture Provisioning + Assurance Tactical (owner)",
             "/tacticalstatus - cek session Tactical (owner)",
             "/tacticalabsensync [YYYY-MM-DD] - sync Tactical ke database + Google Sheets (owner)",
+            "/tacticalmastersync - download master Manajemen Teknisi Tactical (owner)",
+            "/tacticalsyncall - sync master + absensi Tactical manual (owner)",
             "/kprologin - petunjuk login KPRO worker VPN lokal (owner)",
             "/kproendstate - capture Fulfillment Endstate KPRO (owner)",
             "/kprostatus - cek session KPRO (owner)",
@@ -13692,8 +13695,12 @@ async def tactical_absen_sync_command(update: Update, context: ContextTypes.DEFA
         "⏳ Mengambil data absen Tactical, menyimpan ke database, dan "
         f"memperbarui Google Sheets untuk {target_date:%d/%m/%Y}..."
     )
+    if BROWSER_AUTOMATION_LOCK.locked():
+        await update.message.reply_text("⏳ Browser sedang dipakai proses lain. Coba lagi setelah proses selesai.")
+        return
     try:
-        imported, message = await sync_tactical_attendance_rows(target_date)
+        async with BROWSER_AUTOMATION_LOCK:
+            imported, message = await sync_tactical_attendance_rows(target_date)
     except Exception as exc:
         logger.exception("Gagal sync absen Tactical manual", exc_info=exc)
         await log_bot_usage(
@@ -13725,6 +13732,136 @@ async def tactical_absen_sync_command(update: Update, context: ContextTypes.DEFA
         "✅ Sync absen Tactical selesai.\n"
         f"Data tersimpan/terupdate: {imported}\n"
         f"Detail: {message}"
+    )
+
+
+def parse_tactical_master_table(values: list[list[Any]] | None) -> list[dict[str, Any]]:
+    def text(value: Any) -> str:
+        if value is None:
+            return ""
+        if isinstance(value, float) and value.is_integer():
+            value = int(value)
+        return normalize_text(str(value))
+
+    rows = values or []
+    header_index = -1
+    headers: list[str] = []
+    for index, row in enumerate(rows):
+        normalized = [text(cell).upper() for cell in row]
+        if "NIK" in normalized and ("NAMA" in normalized or "NAMA TEKNISI" in normalized):
+            header_index = index
+            headers = normalized
+            break
+    if header_index < 0:
+        return []
+
+    def value(raw: dict[str, str], *keys: str) -> str:
+        for key in keys:
+            if raw.get(key):
+                return raw[key]
+        return ""
+
+    parsed: list[dict[str, Any]] = []
+    snapshot_date = datetime.now(LOCAL_TIMEZONE).date()
+    for row in rows[header_index + 1:]:
+        raw = {
+            header: text(row[position]) if position < len(row) else ""
+            for position, header in enumerate(headers)
+            if header
+        }
+        nik = postgres_store.normalize_nik(value(raw, "NIK"))
+        if not nik:
+            continue
+        craft = value(raw, "CRAFT", "JOB ID", "JOB_ID")
+        parsed.append(
+            {
+                "snapshot_date": snapshot_date,
+                "nik": nik,
+                "full_name": value(raw, "NAMA", "NAMA TEKNISI"),
+                "sto_bd": value(raw, "STO BD", "STO_BD"),
+                "craft": craft,
+                "service_area": value(raw, "SERVICE AREA"),
+                "unit": value(raw, "UNIT"),
+                "mitra": value(raw, "MITRA"),
+                "source": "TACTICAL_MASTER_EXCEL",
+                "raw": raw,
+            }
+        )
+    return parsed
+
+
+async def sync_tactical_master_rows() -> tuple[int, str]:
+    client = TacticalSummaryClient(
+        login_url=TACTICAL_LOGIN_URL,
+        otp_url=TACTICAL_OTP_URL,
+        summary_url=TACTICAL_SUMMARY_URL,
+        storage_state_path=TACTICAL_STORAGE_STATE_PATH,
+        screenshot_dir=TACTICAL_SCREENSHOT_DIR,
+        browser_name=TACTICAL_BROWSER,
+        headless=TACTICAL_HEADLESS,
+        timeout_ms=TACTICAL_PAGE_TIMEOUT_SECONDS * 1000,
+    )
+    result = await client.fetch_technician_master()
+    if result.status != "success":
+        return 0, result.message
+    if not result.download_path or not result.download_path.exists():
+        return 0, "File master Tactical tidak ditemukan setelah download"
+    values = await asyncio.to_thread(load_wfm_xlsx_values, result.download_path)
+    rows = parse_tactical_master_table(values)
+    if not rows:
+        return 0, "Header NIK/NAMA pada file master Tactical tidak ditemukan"
+    imported = await asyncio.to_thread(postgres_store.upsert_tactical_master_rows, rows)
+    return imported, (
+        f"{imported} master teknisi tersimpan dari TACTICAL_MASTER_EXCEL; "
+        "STO menggunakan STO BD dan Job ID menggunakan CRAFT"
+    )
+
+
+async def tactical_master_sync_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    if update.message is None:
+        return
+    if not is_owner_user(update):
+        await update.message.reply_text("⛔ Menu ini khusus owner.")
+        return
+    if BROWSER_AUTOMATION_LOCK.locked():
+        await update.message.reply_text("⏳ Browser sedang dipakai proses lain. Coba lagi setelah proses selesai.")
+        return
+    await update.message.reply_text("⏳ Mengunduh master New Tactical → Manajemen Teknisi...")
+    try:
+        async with BROWSER_AUTOMATION_LOCK:
+            imported, message = await sync_tactical_master_rows()
+    except Exception as exc:
+        logger.exception("Gagal sync master Tactical", exc_info=exc)
+        await update.message.reply_text(f"❌ Sync master Tactical gagal.\n{str(exc)[:700]}")
+        return
+    icon = "✅" if imported else "⚠️"
+    await update.message.reply_text(f"{icon} Sync master Tactical selesai.\n{message}")
+
+
+async def tactical_sync_all_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    if update.message is None:
+        return
+    if not is_owner_user(update):
+        await update.message.reply_text("⛔ Menu ini khusus owner.")
+        return
+    if BROWSER_AUTOMATION_LOCK.locked():
+        await update.message.reply_text("⏳ Browser sedang dipakai proses lain. Coba lagi setelah proses selesai.")
+        return
+    await update.message.reply_text("⏳ Sync penuh Tactical: master kemudian absensi...")
+    try:
+        async with BROWSER_AUTOMATION_LOCK:
+            master_count, master_message = await sync_tactical_master_rows()
+            attendance_count, attendance_message = await sync_tactical_attendance_rows(
+                datetime.now(LOCAL_TIMEZONE).date()
+            )
+    except Exception as exc:
+        logger.exception("Gagal sync penuh Tactical", exc_info=exc)
+        await update.message.reply_text(f"❌ Sync penuh Tactical gagal.\n{str(exc)[:700]}")
+        return
+    await update.message.reply_text(
+        "✅ Sync penuh Tactical selesai.\n"
+        f"Master: {master_count} — {master_message}\n"
+        f"Absensi: {attendance_count} — {attendance_message}"
     )
 
 
@@ -18081,6 +18218,21 @@ async def tactical_attendance_sync_job(context: ContextTypes.DEFAULT_TYPE) -> No
         logger.exception("Tactical attendance sync gagal")
 
 
+async def tactical_master_sync_job(context: ContextTypes.DEFAULT_TYPE) -> None:
+    if BROWSER_AUTOMATION_LOCK.locked() or BIMA_LOGIN_SESSIONS:
+        logger.info("Tactical master sync dilewati karena browser sedang dipakai")
+        return
+    try:
+        async with BROWSER_AUTOMATION_LOCK:
+            imported, message = await sync_tactical_master_rows()
+        if imported:
+            logger.info("Tactical master sync: %s", message)
+        else:
+            logger.warning("Tactical master sync dilewati/gagal: %s", message)
+    except Exception:
+        logger.exception("Tactical master sync gagal")
+
+
 async def sync_rekap_periodic(context: ContextTypes.DEFAULT_TYPE) -> None:
     try:
         await asyncio.to_thread(sync_absent_to_rekap)
@@ -18428,13 +18580,21 @@ def register_reminder_jobs(app: Application) -> None:
                 name=f"tactical_auto_summary_all_{hour:02d}00",
             )
 
-    if TACTICAL_ATTENDANCE_SYNC_ENABLED and TACTICAL_TECHNICIAN_URL:
-        app.job_queue.run_repeating(
-            tactical_attendance_sync_job,
-            interval=TACTICAL_ATTENDANCE_SYNC_INTERVAL_MINUTES * 60,
-            first=90,
-            name="tactical_attendance_sync",
+    if TACTICAL_MASTER_SYNC_ENABLED:
+        app.job_queue.run_daily(
+            tactical_master_sync_job,
+            time=dt_time(hour=4, minute=0, second=0, tzinfo=LOCAL_TIMEZONE),
+            name="tactical_master_sync_0400",
         )
+
+    if TACTICAL_ATTENDANCE_SYNC_ENABLED and TACTICAL_TECHNICIAN_URL:
+        # One run per hour at :25 avoids WFM (:05/:35) and KPRO (:15/:45).
+        for hour in range(5, 11):
+            app.job_queue.run_daily(
+                tactical_attendance_sync_job,
+                time=dt_time(hour=hour, minute=25, second=0, tzinfo=LOCAL_TIMEZONE),
+                name=f"tactical_attendance_sync_{hour:02d}25",
+            )
 
     if KPRO_REPORT_CAPTURE_ENABLED and KPRO_REPORT_CAPTURE_SCHEDULED_ENABLED:
         for hour in KPRO_REPORT_CAPTURE_HOURS:
@@ -18790,6 +18950,8 @@ def main() -> None:
     app.add_handler(CommandHandler("tacticalstatus", tactical_status_command))
     app.add_handler(CommandHandler("tacticalabsensync", tactical_absen_sync_command))
     app.add_handler(CommandHandler("synctacticalabsen", tactical_absen_sync_command))
+    app.add_handler(CommandHandler("tacticalmastersync", tactical_master_sync_command))
+    app.add_handler(CommandHandler("tacticalsyncall", tactical_sync_all_command))
     app.add_handler(CommandHandler("tacticalsummary", tactical_summary_command))
     app.add_handler(CommandHandler("lensasummary", tactical_summary_command))
     app.add_handler(CommandHandler("tacticalassurance", tactical_assurance_command))
