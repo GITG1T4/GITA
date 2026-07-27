@@ -178,6 +178,8 @@ class DailyReportTests(unittest.TestCase):
         details = select_bima_kpro_detail_rows(indibiz_report, metric="RE_HI")
         self.assertEqual(indibiz_report["dashboard_totals"]["re_total"], 1)
         self.assertEqual(details[0]["product"], "INDIBIZ")
+        self.assertEqual(details[0]["order_category"], "SC — INDIBIZ")
+        self.assertEqual(details[0]["crm_order_type"], "CREATE")
         self.assertEqual(
             build_bima_kpro_report([], rows, report_date="27/07/2026", product="INDIHOME")["dashboard_totals"]["re_total"],
             0,
@@ -185,6 +187,28 @@ class DailyReportTests(unittest.TestCase):
         self.assertEqual(
             next(card for card in indibiz_report["dashboard_cards"] if card["title"] == "SALDO WO")["value"],
             0,
+        )
+
+    def test_dynamic_prefix_product_and_order_category_filters(self):
+        rows = [
+            _row(WONUM="AO-ORBIT", SCORDERNO="X-AO4260727000001_1", CRMORDERTYPE="CREATE", PRODUCT="ORBIT", STO="PLK", FINAL_STATUS="STARTWORK", DATECREATED="27/07/2026"),
+            _row(WONUM="MO", SCORDERNO="X-MO4260727000002_1", CRMORDERTYPE="", PRODUCT="", STO="PLK", FINAL_STATUS="STARTWORK", DATECREATED="27/07/2026"),
+            _row(WONUM="PDA", SCORDERNO="X-PDA4260727000003_1", CRMORDERTYPE="MIGRATE", PRODUCT="INDIHOME", STO="PLK", FINAL_STATUS="STARTWORK", DATECREATED="27/07/2026"),
+            _row(WONUM="SC", SCORDERNO="X-SC4260727000004_1", CRMORDERTYPE="DISCONNECT", PRODUCT="", STO="PLK", FINAL_STATUS="STARTWORK", DATECREATED="27/07/2026"),
+        ]
+        report = build_bima_kpro_report([], rows, report_date="27/07/2026", product="ALL", transaction="ALL")
+        self.assertEqual(report["product_options"], ["INDIBIZ", "INDIHOME", "ORBIT"])
+        self.assertIn("AO — ORBIT CREATE", report["order_category_options"])
+        self.assertIn("MO — INDIHOME MODIFY", report["order_category_options"])
+        self.assertIn("PDA — INDIHOME MIGRATE", report["order_category_options"])
+        self.assertIn("SC — INDIBIZ", report["order_category_options"])
+        self.assertEqual(
+            build_bima_kpro_report([], rows, report_date="27/07/2026", product="ALL", transaction="ALL", order_category="AO — ORBIT CREATE")["dashboard_totals"]["re_total"],
+            1,
+        )
+        self.assertEqual(
+            build_bima_kpro_report([], rows, report_date="27/07/2026", product="INDIBIZ", transaction="ALL", crm_order_type="DISCONNECT")["dashboard_totals"]["re_total"],
+            1,
         )
 
     def test_latest_bima_snapshot_wins_before_cross_source_merge(self):

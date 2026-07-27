@@ -163,6 +163,52 @@ def _service_area_for_sto(sto: str) -> str:
     return ""
 
 
+def _order_prefix(value: Any) -> str:
+    canonical_id = _norm_text(value)
+    return next((prefix for prefix in ("PDA", "AO", "MO", "SC") if canonical_id.startswith(prefix)), "")
+
+
+def _apply_order_classification(record: dict[str, Any]) -> None:
+    """Derive auditable product and CRM flags while retaining original values."""
+    prefix = _order_prefix(record.get("canonical_id"))
+    raw_product = _norm_text(record.get("product"))
+    raw_crm = _norm_text(record.get("crm_order_type"))
+    effective_product = raw_product
+    effective_crm = raw_crm
+    product_inferred = False
+
+    if prefix == "SC":
+        effective_product = "INDIBIZ"
+    elif prefix == "MO":
+        effective_product = "INDIHOME"
+        effective_crm = "MODIFY"
+    elif prefix == "AO":
+        effective_crm = "CREATE"
+        if not effective_product and "FBB FFM" in _norm_text(record.get("bima_owner_group")):
+            effective_product = "INDIHOME"
+            product_inferred = True
+    elif prefix == "PDA":
+        if not effective_product and "FBB FFM" in _norm_text(record.get("bima_owner_group")):
+            effective_product = "INDIHOME"
+            product_inferred = True
+
+    record["order_prefix"] = prefix
+    record["raw_product"] = raw_product
+    record["raw_crm_order_type"] = raw_crm
+    record["product"] = effective_product
+    record["crm_order_type"] = effective_crm
+    record["classification_product_inferred"] = product_inferred
+    if prefix == "SC":
+        record["order_category"] = "SC — INDIBIZ"
+    elif prefix:
+        parts = [prefix, "—", effective_product or "BELUM TERKLASIFIKASI"]
+        if effective_crm:
+            parts.append(effective_crm)
+        record["order_category"] = " ".join(parts)
+    else:
+        record["order_category"] = ""
+
+
 def _split_technicians(name_text: str) -> list[str]:
     clean = str(name_text or "").strip()
     if not clean:
@@ -490,8 +536,6 @@ def _order_record(row: Any, *, source: str, fallback_index: int) -> dict[str, An
     track_order = _pick(indexed, "track_order")
     work_order_no = _norm_text(key)
     canonical_id = _canonical_order_id(sc_order, track_order, work_order_no)
-    if _norm_text(canonical_id).startswith("SC"):
-        product = "INDIBIZ"
     imported_at = _parse_datetime(row.get("imported_at")) if isinstance(row, dict) else None
     return {
         "key": canonical_id or f"{source}-{fallback_key}",
@@ -691,6 +735,7 @@ def build_bima_kpro_report(
     transaction: str = "NEW SALES",
     product: str = "INDIHOME",
     crm_order_type: str = "ALL",
+    order_category: str = "ALL",
 ) -> dict[str, Any]:
     if isinstance(report_date, datetime):
         target = report_date.date()
@@ -714,6 +759,7 @@ def build_bima_kpro_report(
     _apply_source_status(combined_records, source_freshness)
 
     for rec in combined_records:
+        _apply_order_classification(rec)
         rec["manja"], rec["overdue_days"] = _manja_bucket(rec.get("schedule_at"), target)
 
     scoped_records = [
@@ -737,7 +783,7 @@ def build_bima_kpro_report(
     for rec in combined_records:
         is_indihome_order = _norm_text(rec.get("canonical_id")).startswith("AO")
         effective_product = rec.get("product") or rec.get("kpro_product") or rec.get("bima_product")
-        product_inferred = False
+        product_inferred = bool(rec.get("classification_product_inferred"))
         if not effective_product and "FBB FFM" in _norm_text(rec.get("bima_owner_group")):
             effective_product = "INDIHOME"
             product_inferred = True
@@ -767,13 +813,22 @@ def build_bima_kpro_report(
             saldo_rec["mapping_status"] = "BELUM TERMAPPING"
         if saldo_rec.get("service_area") in {"SA PALANGKARAYA", "SA MUARA TEWEH", "BELUM TERMAPPING"}:
             saldo_wo_records.append(saldo_rec)
+    product_options = sorted(
+        {
+            rec["product"]
+            for rec in scoped_records
+            if rec.get("order_prefix") in {"AO", "MO", "PDA", "SC"} and rec.get("product")
+        }
+    )
     crm_order_type_options = sorted({rec["crm_order_type"] for rec in scoped_records if rec.get("crm_order_type")})
+    order_category_options = sorted({rec["order_category"] for rec in scoped_records if rec.get("order_category")})
     filtered = [
         rec
         for rec in scoped_records
         if _is_filtered_value(rec["transaction"], transaction)
         and _is_filtered_value(rec["product"], product)
         and _is_filtered_value(rec["crm_order_type"], crm_order_type)
+        and _is_filtered_value(rec["order_category"], order_category)
     ]
 
     re_records = [rec for rec in filtered if _date_matches(rec["re_at"], target)]
@@ -1046,8 +1101,11 @@ def build_bima_kpro_report(
         "target_rate": target_rate,
         "transaction": transaction,
         "product": product,
+        "product_options": product_options,
         "crm_order_type": crm_order_type,
         "crm_order_type_options": crm_order_type_options,
+        "order_category": order_category,
+        "order_category_options": order_category_options,
         "summary": {
             "re": grand["re"],
             "ps_bima": grand["ps_bima"],
@@ -1183,6 +1241,8 @@ def select_bima_kpro_detail_rows(
                 "transaction": rec.get("transaction") or "",
                 "product": rec.get("product") or "",
                 "crm_order_type": rec.get("crm_order_type") or "",
+                "order_prefix": rec.get("order_prefix") or "",
+                "order_category": rec.get("order_category") or "",
                 "date_created": dt_text(rec.get("re_at")),
                 "date_modified": dt_text(rec.get("ps_at")),
                 "schedule_date": dt_text(rec.get("schedule_at")),
