@@ -490,6 +490,8 @@ def _order_record(row: Any, *, source: str, fallback_index: int) -> dict[str, An
     track_order = _pick(indexed, "track_order")
     work_order_no = _norm_text(key)
     canonical_id = _canonical_order_id(sc_order, track_order, work_order_no)
+    if _norm_text(canonical_id).startswith("SC"):
+        product = "INDIBIZ"
     imported_at = _parse_datetime(row.get("imported_at")) if isinstance(row, dict) else None
     return {
         "key": canonical_id or f"{source}-{fallback_key}",

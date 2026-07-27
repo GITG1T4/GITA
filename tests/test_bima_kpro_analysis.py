@@ -138,13 +138,13 @@ class DailyReportTests(unittest.TestCase):
     def test_customer_prefers_bima_when_sources_match_by_sc_order(self):
         bima = [_row(WONUM="BIMA-1", SCORDERNO="SC-SHARED", CUSTOMER_NAME="NAMA PELANGGAN LENGKAP", CRM_ORDER_TYPE="CREATE", STO="PLK", FINAL_STATUS="STARTWORK", DATECREATED="13/07/2026")]
         kpro = [_row(WONUM="KPRO-9", SCORDERNO="SC-SHARED", CUSTOMER_NAME="N*** P********", CRMORDERTYPE="MODIFY", STO="PLK", FINAL_STATUS="STARTWORK", DATECREATED="13/07/2026")]
-        report = build_bima_kpro_report(bima, kpro, report_date="13/07/2026")
+        report = build_bima_kpro_report(bima, kpro, report_date="13/07/2026", product="ALL")
         details = select_bima_kpro_detail_rows(report, metric="RE_HI")
         self.assertEqual(len(details), 1)
         self.assertEqual(details[0]["source"], "BIMA+KPRO")
         self.assertEqual(details[0]["customer"], "NAMA PELANGGAN LENGKAP")
         self.assertEqual(details[0]["crm_order_type"], "CREATE")
-        self.assertEqual(build_bima_kpro_report(bima, kpro, report_date="13/07/2026", crm_order_type="MODIFY")["dashboard_totals"]["re_total"], 0)
+        self.assertEqual(build_bima_kpro_report(bima, kpro, report_date="13/07/2026", product="ALL", crm_order_type="MODIFY")["dashboard_totals"]["re_total"], 0)
 
     def test_crm_order_type_uses_kpro_when_bima_is_empty(self):
         rows = [_row(WONUM="KPRO-1", CRMORDERTYPE="MODIFY", STO="PLK", FINAL_STATUS="STARTWORK", DATECREATED="13/07/2026")]
@@ -161,6 +161,31 @@ class DailyReportTests(unittest.TestCase):
         self.assertEqual(details[0]["order_no"], "PDAK4260102012594475657BD5AB0")
         self.assertEqual(details[0]["final_status"], "STARTWORK")
         self.assertEqual(details[0]["source"], "BIMA+KPRO")
+
+    def test_sc_order_is_flagged_as_indibiz_and_excluded_from_indihome_saldo(self):
+        rows = [
+            _row(
+                WONUM="SC-ORDER",
+                SCORDERNO="DGPS123-SC4260727000001_9999",
+                CRMORDERTYPE="CREATE",
+                FINAL_STATUS="STARTWORK",
+                PRODUCT="INDIHOME",
+                STO="PLK",
+                DATECREATED="27/07/2026",
+            )
+        ]
+        indibiz_report = build_bima_kpro_report([], rows, report_date="27/07/2026", product="INDIBIZ")
+        details = select_bima_kpro_detail_rows(indibiz_report, metric="RE_HI")
+        self.assertEqual(indibiz_report["dashboard_totals"]["re_total"], 1)
+        self.assertEqual(details[0]["product"], "INDIBIZ")
+        self.assertEqual(
+            build_bima_kpro_report([], rows, report_date="27/07/2026", product="INDIHOME")["dashboard_totals"]["re_total"],
+            0,
+        )
+        self.assertEqual(
+            next(card for card in indibiz_report["dashboard_cards"] if card["title"] == "SALDO WO")["value"],
+            0,
+        )
 
     def test_latest_bima_snapshot_wins_before_cross_source_merge(self):
         composite = "DGPS123-MOK4260101095555611717a80c0_1234"
