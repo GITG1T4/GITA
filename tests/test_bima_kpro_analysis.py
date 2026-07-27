@@ -324,6 +324,18 @@ class DailyReportTests(unittest.TestCase):
         report = build_bima_kpro_report([], kpro, report_date="25/07/2026")
 
         self.assertEqual(report["manja_age"], {"1-3 hari": 1, "4-7 hari": 0, ">7 hari": 0})
+        self.assertEqual(
+            len(select_bima_kpro_detail_rows(report, metric="SALDO_WO_AGE_1_3")),
+            1,
+        )
+        self.assertEqual(
+            len(select_bima_kpro_detail_rows(report, metric="SALDO_WO_AGE_4_7")),
+            0,
+        )
+        self.assertEqual(
+            len(select_bima_kpro_detail_rows(report, metric="SALDO_WO_AGE_GT_7")),
+            0,
+        )
 
     def test_explicit_newer_kpro_product_overrides_bima_owner_group_inference(self):
         sc_order = "X-AO-FBB-EXPLICIT-KPRO_1"

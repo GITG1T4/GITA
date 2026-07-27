@@ -1378,6 +1378,42 @@ th {
     grid-template-columns: repeat(auto-fit, minmax(150px, 1fr));
 }
 
+.master-metric-link {
+    display: grid;
+    gap: 6px;
+    min-height: 132px;
+    align-content: center;
+    color: var(--ink);
+    text-decoration: none;
+    transition: transform 160ms ease, border-color 160ms ease, box-shadow 160ms ease;
+}
+
+.master-metric-link:hover {
+    transform: translateY(-2px);
+    border-color: rgba(34, 211, 238, 0.45);
+    box-shadow: 0 16px 32px rgba(3, 12, 22, 0.28);
+}
+
+.master-metric-link small,
+.age-detail-card small {
+    color: var(--muted);
+    font-size: 0.72rem;
+}
+
+.age-detail-card {
+    width: 100%;
+    color: var(--ink);
+    text-align: left;
+    font: inherit;
+    cursor: pointer;
+    transition: transform 160ms ease, border-color 160ms ease;
+}
+
+.age-detail-card:hover {
+    transform: translateY(-2px);
+    border-color: rgba(34, 211, 238, 0.45);
+}
+
 .master-filter-grid {
     grid-template-columns: minmax(260px, 2fr) minmax(220px, 1fr) auto;
     align-items: end;

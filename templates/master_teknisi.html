@@ -3,14 +3,21 @@
 {% block page_title %}Master Data Teknisi{% endblock %}
 
 {% block content %}
-<section class="metric-grid master-metrics">
-    <article class="metric-card"><span>Master Database</span><strong>{{ summary.master }}</strong></article>
-    <article class="metric-card"><span>Tactical Terbaru</span><strong>{{ summary.tactical }}</strong></article>
-    <article class="metric-card"><span>NIK Cocok</span><strong>{{ summary.nik_cocok }}</strong></article>
-    <article class="metric-card"><span>Cocok Semua Kolom</span><strong>{{ summary.cocok }}</strong></article>
-    <article class="metric-card warn"><span>Perlu Validasi</span><strong>{{ summary.berbeda + summary.nik_kosong }}</strong></article>
-    <article class="metric-card"><span>Master Saja</span><strong>{{ summary.master_saja }}</strong></article>
-    <article class="metric-card"><span>Tactical Saja</span><strong>{{ summary.tactical_saja }}</strong></article>
+<section class="card-grid master-metrics">
+    {% for status, label, value, warning in [
+        ('MASTER DATABASE', 'Master Database', summary.master, false),
+        ('TACTICAL TERBARU', 'Tactical Terbaru', summary.tactical, false),
+        ('NIK COCOK', 'NIK Cocok', summary.nik_cocok, false),
+        ('COCOK', 'Cocok Semua Kolom', summary.cocok, false),
+        ('PERLU VALIDASI', 'Perlu Validasi', summary.berbeda + summary.nik_kosong, true),
+        ('MASTER SAJA', 'Master Saja', summary.master_saja, false),
+        ('TACTICAL SAJA', 'Tactical Saja', summary.tactical_saja, false)
+    ] %}
+    <a class="metric-card master-metric-link {% if warning %}warn{% endif %}" href="{{ url_for('master_teknisi_page', status=status, q=query) }}">
+        <span class="metric-label">{{ label }}</span><strong>{{ value }}</strong>
+        <small>Klik untuk tampilkan detail</small>
+    </a>
+    {% endfor %}
 </section>
 
 <section class="surface-card filter-panel">
@@ -29,7 +36,7 @@
         <label>
             <span>Status Perbandingan</span>
             <select name="status">
-                {% for value, label in [('all','Semua'), ('COCOK','Cocok'), ('BERBEDA','Kolom Berbeda'), ('NIK KOSONG','NIK Kosong'), ('MASTER SAJA','Master Saja'), ('TACTICAL SAJA','Tactical Saja')] %}
+                {% for value, label in [('all','Semua'), ('MASTER DATABASE','Master Database'), ('TACTICAL TERBARU','Tactical Terbaru'), ('NIK COCOK','NIK Cocok'), ('COCOK','Cocok'), ('PERLU VALIDASI','Perlu Validasi'), ('BERBEDA','Kolom Berbeda'), ('NIK KOSONG','NIK Kosong'), ('MASTER SAJA','Master Saja'), ('TACTICAL SAJA','Tactical Saja')] %}
                 <option value="{{ value }}" {% if status_filter == value.upper() %}selected{% endif %}>{{ label }}</option>
                 {% endfor %}
             </select>

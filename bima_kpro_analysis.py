@@ -1115,7 +1115,13 @@ def select_bima_kpro_detail_rows(
     wanted_re_period = _norm_text(re_period).replace(" ", "_")
     rows: list[dict[str, Any]] = []
 
-    source_records = report.get("saldo_wo_records", []) if metric_key == "SALDO_WO" else report.get("detail_records", [])
+    saldo_metrics = {
+        "SALDO_WO",
+        "SALDO_WO_AGE_1_3",
+        "SALDO_WO_AGE_4_7",
+        "SALDO_WO_AGE_GT_7",
+    }
+    source_records = report.get("saldo_wo_records", []) if metric_key in saldo_metrics else report.get("detail_records", [])
     for rec in source_records:
         if wanted_area and rec.get("service_area") != wanted_area:
             continue
@@ -1150,6 +1156,9 @@ def select_bima_kpro_detail_rows(
             "PS_RE": is_ps,
             "ESTIMASI": is_ps or is_potential,
             "SALDO_WO": True,
+            "SALDO_WO_AGE_1_3": 1 <= int(rec.get("overdue_days") or 0) <= 3,
+            "SALDO_WO_AGE_4_7": 4 <= int(rec.get("overdue_days") or 0) <= 7,
+            "SALDO_WO_AGE_GT_7": int(rec.get("overdue_days") or 0) > 7,
         }.get(metric_key, False)
         if not match:
             continue

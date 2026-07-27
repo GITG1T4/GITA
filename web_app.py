@@ -2873,7 +2873,15 @@ def master_teknisi_page() -> str:
             or query in str(row["tactical"].get("service_area") or "").lower()
             or query in str(row["tactical"].get("sto") or "").lower()
         ]
-    if status_filter != "ALL":
+    if status_filter == "MASTER DATABASE":
+        rows = [row for row in rows if row["id"]]
+    elif status_filter == "TACTICAL TERBARU":
+        rows = [row for row in rows if row["tactical"]]
+    elif status_filter == "NIK COCOK":
+        rows = [row for row in rows if row["status"] in {"COCOK", "BERBEDA"}]
+    elif status_filter == "PERLU VALIDASI":
+        rows = [row for row in rows if row["status"] in {"BERBEDA", "NIK KOSONG"}]
+    elif status_filter != "ALL":
         rows = [row for row in rows if row["status"] == status_filter]
     return render_template(
         "master_teknisi.html",

@@ -228,7 +228,8 @@
     <section class="surface-card" style="margin-top:20px">
             <div class="section-heading"><div><div class="eyebrow">Order terlambat</div><h3>Umur MANJA H-</h3></div></div>
             <div class="age-grid">
-                {% for label, value in report.manja_age.items() %}<div class="age-item"><span class="metric-label">{{ label }}</span><strong>{{ num(value) }}</strong></div>{% endfor %}
+                {% set age_metrics = {'1-3 hari':'SALDO_WO_AGE_1_3', '4-7 hari':'SALDO_WO_AGE_4_7', '>7 hari':'SALDO_WO_AGE_GT_7'} %}
+                {% for label, value in report.manja_age.items() %}<button type="button" class="age-item age-detail-card report-detail-trigger" data-metric="{{ age_metrics[label] }}" data-title="Detail Order Terlambat {{ label }}"><span class="metric-label">{{ label }}</span><strong>{{ num(value) }}</strong><small>Klik untuk detail &amp; download</small></button>{% endfor %}
             </div>
             <p class="source-note">Bersumber dari seluruh SALDO WO AO lintas tanggal. H- berarti jadwal TGL_MANJA KPRO atau Booking Date BIMA telah terlewati.</p>
     </section>
