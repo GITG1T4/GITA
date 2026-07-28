@@ -155,14 +155,14 @@ class DailyReportTests(unittest.TestCase):
     def test_canonical_id_uses_value_between_dash_and_underscore_for_any_prefix(self):
         bima = [_row(WONUM="BIMA-1", **{"SC Order No/Track ID/CSRM No": "DGPS123-PDAK4260102012594475657bd5ab0_6182"}, STO="PLK", FINAL_STATUS="STARTWORK", DATECREATED="13/07/2026")]
         kpro = [_row(WONUM="KPRO-9", SCORDERNO="OTHER-PDAK4260102012594475657bd5ab0_9999", STO="PLK", FINAL_STATUS="WORKFAIL", DATECREATED="13/07/2026")]
-        report = build_bima_kpro_report(bima, kpro, report_date="13/07/2026")
+        report = build_bima_kpro_report(bima, kpro, report_date="13/07/2026", product="ALL")
         details = select_bima_kpro_detail_rows(report, metric="RE_HI")
         self.assertEqual(len(details), 1)
         self.assertEqual(details[0]["order_no"], "PDAK4260102012594475657BD5AB0")
         self.assertEqual(details[0]["final_status"], "STARTWORK")
         self.assertEqual(details[0]["source"], "BIMA+KPRO")
 
-    def test_sc_order_is_flagged_as_indibiz_and_excluded_from_indihome_saldo(self):
+    def test_sc_order_is_flagged_as_indibiz_and_has_indibiz_saldo_only(self):
         rows = [
             _row(
                 WONUM="SC-ORDER",
@@ -186,8 +186,10 @@ class DailyReportTests(unittest.TestCase):
         )
         self.assertEqual(
             next(card for card in indibiz_report["dashboard_cards"] if card["title"] == "SALDO WO")["value"],
-            0,
+            1,
         )
+        indihome_report = build_bima_kpro_report([], rows, report_date="27/07/2026", product="INDIHOME")
+        self.assertEqual(next(card for card in indihome_report["dashboard_cards"] if card["title"] == "SALDO WO")["value"], 0)
 
     def test_dynamic_prefix_product_and_order_category_filters(self):
         rows = [
@@ -210,6 +212,29 @@ class DailyReportTests(unittest.TestCase):
             build_bima_kpro_report([], rows, report_date="27/07/2026", product="INDIBIZ", transaction="ALL", crm_order_type="DISCONNECT")["dashboard_totals"]["re_total"],
             1,
         )
+
+    def test_saldo_cards_breakdown_and_age_follow_filters_but_ignore_date(self):
+        rows = [
+            _row(WONUM="AO", SCORDERNO="X-AO4260728000001_1", TRANSAKSI="NEW SALES", CRMORDERTYPE="CREATE", PRODUCT="INDIHOME", STO="PLK", FINAL_STATUS="STARTWORK", DATECREATED="20/07/2026", TGL_MANJA="20/07/2026"),
+            _row(WONUM="SC-ACTIVE", SCORDERNO="X-SC4260728000002_1", TRANSAKSI="NEW SALES", CRMORDERTYPE="CREATE", PRODUCT="", STO="KRI", FINAL_STATUS="STARTWORK", DATECREATED="20/07/2026", TGL_MANJA="26/07/2026"),
+            _row(WONUM="SC-DONE", SCORDERNO="X-SC4260728000003_1", TRANSAKSI="NEW SALES", CRMORDERTYPE="CREATE", PRODUCT="", STO="KRI", FINAL_STATUS="COMPWORK", DATECREATED="28/07/2026", TGL_MANJA="26/07/2026"),
+        ]
+        report = build_bima_kpro_report(
+            [],
+            rows,
+            report_date="28/07/2026",
+            product="INDIBIZ",
+            crm_order_type="CREATE",
+            order_category="SC — INDIBIZ",
+        )
+        saldo_card = next(card for card in report["dashboard_cards"] if card["title"] == "SALDO WO")
+        top_card = next(card for card in report["dashboard_cards"] if card["title"] == "TOP 3 STO SALDO WO")
+        self.assertEqual(report["dashboard_totals"]["re_total"], 1)
+        self.assertEqual(saldo_card["value"], 1)
+        self.assertEqual(top_card["value"], 1)
+        self.assertEqual(report["saldo_mapping_audit"]["total"], 1)
+        self.assertEqual(report["manja_age"], {"1-3 hari": 1, "4-7 hari": 0, ">7 hari": 0})
+        self.assertEqual([row["work_order_no"] for row in select_bima_kpro_detail_rows(report, metric="SALDO_WO")], ["SC-ACTIVE"])
 
     def test_latest_bima_snapshot_wins_before_cross_source_merge(self):
         composite = "DGPS123-MOK4260101095555611717a80c0_1234"
@@ -315,7 +340,7 @@ class DailyReportTests(unittest.TestCase):
 
         self.assertEqual(report["saldo_wo_records"], [])
 
-    def test_saldo_wo_only_counts_canonical_order_ids_starting_with_ao(self):
+    def test_saldo_wo_counts_managed_prefixes_and_excludes_unknown_prefix(self):
         prefixes = ["AOI", "AOS", "PDA", "MO", "DO", "SC"]
         kpro = [
             _row(
@@ -329,11 +354,11 @@ class DailyReportTests(unittest.TestCase):
             for index, prefix in enumerate(prefixes, start=1)
         ]
 
-        report = build_bima_kpro_report([], kpro, report_date="25/07/2026")
+        report = build_bima_kpro_report([], kpro, report_date="25/07/2026", transaction="ALL", product="ALL")
 
         self.assertEqual(
             [record["canonical_id"] for record in report["saldo_wo_records"]],
-            ["AOI4260725000001", "AOS4260725000002"],
+            ["AOI4260725000001", "AOS4260725000002", "PDA4260725000003", "MO4260725000004", "SC4260725000006"],
         )
 
     def test_manja_age_uses_all_cross_date_ao_saldo_orders_not_only_selected_date_re(self):
@@ -372,7 +397,7 @@ class DailyReportTests(unittest.TestCase):
 
         report = build_bima_kpro_report([], kpro, report_date="25/07/2026")
 
-        self.assertEqual(report["manja_age"], {"1-3 hari": 1, "4-7 hari": 0, ">7 hari": 0})
+        self.assertEqual(report["manja_age"], {"1-3 hari": 1, "4-7 hari": 0, ">7 hari": 1})
         self.assertEqual(
             len(select_bima_kpro_detail_rows(report, metric="SALDO_WO_AGE_1_3")),
             1,
@@ -383,7 +408,7 @@ class DailyReportTests(unittest.TestCase):
         )
         self.assertEqual(
             len(select_bima_kpro_detail_rows(report, metric="SALDO_WO_AGE_GT_7")),
-            0,
+            1,
         )
 
     def test_explicit_newer_kpro_product_overrides_bima_owner_group_inference(self):

@@ -489,6 +489,12 @@ def _is_filtered_value(value: str, expected: str) -> bool:
     return _norm_text(value) == _norm_text(expected)
 
 
+def _is_strict_filtered_value(value: str, expected: str) -> bool:
+    if _norm_text(expected) == "ALL":
+        return True
+    return bool(value) and _norm_text(value) == _norm_text(expected)
+
+
 def _canonical_order_id(*values: Any) -> str:
     """Replicate the sheet rule: take the value between the first '-' and '_' ."""
     clean_values = [str(value or "").strip() for value in values if str(value or "").strip()]
@@ -781,17 +787,18 @@ def build_bima_kpro_report(
 
     saldo_wo_records: list[dict[str, Any]] = []
     for rec in combined_records:
-        is_indihome_order = _norm_text(rec.get("canonical_id")).startswith("AO")
         effective_product = rec.get("product") or rec.get("kpro_product") or rec.get("bima_product")
         product_inferred = bool(rec.get("classification_product_inferred"))
         if not effective_product and "FBB FFM" in _norm_text(rec.get("bima_owner_group")):
             effective_product = "INDIHOME"
             product_inferred = True
         if not (
-            is_indihome_order
-            and rec.get("crm_order_type") == "CREATE"
+            rec.get("order_prefix") in {"AO", "MO", "PDA", "SC"}
             and rec.get("status") == "STARTWORK"
-            and effective_product == "INDIHOME"
+            and _is_filtered_value(rec.get("transaction"), transaction)
+            and _is_strict_filtered_value(effective_product, product)
+            and _is_strict_filtered_value(rec.get("crm_order_type"), crm_order_type)
+            and _is_strict_filtered_value(rec.get("order_category"), order_category)
         ):
             continue
         saldo_rec = dict(rec)
@@ -826,9 +833,17 @@ def build_bima_kpro_report(
         rec
         for rec in scoped_records
         if _is_filtered_value(rec["transaction"], transaction)
-        and _is_filtered_value(rec["product"], product)
-        and _is_filtered_value(rec["crm_order_type"], crm_order_type)
-        and _is_filtered_value(rec["order_category"], order_category)
+        and (
+            _is_strict_filtered_value(rec["product"], product)
+            if rec.get("order_prefix") in {"AO", "MO", "PDA", "SC"}
+            else _is_filtered_value(rec["product"], product)
+        )
+        and (
+            _is_strict_filtered_value(rec["crm_order_type"], crm_order_type)
+            if rec.get("order_prefix") in {"AO", "MO", "PDA", "SC"}
+            else _is_filtered_value(rec["crm_order_type"], crm_order_type)
+        )
+        and _is_strict_filtered_value(rec["order_category"], order_category)
     ]
 
     re_records = [rec for rec in filtered if _date_matches(rec["re_at"], target)]
@@ -1090,7 +1105,7 @@ def build_bima_kpro_report(
             "title": "SALDO WO",
             "value": len(saldo_wo_records),
             "accent": "cyan",
-            "subtitle": "CRM CREATE · STARTWORK · PRODUK EFEKTIF INDIHOME · lintas tanggal",
+            "subtitle": "STARTWORK · mengikuti filter aktif · lintas tanggal",
             "percent": 0.0,
             "hide_percent": True,
         }
