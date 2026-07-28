@@ -79,6 +79,10 @@ ALIASES = {
     "technician_note": ["CATATAN_TEKNISI", "CATATAN TEKNISI", "TECHNICIAN_NOTE", "TECHNICIAN NOTE"],
     "group": ["GROUP_STATUS", "GROUP STATUS", "STATUS_PROGRESS", "STATUS PROGRESS", "GROUPING"],
     "owner_group": ["OWNER GROUP", "OWNER_GROUP", "OWNERGROUP"],
+    "measurement": ["MEASUREMENT", "MEASUREMENT RESULT", "HASIL UKUR", "HASIL PENGUKURAN", "RX POWER", "REDAMAN"],
+    "engineer_memo": ["ENGINEER MEMO", "ENGINEER_MEMO", "MEMO ENGINEER", "MEMO", "NOTES", "CATATAN ENGINEER"],
+    "evidence": ["EVIDENCE", "EVIDENCE URL", "EVIDENCE_URL", "PHOTO", "PHOTO URL", "FOTO", "FOTO URL", "ATTACHMENT"],
+    "activity": ["DESCRIPTION", "ACTIVITY", "AKTIVITAS", "WORK ACTIVITY", "WORK_ACTIVITY", "TASK DESCRIPTION", "URAIAN"],
 }
 
 
@@ -587,6 +591,10 @@ def _order_record(row: Any, *, source: str, fallback_index: int) -> dict[str, An
         "error": _norm_text(_pick(indexed, "error")) or "-",
         "kpro_suberrorcode": _norm_text(suberrorcode) if source == "KPRO" else "",
         "kpro_technician_note": str(technician_note or "").strip() if source == "KPRO" else "",
+        "measurement": str(_pick(indexed, "measurement") or "").strip(),
+        "engineer_memo": str(_pick(indexed, "engineer_memo") or "").strip(),
+        "evidence": str(_pick(indexed, "evidence") or "").strip(),
+        "activity": str(_pick(indexed, "activity") or "").strip(),
         "imported_at": imported_at,
         "fallback_index": fallback_index,
         "data_conflicts": [],
@@ -630,11 +638,13 @@ def _merge_source_records(
         "work_order_no", "transaction", "product", "bima_product", "kpro_product", "owner_group", "bima_owner_group", "odp", "kpro_odp", "crm_order_type", "kpro_crm_order_type", "status", "kpro_status", "sto", "area",
         "service_area", "re_at", "ps_at", "schedule_at", "technician", "technician_nik",
         "sc_order", "track_order", "customer", "group", "error", "kpro_suberrorcode", "kpro_technician_note",
+        "measurement", "engineer_memo", "evidence", "activity",
     )
     conflict_fields = ("transaction", "product", "crm_order_type", "status", "sto", "re_at", "ps_at", "schedule_at", "customer")
     operational_fields = (
         "transaction", "product", "owner_group", "crm_order_type", "status", "sto", "area", "service_area",
         "re_at", "ps_at", "schedule_at", "technician", "technician_nik", "group", "error",
+        "measurement", "engineer_memo", "evidence", "activity",
     )
     for record in kpro_records:
         key = record["canonical_id"]
@@ -1013,6 +1023,61 @@ def build_bima_kpro_report(
         })
     kendala_rows.sort(key=lambda row: (row["service_area"], row["sto"], row["canonical_id"]))
 
+    preferred_statuses = (
+        "ACTCOMP", "COMPLETE", "COMPWORK", "INSTCOMP",
+        "STARTWORK", "VALCOMP", "VALSTART", "WORKFAIL", "CANCLWORK",
+    )
+    present_statuses = {_norm_text(rec.get("status")) or "KOSONG" for rec in re_records}
+    final_status_columns = [
+        status for status in preferred_statuses if status in present_statuses
+    ] + sorted(present_statuses - set(preferred_statuses))
+
+    preferred_activities = (
+        "FIELD VALIDATION", "INSTALL ONT", "ODP VALIDATION",
+        "PULL DROP CORE", "TESTING SERVICE BROADBAND",
+    )
+    present_activities = {_norm_text(rec.get("activity")) for rec in re_records if _norm_text(rec.get("activity"))}
+    activity_columns = [
+        activity for activity in preferred_activities if activity in present_activities
+    ] + sorted(present_activities - set(preferred_activities))
+
+    def distribution_sections(field: str, columns: list[str]) -> list[dict[str, Any]]:
+        sections: list[dict[str, Any]] = []
+        for service_area, stos in (
+            ("SA MUARA TEWEH", MUARA_TEWEH_STO),
+            ("SA PALANGKARAYA", PALANGKARAYA_STO_ORDER),
+        ):
+            sto_rows = []
+            for sto in stos:
+                scoped = [rec for rec in re_records if rec.get("service_area") == service_area and rec.get("sto") == sto]
+                counts = {_norm_text(column): sum(_norm_text(rec.get(field)) == _norm_text(column) for rec in scoped) for column in columns}
+                if scoped:
+                    sto_rows.append({"sto": sto, "counts": counts, "total": len(scoped)})
+            area_records = [rec for rec in re_records if rec.get("service_area") == service_area]
+            sections.append(
+                {
+                    "service_area": service_area,
+                    "rows": sto_rows,
+                    "counts": {
+                        _norm_text(column): sum(_norm_text(rec.get(field)) == _norm_text(column) for rec in area_records)
+                        for column in columns
+                    },
+                    "total": len(area_records),
+                }
+            )
+        return sections
+
+    final_status_sections = distribution_sections("status", final_status_columns)
+    activity_sections = distribution_sections("activity", activity_columns)
+    final_status_totals = {
+        status: sum(section["counts"].get(status, 0) for section in final_status_sections)
+        for status in final_status_columns
+    }
+    activity_totals = {
+        activity: sum(section["counts"].get(activity, 0) for section in activity_sections)
+        for activity in activity_columns
+    }
+
     bima_keys = {rec["key"] for rec in bima_records if rec["key"]}
     kpro_keys = {rec["key"] for rec in kpro_records if rec["key"]}
     source_audit = {
@@ -1148,6 +1213,12 @@ def build_bima_kpro_report(
         "manja_rows": manja_rows,
         "manja_age": overdue_age,
         "kendala_rows": kendala_rows,
+        "final_status_columns": final_status_columns,
+        "final_status_sections": final_status_sections,
+        "final_status_totals": final_status_totals,
+        "activity_columns": activity_columns,
+        "activity_sections": activity_sections,
+        "activity_totals": activity_totals,
         "source_audit": source_audit,
         "source_freshness": source_freshness,
         "dedupe_audit": {
@@ -1220,6 +1291,8 @@ def select_bima_kpro_detail_rows(
         is_re = _date_matches(rec.get("re_at"), target)
         is_ps = rec.get("status") == "COMPWORK" and _date_matches(rec.get("ps_at"), target)
         is_potential = is_re and rec.get("status") in POTENSI_STATUS_MAP
+        metric_final_status = metric_key.removeprefix("FINAL_STATUS_") if metric_key.startswith("FINAL_STATUS_") else ""
+        metric_activity = _norm_key(metric_key.removeprefix("ACTIVITY_")) if metric_key.startswith("ACTIVITY_") else ""
         match = {
             "RE": is_re,
             "RE_HI": is_re,
@@ -1242,7 +1315,14 @@ def select_bima_kpro_detail_rows(
             "SALDO_WO_AGE_1_3": 1 <= int(rec.get("overdue_days") or 0) <= 3,
             "SALDO_WO_AGE_4_7": 4 <= int(rec.get("overdue_days") or 0) <= 7,
             "SALDO_WO_AGE_GT_7": int(rec.get("overdue_days") or 0) > 7,
-        }.get(metric_key, False)
+        }.get(
+            metric_key,
+            is_re and _norm_text(rec.get("status")) == metric_final_status
+            if metric_final_status
+            else is_re and _norm_key(rec.get("activity")) == metric_activity
+            if metric_activity
+            else False,
+        )
         if not match:
             continue
 
@@ -1277,6 +1357,10 @@ def select_bima_kpro_detail_rows(
                 "kendala": rec.get("error") or "",
                 "suberrorcode": rec.get("kpro_suberrorcode") or "",
                 "catatan_teknisi": rec.get("kpro_technician_note") or "",
+                "measurement": rec.get("measurement") or "",
+                "engineer_memo": rec.get("engineer_memo") or "",
+                "evidence": rec.get("evidence") or "",
+                "activity": rec.get("activity") or "",
                 "data_conflicts": ", ".join(rec.get("data_conflicts") or []),
             }
         )

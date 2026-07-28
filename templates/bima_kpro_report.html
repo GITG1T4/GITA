@@ -31,6 +31,9 @@
 {% macro trend_detail(value, title, period, service_area='', sto='') -%}
     <button type="button" class="detail-number report-detail-trigger" data-metric="RE_HI" data-title="{{ title }}" data-re-period="{{ period }}"{% if service_area %} data-service-area="{{ service_area }}"{% endif %}{% if sto %} data-sto="{{ sto }}"{% endif %}>{{ num(value) }}</button>
 {%- endmacro %}
+{% macro report_detail(value, metric, title, service_area='', sto='') -%}
+    <button type="button" class="detail-number report-detail-trigger" data-metric="{{ metric }}" data-title="{{ title }}"{% if service_area %} data-service-area="{{ service_area }}"{% endif %}{% if sto %} data-sto="{{ sto }}"{% endif %}>{{ num(value) }}</button>
+{%- endmacro %}
 
 {% block content %}
 <style>
@@ -68,6 +71,16 @@
     .report-table .grand-total-row td { background: rgba(34, 211, 238, .13); color: var(--accent); font-weight: 900; border-top: 2px solid rgba(34, 211, 238, .48); }
     .report-table .service-total td { background: rgba(245, 158, 11, .08); font-weight: 800; }
     .report-table .branch-total td { background: rgba(74, 222, 128, .12); color: #dcfce7; font-weight: 900; }
+    .tree-toggle { width:28px; min-height:28px; margin-right:7px; padding:0; border:1px solid var(--line); border-radius:8px; background:rgba(8,18,29,.75); color:var(--accent); cursor:pointer; }
+    .tree-toggle[aria-expanded="false"] { transform:rotate(-90deg); }
+    .tree-child[hidden] { display:none; }
+    .report-tree-row.branch-hidden { display:none; }
+    .tree-sto-label { padding-left:34px; }
+    .distribution-grid { display:grid; grid-template-columns:1fr 1fr; gap:18px; margin:20px 0; }
+    .distribution-table { min-width:820px; }
+    .distribution-table th, .distribution-table td { text-align:center; white-space:nowrap; }
+    .distribution-table th:first-child, .distribution-table td:first-child { text-align:left; }
+    .distribution-scroll { max-height:520px; overflow:auto; }
     .report-table .zero-row { opacity: .56; }
     .report-support-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 18px; margin-bottom: 20px; }
     .age-grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 10px; margin-top: 16px; }
@@ -108,6 +121,7 @@
     .detail-close { width:auto; }
     .detail-empty { padding:32px; text-align:center; color:var(--muted); }
     @media (max-width: 1280px) { .report-kpis { grid-template-columns: repeat(2, minmax(0, 1fr)); } .report-filter { grid-template-columns: repeat(2, minmax(150px, 1fr)); } }
+    @media (max-width: 1100px) { .distribution-grid { grid-template-columns:1fr; } }
     @media (max-width: 760px) { .report-kpis, .report-support-grid, .report-filter, .sync-control-grid { grid-template-columns: 1fr; } .age-grid { grid-template-columns: 1fr; } }
 </style>
 
@@ -225,23 +239,50 @@
         <div class="section-heading"><div><div class="eyebrow">Rekap operasional</div><h3>PS/RE per STO</h3></div><span class="pill">BRANCH PALANGKARAYA</span></div>
         <div class="table-wrap">
             <table class="report-table dense-table">
-                <thead><tr><th>Service Area / STO</th><th>RE HI</th><th>PS HI</th><th>PS/RE</th><th>WFM</th><th>Potensi</th><th>Estimasi</th><th>Estimasi %</th><th>Target PS {{ pct(report.target_rate * 100) }}</th><th>Gap PS</th></tr></thead>
+                <thead>
+                    <tr><th rowspan="2">Branch / SA / STO</th><th colspan="6">RE HI</th><th rowspan="2">WFM</th><th colspan="5">Potensi</th><th rowspan="2">PS HI</th><th rowspan="2">Target PS<br>{{ pct(report.target_rate * 100) }}</th><th rowspan="2">Gap PS</th><th rowspan="2">Estimasi</th><th rowspan="2">Estimasi %</th><th rowspan="2">PS/RE</th></tr>
+                    <tr><th>Dini hari</th><th>Pagi</th><th>Siang</th><th>Sore</th><th>Malam</th><th>Total RE</th><th>INSTCOMP</th><th>ACTCOMP</th><th>VALSTART</th><th>VALCOMP</th><th>Total</th></tr>
+                </thead>
                 <tbody>
+                    <tr class="branch-total branch-root"><td><button type="button" class="tree-toggle" aria-expanded="true" data-branch-toggle="reportTree">▼</button>BRANCH PALANGKARAYA</td>
+                        <td>{{ report_detail(report.dashboard_totals.re_dini_hari, 'RE_DINI_HARI', 'RE Dini hari Branch') }}</td>
+                        <td>{{ report_detail(report.dashboard_totals.re_pagi, 'RE_PAGI', 'RE Pagi Branch') }}</td>
+                        <td>{{ report_detail(report.dashboard_totals.re_siang, 'RE_SIANG', 'RE Siang Branch') }}</td>
+                        <td>{{ report_detail(report.dashboard_totals.re_sore, 'RE_SORE', 'RE Sore Branch') }}</td>
+                        <td>{{ report_detail(report.dashboard_totals.re_malam, 'RE_MALAM', 'RE Malam Branch') }}</td>
+                        <td>{{ report_detail(report.dashboard_totals.re_total, 'RE_HI', 'RE HI Branch') }}</td>
+                        <td>{{ report_detail(report.dashboard_totals.wfm, 'WFM', 'WFM Branch') }}</td>
+                        <td>{{ report_detail(report.dashboard_totals.potensi_instcomp, 'FINAL_STATUS_INSTCOMP', 'INSTCOMP Branch') }}</td>
+                        <td>{{ report_detail(report.dashboard_totals.potensi_actcomp, 'FINAL_STATUS_ACTCOMP', 'ACTCOMP Branch') }}</td>
+                        <td>{{ report_detail(report.dashboard_totals.potensi_valstart, 'FINAL_STATUS_VALSTART', 'VALSTART Branch') }}</td>
+                        <td>{{ report_detail(report.dashboard_totals.potensi_valcomp, 'FINAL_STATUS_VALCOMP', 'VALCOMP Branch') }}</td>
+                        <td>{{ report_detail(report.dashboard_totals.potensi_total, 'POTENSI', 'Potensi Branch') }}</td>
+                        <td>{{ report_detail(report.dashboard_totals.ps, 'PS_HI', 'PS HI Branch') }}</td>
+                        <td>{{ num(report.dashboard_totals.target_ps) }}</td><td><strong class="{% if report.dashboard_totals.gap_ps %}status-gap{% else %}status-achieved{% endif %}">{{ num(report.dashboard_totals.gap_ps) }}</strong></td>
+                        <td>{{ report_detail(report.dashboard_totals.estimasi, 'ESTIMASI', 'Estimasi Branch') }}</td><td>{{ pct(report.dashboard_totals.estimasi_pct) }}</td><td>{{ pct(report.dashboard_totals.ps_re_pct) }}</td>
+                    </tr>
                     {% for row in report.dashboard_rows %}
-                        {% if row.row_type == 'section' %}
-                            <tr class="section-row"><td colspan="10">{{ row.label }}</td></tr>
+                        {% if row.row_type == 'branch-total' %}
+                        {% elif row.row_type == 'section' %}
+                            <tr class="section-row report-tree-row"><td colspan="19"><button type="button" class="tree-toggle" aria-expanded="true" data-tree-toggle="{{ row.label }}">▼</button>{{ row.label }}</td></tr>
                         {% else %}
-                            <tr class="{{ row.row_type }} {% if row.row_type == 'sto' and not row.re_total and not row.ps %}zero-row{% endif %}">
-                                <td>{{ row.label }}</td>
-                                <td><button type="button" class="detail-number report-detail-trigger" data-metric="RE_HI" data-title="Detail RE HI {{ row.label }}" data-service-area="{{ row.service_area }}" data-sto="{{ row.sto }}">{{ num(row.re_total) }}</button></td>
-                                <td><button type="button" class="detail-number report-detail-trigger" data-metric="PS_HI" data-title="Detail PS HI {{ row.label }}" data-service-area="{{ row.service_area }}" data-sto="{{ row.sto }}">{{ num(row.ps) }}</button></td>
-                                <td><button type="button" class="detail-number report-detail-trigger" data-metric="PS_RE" data-title="Detail PS/RE {{ row.label }}" data-service-area="{{ row.service_area }}" data-sto="{{ row.sto }}">{{ pct(row.ps_re_pct) }}</button></td>
-                                <td><button type="button" class="detail-number report-detail-trigger" data-metric="WFM" data-title="Detail WFM {{ row.label }}" data-service-area="{{ row.service_area }}" data-sto="{{ row.sto }}">{{ num(row.wfm) }}</button></td>
-                                <td><button type="button" class="detail-number report-detail-trigger" data-metric="POTENSI" data-title="Detail Potensi {{ row.label }}" data-service-area="{{ row.service_area }}" data-sto="{{ row.sto }}">{{ num(row.potensi_total) }}</button></td>
-                                <td><button type="button" class="detail-number report-detail-trigger" data-metric="ESTIMASI" data-title="Detail Estimasi {{ row.label }}" data-service-area="{{ row.service_area }}" data-sto="{{ row.sto }}">{{ num(row.estimasi) }}</button></td>
-                                <td><button type="button" class="detail-number report-detail-trigger" data-metric="ESTIMASI" data-title="Detail Estimasi {{ row.label }}" data-service-area="{{ row.service_area }}" data-sto="{{ row.sto }}">{{ pct(row.estimasi_pct) }}</button></td>
-                                <td>{{ num(row.target_ps) }}</td>
-                                <td><strong class="{% if row.gap_ps %}status-gap{% else %}status-achieved{% endif %}">{{ num(row.gap_ps) }}</strong></td>
+                            <tr class="{{ row.row_type }} report-tree-row {% if row.row_type == 'sto' and not row.re_total and not row.ps %}zero-row{% endif %}{% if row.row_type in ['sto', 'service-total'] %} tree-child{% endif %}"{% if row.row_type in ['sto', 'service-total'] %} data-tree-parent="{{ row.service_area }}"{% endif %}>
+                                <td class="{% if row.row_type == 'sto' %}tree-sto-label{% endif %}">{{ row.label }}</td>
+                                <td>{{ report_detail(row.re_dini_hari, 'RE_DINI_HARI', 'RE Dini hari ' ~ row.label, row.service_area, row.sto) }}</td>
+                                <td>{{ report_detail(row.re_pagi, 'RE_PAGI', 'RE Pagi ' ~ row.label, row.service_area, row.sto) }}</td>
+                                <td>{{ report_detail(row.re_siang, 'RE_SIANG', 'RE Siang ' ~ row.label, row.service_area, row.sto) }}</td>
+                                <td>{{ report_detail(row.re_sore, 'RE_SORE', 'RE Sore ' ~ row.label, row.service_area, row.sto) }}</td>
+                                <td>{{ report_detail(row.re_malam, 'RE_MALAM', 'RE Malam ' ~ row.label, row.service_area, row.sto) }}</td>
+                                <td>{{ report_detail(row.re_total, 'RE_HI', 'RE HI ' ~ row.label, row.service_area, row.sto) }}</td>
+                                <td>{{ report_detail(row.wfm, 'WFM', 'WFM ' ~ row.label, row.service_area, row.sto) }}</td>
+                                <td>{{ report_detail(row.potensi_instcomp, 'FINAL_STATUS_INSTCOMP', 'INSTCOMP ' ~ row.label, row.service_area, row.sto) }}</td>
+                                <td>{{ report_detail(row.potensi_actcomp, 'FINAL_STATUS_ACTCOMP', 'ACTCOMP ' ~ row.label, row.service_area, row.sto) }}</td>
+                                <td>{{ report_detail(row.potensi_valstart, 'FINAL_STATUS_VALSTART', 'VALSTART ' ~ row.label, row.service_area, row.sto) }}</td>
+                                <td>{{ report_detail(row.potensi_valcomp, 'FINAL_STATUS_VALCOMP', 'VALCOMP ' ~ row.label, row.service_area, row.sto) }}</td>
+                                <td>{{ report_detail(row.potensi_total, 'POTENSI', 'Potensi ' ~ row.label, row.service_area, row.sto) }}</td>
+                                <td>{{ report_detail(row.ps, 'PS_HI', 'PS HI ' ~ row.label, row.service_area, row.sto) }}</td>
+                                <td>{{ num(row.target_ps) }}</td><td><strong class="{% if row.gap_ps %}status-gap{% else %}status-achieved{% endif %}">{{ num(row.gap_ps) }}</strong></td>
+                                <td>{{ report_detail(row.estimasi, 'ESTIMASI', 'Estimasi ' ~ row.label, row.service_area, row.sto) }}</td><td>{{ pct(row.estimasi_pct) }}</td><td>{{ pct(row.ps_re_pct) }}</td>
                             </tr>
                         {% endif %}
                     {% endfor %}
@@ -249,6 +290,40 @@
             </table>
         </div>
     </section>
+
+    <div class="distribution-grid">
+        <section class="surface-card">
+            <div class="section-heading"><div><div class="eyebrow">Seluruh status pada RE tanggal terpilih</div><h3>Distribusi Final Status</h3></div><span class="pill">Klik angka untuk drill-down</span></div>
+            <div class="table-wrap distribution-scroll">
+                <table class="dense-table distribution-table report-table">
+                    <thead><tr><th>Branch / SA / STO</th>{% for status in report.final_status_columns %}<th>{{ status }}</th>{% endfor %}<th>Total</th></tr></thead>
+                    <tbody>
+                        <tr class="grand-total-row"><td>BRANCH PALANGKARAYA</td>{% for status in report.final_status_columns %}<td><button class="detail-number report-detail-trigger" data-metric="FINAL_STATUS_{{ status }}" data-title="Final Status {{ status }} · Branch Palangkaraya">{{ num(report.final_status_totals[status]) }}</button></td>{% endfor %}<td>{{ num(report.final_status_sections|sum(attribute='total')) }}</td></tr>
+                        {% for section in report.final_status_sections %}
+                        <tr class="section-row"><td><button type="button" class="tree-toggle" aria-expanded="true" data-tree-toggle="STATUS_{{ section.service_area }}">▼</button>{{ section.service_area }}</td>{% for status in report.final_status_columns %}<td><button class="detail-number report-detail-trigger" data-metric="FINAL_STATUS_{{ status }}" data-service-area="{{ section.service_area }}" data-title="{{ status }} · {{ section.service_area }}">{{ num(section.counts[status]) }}</button></td>{% endfor %}<td>{{ num(section.total) }}</td></tr>
+                        {% for row in section.rows %}<tr class="tree-child" data-tree-parent="STATUS_{{ section.service_area }}"><td class="tree-sto-label">{{ row.sto }}</td>{% for status in report.final_status_columns %}<td><button class="detail-number report-detail-trigger" data-metric="FINAL_STATUS_{{ status }}" data-service-area="{{ section.service_area }}" data-sto="{{ row.sto }}" data-title="{{ status }} · {{ section.service_area }} / {{ row.sto }}">{{ num(row.counts[status]) }}</button></td>{% endfor %}<td>{{ num(row.total) }}</td></tr>{% endfor %}
+                        {% endfor %}
+                    </tbody>
+                </table>
+            </div>
+        </section>
+        <section class="surface-card">
+            <div class="section-heading"><div><div class="eyebrow">Description pada RE tanggal terpilih</div><h3>Distribusi Aktivitas Pekerjaan</h3></div><span class="pill">Konteks subtotal tersimpan</span></div>
+            <div class="table-wrap distribution-scroll">
+                <table class="dense-table distribution-table report-table">
+                    <thead><tr><th>Branch / SA / STO</th>{% for activity in report.activity_columns %}<th>{{ activity|title }}</th>{% endfor %}<th>Total beraktivitas</th></tr></thead>
+                    <tbody>
+                        {% if report.activity_columns %}
+                        {% for section in report.activity_sections %}
+                        <tr class="section-row"><td><button type="button" class="tree-toggle" aria-expanded="true" data-tree-toggle="ACTIVITY_{{ section.service_area }}">▼</button>{{ section.service_area }}</td>{% for activity in report.activity_columns %}<td><button class="detail-number report-detail-trigger" data-metric="ACTIVITY_{{ activity|replace(' ', '_') }}" data-service-area="{{ section.service_area }}" data-title="{{ activity|title }} · {{ section.service_area }}">{{ num(section.counts[activity]) }}</button></td>{% endfor %}<td>{{ num(section.counts.values()|sum) }}</td></tr>
+                        {% for row in section.rows %}<tr class="tree-child" data-tree-parent="ACTIVITY_{{ section.service_area }}"><td class="tree-sto-label">{{ row.sto }}</td>{% for activity in report.activity_columns %}<td><button class="detail-number report-detail-trigger" data-metric="ACTIVITY_{{ activity|replace(' ', '_') }}" data-service-area="{{ section.service_area }}" data-sto="{{ row.sto }}" data-title="{{ activity|title }} · {{ section.service_area }} / {{ row.sto }}">{{ num(row.counts[activity]) }}</button></td>{% endfor %}<td>{{ num(row.counts.values()|sum) }}</td></tr>{% endfor %}
+                        {% endfor %}
+                        {% else %}<tr><td colspan="2">Kolom Description/Aktivitas belum terisi pada sumber data terfilter.</td></tr>{% endif %}
+                    </tbody>
+                </table>
+            </div>
+        </section>
+    </div>
 
     <section class="surface-card" style="margin-top:20px">
         <div class="section-heading"><div><div class="eyebrow">Final status</div><h3>Kendala WFM</h3></div><button type="button" class="pill report-detail-trigger" data-metric="WFM" data-title="Grand Total Kendala WFM">CANCLWORK + WORKFAIL · {{ num(report.summary.kendala_total) }} order</button></div>
@@ -315,7 +390,7 @@
         <div class="detail-modal-body">
             <table class="detail-order-table dense-table">
                 <thead>
-                    <tr><th data-sort="order_no">Canonical Order ID</th><th data-sort="source">Sumber</th><th data-sort="service_area">Service Area</th><th data-sort="sto">STO2</th><th data-sort="area">Area</th><th data-sort="final_status">Final Status</th><th data-sort="crm_order_type">CRM Order Type</th><th data-sort="date_created">Date Created</th><th data-sort="date_modified">Date Modified</th><th data-sort="schedule_date">TGL_MANJA / Booking</th><th data-sort="manja">MANJA</th><th>Umur</th><th>Teknisi</th><th>Pelanggan</th><th>Kendala</th><th>SUBERRORCODE</th><th>CATATAN_TEKNISI</th><th data-sort="data_conflicts">Perbedaan Data</th></tr>
+                    <tr><th data-sort="order_no">Canonical Order ID</th><th data-sort="source">Sumber</th><th data-sort="service_area">Service Area</th><th data-sort="sto">STO2</th><th data-sort="area">Area</th><th data-sort="final_status">Final Status</th><th data-sort="crm_order_type">CRM Order Type</th><th data-sort="date_created">Date Created</th><th data-sort="date_modified">Date Modified</th><th data-sort="schedule_date">TGL_MANJA / Booking</th><th data-sort="manja">MANJA</th><th>Umur</th><th>Teknisi</th><th>Pelanggan</th><th>Measurement</th><th>Description / Aktivitas</th><th>Error / Kendala</th><th>SUBERRORCODE</th><th>Engineer Memo</th><th>CATATAN_TEKNISI</th><th>Evidence</th><th data-sort="data_conflicts">Perbedaan Data</th></tr>
                     <tr class="detail-filter-row">
                         <th><input class="detail-column-filter" data-filter="order_no" placeholder="Filter order"></th>
                         <th><select class="detail-column-filter" data-filter="source"><option value="">Semua</option></select></th>
@@ -331,9 +406,13 @@
                         <th><input class="detail-column-filter" data-filter="overdue_days" placeholder="Hari"></th>
                         <th><input class="detail-column-filter" data-filter="technician" placeholder="Teknisi"></th>
                         <th><input class="detail-column-filter" data-filter="customer" placeholder="Pelanggan"></th>
+                        <th><input class="detail-column-filter" data-filter="measurement" placeholder="Measurement"></th>
+                        <th><input class="detail-column-filter" data-filter="activity" placeholder="Aktivitas"></th>
                         <th><input class="detail-column-filter" data-filter="kendala" placeholder="Kendala"></th>
                         <th><input class="detail-column-filter" data-filter="suberrorcode" placeholder="Suberror"></th>
+                        <th><input class="detail-column-filter" data-filter="engineer_memo" placeholder="Engineer memo"></th>
                         <th><input class="detail-column-filter" data-filter="catatan_teknisi" placeholder="Catatan"></th>
+                        <th><input class="detail-column-filter" data-filter="evidence" placeholder="Evidence"></th>
                         <th><input class="detail-column-filter" data-filter="data_conflicts" placeholder="Kolom berbeda"></th>
                     </tr>
                 </thead>
@@ -451,7 +530,7 @@
     };
 
     async function loadRows() {
-        body.innerHTML = '<tr><td colspan="18">Memuat detail order...</td></tr>';
+        body.innerHTML = '<tr><td colspan="22">Memuat detail order...</td></tr>';
         empty.hidden = true;
         const response = await fetch(`${apiUrl}?${params()}`, {headers:{'Accept':'application/json'}});
         if (!response.ok) throw new Error(`HTTP ${response.status}`);
@@ -473,7 +552,11 @@
             <td title="${esc(row.sc_order || row.track_order)}"><strong>${esc(row.order_no || '-')}</strong><br><small>WONUM: ${esc(row.work_order_no || '-')}</small></td>
             <td>${esc(row.source)}</td><td>${esc(row.service_area)}</td><td>${esc(row.sto)}</td><td>${esc(row.area || '-')}</td><td><span class="status-chip">${esc(row.final_status)}</span></td><td>${esc(row.crm_order_type || '-')}</td>
             <td>${esc(row.date_created)}</td><td>${esc(row.date_modified)}</td><td>${esc(row.schedule_date)}</td><td>${esc(row.manja)}</td><td>${esc(row.overdue_days || 0)} hari</td>
-            <td title="${esc(row.technician)}">${esc(row.technician || '-')}</td><td title="${esc(row.customer)}">${esc(row.customer || '-')}</td><td title="${esc(row.kendala)}">${esc(row.kendala || '-')}</td><td title="${esc(row.suberrorcode)}">${esc(row.suberrorcode || '-')}</td><td title="${esc(row.catatan_teknisi)}">${esc(row.catatan_teknisi || '-')}</td><td title="${esc(row.data_conflicts)}">${esc(row.data_conflicts || '-')}</td>
+            <td title="${esc(row.technician)}">${esc(row.technician || '-')}</td><td title="${esc(row.customer)}">${esc(row.customer || '-')}</td>
+            <td title="${esc(row.measurement)}">${esc(row.measurement || '-')}</td><td title="${esc(row.activity)}">${esc(row.activity || '-')}</td>
+            <td title="${esc(row.kendala)}">${esc(row.kendala || '-')}</td><td title="${esc(row.suberrorcode)}">${esc(row.suberrorcode || '-')}</td>
+            <td title="${esc(row.engineer_memo)}">${esc(row.engineer_memo || '-')}</td><td title="${esc(row.catatan_teknisi)}">${esc(row.catatan_teknisi || '-')}</td>
+            <td title="${esc(row.evidence)}">${row.evidence ? `<span class="status-chip">Lihat evidence</span>` : '-'}</td><td title="${esc(row.data_conflicts)}">${esc(row.data_conflicts || '-')}</td>
         </tr>`).join('');
         empty.hidden = data.rows.length !== 0;
     }
@@ -489,7 +572,7 @@
         dialog.querySelectorAll('[data-filter]').forEach(control => { control.value = ''; });
         title.textContent = `${trigger.dataset.title || 'Detail Order'} — {{ report.date.isoformat() }}`;
         dialog.showModal();
-        try { await loadRows(); } catch (error) { body.innerHTML = `<tr><td colspan="18">Gagal memuat detail: ${esc(error.message)}</td></tr>`; }
+        try { await loadRows(); } catch (error) { body.innerHTML = `<tr><td colspan="22">Gagal memuat detail: ${esc(error.message)}</td></tr>`; }
     }
 
     document.addEventListener('click', event => {
@@ -499,6 +582,20 @@
     document.addEventListener('keydown', event => {
         if ((event.key === 'Enter' || event.key === ' ') && event.target.matches('[role="button"].report-detail-trigger')) { event.preventDefault(); openDetail(event.target); }
     });
+    document.querySelectorAll('[data-tree-toggle]').forEach(button => button.addEventListener('click', event => {
+        event.stopPropagation();
+        const expanded = button.getAttribute('aria-expanded') === 'true';
+        button.setAttribute('aria-expanded', String(!expanded));
+        document.querySelectorAll(`[data-tree-parent="${CSS.escape(button.dataset.treeToggle)}"]`).forEach(row => {
+            row.hidden = expanded;
+        });
+    }));
+    document.querySelectorAll('[data-branch-toggle]').forEach(button => button.addEventListener('click', event => {
+        event.stopPropagation();
+        const expanded = button.getAttribute('aria-expanded') === 'true';
+        button.setAttribute('aria-expanded', String(!expanded));
+        document.querySelectorAll('.report-tree-row').forEach(row => row.classList.toggle('branch-hidden', expanded));
+    }));
     document.getElementById('detailCloseButton').addEventListener('click', () => dialog.close());
     document.getElementById('detailPrev').addEventListener('click', () => { if (state.page > 1) { state.page--; loadRows(); } });
     document.getElementById('detailNext').addEventListener('click', () => { if (state.page < state.pageCount) { state.page++; loadRows(); } });

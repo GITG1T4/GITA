@@ -84,6 +84,33 @@ class DailyReportTests(unittest.TestCase):
         report = build_bima_kpro_report(rows, [], report_date="13/07/2026", transaction="ALL", product="ALL")
         self.assertEqual(report["dashboard_totals"]["re_total"], 1)
 
+    def test_status_activity_distributions_and_detail_context(self):
+        rows = [
+            _row(
+                WONUM="WO-1", FINAL_STATUS="STARTWORK", STO="MTW",
+                DATECREATED="13/07/2026 08:00", DESCRIPTION="Install ONT",
+                MEASUREMENT="-19 dBm", **{"Engineer Memo": "ONT ready", "Evidence URL": "https://evidence.invalid/1"},
+            ),
+            _row(
+                WONUM="WO-2", FINAL_STATUS="WORKFAIL", STO="PLK",
+                DATECREATED="13/07/2026 09:00", DESCRIPTION="ODP Validation",
+            ),
+        ]
+        report = build_bima_kpro_report(rows, [], report_date="13/07/2026")
+
+        self.assertEqual(report["final_status_totals"]["STARTWORK"], 1)
+        self.assertEqual(report["final_status_totals"]["WORKFAIL"], 1)
+        self.assertEqual(report["activity_totals"]["INSTALL ONT"], 1)
+        self.assertEqual(report["activity_totals"]["ODP VALIDATION"], 1)
+        mtw = select_bima_kpro_detail_rows(
+            report, metric="FINAL_STATUS_STARTWORK", service_area="SA MUARA TEWEH", sto="MTW"
+        )
+        self.assertEqual(len(mtw), 1)
+        self.assertEqual(mtw[0]["measurement"], "-19 dBm")
+        self.assertEqual(mtw[0]["engineer_memo"], "ONT ready")
+        self.assertEqual(mtw[0]["evidence"], "https://evidence.invalid/1")
+        self.assertEqual(len(select_bima_kpro_detail_rows(report, metric="ACTIVITY_INSTALL_ONT")), 1)
+
     def test_operational_target_gap_and_24_hour_re_distribution(self):
         rows = [
             _row(WONUM="MTW-1", STO="MTW", FINAL_STATUS="STARTWORK", DATECREATED="13/07/2026 02:30"),

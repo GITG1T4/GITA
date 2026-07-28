@@ -3672,7 +3672,8 @@ def _filtered_bima_kpro_detail_rows() -> tuple[list[dict[str, Any]], dict[str, A
     filter_fields = (
         "order_no", "work_order_no", "source", "service_area", "sto", "area", "final_status", "date_created",
         "date_modified", "schedule_date", "manja", "overdue_days", "technician", "customer", "crm_order_type", "kendala",
-        "suberrorcode", "catatan_teknisi", "order_category", "data_conflicts",
+        "suberrorcode", "catatan_teknisi", "measurement", "activity", "engineer_memo", "evidence",
+        "order_category", "data_conflicts",
     )
     for field in filter_fields:
         expected = request.args.get(f"filter_{field}", "").strip()
@@ -3736,6 +3737,8 @@ def bima_kpro_report_details_excel():
         ("overdue_days", "Umur Terlambat (hari)"), ("technician", "Teknisi"),
         ("technician_nik", "NIK Teknisi"), ("customer", "Pelanggan"), ("kendala", "Kendala"),
         ("suberrorcode", "SUBERRORCODE (KPRO)"), ("catatan_teknisi", "CATATAN_TEKNISI (KPRO)"),
+        ("measurement", "Measurement"), ("activity", "Description / Aktivitas"),
+        ("engineer_memo", "Engineer Memo"), ("evidence", "Evidence"),
         ("data_conflicts", "Perbedaan BIMA-KPRO (BIMA dipakai)"),
     ]
     workbook = Workbook(write_only=True)
