@@ -3425,10 +3425,16 @@ _BIMA_KPRO_REPORT_CACHE: dict[tuple[Any, ...], tuple[float, dict[str, Any], list
 
 def _build_bima_kpro_report_from_args() -> tuple[dict[str, Any], dict[str, Any], list[str], int, int]:
     page = build_page_context(parse_selected_date(request.args.get("date")))
-    transaction = request.args.get("transaction", "NEW SALES").strip() or "NEW SALES"
-    product = request.args.get("product", "INDIHOME").strip() or "INDIHOME"
-    crm_order_type = request.args.get("crm_order_type", "ALL").strip() or "ALL"
-    order_category = request.args.get("order_category", "ALL").strip() or "ALL"
+    def multi_filter_arg(name: str, default: str) -> list[str]:
+        values = [value.strip() for value in request.args.getlist(name) if value.strip()]
+        if not values:
+            values = [default]
+        return ["ALL"] if any(value.upper() == "ALL" for value in values) else list(dict.fromkeys(values))
+
+    transaction = multi_filter_arg("transaction", "NEW SALES")
+    product = multi_filter_arg("product", "INDIHOME")
+    crm_order_type = multi_filter_arg("crm_order_type", "ALL")
+    order_category = multi_filter_arg("order_category", "ALL")
     try:
         target_rate_percent = float(request.args.get("target_rate", "85") or "85")
     except ValueError:
@@ -3439,7 +3445,15 @@ def _build_bima_kpro_report_from_args() -> tuple[dict[str, Any], dict[str, Any],
     except ValueError:
         limit = 50000
     limit = max(100, min(limit, 50000))
-    cache_key = (page["selected_date_value"], transaction, product, crm_order_type, order_category, target_rate, limit)
+    cache_key = (
+        page["selected_date_value"],
+        tuple(transaction),
+        tuple(product),
+        tuple(crm_order_type),
+        tuple(order_category),
+        target_rate,
+        limit,
+    )
     cache_ttl = max(15, int(os.getenv("BIMA_KPRO_REPORT_CACHE_SECONDS", "90") or "90"))
     cached = _BIMA_KPRO_REPORT_CACHE.get(cache_key)
     if cached and time.monotonic() - cached[0] <= cache_ttl:

@@ -483,16 +483,24 @@ def _build_dashboard_view(
     }
 
 
-def _is_filtered_value(value: str, expected: str) -> bool:
-    if not value or _norm_text(expected) == "ALL":
-        return True
-    return _norm_text(value) == _norm_text(expected)
+def _filter_values(expected: Any) -> set[str]:
+    values = expected if isinstance(expected, (list, tuple, set)) else [expected]
+    normalized = {_norm_text(item) for item in values if _norm_text(item)}
+    return normalized or {"ALL"}
 
 
-def _is_strict_filtered_value(value: str, expected: str) -> bool:
-    if _norm_text(expected) == "ALL":
+def _is_filtered_value(value: str, expected: Any) -> bool:
+    selected = _filter_values(expected)
+    if not value or "ALL" in selected:
         return True
-    return bool(value) and _norm_text(value) == _norm_text(expected)
+    return _norm_text(value) in selected
+
+
+def _is_strict_filtered_value(value: str, expected: Any) -> bool:
+    selected = _filter_values(expected)
+    if "ALL" in selected:
+        return True
+    return bool(value) and _norm_text(value) in selected
 
 
 def _canonical_order_id(*values: Any) -> str:
@@ -738,10 +746,10 @@ def build_bima_kpro_report(
     kpro_mapping_rows: list[dict[str, Any]] | None = None,
     report_date: date | datetime | str | None = None,
     target_rate: float = 0.85,
-    transaction: str = "NEW SALES",
-    product: str = "INDIHOME",
-    crm_order_type: str = "ALL",
-    order_category: str = "ALL",
+    transaction: str | list[str] = "NEW SALES",
+    product: str | list[str] = "INDIHOME",
+    crm_order_type: str | list[str] = "ALL",
+    order_category: str | list[str] = "ALL",
 ) -> dict[str, Any]:
     if isinstance(report_date, datetime):
         target = report_date.date()
@@ -1114,12 +1122,12 @@ def build_bima_kpro_report(
     return {
         "date": target,
         "target_rate": target_rate,
-        "transaction": transaction,
-        "product": product,
+        "transaction": sorted(_filter_values(transaction)),
+        "product": sorted(_filter_values(product)),
         "product_options": product_options,
-        "crm_order_type": crm_order_type,
+        "crm_order_type": sorted(_filter_values(crm_order_type)),
         "crm_order_type_options": crm_order_type_options,
-        "order_category": order_category,
+        "order_category": sorted(_filter_values(order_category)),
         "order_category_options": order_category_options,
         "summary": {
             "re": grand["re"],

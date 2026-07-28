@@ -10,6 +10,21 @@
     {{ "%.1f"|format(value or 0)|replace(".", ",") }}%
 {%- endmacro %}
 
+{% macro multi_select(name, label, options, selected) -%}
+    <div class="multi-filter-field">
+        <span class="filter-label">{{ label }}</span>
+        <details class="multi-filter" data-name="{{ name }}">
+            <summary><span class="multi-filter-summary">SEMUA</span><span class="multi-filter-arrow">⌄</span></summary>
+            <div class="multi-filter-menu">
+                <label><input type="checkbox" name="{{ name }}" value="ALL" {% if 'ALL' in selected %}checked{% endif %}><span>SEMUA</span></label>
+                {% for value in options %}
+                <label><input type="checkbox" name="{{ name }}" value="{{ value }}" {% if value in selected %}checked{% endif %}><span>{{ value }}</span></label>
+                {% endfor %}
+            </div>
+        </details>
+    </div>
+{%- endmacro %}
+
 {% macro saldo_detail(value, title, service_area='', sto='', area='', manja='') -%}
     <button type="button" class="detail-number report-detail-trigger" data-metric="SALDO_WO" data-title="{{ title }}"{% if service_area %} data-service-area="{{ service_area }}"{% endif %}{% if sto %} data-sto="{{ sto }}"{% endif %}{% if area %} data-area="{{ area }}"{% endif %}{% if manja %} data-manja="{{ manja }}"{% endif %}>{{ num(value) }}</button>
 {%- endmacro %}
@@ -20,8 +35,20 @@
 {% block content %}
 <style>
     .daily-report-page { min-width: 0; }
-    .report-filter { grid-template-columns: repeat(5, minmax(145px, 1fr)) auto; align-items: end; }
+    .report-filter { grid-template-columns: repeat(6, minmax(135px, 1fr)); align-items: end; }
     .report-filter-actions { display: flex; gap: 10px; }
+    .multi-filter-field { min-width:0; position:relative; }
+    .multi-filter { position:relative; }
+    .multi-filter summary { display:flex; align-items:center; justify-content:space-between; gap:8px; min-height:48px; padding:0 16px; border:1px solid var(--line); border-radius:14px; background:rgba(10,24,38,.82); color:var(--ink); cursor:pointer; list-style:none; }
+    .multi-filter summary::-webkit-details-marker { display:none; }
+    .multi-filter[open] summary { border-color:rgba(34,211,238,.48); border-radius:14px 14px 0 0; }
+    .multi-filter-summary { min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+    .multi-filter-arrow { color:var(--muted); font-size:1.1rem; }
+    .multi-filter-menu { position:absolute; z-index:80; top:calc(100% - 1px); left:0; width:max(100%, 260px); max-height:320px; overflow:auto; padding:8px; border:1px solid rgba(34,211,238,.38); border-radius:0 0 14px 14px; background:#101d2a; box-shadow:0 18px 42px rgba(0,0,0,.42); }
+    .multi-filter-menu label { display:flex; align-items:flex-start; gap:10px; padding:10px; border-radius:9px; cursor:pointer; color:var(--ink); line-height:1.35; }
+    .multi-filter-menu label:hover { background:rgba(34,211,238,.09); }
+    .multi-filter-menu input { width:16px; height:16px; min-height:0; margin-top:1px; accent-color:var(--accent); }
+    .multi-filter-menu span { overflow-wrap:anywhere; }
     .report-kpis { grid-template-columns: repeat(4, minmax(0, 1fr)); }
     .report-kpis .metric-card { position: relative; overflow: hidden; min-height: 160px; }
     .report-kpis .metric-card::after { content: ""; position: absolute; right: -36px; top: -36px; width: 100px; height: 100px; border-radius: 50%; background: rgba(34, 211, 238, .07); }
@@ -109,10 +136,10 @@
 
     <form class="surface-card filter-grid report-filter" method="get">
         <label><span class="filter-label">Tanggal report</span><input type="date" name="date" value="{{ report.date.isoformat() }}"></label>
-        <label><span class="filter-label">Transaksi</span><select name="transaction"><option value="NEW SALES" {% if report.transaction == 'NEW SALES' %}selected{% endif %}>NEW SALES</option><option value="ALL" {% if report.transaction == 'ALL' %}selected{% endif %}>SEMUA</option></select></label>
-        <label><span class="filter-label">Produk</span><select name="product"><option value="ALL" {% if report.product == 'ALL' %}selected{% endif %}>SEMUA</option>{% for value in report.product_options %}<option value="{{ value }}" {% if report.product == value %}selected{% endif %}>{{ value }}</option>{% endfor %}</select></label>
-        <label><span class="filter-label">Kategori Order</span><select name="order_category"><option value="ALL">SEMUA</option>{% for value in report.order_category_options %}<option value="{{ value }}" {% if report.order_category == value %}selected{% endif %}>{{ value }}</option>{% endfor %}</select></label>
-        <label><span class="filter-label">CRM Order Type</span><select name="crm_order_type"><option value="ALL">SEMUA</option>{% for value in report.crm_order_type_options %}<option value="{{ value }}" {% if report.crm_order_type == value %}selected{% endif %}>{{ value }}</option>{% endfor %}</select></label>
+        {{ multi_select('transaction', 'Transaksi', ['NEW SALES'], report.transaction) }}
+        {{ multi_select('product', 'Produk', report.product_options, report.product) }}
+        {{ multi_select('order_category', 'Kategori Order', report.order_category_options, report.order_category) }}
+        {{ multi_select('crm_order_type', 'CRM Order Type', report.crm_order_type_options, report.crm_order_type) }}
         <label><span class="filter-label">Target minimal</span><select name="target_rate"><option value="85" {% if report.target_rate == 0.85 %}selected{% endif %}>85%</option><option value="80" {% if report.target_rate == 0.8 %}selected{% endif %}>80%</option><option value="90" {% if report.target_rate == 0.9 %}selected{% endif %}>90%</option><option value="100" {% if report.target_rate == 1 %}selected{% endif %}>100%</option></select></label>
         <div class="report-filter-actions"><button class="primary-btn" type="submit">Terapkan</button><a class="ghost-btn" href="{{ url_for('bima_kpro_report_page') }}">Reset</a></div>
     </form>
@@ -318,6 +345,35 @@
 
 <script>
 (() => {
+    const updateMultiFilter = container => {
+        const inputs = [...container.querySelectorAll('input[type="checkbox"]')];
+        const checked = inputs.filter(input => input.checked);
+        const summary = container.querySelector('.multi-filter-summary');
+        if (checked.some(input => input.value === 'ALL')) summary.textContent = 'SEMUA';
+        else if (checked.length === 1) summary.textContent = checked[0].value;
+        else summary.textContent = `${checked.length} dipilih`;
+        summary.title = checked.map(input => input.value === 'ALL' ? 'SEMUA' : input.value).join(', ');
+    };
+    document.querySelectorAll('.multi-filter').forEach(container => {
+        const inputs = [...container.querySelectorAll('input[type="checkbox"]')];
+        const allInput = inputs.find(input => input.value === 'ALL');
+        inputs.forEach(input => input.addEventListener('change', () => {
+            if (input.value === 'ALL' && input.checked) {
+                inputs.forEach(other => { if (other !== input) other.checked = false; });
+            } else if (input.checked && allInput) {
+                allInput.checked = false;
+            }
+            if (!inputs.some(item => item.checked) && allInput) allInput.checked = true;
+            updateMultiFilter(container);
+        }));
+        updateMultiFilter(container);
+    });
+    document.addEventListener('click', event => {
+        document.querySelectorAll('.multi-filter[open]').forEach(container => {
+            if (!container.contains(event.target)) container.removeAttribute('open');
+        });
+    });
+
     const postForm = async (url, values) => {
         const response = await fetch(url, {method:'POST', headers:{'Content-Type':'application/x-www-form-urlencoded'}, body:new URLSearchParams(values)});
         const data = await response.json();

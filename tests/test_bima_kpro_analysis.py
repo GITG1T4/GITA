@@ -212,6 +212,17 @@ class DailyReportTests(unittest.TestCase):
             build_bima_kpro_report([], rows, report_date="27/07/2026", product="INDIBIZ", transaction="ALL", crm_order_type="DISCONNECT")["dashboard_totals"]["re_total"],
             1,
         )
+        multi_report = build_bima_kpro_report(
+            [],
+            rows,
+            report_date="27/07/2026",
+            transaction=["ALL"],
+            product=["ORBIT", "INDIBIZ"],
+            crm_order_type=["CREATE", "DISCONNECT"],
+            order_category=["AO — ORBIT CREATE", "SC — INDIBIZ"],
+        )
+        self.assertEqual(multi_report["dashboard_totals"]["re_total"], 2)
+        self.assertEqual(multi_report["product"], ["INDIBIZ", "ORBIT"])
 
     def test_saldo_cards_breakdown_and_age_follow_filters_but_ignore_date(self):
         rows = [
