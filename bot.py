@@ -18388,6 +18388,10 @@ async def test_laporan_akhir(update: Update, context: ContextTypes.DEFAULT_TYPE)
 
 def build_work_order_update_status_label(status: str) -> str:
     mapping = {
+        "ACCEPTED": "Diterima",
+        "REJECTED": "Ditolak",
+        "OTW": "OTW",
+        "ON_SITE": "Tiba di Lokasi",
         "PROGRESS": "Progress",
         "AHR_DONE": "Done AHR",
         "QUEUE": "Antrian",

@@ -4,178 +4,108 @@
 
 {% block content %}
 {% set summary = work_orders.summary or {} %}
-<section class="hero-panel work-order-hero">
-    <div class="hero-copy">
-        <div class="hero-tags">
-            <span class="tag-chip">KPRO + BIMA</span>
-            <span class="tag-chip muted">DATABASE ARENHOST</span>
-        </div>
-        <div class="eyebrow">Dispatch Command Center</div>
-        <h3>Assign order ke teknisi, kirim ke Telegram, dan pantau update lapangan.</h3>
-        <p>Data order diperbarui dari KPRO dan WFM/BIMA tanpa menghapus assignment atau histori update teknisi.</p>
-        <div class="action-row">
-            <form method="post" action="{{ url_for('work_orders_sync') }}">
-                <button type="submit" class="primary-btn">Sync KPRO + BIMA</button>
-            </form>
-            <a href="{{ url_for('kpro_analysis_page') }}" class="ghost-btn">Buka KPRO Analysis</a>
-        </div>
-    </div>
-    <div class="hero-visual">
-        <div class="hero-screen compact-screen">
-            <div class="screen-row"><span class="screen-label">Total</span><strong>{{ summary.total_orders or 0 }}</strong></div>
-            <div class="screen-row"><span class="screen-label">Belum Assign</span><strong>{{ summary.unassigned or 0 }}</strong></div>
-            <div class="screen-row"><span class="screen-label">Progress</span><strong>{{ summary.progress or 0 }}</strong></div>
-        </div>
-    </div>
-</section>
+<style>
+  .dispatch-page{display:grid;gap:18px}.dispatch-head{display:flex;justify-content:space-between;align-items:end;gap:20px;padding:4px 2px}
+  .dispatch-head h2{margin:4px 0 0;font-size:1.65rem}.dispatch-actions{display:flex;gap:10px;flex-wrap:wrap}
+  .dispatch-kpis{display:grid;grid-template-columns:repeat(6,minmax(125px,1fr));gap:12px}
+  .dispatch-kpi{min-height:112px;padding:17px;border:1px solid var(--line);border-radius:17px;background:linear-gradient(145deg,rgba(11,28,44,.96),rgba(7,19,31,.94));position:relative;overflow:hidden}
+  .dispatch-kpi::after{content:"";position:absolute;right:-24px;top:-24px;width:78px;height:78px;border-radius:50%;background:rgba(34,211,238,.07)}
+  .dispatch-kpi span{display:block;color:var(--muted);font-size:.69rem;font-weight:900;letter-spacing:.08em;text-transform:uppercase}.dispatch-kpi strong{display:block;margin-top:8px;font-size:2rem}
+  .dispatch-kpi.warning{border-color:rgba(245,158,11,.42)}.dispatch-kpi.danger{border-color:rgba(248,113,113,.42)}.dispatch-kpi.success{border-color:rgba(74,222,128,.4)}.dispatch-kpi.purple{border-color:rgba(168,85,247,.42)}
+  .dispatch-filter{display:grid;grid-template-columns:2fr repeat(6,minmax(120px,1fr));gap:10px;align-items:end}.dispatch-filter label span{display:block;margin-bottom:7px;color:var(--muted);font-size:.72rem;font-weight:800}
+  .dispatch-filter select,.dispatch-filter input{min-height:44px}.dispatch-filter-actions{display:flex;gap:8px}
+  .dispatch-table{min-width:1180px}.dispatch-table td,.dispatch-table th{white-space:nowrap}.dispatch-table td:first-child{white-space:normal;min-width:205px}.dispatch-table small{display:block;color:var(--muted);margin-top:4px}
+  .dispatch-status{display:inline-flex;padding:5px 9px;border:1px solid var(--line);border-radius:8px;font-size:.69rem;font-weight:900;letter-spacing:.04em}
+  .dispatch-status.unassigned{color:#fbbf24;border-color:rgba(245,158,11,.38)}.dispatch-status.assigned,.dispatch-status.accepted{color:#5eead4;border-color:rgba(45,212,191,.38)}
+  .dispatch-status.otw,.dispatch-status.on_site,.dispatch-status.progress{color:#38bdf8;border-color:rgba(56,189,248,.38)}
+  .dispatch-status.blocked,.dispatch-status.queue,.dispatch-status.rejected{color:#fb7185;border-color:rgba(251,113,133,.38)}
+  .dispatch-status.ahr_done,.dispatch-status.ps{color:#4ade80;border-color:rgba(74,222,128,.38)}.dispatch-status.final{color:#c084fc;border-color:rgba(192,132,252,.38)}
+  .sla-text{font-weight:800;color:#5eead4}.sla-late{color:#fb7185}.row-actions{display:flex;gap:6px}.icon-action{min-height:34px;padding:6px 10px;border:1px solid var(--line);border-radius:9px;background:rgba(12,25,38,.8);color:var(--ink);cursor:pointer;text-decoration:none}
+  .assign-dialog{width:min(520px,95vw);max-height:92vh;padding:0;border:1px solid rgba(34,211,238,.35);border-radius:20px;background:#081522;color:var(--ink);box-shadow:0 30px 80px rgba(0,0,0,.62)}
+  .assign-dialog::backdrop{background:rgba(1,7,13,.8);backdrop-filter:blur(5px)}.assign-head{display:flex;justify-content:space-between;align-items:center;padding:18px 20px;border-bottom:1px solid var(--line)}.assign-body{padding:20px}.assign-order{display:grid;grid-template-columns:1fr 1fr;gap:10px;padding:14px;border:1px solid var(--line);border-radius:14px;margin-bottom:16px}.assign-order span{color:var(--muted);font-size:.7rem}.assign-order strong{display:block;margin-top:4px}.assign-form{display:grid;gap:13px}.assign-form label span{display:block;margin-bottom:6px;color:var(--muted);font-size:.72rem;font-weight:800}.assign-foot{display:flex;gap:10px}.assign-foot>*{flex:1}
+  @media(max-width:1280px){.dispatch-kpis{grid-template-columns:repeat(3,1fr)}.dispatch-filter{grid-template-columns:repeat(3,1fr)}}@media(max-width:760px){.dispatch-head{align-items:start;flex-direction:column}.dispatch-kpis,.dispatch-filter{grid-template-columns:1fr 1fr}.dispatch-filter .search-field{grid-column:1/-1}}@media(max-width:480px){.dispatch-kpis,.dispatch-filter{grid-template-columns:1fr}}
+</style>
 
-<section class="card-grid five work-order-kpis">
-    <article class="surface-card kpi-card">
-        <span class="eyebrow">Total Order</span>
-        <div class="big-number">{{ summary.total_orders or 0 }}</div>
-        <p>Sesuai filter aktif.</p>
-    </article>
-    <article class="surface-card kpi-card alert-card">
-        <span class="eyebrow">Belum Assign</span>
-        <div class="big-number">{{ summary.unassigned or 0 }}</div>
-        <p>Perlu dipilihkan tim.</p>
-    </article>
-    <article class="surface-card kpi-card">
-        <span class="eyebrow">Assigned</span>
-        <div class="big-number">{{ summary.assigned or 0 }}</div>
-        <p>Sudah mempunyai tim aktif.</p>
-    </article>
-    <article class="surface-card kpi-card">
-        <span class="eyebrow">Progress</span>
-        <div class="big-number">{{ summary.progress or 0 }}</div>
-        <p>Sedang dikerjakan teknisi.</p>
-    </article>
-    <article class="surface-card kpi-card">
-        <span class="eyebrow">Perlu Follow Up</span>
-        <div class="big-number">{{ summary.needs_followup or 0 }}</div>
-        <p>Antrian atau kendala.</p>
-    </article>
-</section>
-
-<section class="surface-card">
-    <div class="section-heading">
-        <h3>Filter Antrean WO</h3>
+<div class="dispatch-page">
+  <header class="dispatch-head">
+    <div><div class="eyebrow">Monitoring Real-Time</div><h2>Work Order Dispatch</h2><p class="source-note">Assignment teknisi, progres aktual lapangan, dan Final Status BIMA/KPRO dalam satu kendali.</p></div>
+    <div class="dispatch-actions">
+      <form method="post" action="{{ url_for('work_orders_sync') }}"><button class="ghost-btn" type="submit">↻ Sinkronkan Order</button></form>
+      <button class="primary-btn" type="button" onclick="document.getElementById('dispatchFilter').scrollIntoView({behavior:'smooth'})">Filter Antrean</button>
     </div>
-    <form method="get" class="date-toolbar work-order-filter">
-        <label>
-            <span>Cari WO / SC / pelanggan / teknisi</span>
-            <input type="text" name="q" value="{{ filters.q }}" placeholder="WO055..., service no, nama">
-        </label>
-        <label><span>Tanggal Start</span><input type="date" name="start_date" value="{{ filters.start_date }}"></label>
-        <label><span>Tanggal End</span><input type="date" name="end_date" value="{{ filters.end_date }}"></label>
-        <label>
-            <span>Branch</span>
-            <select name="branch" multiple size="3">
-                {% for option in filter_options.branches or [] %}
-                <option value="{{ option }}" {% if option in filters.branch %}selected{% endif %}>{{ option }}</option>
-                {% endfor %}
-            </select>
-        </label>
-        <label>
-            <span>Service Area</span>
-            <select name="service_area" multiple size="3">
-                {% for option in filter_options.service_areas or [] %}
-                <option value="{{ option }}" {% if option in filters.service_area %}selected{% endif %}>{{ option }}</option>
-                {% endfor %}
-            </select>
-        </label>
-        <label>
-            <span>STO</span>
-            <select name="sto2" multiple size="3">
-                {% for option in filter_options.sto2 or [] %}
-                <option value="{{ option }}" {% if option in filters.sto2 %}selected{% endif %}>{{ option }}</option>
-                {% endfor %}
-            </select>
-        </label>
-        <label>
-            <span>Status Assignment</span>
-            <select name="assignment_status" multiple size="3">
-                {% for option in filter_options.statuses or [] %}
-                <option value="{{ option }}" {% if option in filters.assignment_status %}selected{% endif %}>{{ option }}</option>
-                {% endfor %}
-            </select>
-        </label>
-        <label>
-            <span>Teknisi</span>
-            <select name="technician_id">
-                <option value="">Semua</option>
-                {% for tech in technicians %}
-                <option value="{{ tech.id }}" {% if filters.technician_id == tech.id|string %}selected{% endif %}>{{ tech.full_name }}{% if tech.nik %} - {{ tech.nik }}{% endif %}</option>
-                {% endfor %}
-            </select>
-        </label>
-        <label><span>Limit</span><input type="number" name="limit" value="{{ filters.limit }}" min="10" max="500"></label>
-        <button type="submit" class="primary-btn">Terapkan Filter</button>
-        <a href="{{ url_for('work_orders_page') }}" class="ghost-btn">Reset</a>
+  </header>
+
+  <section class="dispatch-kpis">
+    <article class="dispatch-kpi warning"><span>Belum di-assign</span><strong>{{ summary.unassigned or 0 }}</strong></article>
+    <article class="dispatch-kpi"><span>Assigned</span><strong>{{ summary.assigned or 0 }}</strong></article>
+    <article class="dispatch-kpi"><span>Accepted / OTW</span><strong>{{ (summary.accepted or 0) + (summary.otw or 0) }}</strong></article>
+    <article class="dispatch-kpi"><span>In Progress</span><strong>{{ (summary.on_site or 0) + (summary.progress or 0) }}</strong></article>
+    <article class="dispatch-kpi danger"><span>Kendala</span><strong>{{ summary.needs_followup or 0 }}</strong></article>
+    <article class="dispatch-kpi success"><span>Done AHR / COMPWORK</span><strong>{{ summary.ahr_done or 0 }} <small>/ {{ summary.compwork or 0 }}</small></strong></article>
+  </section>
+
+  <section class="surface-card" id="dispatchFilter">
+    <form method="get" class="dispatch-filter">
+      <label class="search-field"><span>Cari Order / Pelanggan / Teknisi</span><input name="q" value="{{ filters.q }}" placeholder="AO..., WONUM, pelanggan, teknisi"></label>
+      <label><span>Tanggal awal</span><input type="date" name="start_date" value="{{ filters.start_date }}"></label>
+      <label><span>Tanggal akhir</span><input type="date" name="end_date" value="{{ filters.end_date }}"></label>
+      <label><span>Service Area</span><select name="service_area"><option value="">Semua</option>{% for option in filter_options.service_areas or [] %}<option value="{{ option }}" {% if option in filters.service_area %}selected{% endif %}>{{ option }}</option>{% endfor %}</select></label>
+      <label><span>STO</span><select name="sto2"><option value="">Semua</option>{% for option in filter_options.sto2 or [] %}<option value="{{ option }}" {% if option in filters.sto2 %}selected{% endif %}>{{ option }}</option>{% endfor %}</select></label>
+      <label><span>Status Real</span><select name="assignment_status"><option value="">Semua</option>{% for option in filter_options.statuses or [] %}<option value="{{ option }}" {% if option in filters.assignment_status %}selected{% endif %}>{{ option }}</option>{% endfor %}</select></label>
+      <label><span>Final Status</span><select name="final_status"><option value="">Semua</option>{% for option in filter_options.final_statuses or [] %}<option value="{{ option }}" {% if option in filters.final_status %}selected{% endif %}>{{ option }}</option>{% endfor %}</select></label>
+      <label><span>Teknisi</span><select name="technician_id"><option value="">Semua</option>{% for tech in technicians %}<option value="{{ tech.id }}" {% if filters.technician_id == tech.id|string %}selected{% endif %}>{{ tech.full_name }}</option>{% endfor %}</select></label>
+      <div class="dispatch-filter-actions"><button class="primary-btn" type="submit">Terapkan</button><a class="ghost-btn" href="{{ url_for('work_orders_page') }}">Reset</a></div>
     </form>
-</section>
+  </section>
 
-<section class="surface-card">
-    <div class="section-heading">
-        <h3>Antrean Work Order</h3>
-        <span class="pill">{{ work_orders.total or 0 }} order</span>
-    </div>
-    <div class="table-wrap work-order-table-wrap">
-        <table class="work-order-table">
-            <thead>
-                <tr>
-                    <th>WO</th>
-                    <th>Booking</th>
-                    <th>Area</th>
-                    <th>Pelanggan</th>
-                    <th>KPRO</th>
-                    <th>Tim</th>
-                    <th>Update Terakhir</th>
-                    <th>Status</th>
-                    <th>Aksi</th>
-                </tr>
-            </thead>
-            <tbody>
-                {% for row in work_orders.rows %}
-                <tr>
-                    <td>
-                        <strong>{{ row.wonum or row.order_key }}</strong>
-                        <small>{{ row.order_code or row.sc_order or "-" }}</small>
-                    </td>
-                    <td>{{ row.booking_date or row.order_date or "-" }}</td>
-                    <td>
-                        <strong>{{ row.sto2 or "-" }}</strong>
-                        <small>{{ row.service_area or "-" }} / {{ row.area or "-" }}</small>
-                    </td>
-                    <td>
-                        <strong>{{ row.customer_name or "-" }}</strong>
-                        <small>{{ row.service_no or "-" }}</small>
-                    </td>
-                    <td>
-                        <strong>{{ row.kpro_status or "-" }}</strong>
-                        <small>{{ row.status_progress or row.grouping or "-" }}</small>
-                    </td>
-                    <td>
-                        <strong>{{ row.main_technician_name or "Belum assign" }}</strong>
-                        <small>{% if row.partner_technician_name %}Partner: {{ row.partner_technician_name }}{% else %}Solo{% endif %}</small>
-                    </td>
-                    <td>{{ row.latest_update or "-" }}</td>
-                    <td><span class="status-badge status-{{ row.assignment_status|lower }}">{{ row.assignment_status }}</span></td>
-                    <td><a href="{{ url_for('work_order_detail_page', work_order_id=row.id) }}" class="primary-btn slim-btn">Buka</a></td>
-                </tr>
-                {% else %}
-                <tr><td colspan="9">Belum ada order sesuai filter. Jalankan Sync KPRO + BIMA.</td></tr>
-                {% endfor %}
-            </tbody>
-        </table>
-    </div>
-    <div class="pagination-row">
-        {% if has_previous %}
-        <a class="ghost-btn slim-btn" href="{{ url_for('work_orders_page', page=page_number-1, q=filters.q, start_date=filters.start_date, end_date=filters.end_date, limit=filters.limit) }}">Sebelumnya</a>
-        {% endif %}
-        {% if has_next %}
-        <a class="primary-btn slim-btn" href="{{ url_for('work_orders_page', page=page_number+1, q=filters.q, start_date=filters.start_date, end_date=filters.end_date, limit=filters.limit) }}">Berikutnya</a>
-        {% endif %}
-    </div>
-</section>
+  <section class="surface-card">
+    <div class="section-heading"><div><div class="eyebrow">Operational Queue</div><h3>Antrean Work Order</h3></div><span class="pill">{{ work_orders.total or 0 }} order</span></div>
+    <div class="table-wrap"><table class="dispatch-table"><thead><tr><th>Order ID</th><th>SA / STO</th><th>MANJA</th><th>Status Real Teknisi</th><th>Final Status</th><th>Teknisi</th><th>SLA / Update</th><th>Aksi</th></tr></thead>
+      <tbody>{% for row in work_orders.rows %}
+      <tr>
+        <td><strong>{{ row.order_code or row.sc_order or row.wonum or row.order_key }}</strong><small>WONUM: {{ row.wonum or "-" }} · {{ row.customer_name or "Pelanggan belum tersedia" }}</small></td>
+        <td><strong>{{ row.service_area or "-" }}</strong><small>{{ row.sto2 or "-" }} · {{ row.area or "-" }}</small></td>
+        <td>{{ row.booking_date or row.tgl_manja or row.target_date or "-" }}</td>
+        <td><span class="dispatch-status {{ row.assignment_status|lower }}">{{ row.assignment_status }}</span>{% if row.latest_update %}<small>{{ row.latest_update }}</small>{% endif %}</td>
+        <td><span class="dispatch-status final">{{ row.kpro_status or "-" }}</span><small>{{ row.status_progress or row.grouping or "-" }}</small></td>
+        <td><strong>{{ row.main_technician_name or "Belum assign" }}</strong><small>{% if row.partner_technician_name %}+ {{ row.partner_technician_name }}{% else %}{{ row.main_technician_nik or "-" }}{% endif %}</small></td>
+        <td><span class="sla-text {% if row.priority == 'URGENT' %}sla-late{% endif %}">{{ row.priority or "NORMAL" }}</span><small>{{ row.status_updated_at or row.assigned_at or "-" }}</small></td>
+        <td><div class="row-actions"><a class="icon-action" title="Buka detail" href="{{ url_for('work_order_detail_page', work_order_id=row.id) }}">◉</a><button type="button" class="icon-action assign-trigger" title="Assign teknisi" data-id="{{ row.id }}" data-order="{{ row.order_code or row.sc_order or row.wonum or row.order_key }}" data-customer="{{ row.customer_name or '-' }}" data-location="{{ row.area or row.customer_address or '-' }}" data-sto="{{ row.sto2 or '-' }}" data-manja="{{ row.booking_date or row.tgl_manja or '-' }}" data-main="{{ row.main_technician_id or '' }}" data-partner="{{ row.partner_technician_id or '' }}" data-priority="{{ row.priority or 'NORMAL' }}">✎</button></div></td>
+      </tr>
+      {% else %}<tr><td colspan="8">Belum ada order sesuai filter. Jalankan sinkronisasi order.</td></tr>{% endfor %}</tbody>
+    </table></div>
+    <div class="pagination-row">{% if has_previous %}<a class="ghost-btn slim-btn" href="{{ url_for('work_orders_page', page=page_number-1, q=filters.q, start_date=filters.start_date, end_date=filters.end_date, limit=filters.limit) }}">Sebelumnya</a>{% endif %}<span class="pill">Halaman {{ page_number }}</span>{% if has_next %}<a class="primary-btn slim-btn" href="{{ url_for('work_orders_page', page=page_number+1, q=filters.q, start_date=filters.start_date, end_date=filters.end_date, limit=filters.limit) }}">Berikutnya</a>{% endif %}</div>
+  </section>
+</div>
+
+<dialog class="assign-dialog" id="assignDialog">
+  <div class="assign-head"><div><div class="eyebrow">Dispatch Control</div><h3>Assign Teknisi</h3></div><button type="button" class="ghost-btn slim-btn" id="assignClose">Tutup</button></div>
+  <div class="assign-body">
+    <div class="assign-order"><div><span>Order</span><strong id="assignOrder">-</strong></div><div><span>STO</span><strong id="assignSto">-</strong></div><div><span>Pelanggan</span><strong id="assignCustomer">-</strong></div><div><span>MANJA</span><strong id="assignManja">-</strong></div><div style="grid-column:1/-1"><span>Lokasi</span><strong id="assignLocation">-</strong></div></div>
+    <form method="post" class="assign-form" id="assignForm">
+      <label><span>Teknisi Utama</span><select name="main_technician_id" id="assignMain" required><option value="">Pilih teknisi</option>{% for tech in technicians %}<option value="{{ tech.id }}">{{ tech.full_name }}{% if tech.nik %} · {{ tech.nik }}{% endif %}{% if tech.sto %} · STO {{ tech.sto }}{% endif %}{% if not tech.telegram_chat_id and not tech.chat_id %} · tanpa Telegram{% endif %}</option>{% endfor %}</select></label>
+      <label><span>Teknisi Pendamping</span><select name="partner_technician_id" id="assignPartner"><option value="">Solo</option>{% for tech in technicians %}<option value="{{ tech.id }}">{{ tech.full_name }}{% if tech.nik %} · {{ tech.nik }}{% endif %}</option>{% endfor %}</select></label>
+      <label><span>Prioritas</span><select name="priority" id="assignPriority"><option>NORMAL</option><option>HIGH</option><option>URGENT</option></select></label>
+      <label><span>Target</span><input type="date" name="target_date" value="{{ selected_date_value }}"></label>
+      <label><span>Catatan Korlap / Admin</span><textarea name="note" rows="3" placeholder="Akses lokasi, koordinasi, material"></textarea></label>
+      <div class="assign-foot"><button class="primary-btn" type="submit">Assign & Kirim Telegram</button><button class="ghost-btn" type="button" id="assignCancel">Batal</button></div>
+    </form>
+  </div>
+</dialog>
+<script>
+  const assignDialog=document.getElementById('assignDialog'),assignForm=document.getElementById('assignForm');
+  document.querySelectorAll('.assign-trigger').forEach(btn=>btn.addEventListener('click',()=>{
+    assignForm.action=`/work-orders/${btn.dataset.id}/assign`;
+    document.getElementById('assignOrder').textContent=btn.dataset.order;
+    document.getElementById('assignCustomer').textContent=btn.dataset.customer;
+    document.getElementById('assignLocation').textContent=btn.dataset.location;
+    document.getElementById('assignSto').textContent=btn.dataset.sto;
+    document.getElementById('assignManja').textContent=btn.dataset.manja;
+    document.getElementById('assignMain').value=btn.dataset.main;
+    document.getElementById('assignPartner').value=btn.dataset.partner;
+    document.getElementById('assignPriority').value=btn.dataset.priority;
+    assignDialog.showModal();
+  }));
+  ['assignClose','assignCancel'].forEach(id=>document.getElementById(id).addEventListener('click',()=>assignDialog.close()));
+</script>
 {% endblock %}

@@ -5169,7 +5169,11 @@ def _parse_optional_date(value: Any) -> date | None:
 def _work_order_status_label(status: str) -> str:
     mapping = {
         "ASSIGNED": "Assigned",
-        "PROGRESS": "Progress",
+        "ACCEPTED": "Diterima",
+        "REJECTED": "Ditolak",
+        "OTW": "OTW",
+        "ON_SITE": "Tiba di Lokasi",
+        "PROGRESS": "In Progress",
         "AHR_DONE": "Done AHR",
         "QUEUE": "Antrian",
         "BLOCKED": "Kendala",
@@ -5387,6 +5391,7 @@ def fetch_work_order_filter_options() -> dict[str, list[str]]:
         "service_areas": "select distinct coalesce(service_area, '-') from {schema}.work_orders where service_area is not null order by 1",
         "sto2": "select distinct coalesce(sto2, '-') from {schema}.work_orders where sto2 is not null order by 1",
         "statuses": "select distinct coalesce(status, 'UNASSIGNED') from {schema}.work_order_assignments union select 'UNASSIGNED' order by 1",
+        "final_statuses": "select distinct coalesce(kpro_status, '-') from {schema}.work_orders where kpro_status is not null order by 1",
     }
     quoted = '"' + schema.replace('"', '""') + '"'
     with _connect() as conn:
@@ -5407,6 +5412,7 @@ def fetch_work_orders(
     service_area: str | list[str] | tuple[str, ...] = "",
     sto2: str | list[str] | tuple[str, ...] = "",
     assignment_status: str | list[str] | tuple[str, ...] = "",
+    final_status: str | list[str] | tuple[str, ...] = "",
     technician_id: int | None = None,
     limit: int = 100,
     offset: int = 0,
@@ -5455,6 +5461,10 @@ def fetch_work_orders(
         else:
             where_parts.append(sql.SQL("a.status = any(%s)"))
             params.append(status_filter)
+    final_status_filter = _filter_values(final_status)
+    if final_status_filter:
+        where_parts.append(sql.SQL("wo.kpro_status = any(%s)"))
+        params.append(final_status_filter)
     if technician_id:
         where_parts.append(sql.SQL("(a.main_technician_id = %s or a.partner_technician_id = %s)"))
         params.extend([int(technician_id), int(technician_id)])
@@ -5488,6 +5498,14 @@ def fetch_work_orders(
                         a.main_technician_id, a.main_technician_name, a.main_technician_nik,
                         a.partner_technician_id, a.partner_technician_name, a.partner_technician_nik,
                         a.priority, a.target_date, a.note as assignment_note, a.created_at as assigned_at,
+                        a.updated_at as status_updated_at,
+                        (
+                            select u.status_code
+                            from {schema}.work_order_updates u
+                            where u.work_order_id = wo.id
+                            order by u.created_at desc
+                            limit 1
+                        ) as latest_status_code,
                         (
                             select u.status_label || coalesce(': ' || nullif(u.note, ''), '')
                             from {schema}.work_order_updates u
@@ -5510,9 +5528,14 @@ def fetch_work_orders(
                     select
                         count(*)::int as total_orders,
                         count(*) filter (where a.id is null)::int as unassigned,
-                        count(*) filter (where a.id is not null)::int as assigned,
+                        count(*) filter (where a.status = 'ASSIGNED')::int as assigned,
+                        count(*) filter (where a.status = 'ACCEPTED')::int as accepted,
+                        count(*) filter (where a.status = 'OTW')::int as otw,
+                        count(*) filter (where a.status = 'ON_SITE')::int as on_site,
                         count(*) filter (where a.status = 'PROGRESS')::int as progress,
                         count(*) filter (where a.status in ('BLOCKED', 'QUEUE'))::int as needs_followup,
+                        count(*) filter (where a.status = 'AHR_DONE')::int as ahr_done,
+                        count(*) filter (where coalesce(wo.kpro_status, '') = 'COMPWORK')::int as compwork,
                         count(*) filter (where a.status = 'PS')::int as ps
                     """
                 )
@@ -5575,7 +5598,8 @@ def get_work_order_assignment(assignment_id: int) -> dict[str, Any] | None:
                     """
                     select a.*, wo.wonum, wo.order_code, wo.sc_order, wo.service_no, wo.branch,
                            wo.service_area, wo.sto2, wo.area, wo.sector, wo.product, wo.crm_type, wo.order_date,
-                           wo.booking_date, wo.customer_name, wo.contact_phone, wo.customer_address, wo.odp
+                           wo.booking_date, wo.customer_name, wo.contact_phone, wo.customer_address, wo.odp,
+                           wo.kpro_status
                     from {schema}.work_order_assignments a
                     join {schema}.work_orders wo on wo.id = a.work_order_id
                     where a.id = %s

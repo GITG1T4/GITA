@@ -619,33 +619,25 @@ def run_telegram_task(task_factory: Any) -> None:
 
 def build_work_order_assignment_message(assignment: dict[str, Any]) -> str:
     lines = [
-        "+++++++++++++++++++++++++++++++",
-        "WORK ORDER ASSIGNMENT",
-        "+++++++++++++++++++++++++++++++",
+        "🆕 WO BARU DITUGASKAN",
+        "",
+        f"Order          : {assignment.get('order_code') or assignment.get('sc_order') or assignment.get('wonum') or '-'}",
+        f"WONUM          : {assignment.get('wonum') or '-'}",
+        f"Pelanggan      : {assignment.get('customer_name') or '-'}",
+        f"Lokasi         : {assignment.get('customer_address') or assignment.get('area') or '-'}",
         f"Service Area   : {assignment.get('service_area') or '-'}",
-        f"Sector         : {assignment.get('sector') or '-'}",
-        f"Team           : {assignment.get('main_technician_name') or '-'}"
+        f"STO            : {assignment.get('sto2') or '-'}",
+        f"MANJA          : {assignment.get('booking_date') or assignment.get('target_date') or '-'}",
+        f"Produk         : {assignment.get('product') or '-'}",
+        f"CRM Order Type : {assignment.get('crm_type') or '-'}",
+        f"Status Sistem  : {assignment.get('kpro_status') or '-'}",
+        f"Teknisi        : {assignment.get('main_technician_name') or '-'}"
         + (f" / {assignment.get('partner_technician_name')}" if assignment.get("partner_technician_name") else ""),
-        f"Target Date    : {assignment.get('target_date') or '-'}",
-        "+++++++++++++++++++++++++++++++",
-        "DETAIL",
-        "+++++++++++++++++++++++++++++++",
-        f"Order Code     : {assignment.get('order_code') or '-'}",
-        f"Wonum          : {assignment.get('wonum') or '-'}",
-        f"Workzone       : {assignment.get('sto2') or '-'}",
-        f"AREA           : {assignment.get('area') or '-'}",
-        f"Order Date     : {assignment.get('order_date') or '-'}",
-        f"Booking Date   : {assignment.get('booking_date') or '-'}",
-        f"Segment        : {assignment.get('crm_type') or '-'}",
-        f"Service No     : {assignment.get('service_no') or '-'}",
-        f"Customer Name  : {assignment.get('customer_name') or '-'}",
-        f"Contact Phone  : {assignment.get('contact_phone') or '-'}",
-        f"Notes          : {assignment.get('customer_address') or '-'}",
     ]
     note = str(assignment.get("note") or "").strip()
     if note:
         lines.extend(["", f"Catatan Assign : {note}"])
-    lines.extend(["", "Silakan update progress melalui tombol di bawah."])
+    lines.extend(["", "Silakan terima pekerjaan dan perbarui progres melalui tombol di bawah."])
     return "\n".join(lines)
 
 
@@ -653,15 +645,19 @@ def build_work_order_update_keyboard(assignment_id: int) -> InlineKeyboardMarkup
     return InlineKeyboardMarkup(
         [
             [
-                InlineKeyboardButton("Progress", callback_data=f"wo:update:{assignment_id}:PROGRESS"),
-                InlineKeyboardButton("Done AHR", callback_data=f"wo:update:{assignment_id}:AHR_DONE"),
+                InlineKeyboardButton("✅ Terima", callback_data=f"wo:update:{assignment_id}:ACCEPTED"),
+                InlineKeyboardButton("❌ Tolak", callback_data=f"wo:update:{assignment_id}:REJECTED"),
+            ],
+            [
+                InlineKeyboardButton("🏍️ OTW", callback_data=f"wo:update:{assignment_id}:OTW"),
+                InlineKeyboardButton("📍 Tiba", callback_data=f"wo:update:{assignment_id}:ON_SITE"),
+            ],
+            [
+                InlineKeyboardButton("✅ DONE AHR", callback_data=f"wo:update:{assignment_id}:AHR_DONE"),
+                InlineKeyboardButton("⚠️ Kendala", callback_data=f"wo:update:{assignment_id}:BLOCKED"),
             ],
             [
                 InlineKeyboardButton("Antrian", callback_data=f"wo:update:{assignment_id}:QUEUE"),
-                InlineKeyboardButton("Kendala", callback_data=f"wo:update:{assignment_id}:BLOCKED"),
-            ],
-            [
-                InlineKeyboardButton("Konfig", callback_data=f"wo:update:{assignment_id}:CONFIG"),
                 InlineKeyboardButton("PS", callback_data=f"wo:update:{assignment_id}:PS"),
             ],
         ]
@@ -4150,6 +4146,7 @@ def work_orders_page() -> str:
     service_area = [value.strip() for value in request.args.getlist("service_area") if value.strip()]
     sto2 = [value.strip() for value in request.args.getlist("sto2") if value.strip()]
     assignment_status = [value.strip() for value in request.args.getlist("assignment_status") if value.strip()]
+    final_status = [value.strip() for value in request.args.getlist("final_status") if value.strip()]
     technician_id = request.args.get("technician_id", "").strip()
     try:
         limit = max(10, min(int(request.args.get("limit", "100") or "100"), 500))
@@ -4170,6 +4167,7 @@ def work_orders_page() -> str:
             service_area=service_area,
             sto2=sto2,
             assignment_status=assignment_status,
+            final_status=final_status,
             technician_id=int(technician_id) if technician_id.isdigit() else None,
             limit=limit,
             offset=offset,
@@ -4198,6 +4196,7 @@ def work_orders_page() -> str:
             "service_area": service_area,
             "sto2": sto2,
             "assignment_status": assignment_status,
+            "final_status": final_status,
             "technician_id": technician_id,
             "limit": limit,
         },
@@ -4277,6 +4276,36 @@ def work_order_assign(work_order_id: int) -> Any:
         app.logger.exception("Assign work order gagal")
         flash(f"Assign WO gagal: {str(exc)[:300]}", "error")
         log_web_action("WORK_ORDER_ASSIGN", "ERROR", str(exc)[:500])
+    return redirect(url_for("work_order_detail_page", work_order_id=work_order_id))
+
+
+@app.route("/work-orders/<int:work_order_id>/update", methods=["POST"])
+def work_order_admin_update(work_order_id: int) -> Any:
+    detail = postgres_store.get_work_order_detail(work_order_id)
+    assignment = (detail or {}).get("active_assignment") or {}
+    status_code = request.form.get("status_code", "").strip().upper()
+    allowed = {"ACCEPTED", "REJECTED", "OTW", "ON_SITE", "PROGRESS", "AHR_DONE", "QUEUE", "BLOCKED", "PS", "CANCELLED"}
+    if not assignment:
+        flash("Order belum memiliki assignment aktif.", "error")
+    elif status_code not in allowed:
+        flash("Status real teknisi tidak valid.", "error")
+    else:
+        try:
+            postgres_store.insert_work_order_update(
+                int(assignment["id"]),
+                status_code=status_code,
+                note=request.form.get("note", ""),
+                raw_payload={"source": "web_admin", "actor": WEB_APPROVAL_ACTOR},
+            )
+            flash(f"Status real teknisi diperbarui menjadi {status_code}.", "success")
+            log_web_action(
+                "WORK_ORDER_ADMIN_UPDATE",
+                "SUCCESS",
+                f"work_order_id={work_order_id}; assignment_id={assignment['id']}; status={status_code}",
+            )
+        except Exception as exc:
+            app.logger.exception("Update status real WO gagal")
+            flash(f"Update status gagal: {str(exc)[:300]}", "error")
     return redirect(url_for("work_order_detail_page", work_order_id=work_order_id))
 
 

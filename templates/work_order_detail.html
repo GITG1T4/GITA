@@ -4,6 +4,16 @@
 
 {% block content %}
 {% set assignment = work_order.active_assignment or {} %}
+<style>
+    .wo-status-pair{display:grid;grid-template-columns:1fr 1fr;gap:12px;margin:16px 0}
+    .wo-status-card{padding:15px;border:1px solid var(--line);border-radius:15px;background:rgba(10,25,39,.82)}
+    .wo-status-card span{display:block;color:var(--muted);font-size:.7rem;font-weight:900;text-transform:uppercase;letter-spacing:.08em}
+    .wo-status-card strong{display:block;margin-top:7px;font-size:1.15rem}.wo-status-card.real strong{color:var(--accent)}.wo-status-card.final strong{color:#c084fc}
+    .progress-actions{display:grid;grid-template-columns:repeat(3,1fr);gap:9px;margin-top:14px}.progress-actions label{cursor:pointer}
+    .progress-actions input{position:absolute;opacity:0;pointer-events:none}.progress-actions span{display:block;padding:11px;border:1px solid var(--line);border-radius:11px;text-align:center;font-size:.75rem;font-weight:900}
+    .progress-actions input:checked+span{border-color:var(--accent);background:rgba(34,211,238,.12);color:var(--accent)}
+    @media(max-width:760px){.wo-status-pair,.progress-actions{grid-template-columns:1fr}}
+</style>
 <section class="hero-panel work-order-hero">
     <div class="hero-copy">
         <div class="hero-tags">
@@ -24,6 +34,10 @@
             <div class="screen-row"><span class="screen-label">Order Code</span><strong>{{ work_order.order_code or "-" }}</strong></div>
             <div class="screen-row"><span class="screen-label">Booking</span><strong>{{ work_order.booking_date or "-" }}</strong></div>
             <div class="screen-row"><span class="screen-label">Tim</span><strong>{{ assignment.main_technician_name or "Belum assign" }}</strong></div>
+            <div class="wo-status-pair">
+                <div class="wo-status-card real"><span>Status Real Teknisi</span><strong>{{ assignment.status or "UNASSIGNED" }}</strong></div>
+                <div class="wo-status-card final"><span>Final Status Order</span><strong>{{ work_order.kpro_status or "-" }}</strong></div>
+            </div>
         </div>
     </div>
 </section>
@@ -86,6 +100,21 @@
         </form>
     </article>
 </section>
+
+{% if assignment %}
+<section class="surface-card">
+    <div class="section-heading"><div><div class="eyebrow">Admin / Korlap Control</div><h3>Update Status Real Teknisi</h3></div><span class="pill">Final Status: {{ work_order.kpro_status or "-" }}</span></div>
+    <form method="post" action="{{ url_for('work_order_admin_update', work_order_id=work_order.id) }}" class="stack-form">
+        <div class="progress-actions">
+            {% for code, label in [('ACCEPTED','Diterima'),('OTW','OTW'),('ON_SITE','Tiba di Lokasi'),('AHR_DONE','DONE AHR'),('BLOCKED','Kendala'),('QUEUE','Antrian')] %}
+            <label><input type="radio" name="status_code" value="{{ code }}" required><span>{{ label }}</span></label>
+            {% endfor %}
+        </div>
+        <label><span>Catatan update</span><textarea name="note" rows="3" placeholder="Kondisi aktual, kendala, tindak lanjut, atau koreksi admin"></textarea></label>
+        <button type="submit" class="primary-btn">Simpan Status Real</button>
+    </form>
+</section>
+{% endif %}
 
 <section class="panel-row two-column">
     <article class="surface-card">
