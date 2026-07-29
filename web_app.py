@@ -4218,6 +4218,42 @@ def work_orders_page() -> str:
         (str(row.get("service_area") or ""), str(row.get("technician_nik") or "")): int(row.get("ps") or 0)
         for row in ps_by_technician
     }
+    now_local = datetime.now(bot.LOCAL_TIMEZONE)
+    for row in work_orders.get("rows") or []:
+        manja_value = row.get("booking_date") or row.get("tgl_manja") or row.get("target_date")
+        manja_date = manja_value.date() if isinstance(manja_value, datetime) else manja_value
+        if isinstance(manja_date, date):
+            day_gap = (manja_date - now_local.date()).days
+            row["manja_label"] = "H-" if day_gap < 0 else ("HI" if day_gap == 0 else f"H+{day_gap}")
+        else:
+            row["manja_label"] = ""
+        row["manja_display"] = (
+            manja_value.strftime("%d/%m/%Y %H:%M")
+            if isinstance(manja_value, datetime)
+            else (manja_value.strftime("%d/%m/%Y") if isinstance(manja_value, date) else "—")
+        )
+        updated_value = row.get("status_updated_at") or row.get("assigned_at")
+        if isinstance(updated_value, datetime):
+            if updated_value.tzinfo is None:
+                updated_value = updated_value.replace(tzinfo=bot.LOCAL_TIMEZONE)
+            elapsed_seconds = max(0, int((now_local - updated_value.astimezone(bot.LOCAL_TIMEZONE)).total_seconds()))
+            hours, remainder = divmod(elapsed_seconds, 3600)
+            minutes = remainder // 60
+            row["update_display"] = updated_value.astimezone(bot.LOCAL_TIMEZONE).strftime("%H:%M")
+            row["duration_display"] = f"{hours:02d}:{minutes:02d}"
+        else:
+            row["update_display"] = "—"
+            row["duration_display"] = "—"
+        status_code = str(row.get("assignment_status") or "").upper()
+        row["is_kendala"] = status_code in {"BLOCKED", "QUEUE", "REJECTED"}
+        row["kendala_note"] = (
+            row.get("latest_update")
+            or row.get("assignment_note")
+            or row.get("suberrorcode")
+            or row.get("errorcode")
+            or "Perlu tindak lanjut Korlap"
+        ) if row["is_kendala"] else ""
+
     individual_sections: list[dict[str, Any]] = []
     for service_area in ("SA PALANGKARAYA", "SA MUARA TEWEH"):
         groups: dict[str, dict[str, Any]] = {}
@@ -4229,9 +4265,18 @@ def work_orders_page() -> str:
             key = nik or "UNASSIGNED"
             group = groups.setdefault(
                 key,
-                {"nik": nik, "name": name, "orders": [], "ps": ps_lookup.get((service_area, nik), 0)},
+                {
+                    "nik": nik,
+                    "name": name,
+                    "orders": [],
+                    "ps": ps_lookup.get((service_area, nik), 0),
+                    "partner_names": [],
+                },
             )
             group["orders"].append(row)
+            partner_name = str(row.get("partner_technician_name") or "").strip()
+            if partner_name and partner_name not in group["partner_names"]:
+                group["partner_names"].append(partner_name)
         for (ps_sa, nik), ps_count in ps_lookup.items():
             if ps_sa != service_area or nik in groups:
                 continue
@@ -4247,6 +4292,7 @@ def work_orders_page() -> str:
                 "name": str(ps_row.get("technician_name") or nik),
                 "orders": [],
                 "ps": ps_count,
+                "partner_names": [],
             }
         ordered_groups = sorted(
             groups.values(),
