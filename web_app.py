@@ -4140,13 +4140,17 @@ def work_orders_page() -> str:
     page = build_page_context(parse_selected_date(request.args.get("date")))
     today_value = datetime.now(bot.LOCAL_TIMEZONE).strftime("%Y-%m-%d")
     search = request.args.get("q", "").strip()
-    start_date = request.args.get("start_date", today_value).strip() or today_value
-    end_date = request.args.get("end_date", today_value).strip() or today_value
+    start_date = request.args.get("start_date", "").strip()
+    end_date = request.args.get("end_date", "").strip()
     branch = [value.strip() for value in request.args.getlist("branch") if value.strip()]
     service_area = [value.strip() for value in request.args.getlist("service_area") if value.strip()]
     sto2 = [value.strip() for value in request.args.getlist("sto2") if value.strip()]
     assignment_status = [value.strip() for value in request.args.getlist("assignment_status") if value.strip()]
     final_status = [value.strip() for value in request.args.getlist("final_status") if value.strip()]
+    order_prefix = [value.strip() for value in request.args.getlist("order_prefix") if value.strip()]
+    product = [value.strip() for value in request.args.getlist("product") if value.strip()]
+    order_category = [value.strip() for value in request.args.getlist("order_category") if value.strip()]
+    crm_order_type = [value.strip() for value in request.args.getlist("crm_order_type") if value.strip()]
     technician_id = request.args.get("technician_id", "").strip()
     try:
         limit = max(10, min(int(request.args.get("limit", "100") or "100"), 500))
@@ -4168,17 +4172,23 @@ def work_orders_page() -> str:
             sto2=sto2,
             assignment_status=assignment_status,
             final_status=final_status,
+            order_prefix=order_prefix,
+            product=product,
+            order_category=order_category,
+            crm_order_type=crm_order_type,
             technician_id=int(technician_id) if technician_id.isdigit() else None,
             limit=limit,
             offset=offset,
         )
         filter_options = postgres_store.fetch_work_order_filter_options()
+        progress_by_flag = postgres_store.fetch_work_order_progress_by_flag(today_value)
         technicians = postgres_store.fetch_active_technicians()
     except Exception as exc:
         app.logger.warning("Work order queue belum tersedia", exc_info=True)
         warnings.append(f"Work order queue belum tersedia: {exc}")
         work_orders = {"rows": [], "total": 0, "summary": {}, "limit": limit, "offset": offset}
         filter_options = {}
+        progress_by_flag = []
         technicians = []
     total = int(work_orders.get("total") or 0)
     return render_template(
@@ -4186,6 +4196,7 @@ def work_orders_page() -> str:
         **page,
         work_orders=work_orders,
         filter_options=filter_options,
+        progress_by_flag=progress_by_flag,
         technicians=technicians,
         data_warnings=warnings,
         filters={
@@ -4197,6 +4208,10 @@ def work_orders_page() -> str:
             "sto2": sto2,
             "assignment_status": assignment_status,
             "final_status": final_status,
+            "order_prefix": order_prefix,
+            "product": product,
+            "order_category": order_category,
+            "crm_order_type": crm_order_type,
             "technician_id": technician_id,
             "limit": limit,
         },

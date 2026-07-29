@@ -5387,11 +5387,15 @@ def fetch_work_order_filter_options() -> dict[str, list[str]]:
         return {}
     schema = _schema_name()
     queries = {
-        "branches": "select distinct coalesce(branch, '-') from {schema}.work_orders where branch is not null order by 1",
-        "service_areas": "select distinct coalesce(service_area, '-') from {schema}.work_orders where service_area is not null order by 1",
-        "sto2": "select distinct coalesce(sto2, '-') from {schema}.work_orders where sto2 is not null order by 1",
+        "branches": "select distinct 'BRANCH PALANGKARAYA' order by 1",
+        "service_areas": "select distinct service_area from {schema}.reporting_canonical_orders where service_area is not null order by 1",
+        "sto2": "select distinct sto from {schema}.reporting_canonical_orders where sto is not null order by 1",
         "statuses": "select distinct coalesce(status, 'UNASSIGNED') from {schema}.work_order_assignments union select 'UNASSIGNED' order by 1",
-        "final_statuses": "select distinct coalesce(kpro_status, '-') from {schema}.work_orders where kpro_status is not null order by 1",
+        "final_statuses": "select distinct final_status from {schema}.reporting_canonical_orders where final_status is not null order by 1",
+        "order_prefixes": "select distinct order_prefix from {schema}.reporting_canonical_orders where order_prefix is not null order by 1",
+        "products": "select distinct product from {schema}.reporting_canonical_orders where product is not null order by 1",
+        "order_categories": "select distinct order_category from {schema}.reporting_canonical_orders where order_category is not null order by 1",
+        "crm_order_types": "select distinct crm_order_type from {schema}.reporting_canonical_orders where crm_order_type is not null order by 1",
     }
     quoted = '"' + schema.replace('"', '""') + '"'
     with _connect() as conn:
@@ -5413,6 +5417,11 @@ def fetch_work_orders(
     sto2: str | list[str] | tuple[str, ...] = "",
     assignment_status: str | list[str] | tuple[str, ...] = "",
     final_status: str | list[str] | tuple[str, ...] = "",
+    order_prefix: str | list[str] | tuple[str, ...] = "",
+    product: str | list[str] | tuple[str, ...] = "",
+    order_category: str | list[str] | tuple[str, ...] = "",
+    crm_order_type: str | list[str] | tuple[str, ...] = "",
+    active_queue_only: bool = True,
     technician_id: int | None = None,
     limit: int = 100,
     offset: int = 0,
@@ -5428,23 +5437,22 @@ def fetch_work_orders(
     if search_text:
         where_parts.append(
             sql.SQL(
-                "(wo.wonum ilike %s or wo.sc_order ilike %s or wo.order_code ilike %s or wo.service_no ilike %s "
+                "(wo.wonum ilike %s or wo.sc_order ilike %s or wo.order_code ilike %s or co.canonical_order_id ilike %s or wo.service_no ilike %s "
                 "or wo.customer_name ilike %s or wo.customer_address ilike %s or a.main_technician_name ilike %s or a.partner_technician_name ilike %s)"
             )
         )
-        params.extend([f"%{search_text}%"] * 8)
+        params.extend([f"%{search_text}%"] * 9)
     start = _parse_optional_date(start_date)
     end = _parse_optional_date(end_date)
     if start:
-        where_parts.append(sql.SQL("coalesce(wo.tgl_re, wo.order_date::date, wo.tgl_update) >= %s"))
+        where_parts.append(sql.SQL("coalesce(co.re_at::date, wo.tgl_re, wo.order_date::date, wo.tgl_update) >= %s"))
         params.append(start)
     if end:
-        where_parts.append(sql.SQL("coalesce(wo.tgl_re, wo.order_date::date, wo.tgl_update) <= %s"))
+        where_parts.append(sql.SQL("coalesce(co.re_at::date, wo.tgl_re, wo.order_date::date, wo.tgl_update) <= %s"))
         params.append(end)
     for column, values in (
-        ("wo.branch", _filter_values(branch)),
-        ("wo.service_area", _filter_values(service_area)),
-        ("wo.sto2", _filter_values(sto2)),
+        ("co.service_area", _filter_values(service_area)),
+        ("co.sto", _filter_values(sto2)),
     ):
         if values:
             where_parts.append(sql.SQL("{} = any(%s)").format(sql.SQL(column)))
@@ -5463,8 +5471,25 @@ def fetch_work_orders(
             params.append(status_filter)
     final_status_filter = _filter_values(final_status)
     if final_status_filter:
-        where_parts.append(sql.SQL("wo.kpro_status = any(%s)"))
+        where_parts.append(sql.SQL("co.final_status = any(%s)"))
         params.append(final_status_filter)
+    for column, values in (
+        ("co.order_prefix", _filter_values(order_prefix)),
+        ("co.product", _filter_values(product)),
+        ("co.order_category", _filter_values(order_category)),
+        ("co.crm_order_type", _filter_values(crm_order_type)),
+    ):
+        if values:
+            where_parts.append(sql.SQL("{} = any(%s)").format(sql.SQL(column)))
+            params.append(values)
+    if active_queue_only:
+        where_parts.extend(
+            [
+                sql.SQL("co.final_status = 'STARTWORK'"),
+                sql.SQL("co.order_prefix in ('AO','MO','PDA','SC')"),
+                sql.SQL("co.service_area in ('SA PALANGKARAYA','SA MUARA TEWEH')"),
+            ]
+        )
     if technician_id:
         where_parts.append(sql.SQL("(a.main_technician_id = %s or a.partner_technician_id = %s)"))
         params.extend([int(technician_id), int(technician_id)])
@@ -5477,7 +5502,9 @@ def fetch_work_orders(
         with conn.cursor() as cur:
             base_query = sql.SQL(
                 """
-                from {schema}.work_orders wo
+                from {schema}.reporting_canonical_orders co
+                join {schema}.work_orders wo
+                  on wo.order_key = co.work_order_no
                 left join {schema}.work_order_assignments a
                   on a.id = wo.latest_assignment_id and a.active is true
                 """
@@ -5489,8 +5516,10 @@ def fetch_work_orders(
                     """
                     select
                         wo.id, wo.order_key, wo.wonum, wo.sc_order, wo.order_code, wo.service_no,
-                        wo.branch, wo.service_area, wo.sto2, wo.area, wo.workzone, wo.sector,
-                        wo.product, wo.crm_type, wo.segment, wo.kpro_status, wo.status_progress,
+                        'BRANCH PALANGKARAYA' as branch, co.service_area, co.sto as sto2, co.area, wo.workzone, wo.sector,
+                        co.product, co.crm_order_type as crm_type, wo.segment,
+                        co.final_status as kpro_status, wo.status_progress,
+                        co.canonical_order_id, co.order_prefix, co.order_category,
                         wo.grouping, wo.errorcode, wo.suberrorcode, wo.odp, wo.order_date,
                         wo.booking_date, wo.tgl_re, wo.tgl_update, wo.tgl_manja,
                         wo.customer_name, wo.contact_phone, wo.customer_address,
@@ -5535,7 +5564,7 @@ def fetch_work_orders(
                         count(*) filter (where a.status = 'PROGRESS')::int as progress,
                         count(*) filter (where a.status in ('BLOCKED', 'QUEUE'))::int as needs_followup,
                         count(*) filter (where a.status = 'AHR_DONE')::int as ahr_done,
-                        count(*) filter (where coalesce(wo.kpro_status, '') = 'COMPWORK')::int as compwork,
+                        count(*) filter (where co.final_status = 'COMPWORK')::int as compwork,
                         count(*) filter (where a.status = 'PS')::int as ps
                     """
                 )
@@ -5546,6 +5575,53 @@ def fetch_work_orders(
             summary_cols = [desc.name for desc in cur.description]
             summary = dict(zip(summary_cols, cur.fetchone() or []))
     return {"rows": rows, "total": total, "summary": summary, "limit": safe_limit, "offset": safe_offset}
+
+
+def fetch_work_order_progress_by_flag(report_date: Any = None) -> list[dict[str, Any]]:
+    """Return one reconciled funnel per canonical order flag.
+
+    Active backlog is lintas tanggal (the same population as SALDO WO), while
+    COMPWORK/PS is limited to the selected report date.
+    """
+    if not is_read_enabled():
+        return []
+    schema = _schema_name()
+    target = _parse_optional_date(report_date) or date.today()
+    with _connect() as conn:
+        with conn.cursor() as cur:
+            cur.execute(
+                sql.SQL(
+                    """
+                    select
+                        co.order_prefix,
+                        co.product,
+                        co.crm_order_type,
+                        co.order_category,
+                        count(*) filter (where co.final_status = 'STARTWORK')::int as saldo_active,
+                        count(*) filter (where co.final_status = 'STARTWORK' and a.id is null)::int as unassigned,
+                        count(*) filter (where co.final_status = 'STARTWORK' and a.status = 'ASSIGNED')::int as assigned,
+                        count(*) filter (where co.final_status = 'STARTWORK' and a.status in ('ACCEPTED','OTW'))::int as accepted_otw,
+                        count(*) filter (where co.final_status = 'STARTWORK' and a.status in ('ON_SITE','PROGRESS'))::int as in_progress,
+                        count(*) filter (where co.final_status = 'STARTWORK' and a.status in ('BLOCKED','QUEUE','REJECTED'))::int as kendala,
+                        count(*) filter (where co.final_status = 'STARTWORK' and a.status = 'AHR_DONE')::int as ahr_done,
+                        count(*) filter (where co.final_status = 'COMPWORK' and co.ps_at::date = %s)::int as ps_today
+                    from {}.reporting_canonical_orders co
+                    left join {}.work_orders wo on wo.order_key = co.work_order_no
+                    left join {}.work_order_assignments a
+                      on a.id = wo.latest_assignment_id and a.active is true
+                    where co.order_prefix in ('AO','MO','PDA','SC')
+                      and co.service_area in ('SA PALANGKARAYA','SA MUARA TEWEH')
+                      and (co.final_status = 'STARTWORK' or (co.final_status = 'COMPWORK' and co.ps_at::date = %s))
+                    group by 1,2,3,4
+                    having count(*) filter (where co.final_status = 'STARTWORK') > 0
+                        or count(*) filter (where co.final_status = 'COMPWORK' and co.ps_at::date = %s) > 0
+                    order by 1,2,3,4
+                    """
+                ).format(sql.Identifier(schema), sql.Identifier(schema), sql.Identifier(schema)),
+                (target, target, target),
+            )
+            columns = [desc.name for desc in cur.description]
+            return [dict(zip(columns, row)) for row in cur.fetchall()]
 
 
 def get_work_order_detail(work_order_id: int) -> dict[str, Any] | None:

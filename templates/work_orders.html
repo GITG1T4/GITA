@@ -12,7 +12,7 @@
   .dispatch-kpi::after{content:"";position:absolute;right:-24px;top:-24px;width:78px;height:78px;border-radius:50%;background:rgba(34,211,238,.07)}
   .dispatch-kpi span{display:block;color:var(--muted);font-size:.69rem;font-weight:900;letter-spacing:.08em;text-transform:uppercase}.dispatch-kpi strong{display:block;margin-top:8px;font-size:2rem}
   .dispatch-kpi.warning{border-color:rgba(245,158,11,.42)}.dispatch-kpi.danger{border-color:rgba(248,113,113,.42)}.dispatch-kpi.success{border-color:rgba(74,222,128,.4)}.dispatch-kpi.purple{border-color:rgba(168,85,247,.42)}
-  .dispatch-filter{display:grid;grid-template-columns:2fr repeat(6,minmax(120px,1fr));gap:10px;align-items:end}.dispatch-filter label span{display:block;margin-bottom:7px;color:var(--muted);font-size:.72rem;font-weight:800}
+  .dispatch-filter{display:grid;grid-template-columns:repeat(5,minmax(145px,1fr));gap:10px;align-items:end}.dispatch-filter label span{display:block;margin-bottom:7px;color:var(--muted);font-size:.72rem;font-weight:800}.dispatch-filter .search-field{grid-column:span 2}
   .dispatch-filter select,.dispatch-filter input{min-height:44px}.dispatch-filter-actions{display:flex;gap:8px}
   .dispatch-table{min-width:1180px}.dispatch-table td,.dispatch-table th{white-space:nowrap}.dispatch-table td:first-child{white-space:normal;min-width:205px}.dispatch-table small{display:block;color:var(--muted);margin-top:4px}
   .dispatch-status{display:inline-flex;padding:5px 9px;border:1px solid var(--line);border-radius:8px;font-size:.69rem;font-weight:900;letter-spacing:.04em}
@@ -23,6 +23,7 @@
   .sla-text{font-weight:800;color:#5eead4}.sla-late{color:#fb7185}.row-actions{display:flex;gap:6px}.icon-action{min-height:34px;padding:6px 10px;border:1px solid var(--line);border-radius:9px;background:rgba(12,25,38,.8);color:var(--ink);cursor:pointer;text-decoration:none}
   .assign-dialog{width:min(520px,95vw);max-height:92vh;padding:0;border:1px solid rgba(34,211,238,.35);border-radius:20px;background:#081522;color:var(--ink);box-shadow:0 30px 80px rgba(0,0,0,.62)}
   .assign-dialog::backdrop{background:rgba(1,7,13,.8);backdrop-filter:blur(5px)}.assign-head{display:flex;justify-content:space-between;align-items:center;padding:18px 20px;border-bottom:1px solid var(--line)}.assign-body{padding:20px}.assign-order{display:grid;grid-template-columns:1fr 1fr;gap:10px;padding:14px;border:1px solid var(--line);border-radius:14px;margin-bottom:16px}.assign-order span{color:var(--muted);font-size:.7rem}.assign-order strong{display:block;margin-top:4px}.assign-form{display:grid;gap:13px}.assign-form label span{display:block;margin-bottom:6px;color:var(--muted);font-size:.72rem;font-weight:800}.assign-foot{display:flex;gap:10px}.assign-foot>*{flex:1}
+  .flag-badge{display:inline-flex;padding:5px 9px;border:1px solid rgba(34,211,238,.28);border-radius:999px;color:#67e8f9;background:rgba(8,145,178,.09);font-size:.68rem;font-weight:900;letter-spacing:.04em}.roadmap-table{min-width:1080px}.roadmap-table th:not(:first-child),.roadmap-table td:not(:first-child){text-align:center}.roadmap-table tbody tr:last-child{font-weight:900;background:rgba(34,211,238,.08)}.roadmap-num{font-weight:900}.roadmap-zero{color:#526274}.roadmap-active{color:#fbbf24}.roadmap-progress{color:#38bdf8}.roadmap-done{color:#4ade80}
   @media(max-width:1280px){.dispatch-kpis{grid-template-columns:repeat(3,1fr)}.dispatch-filter{grid-template-columns:repeat(3,1fr)}}@media(max-width:760px){.dispatch-head{align-items:start;flex-direction:column}.dispatch-kpis,.dispatch-filter{grid-template-columns:1fr 1fr}.dispatch-filter .search-field{grid-column:1/-1}}@media(max-width:480px){.dispatch-kpis,.dispatch-filter{grid-template-columns:1fr}}
 </style>
 
@@ -52,18 +53,40 @@
       <label><span>Service Area</span><select name="service_area"><option value="">Semua</option>{% for option in filter_options.service_areas or [] %}<option value="{{ option }}" {% if option in filters.service_area %}selected{% endif %}>{{ option }}</option>{% endfor %}</select></label>
       <label><span>STO</span><select name="sto2"><option value="">Semua</option>{% for option in filter_options.sto2 or [] %}<option value="{{ option }}" {% if option in filters.sto2 %}selected{% endif %}>{{ option }}</option>{% endfor %}</select></label>
       <label><span>Status Real</span><select name="assignment_status"><option value="">Semua</option>{% for option in filter_options.statuses or [] %}<option value="{{ option }}" {% if option in filters.assignment_status %}selected{% endif %}>{{ option }}</option>{% endfor %}</select></label>
-      <label><span>Final Status</span><select name="final_status"><option value="">Semua</option>{% for option in filter_options.final_statuses or [] %}<option value="{{ option }}" {% if option in filters.final_status %}selected{% endif %}>{{ option }}</option>{% endfor %}</select></label>
+      <label><span>Prefix</span><select name="order_prefix"><option value="">Semua</option>{% for option in filter_options.order_prefixes or [] %}<option value="{{ option }}" {% if option in filters.order_prefix %}selected{% endif %}>{{ option }}</option>{% endfor %}</select></label>
+      <label><span>Produk</span><select name="product"><option value="">Semua</option>{% for option in filter_options.products or [] %}<option value="{{ option }}" {% if option in filters.product %}selected{% endif %}>{{ option }}</option>{% endfor %}</select></label>
+      <label><span>Kategori Order</span><select name="order_category"><option value="">Semua</option>{% for option in filter_options.order_categories or [] %}<option value="{{ option }}" {% if option in filters.order_category %}selected{% endif %}>{{ option }}</option>{% endfor %}</select></label>
+      <label><span>CRM Order Type</span><select name="crm_order_type"><option value="">Semua</option>{% for option in filter_options.crm_order_types or [] %}<option value="{{ option }}" {% if option in filters.crm_order_type %}selected{% endif %}>{{ option }}</option>{% endfor %}</select></label>
       <label><span>Teknisi</span><select name="technician_id"><option value="">Semua</option>{% for tech in technicians %}<option value="{{ tech.id }}" {% if filters.technician_id == tech.id|string %}selected{% endif %}>{{ tech.full_name }}</option>{% endfor %}</select></label>
       <div class="dispatch-filter-actions"><button class="primary-btn" type="submit">Terapkan</button><a class="ghost-btn" href="{{ url_for('work_orders_page') }}">Reset</a></div>
     </form>
   </section>
 
   <section class="surface-card">
+    <div class="section-heading"><div><div class="eyebrow">Rekonsiliasi pekerjaan</div><h3>Roadmap Progress per Flag Order</h3><p class="source-note">SALDO aktif bersifat lintas tanggal; PS dihitung dari COMPWORK tanggal hari ini.</p></div><span class="pill">Canonical BIMA + KPRO</span></div>
+    <div class="table-wrap"><table class="roadmap-table"><thead><tr><th>Flag Order</th><th>SALDO Aktif</th><th>Unassigned</th><th>Assigned</th><th>Accepted / OTW</th><th>On Site / Progress</th><th>Kendala</th><th>Done AHR</th><th>PS Hari Ini</th></tr></thead>
+      <tbody>
+      {% set totals = namespace(saldo=0, unassigned=0, assigned=0, accepted=0, progress=0, kendala=0, ahr=0, ps=0) %}
+      {% for row in progress_by_flag %}
+        {% set totals.saldo = totals.saldo + row.saldo_active %}{% set totals.unassigned = totals.unassigned + row.unassigned %}{% set totals.assigned = totals.assigned + row.assigned %}
+        {% set totals.accepted = totals.accepted + row.accepted_otw %}{% set totals.progress = totals.progress + row.in_progress %}{% set totals.kendala = totals.kendala + row.kendala %}
+        {% set totals.ahr = totals.ahr + row.ahr_done %}{% set totals.ps = totals.ps + row.ps_today %}
+        <tr><td><span class="flag-badge">{{ row.order_category }}</span><small>{{ row.order_prefix }} · {{ row.product }} · {{ row.crm_order_type }}</small></td>
+          {% for value, kind in [(row.saldo_active,'active'),(row.unassigned,'active'),(row.assigned,'progress'),(row.accepted_otw,'progress'),(row.in_progress,'progress'),(row.kendala,'active'),(row.ahr_done,'done'),(row.ps_today,'done')] %}
+          <td><span class="roadmap-num {% if value %}roadmap-{{ kind }}{% else %}roadmap-zero{% endif %}">{{ value }}</span></td>{% endfor %}
+        </tr>
+      {% else %}<tr><td colspan="9">Belum ada data roadmap.</td></tr>{% endfor %}
+      {% if progress_by_flag %}<tr><td>GRAND TOTAL</td><td>{{ totals.saldo }}</td><td>{{ totals.unassigned }}</td><td>{{ totals.assigned }}</td><td>{{ totals.accepted }}</td><td>{{ totals.progress }}</td><td>{{ totals.kendala }}</td><td>{{ totals.ahr }}</td><td>{{ totals.ps }}</td></tr>{% endif %}
+      </tbody></table></div>
+  </section>
+
+  <section class="surface-card">
     <div class="section-heading"><div><div class="eyebrow">Operational Queue</div><h3>Antrean Work Order</h3></div><span class="pill">{{ work_orders.total or 0 }} order</span></div>
-    <div class="table-wrap"><table class="dispatch-table"><thead><tr><th>Order ID</th><th>SA / STO</th><th>MANJA</th><th>Status Real Teknisi</th><th>Final Status</th><th>Teknisi</th><th>SLA / Update</th><th>Aksi</th></tr></thead>
+    <div class="table-wrap"><table class="dispatch-table"><thead><tr><th>Order ID</th><th>Flag / Produk</th><th>SA / STO</th><th>MANJA</th><th>Status Real Teknisi</th><th>Final Status</th><th>Teknisi</th><th>SLA / Update</th><th>Aksi</th></tr></thead>
       <tbody>{% for row in work_orders.rows %}
       <tr>
         <td><strong>{{ row.order_code or row.sc_order or row.wonum or row.order_key }}</strong><small>WONUM: {{ row.wonum or "-" }} · {{ row.customer_name or "Pelanggan belum tersedia" }}</small></td>
+        <td><span class="flag-badge">{{ row.order_category or row.order_prefix or "-" }}</span><small>{{ row.product or "-" }} · {{ row.crm_type or "-" }}</small></td>
         <td><strong>{{ row.service_area or "-" }}</strong><small>{{ row.sto2 or "-" }} · {{ row.area or "-" }}</small></td>
         <td>{{ row.booking_date or row.tgl_manja or row.target_date or "-" }}</td>
         <td><span class="dispatch-status {{ row.assignment_status|lower }}">{{ row.assignment_status }}</span>{% if row.latest_update %}<small>{{ row.latest_update }}</small>{% endif %}</td>
@@ -72,7 +95,7 @@
         <td><span class="sla-text {% if row.priority == 'URGENT' %}sla-late{% endif %}">{{ row.priority or "NORMAL" }}</span><small>{{ row.status_updated_at or row.assigned_at or "-" }}</small></td>
         <td><div class="row-actions"><a class="icon-action" title="Buka detail" href="{{ url_for('work_order_detail_page', work_order_id=row.id) }}">◉</a><button type="button" class="icon-action assign-trigger" title="Assign teknisi" data-id="{{ row.id }}" data-order="{{ row.order_code or row.sc_order or row.wonum or row.order_key }}" data-customer="{{ row.customer_name or '-' }}" data-location="{{ row.area or row.customer_address or '-' }}" data-sto="{{ row.sto2 or '-' }}" data-manja="{{ row.booking_date or row.tgl_manja or '-' }}" data-main="{{ row.main_technician_id or '' }}" data-partner="{{ row.partner_technician_id or '' }}" data-priority="{{ row.priority or 'NORMAL' }}">✎</button></div></td>
       </tr>
-      {% else %}<tr><td colspan="8">Belum ada order sesuai filter. Jalankan sinkronisasi order.</td></tr>{% endfor %}</tbody>
+      {% else %}<tr><td colspan="9">Belum ada order sesuai filter. Jalankan sinkronisasi order.</td></tr>{% endfor %}</tbody>
     </table></div>
     <div class="pagination-row">{% if has_previous %}<a class="ghost-btn slim-btn" href="{{ url_for('work_orders_page', page=page_number-1, q=filters.q, start_date=filters.start_date, end_date=filters.end_date, limit=filters.limit) }}">Sebelumnya</a>{% endif %}<span class="pill">Halaman {{ page_number }}</span>{% if has_next %}<a class="primary-btn slim-btn" href="{{ url_for('work_orders_page', page=page_number+1, q=filters.q, start_date=filters.start_date, end_date=filters.end_date, limit=filters.limit) }}">Berikutnya</a>{% endif %}</div>
   </section>
