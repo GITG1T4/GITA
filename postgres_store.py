@@ -6096,13 +6096,20 @@ def fetch_bima_kpro_reporting_details(
         conditions.append(sql.SQL("re_at::date = %s"))
         params.append(report_date)
 
-    def add_multi(column: str, values: list[str]) -> None:
+    def add_multi(column: str, values: list[str], *, allow_blank: bool = False) -> None:
         clean = [str(value).strip().upper() for value in values if str(value).strip() and str(value).strip().upper() != "ALL"]
         if clean:
-            conditions.append(sql.SQL("upper({}) = any(%s)").format(sql.Identifier(column)))
+            condition = (
+                sql.SQL("(coalesce({}, '') = '' or upper({}) = any(%s))").format(
+                    sql.Identifier(column), sql.Identifier(column)
+                )
+                if allow_blank
+                else sql.SQL("upper({}) = any(%s)").format(sql.Identifier(column))
+            )
+            conditions.append(condition)
             params.append(clean)
 
-    add_multi("transaction_type", transactions)
+    add_multi("transaction_type", transactions, allow_blank=True)
     add_multi("product", products)
     add_multi("crm_order_type", crm_order_types)
     add_multi("order_category", order_categories)
