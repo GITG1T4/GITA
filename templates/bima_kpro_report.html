@@ -99,6 +99,13 @@
     .age-grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 10px; margin-top: 16px; }
     .age-item { padding: 14px; border: 1px solid var(--line); border-radius: 16px; background: rgba(12, 25, 38, .72); }
     .age-item strong { display: block; margin-top: 6px; font-size: 1.4rem; }
+    .age-detail-card { color:var(--ink); text-align:left; }
+    .age-detail-card strong { color:#f8fafc; text-shadow:0 1px 2px rgba(0,0,0,.6); }
+    .age-detail-card small { color:var(--muted); }
+    .saldo-sa-row td { background:rgba(34,211,238,.08); color:var(--accent); font-weight:900; }
+    .saldo-sto-row td { background:rgba(148,163,184,.06); font-weight:800; }
+    .saldo-sto-label { padding-left:34px; }
+    .saldo-area-label { padding-left:68px; color:var(--muted); }
     .trend-table { min-width: 620px; }
     .trend-section + .trend-section { margin-top: 18px; }
     .trend-section-title { margin: 0 0 10px; font-size: .92rem; color: var(--cyan); letter-spacing: .04em; }
@@ -247,34 +254,47 @@
             <table class="dense-table report-table">
                 <thead><tr><th>Service Area</th><th>STO2</th><th>Area</th><th>Lewat MANJA</th><th>MANJA HI</th><th>MANJA +</th><th>MANJA ++</th><th>MANJA +++</th><th>Grand Total</th></tr></thead>
                 <tbody>
+                    {% if report.saldo_area_sections %}
+                    <tr class="grand-total-row"><td colspan="3"><button type="button" class="tree-toggle" aria-expanded="true" data-tree-toggle="SALDO_BRANCH">▼</button>BRANCH PALANGKARAYA</td>
+                        <td>{{ saldo_detail(report.saldo_mapping_audit.manja_hminus, 'Grand Total Lewat MANJA', manja='H-') }}</td>
+                        <td>{{ saldo_detail(report.saldo_mapping_audit.manja_hi, 'Grand Total MANJA HI', manja='HI') }}</td>
+                        <td>{{ saldo_detail(report.saldo_mapping_audit.manja_plus, 'Grand Total MANJA +', manja='H+') }}</td>
+                        <td>{{ saldo_detail(report.saldo_mapping_audit.manja_plusplus, 'Grand Total MANJA ++', manja='H++') }}</td>
+                        <td>{{ saldo_detail(report.saldo_mapping_audit.manja_plusplusplus, 'Grand Total MANJA +++', manja='H+++ DAN SETERUSNYA') }}</td>
+                        <td>{{ saldo_detail(report.saldo_mapping_audit.total, 'Grand Total SALDO WO BRANCH PALANGKARAYA') }}</td></tr>
+                    {% endif %}
                     {% for section in report.saldo_area_sections %}
-                        <tr class="section-row"><td colspan="9">{{ section.service_area }}</td></tr>
-                        {% for row in section.rows %}
-                            <tr><td>{{ row.service_area }}</td><td>{{ row.sto }}</td><td>{{ row.area }}</td>
-                                <td>{{ saldo_detail(row.manja_hminus, 'Lewat MANJA ' ~ row.sto ~ ' · ' ~ row.area, row.service_area, row.sto, row.area, 'H-') }}</td>
-                                <td>{{ saldo_detail(row.manja_hi, 'MANJA HI ' ~ row.sto ~ ' · ' ~ row.area, row.service_area, row.sto, row.area, 'HI') }}</td>
-                                <td>{{ saldo_detail(row.manja_plus, 'MANJA + ' ~ row.sto ~ ' · ' ~ row.area, row.service_area, row.sto, row.area, 'H+') }}</td>
-                                <td>{{ saldo_detail(row.manja_plusplus, 'MANJA ++ ' ~ row.sto ~ ' · ' ~ row.area, row.service_area, row.sto, row.area, 'H++') }}</td>
-                                <td>{{ saldo_detail(row.manja_plusplusplus, 'MANJA +++ ' ~ row.sto ~ ' · ' ~ row.area, row.service_area, row.sto, row.area, 'H+++ DAN SETERUSNYA') }}</td>
-                                <td>{{ saldo_detail(row.total, 'SALDO WO ' ~ row.sto ~ ' · ' ~ row.area, row.service_area, row.sto, row.area) }}</td></tr>
-                        {% endfor %}
-                        <tr class="total-row"><td colspan="3">TOTAL {{ section.service_area }}</td>
+                        {% set sa_key = 'SALDO_SA_' ~ loop.index %}
+                        <tr class="saldo-sa-row" data-tree-parent="SALDO_BRANCH"><td colspan="3"><button type="button" class="tree-toggle" aria-expanded="true" data-tree-toggle="{{ sa_key }}">▼</button>{{ section.service_area }}</td>
                             <td>{{ saldo_detail(section.manja_hminus, 'Total Lewat MANJA ' ~ section.service_area, section.service_area, manja='H-') }}</td>
                             <td>{{ saldo_detail(section.manja_hi, 'Total MANJA HI ' ~ section.service_area, section.service_area, manja='HI') }}</td>
                             <td>{{ saldo_detail(section.manja_plus, 'Total MANJA + ' ~ section.service_area, section.service_area, manja='H+') }}</td>
                             <td>{{ saldo_detail(section.manja_plusplus, 'Total MANJA ++ ' ~ section.service_area, section.service_area, manja='H++') }}</td>
                             <td>{{ saldo_detail(section.manja_plusplusplus, 'Total MANJA +++ ' ~ section.service_area, section.service_area, manja='H+++ DAN SETERUSNYA') }}</td>
                             <td>{{ saldo_detail(section.total, 'Total SALDO WO ' ~ section.service_area, section.service_area) }}</td></tr>
+                        {% set section_index = loop.index %}
+                        {% for group in section.sto_groups %}
+                            {% set sto_key = 'SALDO_STO_' ~ section_index ~ '_' ~ loop.index %}
+                            <tr class="saldo-sto-row" data-tree-parent="{{ sa_key }}"><td>{{ section.service_area }}</td><td class="saldo-sto-label"><button type="button" class="tree-toggle" aria-expanded="false" data-tree-toggle="{{ sto_key }}">▼</button>{{ group.sto }}</td><td>Semua Area</td>
+                                <td>{{ saldo_detail(group.manja_hminus, 'Lewat MANJA ' ~ group.sto, section.service_area, group.sto, manja='H-') }}</td>
+                                <td>{{ saldo_detail(group.manja_hi, 'MANJA HI ' ~ group.sto, section.service_area, group.sto, manja='HI') }}</td>
+                                <td>{{ saldo_detail(group.manja_plus, 'MANJA + ' ~ group.sto, section.service_area, group.sto, manja='H+') }}</td>
+                                <td>{{ saldo_detail(group.manja_plusplus, 'MANJA ++ ' ~ group.sto, section.service_area, group.sto, manja='H++') }}</td>
+                                <td>{{ saldo_detail(group.manja_plusplusplus, 'MANJA +++ ' ~ group.sto, section.service_area, group.sto, manja='H+++ DAN SETERUSNYA') }}</td>
+                                <td>{{ saldo_detail(group.total, 'SALDO WO ' ~ group.sto, section.service_area, group.sto) }}</td></tr>
+                            {% for row in group.rows %}
+                            <tr class="tree-child" hidden data-tree-parent="{{ sto_key }}"><td></td><td>{{ row.sto }}</td><td class="saldo-area-label">{{ row.area }}</td>
+                                <td>{{ saldo_detail(row.manja_hminus, 'Lewat MANJA ' ~ row.sto ~ ' · ' ~ row.area, row.service_area, row.sto, row.area, 'H-') }}</td>
+                                <td>{{ saldo_detail(row.manja_hi, 'MANJA HI ' ~ row.sto ~ ' · ' ~ row.area, row.service_area, row.sto, row.area, 'HI') }}</td>
+                                <td>{{ saldo_detail(row.manja_plus, 'MANJA + ' ~ row.sto ~ ' · ' ~ row.area, row.service_area, row.sto, row.area, 'H+') }}</td>
+                                <td>{{ saldo_detail(row.manja_plusplus, 'MANJA ++ ' ~ row.sto ~ ' · ' ~ row.area, row.service_area, row.sto, row.area, 'H++') }}</td>
+                                <td>{{ saldo_detail(row.manja_plusplusplus, 'MANJA +++ ' ~ row.sto ~ ' · ' ~ row.area, row.service_area, row.sto, row.area, 'H+++ DAN SETERUSNYA') }}</td>
+                                <td>{{ saldo_detail(row.total, 'SALDO WO ' ~ row.sto ~ ' · ' ~ row.area, row.service_area, row.sto, row.area) }}</td></tr>
+                            {% endfor %}
+                        {% endfor %}
                     {% else %}
                         <tr><td colspan="9">Belum ada order SALDO WO pada data gabungan saat ini.</td></tr>
                     {% endfor %}
-                    {% if report.saldo_area_sections %}<tr class="grand-total-row"><td colspan="3">GRAND TOTAL BRANCH PALANGKARAYA</td>
-                        <td>{{ saldo_detail(report.saldo_mapping_audit.manja_hminus, 'Grand Total Lewat MANJA', manja='H-') }}</td>
-                        <td>{{ saldo_detail(report.saldo_mapping_audit.manja_hi, 'Grand Total MANJA HI', manja='HI') }}</td>
-                        <td>{{ saldo_detail(report.saldo_mapping_audit.manja_plus, 'Grand Total MANJA +', manja='H+') }}</td>
-                        <td>{{ saldo_detail(report.saldo_mapping_audit.manja_plusplus, 'Grand Total MANJA ++', manja='H++') }}</td>
-                        <td>{{ saldo_detail(report.saldo_mapping_audit.manja_plusplusplus, 'Grand Total MANJA +++', manja='H+++ DAN SETERUSNYA') }}</td>
-                        <td>{{ saldo_detail(report.saldo_mapping_audit.total, 'Grand Total SALDO WO BRANCH PALANGKARAYA') }}</td></tr>{% endif %}
                 </tbody>
             </table>
         </div>
@@ -285,8 +305,8 @@
         <div class="table-wrap">
             <table class="report-table dense-table">
                 <thead>
-                    <tr><th rowspan="2">Branch / SA / STO</th><th colspan="6">RE HI</th><th rowspan="2">WFM</th><th colspan="5">Potensi</th><th rowspan="2">PS HI</th><th rowspan="2">Target PS<br>{{ pct(report.target_rate * 100) }}</th><th rowspan="2">Gap PS</th><th rowspan="2">Estimasi</th><th rowspan="2">Estimasi %</th><th rowspan="2">PS/RE</th></tr>
-                    <tr><th>Dini hari</th><th>Pagi</th><th>Siang</th><th>Sore</th><th>Malam</th><th>Total RE</th><th>INSTCOMP</th><th>ACTCOMP</th><th>VALSTART</th><th>VALCOMP</th><th>Total</th></tr>
+                    <tr><th rowspan="2">Branch / SA / STO</th><th colspan="6">RE HI</th><th rowspan="2">WFM</th><th rowspan="2">Potensi</th><th rowspan="2">PS HI</th><th rowspan="2">Target PS<br>{{ pct(report.target_rate * 100) }}</th><th rowspan="2">Gap PS</th><th rowspan="2">Estimasi</th><th rowspan="2">Estimasi %</th><th rowspan="2">PS/RE</th></tr>
+                    <tr><th>Dini hari</th><th>Pagi</th><th>Siang</th><th>Sore</th><th>Malam</th><th>Total RE</th></tr>
                 </thead>
                 <tbody>
                     <tr class="branch-total branch-root"><td><button type="button" class="tree-toggle" aria-expanded="true" data-branch-toggle="reportTree">▼</button>BRANCH PALANGKARAYA</td>
@@ -297,10 +317,6 @@
                         <td>{{ report_detail(report.dashboard_totals.re_malam, 'RE_MALAM', 'RE Malam Branch') }}</td>
                         <td>{{ report_detail(report.dashboard_totals.re_total, 'RE_HI', 'RE HI Branch') }}</td>
                         <td>{{ report_detail(report.dashboard_totals.wfm, 'WFM', 'WFM Branch') }}</td>
-                        <td>{{ report_detail(report.dashboard_totals.potensi_instcomp, 'FINAL_STATUS_INSTCOMP', 'INSTCOMP Branch') }}</td>
-                        <td>{{ report_detail(report.dashboard_totals.potensi_actcomp, 'FINAL_STATUS_ACTCOMP', 'ACTCOMP Branch') }}</td>
-                        <td>{{ report_detail(report.dashboard_totals.potensi_valstart, 'FINAL_STATUS_VALSTART', 'VALSTART Branch') }}</td>
-                        <td>{{ report_detail(report.dashboard_totals.potensi_valcomp, 'FINAL_STATUS_VALCOMP', 'VALCOMP Branch') }}</td>
                         <td>{{ report_detail(report.dashboard_totals.potensi_total, 'POTENSI', 'Potensi Branch') }}</td>
                         <td>{{ report_detail(report.dashboard_totals.ps, 'PS_HI', 'PS HI Branch') }}</td>
                         <td>{{ num(report.dashboard_totals.target_ps) }}</td><td><strong class="{% if report.dashboard_totals.gap_ps %}status-gap{% else %}status-achieved{% endif %}">{{ num(report.dashboard_totals.gap_ps) }}</strong></td>
@@ -309,7 +325,7 @@
                     {% for row in report.dashboard_rows %}
                         {% if row.row_type == 'branch-total' %}
                         {% elif row.row_type == 'section' %}
-                            <tr class="section-row report-tree-row"><td colspan="19"><button type="button" class="tree-toggle" aria-expanded="true" data-tree-toggle="{{ row.label }}">▼</button>{{ row.label }}</td></tr>
+                            <tr class="section-row report-tree-row"><td colspan="15"><button type="button" class="tree-toggle" aria-expanded="true" data-tree-toggle="{{ row.label }}">▼</button>{{ row.label }}</td></tr>
                         {% else %}
                             <tr class="{{ row.row_type }} report-tree-row {% if row.row_type == 'sto' and not row.re_total and not row.ps %}zero-row{% endif %}{% if row.row_type in ['sto', 'service-total'] %} tree-child{% endif %}"{% if row.row_type in ['sto', 'service-total'] %} data-tree-parent="{{ row.service_area }}"{% endif %}>
                                 <td class="{% if row.row_type == 'sto' %}tree-sto-label{% endif %}">{{ row.label }}</td>
@@ -320,10 +336,6 @@
                                 <td>{{ report_detail(row.re_malam, 'RE_MALAM', 'RE Malam ' ~ row.label, row.service_area, row.sto) }}</td>
                                 <td>{{ report_detail(row.re_total, 'RE_HI', 'RE HI ' ~ row.label, row.service_area, row.sto) }}</td>
                                 <td>{{ report_detail(row.wfm, 'WFM', 'WFM ' ~ row.label, row.service_area, row.sto) }}</td>
-                                <td>{{ report_detail(row.potensi_instcomp, 'FINAL_STATUS_INSTCOMP', 'INSTCOMP ' ~ row.label, row.service_area, row.sto) }}</td>
-                                <td>{{ report_detail(row.potensi_actcomp, 'FINAL_STATUS_ACTCOMP', 'ACTCOMP ' ~ row.label, row.service_area, row.sto) }}</td>
-                                <td>{{ report_detail(row.potensi_valstart, 'FINAL_STATUS_VALSTART', 'VALSTART ' ~ row.label, row.service_area, row.sto) }}</td>
-                                <td>{{ report_detail(row.potensi_valcomp, 'FINAL_STATUS_VALCOMP', 'VALCOMP ' ~ row.label, row.service_area, row.sto) }}</td>
                                 <td>{{ report_detail(row.potensi_total, 'POTENSI', 'Potensi ' ~ row.label, row.service_area, row.sto) }}</td>
                                 <td>{{ report_detail(row.ps, 'PS_HI', 'PS HI ' ~ row.label, row.service_area, row.sto) }}</td>
                                 <td>{{ num(row.target_ps) }}</td><td><strong class="{% if row.gap_ps %}status-gap{% else %}status-achieved{% endif %}">{{ num(row.gap_ps) }}</strong></td>

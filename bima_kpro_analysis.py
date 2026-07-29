@@ -1134,6 +1134,25 @@ def build_bima_kpro_report(
     ]
     saldo_area_sections = []
     service_area_order = ["SA MUARA TEWEH", "SA PALANGKARAYA", "BELUM TERMAPPING"]
+
+    def build_saldo_sto_groups(rows):
+        groups = []
+        for sto in sorted({row["sto"] for row in rows}):
+            sto_rows = [row for row in rows if row["sto"] == sto]
+            groups.append(
+                {
+                    "sto": sto,
+                    "rows": sto_rows,
+                    "manja_hminus": sum(row["manja_hminus"] for row in sto_rows),
+                    "manja_plus": sum(row["manja_plus"] for row in sto_rows),
+                    "manja_plusplus": sum(row["manja_plusplus"] for row in sto_rows),
+                    "manja_plusplusplus": sum(row["manja_plusplusplus"] for row in sto_rows),
+                    "manja_hi": sum(row["manja_hi"] for row in sto_rows),
+                    "total": sum(row["total"] for row in sto_rows),
+                }
+            )
+        return sorted(groups, key=lambda group: (-group["total"], group["sto"]))
+
     for service_area in service_area_order:
         rows = [row for row in saldo_area_rows if row["service_area"] == service_area]
         if rows:
@@ -1141,6 +1160,7 @@ def build_bima_kpro_report(
                 {
                     "service_area": service_area,
                     "rows": rows,
+                    "sto_groups": build_saldo_sto_groups(rows),
                     "manja_hminus": sum(row["manja_hminus"] for row in rows),
                     "manja_plus": sum(row["manja_plus"] for row in rows),
                     "manja_plusplus": sum(row["manja_plusplus"] for row in rows),
@@ -1154,6 +1174,7 @@ def build_bima_kpro_report(
         saldo_area_sections.append({
             "service_area": service_area,
             "rows": rows,
+            "sto_groups": build_saldo_sto_groups(rows),
             "manja_hminus": sum(row["manja_hminus"] for row in rows),
             "manja_plus": sum(row["manja_plus"] for row in rows),
             "manja_plusplus": sum(row["manja_plusplus"] for row in rows),
