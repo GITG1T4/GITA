@@ -5932,9 +5932,11 @@ def refresh_bima_kpro_reporting_canonical() -> dict[str, int]:
         row for row in source_rows
         if str(row.get("integration") or "").strip().upper() in {"KPRO", "KPRO_ENDSTATE"}
     ]
+    kpro_mapping_rows = fetch_kpro_endstated_order_mapping()
     report = build_bima_kpro_report(
         bima_rows,
         kpro_rows,
+        kpro_mapping_rows=kpro_mapping_rows,
         transaction="ALL",
         product="ALL",
         crm_order_type="ALL",
