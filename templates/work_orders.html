@@ -23,6 +23,7 @@
   .assign-dialog{width:min(520px,95vw);max-height:92vh;padding:0;border:1px solid rgba(34,211,238,.35);border-radius:20px;background:#081522;color:var(--ink);box-shadow:0 30px 80px rgba(0,0,0,.62)}
   .assign-dialog::backdrop{background:rgba(1,7,13,.8);backdrop-filter:blur(5px)}.assign-head{display:flex;justify-content:space-between;align-items:center;padding:18px 20px;border-bottom:1px solid var(--line)}.assign-body{padding:20px}.assign-order{display:grid;grid-template-columns:1fr 1fr;gap:10px;padding:14px;border:1px solid var(--line);border-radius:14px;margin-bottom:16px}.assign-order span{color:var(--muted);font-size:.7rem}.assign-order strong{display:block;margin-top:4px}.assign-form{display:grid;gap:13px}.assign-form label span{display:block;margin-bottom:6px;color:var(--muted);font-size:.72rem;font-weight:800}.assign-foot{display:flex;gap:10px}.assign-foot>*{flex:1}
   .flag-badge{display:inline-flex;padding:4px 7px;border:1px solid rgba(34,211,238,.28);border-radius:999px;color:#67e8f9;background:rgba(8,145,178,.09);font-size:.61rem;font-weight:900;letter-spacing:.02em}.roadmap-table{width:100%;min-width:0;table-layout:fixed;font-size:.72rem}.roadmap-table th:first-child,.roadmap-table td:first-child{width:27%;text-align:left}.roadmap-table th:not(:first-child),.roadmap-table td:not(:first-child){text-align:center;padding-left:4px;padding-right:4px;white-space:normal}.roadmap-table small{font-size:.61rem}.roadmap-table tbody tr:last-child{font-weight:900;background:rgba(34,211,238,.08)}.roadmap-num{font-weight:900}.roadmap-zero{color:#526274}.roadmap-active{color:#fbbf24}.roadmap-progress{color:#38bdf8}.roadmap-done{color:#4ade80}
+  .notify-choice{display:flex!important;align-items:center;justify-content:space-between;gap:14px;padding:12px 14px;border:1px solid var(--line);border-radius:13px;background:rgba(9,24,38,.82);cursor:pointer}.notify-copy strong,.notify-copy small{display:block}.notify-copy small{margin-top:3px;color:var(--muted)}.notify-switch{position:relative;width:48px;height:26px;flex:0 0 48px}.notify-switch input{position:absolute;opacity:0}.notify-slider{position:absolute;inset:0;border-radius:999px;background:#334155;transition:.2s}.notify-slider::after{content:"";position:absolute;width:20px;height:20px;left:3px;top:3px;border-radius:50%;background:white;transition:.2s}.notify-switch input:checked+.notify-slider{background:#06b6d4}.notify-switch input:checked+.notify-slider::after{transform:translateX(22px)}
   .dispatch-page>.surface-card{min-width:0;padding:15px 18px}.dispatch-page .section-heading{margin-bottom:10px}.dispatch-page .section-heading h3{font-size:1rem}.dispatch-page .source-note{font-size:.76rem}
   @media(max-width:1450px){.dispatch-filter{grid-template-columns:1.5fr repeat(4,minmax(0,1fr))}.dispatch-filter-actions{grid-column:auto}.roadmap-table{font-size:.66rem}.roadmap-table th:first-child,.roadmap-table td:first-child{width:24%}}@media(max-width:1050px){.dispatch-kpis{grid-template-columns:repeat(3,1fr)}.dispatch-filter{grid-template-columns:repeat(3,1fr)}}@media(max-width:760px){.dispatch-head{align-items:start;flex-direction:column}.dispatch-kpis,.dispatch-filter{grid-template-columns:1fr 1fr}.dispatch-filter .search-field{grid-column:1/-1}.roadmap-table{min-width:900px;table-layout:auto}}@media(max-width:480px){.dispatch-kpis,.dispatch-filter{grid-template-columns:1fr}}
 </style>
@@ -111,7 +112,8 @@
       <label><span>Prioritas</span><select name="priority" id="assignPriority"><option>NORMAL</option><option>HIGH</option><option>URGENT</option></select></label>
       <label><span>Target</span><input type="date" name="target_date" value="{{ selected_date_value }}"></label>
       <label><span>Catatan Korlap / Admin</span><textarea name="note" rows="3" placeholder="Akses lokasi, koordinasi, material"></textarea></label>
-      <div class="assign-foot"><button class="primary-btn" type="submit">Assign & Kirim Telegram</button><button class="ghost-btn" type="button" id="assignCancel">Batal</button></div>
+      <label class="notify-choice"><span class="notify-copy"><strong id="notifyLabel">Kirim ke Telegram teknisi</strong><small id="notifyHint">ON · Teknisi menerima order dan tombol progres.</small></span><span class="notify-switch"><input type="checkbox" name="notify_telegram" value="1" id="assignNotify" checked><span class="notify-slider"></span></span></label>
+      <div class="assign-foot"><button class="primary-btn" type="submit" id="assignSubmit">Assign & Kirim Telegram</button><button class="ghost-btn" type="button" id="assignCancel">Batal</button></div>
     </form>
   </div>
 </dialog>
@@ -130,5 +132,12 @@
     assignDialog.showModal();
   }));
   ['assignClose','assignCancel'].forEach(id=>document.getElementById(id).addEventListener('click',()=>assignDialog.close()));
+  const assignNotify=document.getElementById('assignNotify');
+  function updateNotifyMode(){
+    document.getElementById('notifyLabel').textContent=assignNotify.checked?'Kirim ke Telegram teknisi':'Admin/Korlap saja';
+    document.getElementById('notifyHint').textContent=assignNotify.checked?'ON · Teknisi menerima order dan tombol progres.':'OFF · Assignment tersimpan tanpa pesan Telegram.';
+    document.getElementById('assignSubmit').textContent=assignNotify.checked?'Assign & Kirim Telegram':'Assign Tanpa Telegram';
+  }
+  assignNotify.addEventListener('change',updateNotifyMode);updateNotifyMode();
 </script>
 {% endblock %}

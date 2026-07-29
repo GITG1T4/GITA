@@ -3,6 +3,7 @@ import unittest
 from pathlib import Path
 
 import postgres_store
+import web_app
 
 
 class WorkOrderDispatchReconciliationTests(unittest.TestCase):
@@ -23,6 +24,17 @@ class WorkOrderDispatchReconciliationTests(unittest.TestCase):
         self.assertIn('name="order_category"', template)
         self.assertIn('name="crm_order_type"', template)
         self.assertIn("PS Hari Ini", template)
+
+    def test_assignment_notification_can_be_disabled(self):
+        source = inspect.getsource(web_app.work_order_assign)
+        dispatch_template = (Path(__file__).parents[1] / "templates" / "work_orders.html").read_text(encoding="utf-8")
+        detail_template = (Path(__file__).parents[1] / "templates" / "work_order_detail.html").read_text(encoding="utf-8")
+
+        self.assertIn('request.form.get("notify_telegram"', source)
+        self.assertIn("if notify_telegram", source)
+        self.assertIn('name="notify_telegram"', dispatch_template)
+        self.assertIn("Assign Tanpa Telegram", dispatch_template)
+        self.assertIn('name="notify_telegram"', detail_template)
 
 
 if __name__ == "__main__":

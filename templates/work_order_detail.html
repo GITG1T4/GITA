@@ -12,6 +12,7 @@
     .progress-actions{display:grid;grid-template-columns:repeat(3,1fr);gap:9px;margin-top:14px}.progress-actions label{cursor:pointer}
     .progress-actions input{position:absolute;opacity:0;pointer-events:none}.progress-actions span{display:block;padding:11px;border:1px solid var(--line);border-radius:11px;text-align:center;font-size:.75rem;font-weight:900}
     .progress-actions input:checked+span{border-color:var(--accent);background:rgba(34,211,238,.12);color:var(--accent)}
+    .notify-choice{display:flex!important;align-items:center;justify-content:space-between;gap:14px;padding:12px 14px;border:1px solid var(--line);border-radius:13px;background:rgba(9,24,38,.82);cursor:pointer}.notify-copy strong,.notify-copy small{display:block}.notify-copy small{margin-top:3px;color:var(--muted)}.notify-switch{position:relative;width:48px;height:26px;flex:0 0 48px}.notify-switch input{position:absolute;opacity:0}.notify-slider{position:absolute;inset:0;border-radius:999px;background:#334155;transition:.2s}.notify-slider::after{content:"";position:absolute;width:20px;height:20px;left:3px;top:3px;border-radius:50%;background:white;transition:.2s}.notify-switch input:checked+.notify-slider{background:#06b6d4}.notify-switch input:checked+.notify-slider::after{transform:translateX(22px)}
     @media(max-width:760px){.wo-status-pair,.progress-actions{grid-template-columns:1fr}}
 </style>
 <section class="hero-panel work-order-hero">
@@ -96,7 +97,8 @@
             </label>
             <label><span>Target</span><input type="date" name="target_date" value="{{ assignment.target_date or selected_date_value }}"></label>
             <label><span>Catatan Korlap / Helpdesk</span><textarea name="note" rows="4" placeholder="Akses lokasi, koordinasi, kebutuhan material">{{ assignment.note or "" }}</textarea></label>
-            <button type="submit" class="primary-btn">{% if assignment %}Reassign & Kirim Ulang{% else %}Assign & Kirim Telegram{% endif %}</button>
+            <label class="notify-choice"><span class="notify-copy"><strong>Kirim ke Telegram teknisi</strong><small>Matikan untuk menyimpan assignment hanya di Admin/Korlap.</small></span><span class="notify-switch"><input type="checkbox" name="notify_telegram" value="1" checked><span class="notify-slider"></span></span></label>
+            <button type="submit" class="primary-btn">{% if assignment %}Simpan Reassignment{% else %}Simpan Assignment{% endif %}</button>
         </form>
     </article>
 </section>

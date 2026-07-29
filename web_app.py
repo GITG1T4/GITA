@@ -4266,6 +4266,7 @@ def work_order_detail_page(work_order_id: int) -> str:
 def work_order_assign(work_order_id: int) -> Any:
     main_technician_id = request.form.get("main_technician_id", "").strip()
     partner_technician_id = request.form.get("partner_technician_id", "").strip()
+    notify_telegram = request.form.get("notify_telegram", "").strip() == "1"
     if not main_technician_id.isdigit():
         flash("Pilih teknisi utama terlebih dahulu.", "error")
         return redirect(url_for("work_order_detail_page", work_order_id=work_order_id))
@@ -4279,8 +4280,17 @@ def work_order_assign(work_order_id: int) -> Any:
             target_date=request.form.get("target_date", ""),
             note=request.form.get("note", ""),
         )
-        notify_result = send_work_order_assignment_notification(int(assignment["id"]))
-        if notify_result.get("sent"):
+        notify_result = (
+            send_work_order_assignment_notification(int(assignment["id"]))
+            if notify_telegram
+            else {"sent": 0, "skipped": True}
+        )
+        if not notify_telegram:
+            flash(
+                "WO berhasil di-assign untuk kontrol Admin/Korlap tanpa notifikasi Telegram.",
+                "success",
+            )
+        elif notify_result.get("sent"):
             flash(
                 f"WO berhasil di-assign dan dikirim ke {notify_result['sent']} akun Telegram.",
                 "success",
@@ -4293,7 +4303,8 @@ def work_order_assign(work_order_id: int) -> Any:
         log_web_action(
             "WORK_ORDER_ASSIGN",
             "SUCCESS",
-            f"work_order_id={work_order_id}; assignment_id={assignment['id']}; sent={notify_result.get('sent', 0)}",
+            f"work_order_id={work_order_id}; assignment_id={assignment['id']}; "
+            f"notify_telegram={int(notify_telegram)}; sent={notify_result.get('sent', 0)}",
         )
     except Exception as exc:
         app.logger.exception("Assign work order gagal")
