@@ -5624,6 +5624,89 @@ def fetch_work_order_progress_by_flag(report_date: Any = None) -> list[dict[str,
             return [dict(zip(columns, row)) for row in cur.fetchall()]
 
 
+def fetch_work_order_progress_by_sa_sto(report_date: Any = None) -> list[dict[str, Any]]:
+    """Aggregate canonical active backlog and daily PS by Service Area and STO."""
+    if not is_read_enabled():
+        return []
+    schema = _schema_name()
+    target = _parse_optional_date(report_date) or date.today()
+    with _connect() as conn:
+        with conn.cursor() as cur:
+            cur.execute(
+                sql.SQL(
+                    """
+                    select
+                        co.service_area,
+                        co.sto,
+                        count(*) filter (where co.final_status = 'STARTWORK')::int as saldo,
+                        count(*) filter (where co.final_status = 'STARTWORK' and a.id is null)::int as unassigned,
+                        count(*) filter (where co.final_status = 'STARTWORK' and a.status = 'ASSIGNED')::int as assigned,
+                        count(*) filter (where co.final_status = 'STARTWORK' and a.status = 'ACCEPTED')::int as accepted,
+                        count(*) filter (where co.final_status = 'STARTWORK' and a.status = 'OTW')::int as otw,
+                        count(*) filter (where co.final_status = 'STARTWORK' and a.status = 'ON_SITE')::int as on_site,
+                        count(*) filter (where co.final_status = 'STARTWORK' and a.status = 'PROGRESS')::int as in_progress,
+                        count(*) filter (
+                            where co.final_status = 'STARTWORK'
+                              and a.status in ('BLOCKED','QUEUE','REJECTED')
+                        )::int as kendala,
+                        count(*) filter (where co.final_status = 'STARTWORK' and a.status = 'AHR_DONE')::int as done_ahr,
+                        count(*) filter (
+                            where co.final_status = 'COMPWORK' and co.ps_at::date = %s
+                        )::int as ps
+                    from {}.reporting_canonical_orders co
+                    left join {}.work_orders wo on wo.order_key = co.work_order_no
+                    left join {}.work_order_assignments a
+                      on a.id = wo.latest_assignment_id and a.active is true
+                    where co.order_prefix in ('AO','MO','PDA','SC')
+                      and co.service_area in ('SA PALANGKARAYA','SA MUARA TEWEH')
+                      and (
+                        co.final_status = 'STARTWORK'
+                        or (co.final_status = 'COMPWORK' and co.ps_at::date = %s)
+                      )
+                    group by 1,2
+                    order by
+                      case co.service_area when 'SA PALANGKARAYA' then 1 else 2 end,
+                      co.sto
+                    """
+                ).format(sql.Identifier(schema), sql.Identifier(schema), sql.Identifier(schema)),
+                (target, target),
+            )
+            columns = [desc.name for desc in cur.description]
+            return [dict(zip(columns, row)) for row in cur.fetchall()]
+
+
+def fetch_work_order_ps_by_technician(report_date: Any = None) -> list[dict[str, Any]]:
+    """Daily COMPWORK counts used in individual technician hierarchy."""
+    if not is_read_enabled():
+        return []
+    schema = _schema_name()
+    target = _parse_optional_date(report_date) or date.today()
+    with _connect() as conn:
+        with conn.cursor() as cur:
+            cur.execute(
+                sql.SQL(
+                    """
+                    select
+                        service_area,
+                        technician_nik,
+                        max(technician_name) as technician_name,
+                        count(*)::int as ps
+                    from {}.reporting_canonical_orders
+                    where final_status = 'COMPWORK'
+                      and ps_at::date = %s
+                      and order_prefix in ('AO','MO','PDA','SC')
+                      and service_area in ('SA PALANGKARAYA','SA MUARA TEWEH')
+                      and coalesce(technician_nik, '') <> ''
+                    group by 1,2
+                    order by 1,3
+                    """
+                ).format(sql.Identifier(schema)),
+                (target,),
+            )
+            columns = [desc.name for desc in cur.description]
+            return [dict(zip(columns, row)) for row in cur.fetchall()]
+
+
 def get_work_order_detail(work_order_id: int) -> dict[str, Any] | None:
     if not is_read_enabled():
         return None

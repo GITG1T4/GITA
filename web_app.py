@@ -4160,7 +4160,7 @@ def work_orders_page() -> str:
         page_number = max(1, int(request.args.get("page", "1") or "1"))
     except ValueError:
         page_number = 1
-    offset = (page_number - 1) * limit
+    offset = 0
     warnings: list[str] = []
     try:
         work_orders = postgres_store.fetch_work_orders(
@@ -4177,11 +4177,13 @@ def work_orders_page() -> str:
             order_category=order_category,
             crm_order_type=crm_order_type,
             technician_id=int(technician_id) if technician_id.isdigit() else None,
-            limit=limit,
+            limit=500,
             offset=offset,
         )
         filter_options = postgres_store.fetch_work_order_filter_options()
         progress_by_flag = postgres_store.fetch_work_order_progress_by_flag(today_value)
+        progress_by_sa_sto = postgres_store.fetch_work_order_progress_by_sa_sto(today_value)
+        ps_by_technician = postgres_store.fetch_work_order_ps_by_technician(today_value)
         technicians = postgres_store.fetch_active_technicians()
     except Exception as exc:
         app.logger.warning("Work order queue belum tersedia", exc_info=True)
@@ -4189,17 +4191,79 @@ def work_orders_page() -> str:
         work_orders = {"rows": [], "total": 0, "summary": {}, "limit": limit, "offset": offset}
         filter_options = {}
         progress_by_flag = []
+        progress_by_sa_sto = []
+        ps_by_technician = []
         technicians = []
     total = int(work_orders.get("total") or 0)
     roadmap_saldo = sum(int(row.get("saldo_active") or 0) for row in progress_by_flag)
     roadmap_ps = sum(int(row.get("ps_today") or 0) for row in progress_by_flag)
     work_orders.setdefault("summary", {})["ps_today"] = roadmap_ps
+
+    metric_keys = (
+        "saldo", "unassigned", "assigned", "accepted", "otw",
+        "on_site", "in_progress", "kendala", "done_ahr", "ps",
+    )
+    sa_progress_sections: list[dict[str, Any]] = []
+    branch_total = {key: 0 for key in metric_keys}
+    for service_area in ("SA PALANGKARAYA", "SA MUARA TEWEH"):
+        sto_rows = [row for row in progress_by_sa_sto if row.get("service_area") == service_area]
+        subtotal = {key: sum(int(row.get(key) or 0) for row in sto_rows) for key in metric_keys}
+        for key in metric_keys:
+            branch_total[key] += subtotal[key]
+        sa_progress_sections.append(
+            {"service_area": service_area, "rows": sto_rows, "total": subtotal}
+        )
+
+    ps_lookup = {
+        (str(row.get("service_area") or ""), str(row.get("technician_nik") or "")): int(row.get("ps") or 0)
+        for row in ps_by_technician
+    }
+    individual_sections: list[dict[str, Any]] = []
+    for service_area in ("SA PALANGKARAYA", "SA MUARA TEWEH"):
+        groups: dict[str, dict[str, Any]] = {}
+        for row in work_orders.get("rows") or []:
+            if row.get("service_area") != service_area:
+                continue
+            nik = str(row.get("main_technician_nik") or "")
+            name = str(row.get("main_technician_name") or "BELUM ASSIGN")
+            key = nik or "UNASSIGNED"
+            group = groups.setdefault(
+                key,
+                {"nik": nik, "name": name, "orders": [], "ps": ps_lookup.get((service_area, nik), 0)},
+            )
+            group["orders"].append(row)
+        for (ps_sa, nik), ps_count in ps_lookup.items():
+            if ps_sa != service_area or nik in groups:
+                continue
+            ps_row = next(
+                (
+                    item for item in ps_by_technician
+                    if item.get("service_area") == service_area and str(item.get("technician_nik") or "") == nik
+                ),
+                {},
+            )
+            groups[nik] = {
+                "nik": nik,
+                "name": str(ps_row.get("technician_name") or nik),
+                "orders": [],
+                "ps": ps_count,
+            }
+        ordered_groups = sorted(
+            groups.values(),
+            key=lambda item: (item["name"] == "BELUM ASSIGN", item["name"]),
+        )
+        individual_sections.append({"service_area": service_area, "technicians": ordered_groups})
+
     return render_template(
         "work_orders.html",
         **page,
         work_orders=work_orders,
         filter_options=filter_options,
         progress_by_flag=progress_by_flag,
+        sa_progress_sections=sa_progress_sections,
+        branch_progress_total=branch_total,
+        individual_sections=individual_sections,
+        monitoring_last_update=datetime.now(bot.LOCAL_TIMEZONE).strftime("%d/%m/%Y %H:%M:%S"),
         dispatch_reconciliation={
             "saldo_canonical": roadmap_saldo,
             "queue_total": total,

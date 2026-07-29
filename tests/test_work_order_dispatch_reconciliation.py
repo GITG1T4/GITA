@@ -15,15 +15,26 @@ class WorkOrderDispatchReconciliationTests(unittest.TestCase):
         self.assertIn("co.order_prefix in ('AO','MO','PDA','SC')", source)
         self.assertIn("co.order_category", source)
 
-    def test_dispatch_template_exposes_flags_and_progress_roadmap(self):
+    def test_dispatch_template_exposes_hierarchical_progress_monitoring(self):
         template = (Path(__file__).parents[1] / "templates" / "work_orders.html").read_text(encoding="utf-8")
 
-        self.assertIn("Roadmap Progress per Flag Order", template)
+        self.assertIn("RINGKASAN TINDAKAN PER SA &amp; STO", template)
+        self.assertIn("DETAIL PROGRESS INDIVIDUAL TEKNISI", template)
+        self.assertIn("BRANCH PALANGKARAYA", template)
+        self.assertIn("DONE AHR", template)
+        self.assertIn("hierarchy-toggle", template)
         self.assertIn('name="order_prefix"', template)
         self.assertIn('name="product"', template)
         self.assertIn('name="order_category"', template)
         self.assertIn('name="crm_order_type"', template)
-        self.assertIn("PS Hari Ini", template)
+
+    def test_hierarchy_aggregates_canonical_orders_by_sa_and_sto(self):
+        source = inspect.getsource(postgres_store.fetch_work_order_progress_by_sa_sto)
+
+        self.assertIn("reporting_canonical_orders co", source)
+        self.assertIn("group by 1,2", source)
+        self.assertIn("co.final_status = 'STARTWORK'", source)
+        self.assertIn("co.final_status = 'COMPWORK'", source)
 
     def test_assignment_notification_can_be_disabled(self):
         source = inspect.getsource(web_app.work_order_assign)
