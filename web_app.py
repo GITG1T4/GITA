@@ -4191,12 +4191,20 @@ def work_orders_page() -> str:
         progress_by_flag = []
         technicians = []
     total = int(work_orders.get("total") or 0)
+    roadmap_saldo = sum(int(row.get("saldo_active") or 0) for row in progress_by_flag)
+    roadmap_ps = sum(int(row.get("ps_today") or 0) for row in progress_by_flag)
+    work_orders.setdefault("summary", {})["ps_today"] = roadmap_ps
     return render_template(
         "work_orders.html",
         **page,
         work_orders=work_orders,
         filter_options=filter_options,
         progress_by_flag=progress_by_flag,
+        dispatch_reconciliation={
+            "saldo_canonical": roadmap_saldo,
+            "queue_total": total,
+            "is_aligned": roadmap_saldo == total,
+        },
         technicians=technicians,
         data_warnings=warnings,
         filters={

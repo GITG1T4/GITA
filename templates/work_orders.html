@@ -42,7 +42,7 @@
     <article class="dispatch-kpi"><span>Accepted / OTW</span><strong>{{ (summary.accepted or 0) + (summary.otw or 0) }}</strong></article>
     <article class="dispatch-kpi"><span>In Progress</span><strong>{{ (summary.on_site or 0) + (summary.progress or 0) }}</strong></article>
     <article class="dispatch-kpi danger"><span>Kendala</span><strong>{{ summary.needs_followup or 0 }}</strong></article>
-    <article class="dispatch-kpi success"><span>Done AHR / COMPWORK</span><strong>{{ summary.ahr_done or 0 }} <small>/ {{ summary.compwork or 0 }}</small></strong></article>
+    <article class="dispatch-kpi success"><span>Done AHR / PS Hari Ini</span><strong>{{ summary.ahr_done or 0 }} <small>/ {{ summary.ps_today or 0 }}</small></strong></article>
   </section>
 
   <section class="surface-card" id="dispatchFilter">
@@ -81,7 +81,7 @@
   </section>
 
   <section class="surface-card">
-    <div class="section-heading"><div><div class="eyebrow">Operational Queue</div><h3>Antrean Work Order</h3></div><span class="pill">{{ work_orders.total or 0 }} order</span></div>
+    <div class="section-heading"><div><div class="eyebrow">Operational Queue</div><h3>Antrean Work Order</h3></div><div class="dispatch-actions"><span class="pill">{{ work_orders.total or 0 }} order</span><span class="pill">{% if dispatch_reconciliation.is_aligned %}✓ Lurus dengan SALDO{% else %}⚠ Selisih {{ dispatch_reconciliation.saldo_canonical - dispatch_reconciliation.queue_total }}{% endif %}</span></div></div>
     <div class="table-wrap"><table class="dispatch-table"><thead><tr><th>Order ID</th><th>Flag / Produk</th><th>SA / STO</th><th>MANJA</th><th>Status Real Teknisi</th><th>Final Status</th><th>Teknisi</th><th>SLA / Update</th><th>Aksi</th></tr></thead>
       <tbody>{% for row in work_orders.rows %}
       <tr>
