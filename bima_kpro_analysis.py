@@ -1088,15 +1088,23 @@ def build_bima_kpro_report(
 
     productivity_full = Counter()
     productivity_shared = Counter()
+    productivity_names: dict[str, str] = {}
     for rec in ps_records:
-        technicians = _split_technicians(rec["technician"])
-        share = 1 / max(1, len(technicians))
-        for technician in technicians:
-            productivity_full[technician] += 1
-            productivity_shared[technician] += share
+        technician_nik = str(rec.get("technician_nik") or "").strip()
+        if not technician_nik:
+            continue
+        technician_name = str(rec.get("technician") or "").strip() or technician_nik
+        productivity_names.setdefault(technician_nik, technician_name)
+        productivity_full[technician_nik] += 1
+        productivity_shared[technician_nik] += 1
     productivity_rows = [
-        {"technician": name, "full_count": int(count), "shared_credit": round(productivity_shared[name], 2)}
-        for name, count in productivity_full.most_common(20)
+        {
+            "technician_nik": nik,
+            "technician": productivity_names.get(nik) or nik,
+            "full_count": int(count),
+            "shared_credit": round(productivity_shared[nik], 2),
+        }
+        for nik, count in productivity_full.most_common(20)
     ]
     dashboard = _build_dashboard_view(re_records, ps_records, target=target, target_rate=target_rate)
     saldo_by_sto = Counter(rec.get("sto") or "UNKNOWN" for rec in saldo_wo_records)
@@ -1155,14 +1163,20 @@ def build_bima_kpro_report(
         })
     top_saldo_sto = saldo_by_sto.most_common(3)
     saldo_unmapped = sum(rec.get("mapping_status") != "TERMAPPING" for rec in saldo_wo_records)
-    top_sto_card = {
-        "title": "TOP 3 STO SALDO WO",
-        "value": len(saldo_wo_records),
+    top_productivity = productivity_rows[:3]
+    top_productivity_card = {
+        "title": "TOP 3 PRODUKTIVITAS TEKNISI",
+        "value": sum(row["full_count"] for row in top_productivity),
         "accent": "orange",
-        "subtitle": "Grand Total SALDO WO · tiga STO terbesar di bawah",
+        "subtitle": "COMPWORK tanggal terpilih · berdasarkan NIK teknisi",
         "parts": [
-            {"label": sto, "sto": sto, "value": value, "percent": 0.0}
-            for sto, value in top_saldo_sto
+            {
+                "label": row["technician"],
+                "technician_nik": row["technician_nik"],
+                "value": row["full_count"],
+                "percent": 0.0,
+            }
+            for row in top_productivity
         ],
     }
     manja_card_index = next(
@@ -1170,9 +1184,9 @@ def build_bima_kpro_report(
         None,
     )
     if manja_card_index is not None:
-        dashboard["cards"][manja_card_index] = top_sto_card
+        dashboard["cards"][manja_card_index] = top_productivity_card
     else:
-        dashboard["cards"].append(top_sto_card)
+        dashboard["cards"].append(top_productivity_card)
     dashboard["cards"].append(
         {
             "title": "SALDO WO",
@@ -1181,6 +1195,10 @@ def build_bima_kpro_report(
             "subtitle": "STARTWORK · mengikuti filter aktif · lintas tanggal",
             "percent": 0.0,
             "hide_percent": True,
+            "parts": [
+                {"label": sto, "sto": sto, "value": value, "percent": 0.0}
+                for sto, value in top_saldo_sto
+            ],
         }
     )
 
@@ -1258,6 +1276,7 @@ def select_bima_kpro_detail_rows(
     area: str = "",
     manja: str = "",
     re_period: str = "",
+    technician_nik: str = "",
 ) -> list[dict[str, Any]]:
     """Select and serialize the orders behind a dashboard metric."""
     target = report["date"]
@@ -1267,6 +1286,7 @@ def select_bima_kpro_detail_rows(
     wanted_detail_area = _norm_text(area)
     wanted_manja = _norm_text(manja)
     wanted_re_period = _norm_text(re_period).replace(" ", "_")
+    wanted_technician_nik = str(technician_nik or "").strip().casefold()
     rows: list[dict[str, Any]] = []
 
     saldo_metrics = {
@@ -1286,6 +1306,8 @@ def select_bima_kpro_detail_rows(
         if wanted_manja and rec.get("manja") != wanted_manja:
             continue
         if wanted_re_period and _re_period_key(rec.get("re_at")) != wanted_re_period:
+            continue
+        if wanted_technician_nik and str(rec.get("technician_nik") or "").strip().casefold() != wanted_technician_nik:
             continue
 
         is_re = _date_matches(rec.get("re_at"), target)
@@ -1310,6 +1332,7 @@ def select_bima_kpro_detail_rows(
             "PS": is_ps,
             "PS_HI": is_ps,
             "PS_RE": is_ps,
+            "TECHNICIAN_PRODUCTIVITY": is_ps,
             "ESTIMASI": is_ps or is_potential,
             "SALDO_WO": True,
             "SALDO_WO_AGE_1_3": 1 <= int(rec.get("overdue_days") or 0) <= 3,

@@ -5887,3 +5887,320 @@ def health_check() -> dict[str, Any]:
     except Exception as exc:
         result["error"] = str(exc)
     return result
+
+
+def refresh_bima_kpro_reporting_canonical() -> dict[str, int]:
+    """Build the read-optimized canonical report tables after source synchronization."""
+    if not is_write_enabled():
+        return {"canonical_orders": 0, "daily_aggregates": 0, "productivity_rows": 0}
+
+    from bima_kpro_analysis import build_bima_kpro_report
+
+    source_rows = fetch_latest_integration_data_rows(
+        ["BIMA", "WFM", "WFM_DOWNLOAD", "KPRO", "KPRO_ENDSTATE"],
+        limit=50000,
+    )
+    bima_rows = [
+        row for row in source_rows
+        if str(row.get("integration") or "").strip().upper() in {"BIMA", "WFM", "WFM_DOWNLOAD"}
+    ]
+    kpro_rows = [
+        row for row in source_rows
+        if str(row.get("integration") or "").strip().upper() in {"KPRO", "KPRO_ENDSTATE"}
+    ]
+    report = build_bima_kpro_report(
+        bima_rows,
+        kpro_rows,
+        transaction="ALL",
+        product="ALL",
+        crm_order_type="ALL",
+        order_category="ALL",
+    )
+    records_by_id: dict[str, dict[str, Any]] = {}
+    for record in [*report.get("detail_records", []), *report.get("saldo_wo_records", [])]:
+        canonical_id = str(record.get("canonical_id") or record.get("key") or "").strip()
+        if canonical_id:
+            records_by_id[canonical_id] = record
+
+    schema = _schema_name()
+    values = []
+    for canonical_id, record in records_by_id.items():
+        raw_payload = record.get("raw") if isinstance(record.get("raw"), dict) else {}
+        values.append(
+            (
+                canonical_id,
+                str(record.get("work_order_no") or ""),
+                str(record.get("sc_order") or ""),
+                str(record.get("track_order") or ""),
+                str(record.get("source") or ""),
+                str(record.get("source_status") or ""),
+                str(record.get("service_area") or ""),
+                str(record.get("sto") or ""),
+                str(record.get("area") or ""),
+                str(record.get("status") or ""),
+                str(record.get("transaction") or ""),
+                str(record.get("product") or ""),
+                str(record.get("crm_order_type") or ""),
+                str(record.get("order_prefix") or ""),
+                str(record.get("order_category") or ""),
+                record.get("re_at"),
+                record.get("ps_at"),
+                record.get("schedule_at"),
+                str(record.get("technician_nik") or ""),
+                str(record.get("technician") or ""),
+                str(record.get("customer") or ""),
+                str(record.get("error") or ""),
+                str(record.get("kpro_suberrorcode") or ""),
+                str(record.get("kpro_technician_note") or ""),
+                str(record.get("measurement") or ""),
+                str(record.get("activity") or ""),
+                str(record.get("engineer_memo") or ""),
+                str(record.get("evidence") or ""),
+                list(record.get("data_conflicts") or []),
+                json.dumps(raw_payload, default=str),
+            )
+        )
+
+    with _connect() as conn:
+        with conn.cursor() as cur:
+            cur.execute(
+                "select set_config('statement_timeout', %s, true)",
+                (str(max(_env_int("DB_BULK_STATEMENT_TIMEOUT_SECONDS", 180000), 180000)),),
+            )
+            cur.execute(sql.SQL("truncate table {}.reporting_canonical_orders").format(sql.Identifier(schema)))
+            if values:
+                cur.executemany(
+                    sql.SQL(
+                        """
+                        insert into {}.reporting_canonical_orders (
+                            canonical_order_id, work_order_no, sc_order, track_order,
+                            source, source_status, service_area, sto, area, final_status,
+                            transaction_type, product, crm_order_type, order_prefix,
+                            order_category, re_at, ps_at, schedule_at, technician_nik,
+                            technician_name, customer, kendala, suberrorcode,
+                            technician_note, measurement, activity, engineer_memo,
+                            evidence, data_conflicts, raw_payload
+                        ) values (
+                            %s,%s,%s,%s,%s,%s,%s,%s,%s,%s,
+                            %s,%s,%s,%s,%s,%s,%s,%s,%s,%s,
+                            %s,%s,%s,%s,%s,%s,%s,%s,%s,%s::jsonb
+                        )
+                        """
+                    ).format(sql.Identifier(schema)),
+                    values,
+                )
+            cur.execute(sql.SQL("truncate table {}.reporting_daily_aggregates").format(sql.Identifier(schema)))
+            cur.execute(
+                sql.SQL(
+                    """
+                    insert into {}.reporting_daily_aggregates (
+                        report_date, service_area, sto, transaction_type, product,
+                        crm_order_type, order_category, re_count, ps_count,
+                        wfm_count, potential_count
+                    )
+                    select coalesce(re_at::date, ps_at::date), service_area, sto,
+                           transaction_type, product, crm_order_type, order_category,
+                           count(*) filter (where re_at is not null)::int,
+                           count(*) filter (where final_status = 'COMPWORK' and ps_at is not null)::int,
+                           count(*) filter (where final_status in ('WORKFAIL','CANCLWORK'))::int,
+                           count(*) filter (where final_status in ('INSTCOMP','ACTCOMP','VALSTART','VALCOMP'))::int
+                    from {}.reporting_canonical_orders
+                    where coalesce(re_at::date, ps_at::date) is not null
+                    group by 1,2,3,4,5,6,7
+                    """
+                ).format(sql.Identifier(schema), sql.Identifier(schema))
+            )
+            cur.execute(sql.SQL("truncate table {}.reporting_technician_productivity_daily").format(sql.Identifier(schema)))
+            cur.execute(
+                sql.SQL(
+                    """
+                    insert into {}.reporting_technician_productivity_daily (
+                        report_date, technician_nik, technician_name, order_category,
+                        transaction_type, product, crm_order_type, service_area, sto,
+                        compwork_count
+                    )
+                    select ps_at::date, technician_nik, max(technician_name),
+                           order_category, transaction_type, product, crm_order_type,
+                           service_area, sto, count(*)::int
+                    from {}.reporting_canonical_orders
+                    where final_status = 'COMPWORK'
+                      and ps_at is not null
+                      and technician_nik <> ''
+                    group by 1,2,4,5,6,7,8,9
+                    """
+                ).format(sql.Identifier(schema), sql.Identifier(schema))
+            )
+            cur.execute(sql.SQL("select count(*) from {}.reporting_daily_aggregates").format(sql.Identifier(schema)))
+            daily_count = int(cur.fetchone()[0])
+            cur.execute(sql.SQL("select count(*) from {}.reporting_technician_productivity_daily").format(sql.Identifier(schema)))
+            productivity_count = int(cur.fetchone()[0])
+    return {
+        "canonical_orders": len(values),
+        "daily_aggregates": daily_count,
+        "productivity_rows": productivity_count,
+    }
+
+
+def fetch_bima_kpro_reporting_details(
+    *,
+    report_date: date,
+    metric: str,
+    transactions: list[str],
+    products: list[str],
+    crm_order_types: list[str],
+    order_categories: list[str],
+    service_area: str = "",
+    sto: str = "",
+    area: str = "",
+    manja: str = "",
+    re_period: str = "",
+    technician_nik: str = "",
+    search: str = "",
+    page: int = 1,
+    per_page: int = 10,
+    sort_key: str = "date_created",
+    sort_order: str = "desc",
+) -> dict[str, Any] | None:
+    """Query a detail page without rebuilding the complete report in Python."""
+    if not is_read_enabled():
+        return None
+    schema = _schema_name()
+    metric_key = str(metric or "RE_HI").strip().upper().replace(" ", "_")
+    conditions: list[sql.Composable] = []
+    params: list[Any] = []
+
+    if metric_key.startswith("SALDO_WO"):
+        conditions.append(sql.SQL("final_status = 'STARTWORK'"))
+        if metric_key == "SALDO_WO_AGE_1_3":
+            conditions.append(sql.SQL("(%s - schedule_at::date) between 1 and 3"))
+            params.append(report_date)
+        elif metric_key == "SALDO_WO_AGE_4_7":
+            conditions.append(sql.SQL("(%s - schedule_at::date) between 4 and 7"))
+            params.append(report_date)
+        elif metric_key == "SALDO_WO_AGE_GT_7":
+            conditions.append(sql.SQL("(%s - schedule_at::date) > 7"))
+            params.append(report_date)
+    elif metric_key == "TECHNICIAN_PRODUCTIVITY":
+        conditions.append(sql.SQL("final_status = 'COMPWORK' and ps_at::date = %s"))
+        params.append(report_date)
+    elif metric_key in {"PS", "PS_HI", "PS_RE"}:
+        conditions.append(sql.SQL("final_status = 'COMPWORK' and ps_at::date = %s"))
+        params.append(report_date)
+    elif metric_key == "WFM":
+        conditions.append(sql.SQL("re_at::date = %s and final_status in ('WORKFAIL','CANCLWORK')"))
+        params.append(report_date)
+    elif metric_key.startswith("FINAL_STATUS_"):
+        conditions.append(sql.SQL("re_at::date = %s and final_status = %s"))
+        params.extend([report_date, metric_key.removeprefix("FINAL_STATUS_")])
+    else:
+        conditions.append(sql.SQL("re_at::date = %s"))
+        params.append(report_date)
+
+    def add_multi(column: str, values: list[str]) -> None:
+        clean = [str(value).strip().upper() for value in values if str(value).strip() and str(value).strip().upper() != "ALL"]
+        if clean:
+            conditions.append(sql.SQL("upper({}) = any(%s)").format(sql.Identifier(column)))
+            params.append(clean)
+
+    add_multi("transaction_type", transactions)
+    add_multi("product", products)
+    add_multi("crm_order_type", crm_order_types)
+    add_multi("order_category", order_categories)
+    for column, value in (("service_area", service_area), ("sto", sto), ("area", area), ("technician_nik", technician_nik)):
+        if str(value or "").strip():
+            conditions.append(sql.SQL("upper({}) = %s").format(sql.Identifier(column)))
+            params.append(str(value).strip().upper())
+    if str(manja or "").strip():
+        manja_key = str(manja).strip().upper()
+        manja_condition = {
+            "H-": "schedule_at::date < %s",
+            "HI": "schedule_at::date = %s",
+            "H+": "schedule_at::date = %s + 1",
+            "H++": "schedule_at::date = %s + 2",
+            "H+++ DAN SETERUSNYA": "schedule_at::date > %s + 2",
+        }.get(manja_key)
+        if manja_condition:
+            conditions.append(sql.SQL(manja_condition))
+            params.append(report_date)
+    if search.strip():
+        conditions.append(
+            sql.SQL(
+                """
+                concat_ws(' ', canonical_order_id, work_order_no, sc_order, track_order,
+                          service_area, sto, area, final_status, technician_nik,
+                          technician_name, customer, kendala, suberrorcode, activity)
+                ilike %s
+                """
+            )
+        )
+        params.append(f"%{search.strip()}%")
+
+    sort_map = {
+        "order_no": "canonical_order_id",
+        "source": "source_status",
+        "service_area": "service_area",
+        "sto": "sto",
+        "area": "area",
+        "final_status": "final_status",
+        "date_created": "re_at",
+        "date_modified": "ps_at",
+        "schedule_date": "schedule_at",
+        "technician": "technician_name",
+        "customer": "customer",
+    }
+    sort_column = sort_map.get(sort_key, "re_at")
+    direction = sql.SQL("ASC") if str(sort_order).lower() == "asc" else sql.SQL("DESC")
+    safe_page = max(1, int(page))
+    safe_per_page = max(10, min(50000, int(per_page)))
+    offset = (safe_page - 1) * safe_per_page
+    where_sql = sql.SQL(" and ").join(conditions) if conditions else sql.SQL("true")
+
+    with _connect() as conn:
+        with conn.cursor() as cur:
+            cur.execute(
+                sql.SQL(
+                    """
+                    select canonical_order_id as order_no, work_order_no, sc_order, track_order,
+                           coalesce(nullif(source_status,''), source) as source,
+                           service_area, sto, area, final_status, transaction_type as transaction,
+                           product, crm_order_type, order_prefix, order_category,
+                           to_char(re_at, 'DD/MM/YYYY HH24:MI:SS') as date_created,
+                           to_char(ps_at, 'DD/MM/YYYY HH24:MI:SS') as date_modified,
+                           to_char(schedule_at, 'DD/MM/YYYY HH24:MI:SS') as schedule_date,
+                           case when schedule_at is null then ''
+                                when schedule_at::date < %s then 'H-'
+                                when schedule_at::date = %s then 'HI'
+                                when schedule_at::date = %s + 1 then 'H+'
+                                when schedule_at::date = %s + 2 then 'H++'
+                                else 'H+++ DAN SETERUSNYA' end as manja,
+                           greatest(0, %s - schedule_at::date) as overdue_days,
+                           technician_name as technician, technician_nik, customer,
+                           kendala, suberrorcode, technician_note as catatan_teknisi,
+                           measurement, activity, engineer_memo, evidence,
+                           array_to_string(data_conflicts, ', ') as data_conflicts,
+                           count(*) over()::int as _total
+                    from {}.reporting_canonical_orders
+                    where {}
+                    order by {} {} nulls last
+                    limit %s offset %s
+                    """
+                ).format(
+                    sql.Identifier(schema),
+                    where_sql,
+                    sql.Identifier(sort_column),
+                    direction,
+                ),
+                [report_date, report_date, report_date, report_date, report_date, *params, safe_per_page, offset],
+            )
+            columns = [desc.name for desc in cur.description]
+            rows = [dict(zip(columns, row)) for row in cur.fetchall()]
+            total = int(rows[0].pop("_total", 0)) if rows else 0
+    page_count = max(1, (total + safe_per_page - 1) // safe_per_page)
+    return {
+        "rows": rows,
+        "total": total,
+        "page": min(safe_page, page_count),
+        "page_count": page_count,
+        "per_page": safe_per_page,
+        "facets": {},
+    }

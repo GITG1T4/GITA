@@ -4399,8 +4399,9 @@ def persist_integration_values_to_db(
             if str(integration or "").strip().upper() in {"KPRO", "WFM", "BIMA"}:
                 try:
                     postgres_store.sync_work_orders_from_sources()
+                    postgres_store.refresh_bima_kpro_reporting_canonical()
                 except Exception as sync_exc:
-                    logger.warning("Gagal refresh work_orders setelah %s", integration, exc_info=sync_exc)
+                    logger.warning("Gagal refresh work_orders/reporting canonical setelah %s", integration, exc_info=sync_exc)
         return {"enabled": True, "run_id": run_id, "rows_written": written}
     except Exception as exc:
         mark_db_write_error(exc, f"{integration} PostgreSQL ArenHost")

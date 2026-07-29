@@ -266,10 +266,9 @@ class DailyReportTests(unittest.TestCase):
             order_category="SC — INDIBIZ",
         )
         saldo_card = next(card for card in report["dashboard_cards"] if card["title"] == "SALDO WO")
-        top_card = next(card for card in report["dashboard_cards"] if card["title"] == "TOP 3 STO SALDO WO")
         self.assertEqual(report["dashboard_totals"]["re_total"], 1)
         self.assertEqual(saldo_card["value"], 1)
-        self.assertEqual(top_card["value"], 1)
+        self.assertEqual([(part["sto"], part["value"]) for part in saldo_card["parts"]], [("KRI", 1)])
         self.assertEqual(report["saldo_mapping_audit"]["total"], 1)
         self.assertEqual(report["manja_age"], {"1-3 hari": 1, "4-7 hari": 0, ">7 hari": 0})
         self.assertEqual([row["work_order_no"] for row in select_bima_kpro_detail_rows(report, metric="SALDO_WO")], ["SC-ACTIVE"])
@@ -607,7 +606,7 @@ class DailyReportTests(unittest.TestCase):
         self.assertEqual(len(details), 1)
         self.assertTrue(details[0]["source"].startswith("KPRO"))
 
-    def test_manja_card_is_replaced_by_top_three_saldo_wo_sto(self):
+    def test_manja_card_is_replaced_by_top_three_productivity_and_saldo_keeps_top_sto(self):
         kpro = [
             _row(WONUM=f"WO-{index}", SCORDERNO=f"X-AO-{index}_{index}", CRMORDERTYPE="CREATE", FINAL_STATUS="STARTWORK", PRODUCT="INDIHOME", STO=sto, DATECREATED="01/01/2026")
             for index, sto in enumerate(["PLK", "PLK", "PYM", "KSO", "KSO", "KSO", "KKN"], start=1)
@@ -615,10 +614,31 @@ class DailyReportTests(unittest.TestCase):
         report = build_bima_kpro_report([], kpro, report_date="15/07/2026")
         titles = [card["title"] for card in report["dashboard_cards"]]
         self.assertNotIn("MANJA", titles)
-        top_card = next(card for card in report["dashboard_cards"] if card["title"] == "TOP 3 STO SALDO WO")
-        self.assertEqual(top_card["value"], 7)
-        self.assertEqual([(part["sto"], part["value"]) for part in top_card["parts"]], [("KSO", 3), ("PLK", 2), ("PYM", 1)])
+        top_card = next(card for card in report["dashboard_cards"] if card["title"] == "TOP 3 PRODUKTIVITAS TEKNISI")
+        saldo_card = next(card for card in report["dashboard_cards"] if card["title"] == "SALDO WO")
+        self.assertEqual(top_card["value"], 0)
+        self.assertEqual([(part["sto"], part["value"]) for part in saldo_card["parts"]], [("KSO", 3), ("PLK", 2), ("PYM", 1)])
         self.assertEqual(len(select_bima_kpro_detail_rows(report, metric="SALDO_WO", sto="KSO")), 3)
+
+    def test_productivity_groups_compwork_by_nik_and_supports_drilldown(self):
+        kpro = [
+            _row(WONUM=f"WO-{index}", SCORDERNO=f"X-{prefix}{index}_{index}", CRMORDERTYPE=crm, FINAL_STATUS="COMPWORK", PRODUCT=product, STO="PLK", DATECREATED="28/07/2026", DATEMODIFIED="28/07/2026", NIK=nik, TEKNISI=name)
+            for index, (prefix, crm, product, nik, name) in enumerate(
+                [
+                    ("AO", "CREATE", "INDIHOME", "111", "TEKNISI SATU"),
+                    ("MO", "MODIFY", "INDIHOME", "111", "TEKNISI SATU"),
+                    ("SC", "CREATE", "", "222", "TEKNISI DUA"),
+                ],
+                start=1,
+            )
+        ]
+        report = build_bima_kpro_report([], kpro, report_date="28/07/2026", transaction="ALL", product="ALL")
+        card = next(card for card in report["dashboard_cards"] if card["title"] == "TOP 3 PRODUKTIVITAS TEKNISI")
+        self.assertEqual(card["value"], 3)
+        self.assertEqual(card["parts"][0]["technician_nik"], "111")
+        self.assertEqual(card["parts"][0]["value"], 2)
+        details = select_bima_kpro_detail_rows(report, metric="TECHNICIAN_PRODUCTIVITY", technician_nik="111")
+        self.assertEqual(len(details), 2)
 
     def test_saldo_wo_uses_endstated_branch_sto_and_area_mapping(self):
         kpro = [

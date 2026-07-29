@@ -3665,6 +3665,7 @@ def _filtered_bima_kpro_detail_rows() -> tuple[list[dict[str, Any]], dict[str, A
         area=request.args.get("area", ""),
         manja=request.args.get("manja", ""),
         re_period=request.args.get("re_period", ""),
+        technician_nik=request.args.get("technician_nik", ""),
     )
     facet_fields = ("source", "service_area", "sto", "final_status", "manja", "crm_order_type", "order_category")
     facets = {field: sorted({str(row.get(field) or "") for row in rows if row.get(field)}) for field in facet_fields}
@@ -3691,6 +3692,40 @@ def _filtered_bima_kpro_detail_rows() -> tuple[list[dict[str, Any]], dict[str, A
 
 @app.route("/api/bima-kpro-report/details")
 def bima_kpro_report_details_api():
+    def multi_values(name: str, default: str) -> list[str]:
+        values = [value.strip() for value in request.args.getlist(name) if value.strip()]
+        return values or [default]
+
+    try:
+        selected_date = parse_selected_date(request.args.get("date"))
+        page_number = max(1, int(request.args.get("page", "1") or "1"))
+        per_page = max(10, min(100, int(request.args.get("per_page", "10") or "10")))
+        canonical_page = postgres_store.fetch_bima_kpro_reporting_details(
+            report_date=selected_date,
+            metric=request.args.get("metric", "RE_HI"),
+            transactions=multi_values("transaction", "NEW SALES"),
+            products=multi_values("product", "INDIHOME"),
+            crm_order_types=multi_values("crm_order_type", "ALL"),
+            order_categories=multi_values("order_category", "ALL"),
+            service_area=request.args.get("service_area", ""),
+            sto=request.args.get("sto", ""),
+            area=request.args.get("area", ""),
+            manja=request.args.get("manja", ""),
+            re_period=request.args.get("re_period", ""),
+            technician_nik=request.args.get("technician_nik", ""),
+            search=request.args.get("search", ""),
+            page=page_number,
+            per_page=per_page,
+            sort_key=request.args.get("sort", "date_created"),
+            sort_order=request.args.get("order", "desc"),
+        )
+        if canonical_page is not None:
+            canonical_page["report_date"] = selected_date.isoformat()
+            canonical_page["query_source"] = "POSTGRESQL_CANONICAL"
+            return jsonify(canonical_page)
+    except Exception:
+        app.logger.warning("Query canonical gagal; memakai kompatibilitas report lama", exc_info=True)
+
     rows, report, facets = _filtered_bima_kpro_detail_rows()
     sort_key = request.args.get("sort", "date_created")
     allowed_sort = set(rows[0]) if rows else {"date_created"}
@@ -3724,7 +3759,39 @@ def bima_kpro_report_details_api():
 def bima_kpro_report_details_excel():
     from openpyxl import Workbook
 
-    rows, report, _ = _filtered_bima_kpro_detail_rows()
+    def multi_values(name: str, default: str) -> list[str]:
+        values = [value.strip() for value in request.args.getlist(name) if value.strip()]
+        return values or [default]
+
+    selected_date = parse_selected_date(request.args.get("date"))
+    canonical_page = None
+    try:
+        canonical_page = postgres_store.fetch_bima_kpro_reporting_details(
+            report_date=selected_date,
+            metric=request.args.get("metric", "RE_HI"),
+            transactions=multi_values("transaction", "NEW SALES"),
+            products=multi_values("product", "INDIHOME"),
+            crm_order_types=multi_values("crm_order_type", "ALL"),
+            order_categories=multi_values("order_category", "ALL"),
+            service_area=request.args.get("service_area", ""),
+            sto=request.args.get("sto", ""),
+            area=request.args.get("area", ""),
+            manja=request.args.get("manja", ""),
+            re_period=request.args.get("re_period", ""),
+            technician_nik=request.args.get("technician_nik", ""),
+            search=request.args.get("search", ""),
+            page=1,
+            per_page=50000,
+            sort_key=request.args.get("sort", "date_created"),
+            sort_order=request.args.get("order", "desc"),
+        )
+    except Exception:
+        app.logger.warning("Export canonical gagal; memakai kompatibilitas report lama", exc_info=True)
+    if canonical_page is not None:
+        rows = canonical_page["rows"]
+        report = {"date": selected_date}
+    else:
+        rows, report, _ = _filtered_bima_kpro_detail_rows()
     columns = [
         ("order_no", "Canonical Order ID"), ("work_order_no", "WONUM"),
         ("sc_order", "SC Order"), ("track_order", "Track Order"),
