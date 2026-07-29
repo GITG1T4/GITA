@@ -6056,6 +6056,7 @@ def fetch_bima_kpro_reporting_details(
     re_period: str = "",
     technician_nik: str = "",
     search: str = "",
+    column_filters: dict[str, str] | None = None,
     page: int = 1,
     per_page: int = 10,
     sort_key: str = "date_created",
@@ -6089,12 +6090,39 @@ def fetch_bima_kpro_reporting_details(
     elif metric_key == "WFM":
         conditions.append(sql.SQL("re_at::date = %s and final_status in ('WORKFAIL','CANCLWORK')"))
         params.append(report_date)
+    elif metric_key == "POTENSI":
+        conditions.append(sql.SQL("re_at::date = %s and final_status in ('INSTCOMP','ACTCOMP','VALSTART','VALCOMP')"))
+        params.append(report_date)
+    elif metric_key == "ESTIMASI":
+        conditions.append(
+            sql.SQL(
+                "((final_status = 'COMPWORK' and ps_at::date = %s) or "
+                "(re_at::date = %s and final_status in ('INSTCOMP','ACTCOMP','VALSTART','VALCOMP')))"
+            )
+        )
+        params.extend([report_date, report_date])
     elif metric_key.startswith("FINAL_STATUS_"):
         conditions.append(sql.SQL("re_at::date = %s and final_status = %s"))
         params.extend([report_date, metric_key.removeprefix("FINAL_STATUS_")])
+    elif metric_key.startswith("ACTIVITY_"):
+        conditions.append(
+            sql.SQL(
+                "re_at::date = %s and trim(both '_' from upper(regexp_replace(coalesce(activity,''), '[^A-Za-z0-9]+', '_', 'g'))) = %s"
+            )
+        )
+        params.extend([report_date, metric_key.removeprefix("ACTIVITY_")])
     else:
         conditions.append(sql.SQL("re_at::date = %s"))
         params.append(report_date)
+        re_period_condition = {
+            "RE_DINI_HARI": "extract(hour from re_at) >= 0 and extract(hour from re_at) < 7",
+            "RE_PAGI": "extract(hour from re_at) >= 7 and extract(hour from re_at) < 10",
+            "RE_SIANG": "extract(hour from re_at) >= 10 and extract(hour from re_at) < 15",
+            "RE_SORE": "extract(hour from re_at) >= 15 and extract(hour from re_at) < 17",
+            "RE_MALAM": "extract(hour from re_at) >= 17",
+        }.get(metric_key)
+        if re_period_condition:
+            conditions.append(sql.SQL(re_period_condition))
 
     def add_multi(column: str, values: list[str], *, allow_blank: bool = False) -> None:
         clean = [str(value).strip().upper() for value in values if str(value).strip() and str(value).strip().upper() != "ALL"]
@@ -6117,6 +6145,15 @@ def fetch_bima_kpro_reporting_details(
         if str(value or "").strip():
             conditions.append(sql.SQL("upper({}) = %s").format(sql.Identifier(column)))
             params.append(str(value).strip().upper())
+    period_condition = {
+        "RE_DINI_HARI": "extract(hour from re_at) >= 0 and extract(hour from re_at) < 7",
+        "RE_PAGI": "extract(hour from re_at) >= 7 and extract(hour from re_at) < 10",
+        "RE_SIANG": "extract(hour from re_at) >= 10 and extract(hour from re_at) < 15",
+        "RE_SORE": "extract(hour from re_at) >= 15 and extract(hour from re_at) < 17",
+        "RE_MALAM": "extract(hour from re_at) >= 17",
+    }.get(str(re_period or "").strip().upper().replace(" ", "_"))
+    if period_condition:
+        conditions.append(sql.SQL(period_condition))
     if str(manja or "").strip():
         manja_key = str(manja).strip().upper()
         manja_condition = {
@@ -6141,6 +6178,63 @@ def fetch_bima_kpro_reporting_details(
             )
         )
         params.append(f"%{search.strip()}%")
+
+    filter_columns = {
+        "order_no": "canonical_order_id",
+        "work_order_no": "work_order_no",
+        "source": "source_status",
+        "service_area": "service_area",
+        "sto": "sto",
+        "area": "area",
+        "final_status": "final_status",
+        "crm_order_type": "crm_order_type",
+        "technician": "technician_name",
+        "customer": "customer",
+        "kendala": "kendala",
+        "suberrorcode": "suberrorcode",
+        "catatan_teknisi": "technician_note",
+        "measurement": "measurement",
+        "activity": "activity",
+        "engineer_memo": "engineer_memo",
+        "evidence": "evidence",
+        "order_category": "order_category",
+        "data_conflicts": "data_conflicts",
+    }
+    exact_filter_fields = {"source", "service_area", "sto", "final_status", "crm_order_type", "order_category"}
+    for field, expected in (column_filters or {}).items():
+        text = str(expected or "").strip()
+        column = filter_columns.get(field)
+        if not text:
+            continue
+        if field in {"date_created", "date_modified", "schedule_date"}:
+            date_column = {"date_created": "re_at", "date_modified": "ps_at", "schedule_date": "schedule_at"}[field]
+            conditions.append(sql.SQL("to_char({}, 'DD/MM/YYYY HH24:MI:SS') ilike %s").format(sql.Identifier(date_column)))
+            params.append(f"%{text}%")
+            continue
+        if field == "overdue_days":
+            conditions.append(sql.SQL("greatest(0, %s - schedule_at::date)::text ilike %s"))
+            params.extend([report_date, f"%{text}%"])
+            continue
+        if field == "manja":
+            manja_filter_condition = {
+                "H-": "schedule_at::date < %s",
+                "HI": "schedule_at::date = %s",
+                "H+": "schedule_at::date = %s + 1",
+                "H++": "schedule_at::date = %s + 2",
+                "H+++ DAN SETERUSNYA": "schedule_at::date > %s + 2",
+            }.get(text.upper())
+            if manja_filter_condition:
+                conditions.append(sql.SQL(manja_filter_condition))
+                params.append(report_date)
+            continue
+        if not column:
+            continue
+        if field in exact_filter_fields:
+            conditions.append(sql.SQL("upper({}) = %s").format(sql.Identifier(column)))
+            params.append(text.upper())
+        else:
+            conditions.append(sql.SQL("coalesce({}::text, '') ilike %s").format(sql.Identifier(column)))
+            params.append(f"%{text}%")
 
     sort_map = {
         "order_no": "canonical_order_id",
@@ -6203,11 +6297,16 @@ def fetch_bima_kpro_reporting_details(
             rows = [dict(zip(columns, row)) for row in cur.fetchall()]
             total = int(rows[0].pop("_total", 0)) if rows else 0
     page_count = max(1, (total + safe_per_page - 1) // safe_per_page)
+    facet_fields = ("source", "service_area", "sto", "final_status", "crm_order_type", "order_category")
+    facets = {
+        field: sorted({str(row.get(field) or "") for row in rows if row.get(field)})
+        for field in facet_fields
+    }
     return {
         "rows": rows,
         "total": total,
         "page": min(safe_page, page_count),
         "page_count": page_count,
         "per_page": safe_per_page,
-        "facets": {},
+        "facets": facets,
     }

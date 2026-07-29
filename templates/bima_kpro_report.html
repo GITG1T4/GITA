@@ -26,13 +26,19 @@
 {%- endmacro %}
 
 {% macro saldo_detail(value, title, service_area='', sto='', area='', manja='') -%}
+    {% if value %}
     <button type="button" class="detail-number report-detail-trigger" data-metric="SALDO_WO" data-title="{{ title }}"{% if service_area %} data-service-area="{{ service_area }}"{% endif %}{% if sto %} data-sto="{{ sto }}"{% endif %}{% if area %} data-area="{{ area }}"{% endif %}{% if manja %} data-manja="{{ manja }}"{% endif %}>{{ num(value) }}</button>
+    {% else %}<span class="detail-zero">0</span>{% endif %}
 {%- endmacro %}
 {% macro trend_detail(value, title, period, service_area='', sto='') -%}
+    {% if value %}
     <button type="button" class="detail-number report-detail-trigger" data-metric="RE_HI" data-title="{{ title }}" data-re-period="{{ period }}"{% if service_area %} data-service-area="{{ service_area }}"{% endif %}{% if sto %} data-sto="{{ sto }}"{% endif %}>{{ num(value) }}</button>
+    {% else %}<span class="detail-zero">0</span>{% endif %}
 {%- endmacro %}
 {% macro report_detail(value, metric, title, service_area='', sto='') -%}
+    {% if value %}
     <button type="button" class="detail-number report-detail-trigger" data-metric="{{ metric }}" data-title="{{ title }}"{% if service_area %} data-service-area="{{ service_area }}"{% endif %}{% if sto %} data-sto="{{ sto }}"{% endif %}>{{ num(value) }}</button>
+    {% else %}<span class="detail-zero">0</span>{% endif %}
 {%- endmacro %}
 
 {% block content %}
@@ -55,7 +61,7 @@
     .multi-filter-menu input { width:16px; height:16px; min-height:0; margin-top:1px; accent-color:var(--accent); }
     .multi-filter-menu span { overflow-wrap:anywhere; }
     .report-kpis { grid-template-columns: repeat(4, minmax(0, 1fr)); }
-    .report-kpis .metric-card { position: relative; overflow: hidden; min-height: 160px; }
+    .report-kpis .metric-card { position: relative; overflow: hidden; min-height: 145px; }
     .report-kpis .metric-card::after { content: ""; position: absolute; right: -36px; top: -36px; width: 100px; height: 100px; border-radius: 50%; background: rgba(34, 211, 238, .07); }
     .report-kpis .metric-card.warn::after { background: rgba(245, 158, 11, .08); }
     .report-detail-trigger { cursor: pointer; transition: transform .18s ease, border-color .18s ease; }
@@ -64,6 +70,13 @@
     .metric-parts { display: flex; gap: 7px; flex-wrap: wrap; margin-top: 12px; }
     .metric-part { padding: 5px 8px; border: 1px solid var(--line); border-radius: 999px; color: var(--muted); font: inherit; font-size: .72rem; background: rgba(12,25,38,.72); cursor:pointer; }
     .detail-number { border:0; padding:3px 6px; border-radius:8px; background:transparent; color:var(--accent); font:inherit; font-weight:800; cursor:pointer; text-decoration:underline; text-underline-offset:3px; }
+    .detail-zero { color:rgba(148,163,184,.52); font-weight:700; }
+    .metric-card.metric-static { cursor:default; }
+    .metric-card.metric-static:hover { transform:none; border-color:var(--line); }
+    .metric-card.metric-danger { border-color:rgba(248,113,113,.48); background:linear-gradient(135deg,rgba(127,29,29,.34),rgba(15,28,42,.94)); }
+    .metric-card.metric-success { border-color:rgba(74,222,128,.42); }
+    .metric-card.metric-predict { border-color:rgba(168,85,247,.44); }
+    .metric-card.metric-attention { border-color:rgba(245,158,11,.46); }
     .report-table { min-width: 1000px; }
     .report-table td:not(:first-child), .report-table th:not(:first-child) { text-align: center; }
     .report-table .section-row td { color: var(--accent); background: rgba(34, 211, 238, .07); font-weight: 800; }
@@ -120,20 +133,35 @@
     .detail-modal-foot { border-top:1px solid var(--line); border-bottom:0; }
     .detail-close { width:auto; }
     .detail-empty { padding:32px; text-align:center; color:var(--muted); }
+    .report-hero { padding:22px 26px; min-height:0; }
+    .report-hero .hero-copy h3 { margin:8px 0 4px; }
+    .report-hero .source-note { margin-top:4px; }
+    .data-settings, .advanced-analysis { margin:20px 0; border:1px solid var(--line); border-radius:20px; background:rgba(8,19,31,.78); }
+    .data-settings > summary, .advanced-analysis > summary { display:flex; justify-content:space-between; align-items:center; padding:18px 22px; cursor:pointer; list-style:none; font-weight:900; }
+    .data-settings > summary::-webkit-details-marker, .advanced-analysis > summary::-webkit-details-marker { display:none; }
+    .data-settings[open] > summary, .advanced-analysis[open] > summary { border-bottom:1px solid var(--line); }
+    .settings-body, .analysis-body { padding:18px; }
+    .status-data-details summary { cursor:pointer; color:var(--accent); font-weight:800; }
+    .status-data-details[open] summary { margin-bottom:8px; }
+    .column-picker { position:relative; }
+    .column-picker summary { min-height:40px; padding:9px 13px; border:1px solid var(--line); border-radius:12px; cursor:pointer; list-style:none; font-weight:800; }
+    .column-picker-menu { position:absolute; z-index:20; right:0; top:calc(100% + 6px); width:min(620px,88vw); display:grid; grid-template-columns:repeat(3,minmax(150px,1fr)); gap:7px; padding:14px; border:1px solid var(--line); border-radius:15px; background:#101d2a; box-shadow:var(--shadow); }
+    .column-picker-menu label { display:flex; gap:7px; align-items:center; font-size:.78rem; }
+    .detail-order-table [data-column].column-hidden { display:none; }
     @media (max-width: 1280px) { .report-kpis { grid-template-columns: repeat(2, minmax(0, 1fr)); } .report-filter { grid-template-columns: repeat(2, minmax(150px, 1fr)); } }
     @media (max-width: 1100px) { .distribution-grid { grid-template-columns:1fr; } }
     @media (max-width: 760px) { .report-kpis, .report-support-grid, .report-filter, .sync-control-grid { grid-template-columns: 1fr; } .age-grid { grid-template-columns: 1fr; } }
 </style>
 
 <div class="daily-report-page">
-    <section class="hero-panel">
+    <section class="hero-panel report-hero">
         <div class="hero-copy">
             <div class="hero-tags">
                 <span class="tag-chip">BIMA + KPRO</span>
                 <span class="tag-chip muted">BRANCH PALANGKARAYA</span>
             </div>
             <h3>Daily Report PS/RE</h3>
-            <p class="source-note">Gabungan SA Palangkaraya dan SA Muara Teweh. Identitas pelanggan mengutamakan BIMA; status operasional mengikuti snapshot sumber terbaru.</p>
+            <p class="source-note">Gabungan SA Palangkaraya dan SA Muara Teweh.</p>
             <div class="source-health">
                 {% for source in ['BIMA', 'KPRO'] %}
                 {% set health = report.source_freshness[source] %}
@@ -144,9 +172,14 @@
         <div class="hero-screen compact-screen">
             <div class="screen-row"><span class="screen-label">Tanggal report</span><strong>{{ report.date.strftime('%d/%m/%Y') }}</strong></div>
             <div class="screen-row"><span class="screen-label">Target minimal</span><strong>{{ pct(report.target_rate * 100) }}</strong></div>
-            <div class="screen-row"><span class="screen-label">Data terbaca</span><strong>BIMA {{ num(bima_count) }} · KPRO {{ num(kpro_count) }}</strong></div>
-            <div class="screen-row"><span class="screen-label">Update BIMA</span><strong>{{ bima_last_update }}</strong></div>
-            <div class="screen-row"><span class="screen-label">Update KPRO</span><strong>{{ kpro_last_update }}</strong></div>
+            <div class="screen-row"><span class="screen-label">Snapshot BIMA</span><strong>{{ report.source_freshness.BIMA.latest_text }}</strong></div>
+            <div class="screen-row"><span class="screen-label">Snapshot KPRO</span><strong>{{ report.source_freshness.KPRO.latest_text }}</strong></div>
+            <details class="status-data-details"><summary>Status Data ⓘ</summary>
+                <p class="source-note">Snapshot adalah waktu data terbaru yang digunakan. Sinkronisasi adalah waktu proses unduh dan import terakhir berhasil.</p>
+                <div class="screen-row"><span class="screen-label">Sinkronisasi BIMA</span><strong>{{ bima_last_update }}</strong></div>
+                <div class="screen-row"><span class="screen-label">Sinkronisasi KPRO</span><strong>{{ kpro_last_update }}</strong></div>
+                <div class="screen-row"><span class="screen-label">Baris sumber</span><strong title="Informasi teknis jumlah baris snapshot">BIMA {{ num(bima_count) }} · KPRO {{ num(kpro_count) }}</strong></div>
+            </details>
         </div>
     </section>
 
@@ -160,7 +193,9 @@
         <div class="report-filter-actions"><button class="primary-btn" type="submit">Terapkan</button><a class="ghost-btn" href="{{ url_for('bima_kpro_report_page') }}">Reset</a></div>
     </form>
 
-    <div class="sync-control-grid">
+    <details class="data-settings" id="dataSettings">
+      <summary><span>Pengaturan Data</span><span class="pill">Sinkronisasi · ACTIVE/FIXED</span></summary>
+      <div class="settings-body"><div class="sync-control-grid">
         <section class="surface-card">
             <div class="section-heading"><div><div class="eyebrow">Near real-time</div><h3>Sinkronisasi data</h3></div><span class="pill">Otomatis 30 menit</span></div>
             <p class="source-note">BIMA berjalan menit :05 dan :35. KPRO menit :15 dan :45. Capture Telegram hanya pada siklus satu jam.</p>
@@ -182,21 +217,31 @@
             <div class="period-history">{% for item in reporting_periods %}<span class="tag-chip {% if item.status != 'FIXED' %}muted{% endif %}">{{ item.period_month.strftime('%b %Y') }} · {{ item.status }}</span>{% else %}<span class="source-note">Belum ada periode yang divalidasi.</span>{% endfor %}</div>
             <div class="period-result" id="periodResult">Klik Validasi terlebih dahulu. Hanya bulan tanpa order aktif yang dapat ditetapkan FIXED.</div>
         </section>
-    </div>
+      </div></div>
+    </details>
 
-    <section class="card-grid report-kpis" style="margin-top:20px">
+    <section class="card-grid report-kpis" id="kpiSection" style="margin-top:20px">
         {% set metric_map = {'RE HI':'RE_HI', 'TOP 3 PRODUKTIVITAS TEKNISI':'TECHNICIAN_PRODUCTIVITY', 'WFM KENDALA':'WFM', 'POTENSI':'POTENSI', 'PS HI':'PS_HI', 'ESTIMASI':'ESTIMASI', 'PS/RE':'PS_RE', 'SALDO WO':'SALDO_WO'} %}
         {% for card in report.dashboard_cards %}
-            <article class="metric-card report-detail-trigger {% if card.accent in ['red', 'orange'] %}warn{% endif %}" role="button" tabindex="0" data-metric="{{ metric_map[card.title] }}" data-title="Detail {{ card.title }}">
+            {% set clickable = card.value and metric_map.get(card.title) %}
+            {% set target_percent = report.target_rate * 100 %}
+            <article class="metric-card {% if clickable %}report-detail-trigger{% else %}metric-static{% endif %}
+                {% if card.title in ['WFM KENDALA'] and card.value %}metric-danger
+                {% elif card.title == 'PS/RE' and card.value < target_percent - 10 %}metric-danger
+                {% elif card.title == 'PS/RE' and card.value >= target_percent %}metric-success
+                {% elif card.title == 'PS/RE' %}metric-attention
+                {% elif card.title == 'ESTIMASI' %}metric-predict
+                {% elif card.title == 'SALDO WO' %}metric-attention
+                {% endif %}"{% if clickable %} role="button" tabindex="0" data-metric="{{ metric_map[card.title] }}" data-title="Detail {{ card.title }}"{% endif %}>
                 <span class="metric-label">{{ card.title }}</span>
                 <strong>{{ pct(card.value) if card.value_suffix == '%' else num(card.value) }}</strong>
                 <span class="metric-context">{{ card.subtitle }}{% if not card.parts and not card.hide_percent %} · {{ pct(card.percent) }} dari RE{% endif %}</span>
-                {% if card.parts %}<div class="metric-parts">{% for part in card.parts %}{% if card.title == 'RE HI' %}{% set part_metric = 'RE_' ~ part.label|upper|replace(' ', '_') %}{% elif card.title == 'TOP 3 PRODUKTIVITAS TEKNISI' %}{% set part_metric = 'TECHNICIAN_PRODUCTIVITY' %}{% elif card.title == 'SALDO WO' %}{% set part_metric = 'SALDO_WO' %}{% elif part.label == 'H-' %}{% set part_metric = 'MANJA_HMINUS' %}{% elif part.label == 'HI' %}{% set part_metric = 'MANJA_HI' %}{% else %}{% set part_metric = 'MANJA_PLUS' %}{% endif %}<button type="button" class="metric-part report-detail-trigger" data-metric="{{ part_metric }}" data-title="Detail {{ card.title }} {{ part.label }}"{% if part.sto %} data-sto="{{ part.sto }}"{% endif %}{% if part.technician_nik %} data-technician-nik="{{ part.technician_nik }}"{% endif %}>{{ part.label }}: <b>{{ num(part.value) }}</b></button>{% endfor %}</div>{% endif %}
+                {% if card.parts %}<div class="metric-parts">{% for part in card.parts %}{% if card.title == 'RE HI' %}{% set part_metric = 'RE_' ~ part.label|upper|replace(' ', '_') %}{% elif card.title == 'TOP 3 PRODUKTIVITAS TEKNISI' %}{% set part_metric = 'TECHNICIAN_PRODUCTIVITY' %}{% elif card.title == 'SALDO WO' %}{% set part_metric = 'SALDO_WO' %}{% elif part.label == 'H-' %}{% set part_metric = 'MANJA_HMINUS' %}{% elif part.label == 'HI' %}{% set part_metric = 'MANJA_HI' %}{% else %}{% set part_metric = 'MANJA_PLUS' %}{% endif %}{% if part.value %}<button type="button" class="metric-part report-detail-trigger" data-metric="{{ part_metric }}" data-title="Detail {{ card.title }} {{ part.label }}"{% if part.sto %} data-sto="{{ part.sto }}"{% endif %}{% if part.technician_nik %} data-technician-nik="{{ part.technician_nik }}"{% endif %}>{{ part.label }}: <b>{{ num(part.value) }}</b></button>{% else %}<span class="metric-part">{{ part.label }}: <b>0</b></span>{% endif %}{% endfor %}</div>{% endif %}
             </article>
         {% endfor %}
     </section>
 
-    <section class="surface-card" style="margin-top:20px">
+    <section class="surface-card" id="saldoSection" style="margin-top:20px">
         <div class="section-heading"><div><div class="eyebrow">Saldo lintas tanggal · gabungan BIMA+KPRO</div><h3>Breakdown SALDO WO per STO &amp; Area</h3></div><span class="pill">Grand Total {{ num(report.saldo_mapping_audit.total) }} · Belum mapping {{ num(report.saldo_mapping_audit.unmapped) }}</span></div>
         <div class="table-wrap">
             <table class="dense-table report-table">
@@ -235,7 +280,7 @@
         </div>
     </section>
 
-    <section class="surface-card">
+    <section class="surface-card" id="psreSection">
         <div class="section-heading"><div><div class="eyebrow">Rekap operasional</div><h3>PS/RE per STO</h3></div><span class="pill">BRANCH PALANGKARAYA</span></div>
         <div class="table-wrap">
             <table class="report-table dense-table">
@@ -291,102 +336,88 @@
         </div>
     </section>
 
-    <div class="distribution-grid">
+    <details class="advanced-analysis" id="advancedAnalysis">
+      <summary><span>Analisis Lanjutan</span><span class="pill">Final Status{% if report.activity_columns %} · Aktivitas{% endif %}</span></summary>
+      <div class="analysis-body"><div class="distribution-grid">
         <section class="surface-card">
             <div class="section-heading"><div><div class="eyebrow">Seluruh status pada RE tanggal terpilih</div><h3>Distribusi Final Status</h3></div><span class="pill">Klik angka untuk drill-down</span></div>
             <div class="table-wrap distribution-scroll">
                 <table class="dense-table distribution-table report-table">
                     <thead><tr><th>Branch / SA / STO</th>{% for status in report.final_status_columns %}<th>{{ status }}</th>{% endfor %}<th>Total</th></tr></thead>
                     <tbody>
-                        <tr class="grand-total-row"><td>BRANCH PALANGKARAYA</td>{% for status in report.final_status_columns %}<td><button class="detail-number report-detail-trigger" data-metric="FINAL_STATUS_{{ status }}" data-title="Final Status {{ status }} · Branch Palangkaraya">{{ num(report.final_status_totals[status]) }}</button></td>{% endfor %}<td>{{ num(report.final_status_sections|sum(attribute='total')) }}</td></tr>
+                        <tr class="grand-total-row"><td>BRANCH PALANGKARAYA</td>{% for status in report.final_status_columns %}<td>{{ report_detail(report.final_status_totals[status], 'FINAL_STATUS_' ~ status, 'Final Status ' ~ status ~ ' · Branch Palangkaraya') }}</td>{% endfor %}<td>{{ num(report.final_status_sections|sum(attribute='total')) }}</td></tr>
                         {% for section in report.final_status_sections %}
-                        <tr class="section-row"><td><button type="button" class="tree-toggle" aria-expanded="true" data-tree-toggle="STATUS_{{ section.service_area }}">▼</button>{{ section.service_area }}</td>{% for status in report.final_status_columns %}<td><button class="detail-number report-detail-trigger" data-metric="FINAL_STATUS_{{ status }}" data-service-area="{{ section.service_area }}" data-title="{{ status }} · {{ section.service_area }}">{{ num(section.counts[status]) }}</button></td>{% endfor %}<td>{{ num(section.total) }}</td></tr>
-                        {% for row in section.rows %}<tr class="tree-child" data-tree-parent="STATUS_{{ section.service_area }}"><td class="tree-sto-label">{{ row.sto }}</td>{% for status in report.final_status_columns %}<td><button class="detail-number report-detail-trigger" data-metric="FINAL_STATUS_{{ status }}" data-service-area="{{ section.service_area }}" data-sto="{{ row.sto }}" data-title="{{ status }} · {{ section.service_area }} / {{ row.sto }}">{{ num(row.counts[status]) }}</button></td>{% endfor %}<td>{{ num(row.total) }}</td></tr>{% endfor %}
+                        <tr class="section-row"><td><button type="button" class="tree-toggle" aria-expanded="false" data-tree-toggle="STATUS_{{ section.service_area }}">▼</button>{{ section.service_area }}</td>{% for status in report.final_status_columns %}<td>{{ report_detail(section.counts[status], 'FINAL_STATUS_' ~ status, status ~ ' · ' ~ section.service_area, section.service_area) }}</td>{% endfor %}<td>{{ num(section.total) }}</td></tr>
+                        {% for row in section.rows %}<tr class="tree-child" hidden data-tree-parent="STATUS_{{ section.service_area }}"><td class="tree-sto-label">{{ row.sto }}</td>{% for status in report.final_status_columns %}<td>{{ report_detail(row.counts[status], 'FINAL_STATUS_' ~ status, status ~ ' · ' ~ section.service_area ~ ' / ' ~ row.sto, section.service_area, row.sto) }}</td>{% endfor %}<td>{{ num(row.total) }}</td></tr>{% endfor %}
                         {% endfor %}
                     </tbody>
                 </table>
             </div>
         </section>
-        <section class="surface-card">
+        {% if report.activity_columns %}<section class="surface-card">
             <div class="section-heading"><div><div class="eyebrow">Description pada RE tanggal terpilih</div><h3>Distribusi Aktivitas Pekerjaan</h3></div><span class="pill">Konteks subtotal tersimpan</span></div>
             <div class="table-wrap distribution-scroll">
                 <table class="dense-table distribution-table report-table">
                     <thead><tr><th>Branch / SA / STO</th>{% for activity in report.activity_columns %}<th>{{ activity|title }}</th>{% endfor %}<th>Total beraktivitas</th></tr></thead>
                     <tbody>
-                        {% if report.activity_columns %}
                         {% for section in report.activity_sections %}
-                        <tr class="section-row"><td><button type="button" class="tree-toggle" aria-expanded="true" data-tree-toggle="ACTIVITY_{{ section.service_area }}">▼</button>{{ section.service_area }}</td>{% for activity in report.activity_columns %}<td><button class="detail-number report-detail-trigger" data-metric="ACTIVITY_{{ activity|replace(' ', '_') }}" data-service-area="{{ section.service_area }}" data-title="{{ activity|title }} · {{ section.service_area }}">{{ num(section.counts[activity]) }}</button></td>{% endfor %}<td>{{ num(section.counts.values()|sum) }}</td></tr>
-                        {% for row in section.rows %}<tr class="tree-child" data-tree-parent="ACTIVITY_{{ section.service_area }}"><td class="tree-sto-label">{{ row.sto }}</td>{% for activity in report.activity_columns %}<td><button class="detail-number report-detail-trigger" data-metric="ACTIVITY_{{ activity|replace(' ', '_') }}" data-service-area="{{ section.service_area }}" data-sto="{{ row.sto }}" data-title="{{ activity|title }} · {{ section.service_area }} / {{ row.sto }}">{{ num(row.counts[activity]) }}</button></td>{% endfor %}<td>{{ num(row.counts.values()|sum) }}</td></tr>{% endfor %}
+                        <tr class="section-row"><td><button type="button" class="tree-toggle" aria-expanded="false" data-tree-toggle="ACTIVITY_{{ section.service_area }}">▼</button>{{ section.service_area }}</td>{% for activity in report.activity_columns %}<td>{{ report_detail(section.counts[activity], 'ACTIVITY_' ~ activity|replace(' ', '_'), activity|title ~ ' · ' ~ section.service_area, section.service_area) }}</td>{% endfor %}<td>{{ num(section.counts.values()|sum) }}</td></tr>
+                        {% for row in section.rows %}<tr class="tree-child" hidden data-tree-parent="ACTIVITY_{{ section.service_area }}"><td class="tree-sto-label">{{ row.sto }}</td>{% for activity in report.activity_columns %}<td>{{ report_detail(row.counts[activity], 'ACTIVITY_' ~ activity|replace(' ', '_'), activity|title ~ ' · ' ~ section.service_area ~ ' / ' ~ row.sto, section.service_area, row.sto) }}</td>{% endfor %}<td>{{ num(row.counts.values()|sum) }}</td></tr>{% endfor %}
                         {% endfor %}
-                        {% else %}<tr><td colspan="2">Kolom Description/Aktivitas belum terisi pada sumber data terfilter.</td></tr>{% endif %}
                     </tbody>
                 </table>
             </div>
-        </section>
-    </div>
+        </section>{% endif %}
+      </div></div>
+    </details>
 
-    <section class="surface-card" style="margin-top:20px">
-        <div class="section-heading"><div><div class="eyebrow">Final status</div><h3>Kendala WFM</h3></div><button type="button" class="pill report-detail-trigger" data-metric="WFM" data-title="Grand Total Kendala WFM">CANCLWORK + WORKFAIL · {{ num(report.summary.kendala_total) }} order</button></div>
+    <section class="surface-card" id="wfmSection" style="margin-top:20px">
+        <div class="section-heading"><div><div class="eyebrow">Final status</div><h3>Kendala WFM</h3></div>{% if report.summary.kendala_total %}<button type="button" class="pill report-detail-trigger" data-metric="WFM" data-title="Grand Total Kendala WFM">CANCLWORK + WORKFAIL · {{ num(report.summary.kendala_total) }} order</button>{% else %}<span class="pill">Tidak ada kendala</span>{% endif %}</div>
         <div class="table-wrap"><table class="dense-table report-table"><thead><tr><th>Canonical Order ID</th><th>Service Area</th><th>STO</th><th>Final Status</th><th>Grup</th><th>Kendala</th><th>SUBERRORCODE (KPRO)</th><th>CATATAN_TEKNISI (KPRO)</th></tr></thead><tbody>{% for row in report.kendala_rows[:50] %}<tr><td>{{ row.canonical_id }}</td><td>{{ row.service_area }}</td><td>{{ row.sto }}</td><td>{{ row.final_status }}</td><td>{{ row.grup }}</td><td>{{ row.kendala }}</td><td>{{ row.suberrorcode }}</td><td>{{ row.catatan_teknisi }}</td></tr>{% else %}<tr><td colspan="8">Tidak ada CANCLWORK atau WORKFAIL pada tanggal report.</td></tr>{% endfor %}{% if report.kendala_rows %}<tr class="grand-total-row"><td colspan="7">GRAND TOTAL KENDALA WFM</td><td><button type="button" class="detail-number report-detail-trigger" data-metric="WFM" data-title="Grand Total Kendala WFM">{{ num(report.summary.kendala_total) }}</button></td></tr>{% endif %}</tbody></table></div>
     </section>
 
-    <section class="surface-card" style="margin-top:20px">
+    <section class="surface-card" id="ageSection" style="margin-top:20px">
             <div class="section-heading"><div><div class="eyebrow">Order terlambat</div><h3>Umur MANJA H-</h3></div></div>
             <div class="age-grid">
                 {% set age_metrics = {'1-3 hari':'SALDO_WO_AGE_1_3', '4-7 hari':'SALDO_WO_AGE_4_7', '>7 hari':'SALDO_WO_AGE_GT_7'} %}
-                {% for label, value in report.manja_age.items() %}<button type="button" class="age-item age-detail-card report-detail-trigger" data-metric="{{ age_metrics[label] }}" data-title="Detail Order Terlambat {{ label }}"><span class="metric-label">{{ label }}</span><strong>{{ num(value) }}</strong><small>Klik untuk detail &amp; download</small></button>{% endfor %}
+                {% for label, value in report.manja_age.items() %}{% if value %}<button type="button" class="age-item age-detail-card report-detail-trigger" data-metric="{{ age_metrics[label] }}" data-title="Detail Order Terlambat {{ label }}"><span class="metric-label">{{ label }}</span><strong>{{ num(value) }}</strong><small>Klik untuk detail &amp; download</small></button>{% else %}<div class="age-item"><span class="metric-label">{{ label }}</span><strong class="detail-zero">0</strong><small>Tidak ada order</small></div>{% endif %}{% endfor %}
             </div>
             <p class="source-note">Bersumber dari seluruh SALDO WO AO lintas tanggal. H- berarti jadwal TGL_MANJA KPRO atau Booking Date BIMA telah terlewati.</p>
     </section>
 
-    <section class="surface-card" style="margin-top:20px">
-        <div class="section-heading"><div><div class="eyebrow">Kumulatif harian · distribusi 24 jam</div><h3>Trend Waktu RE per SA &amp; STO</h3></div><span class="pill">Date Created BIMA / DATECREATED KPRO</span></div>
-        {% for section in report.trend_sections %}
-        <div class="trend-section">
-            <h4 class="trend-section-title">{{ section.service_area }}</h4>
-            <div class="table-wrap">
-                <table class="dense-table trend-sto-table">
-                    <thead><tr><th>Periode RE</th>{% for sto in section.stos %}<th>{{ sto }}</th>{% endfor %}<th>Total RE</th></tr></thead>
-                    <tbody>
-                    {% for item in section.rows %}
-                        <tr>
-                            <td><strong>{{ item.range }}</strong><br><span class="source-note">{{ item.label }}</span></td>
-                            {% for sto in section.stos %}<td>{{ trend_detail(item.sto_counts[sto], 'RE ' ~ section.service_area ~ ' · ' ~ sto ~ ' · ' ~ item.range, item.key, section.service_area, sto) }}</td>{% endfor %}
-                            <td>{{ trend_detail(item.total, 'Total RE ' ~ section.service_area ~ ' · ' ~ item.range, item.key, section.service_area) }}</td>
-                        </tr>
+    <section class="surface-card" id="trendSection" style="margin-top:20px">
+        <div class="section-heading"><div><div class="eyebrow">Kumulatif harian · distribusi 24 jam</div><h3>Trend Waktu RE Branch → SA → STO</h3></div><span class="pill" title="Berdasarkan Date Created BIMA / DATECREATED KPRO">ⓘ Sumber tanggal</span></div>
+        <div class="table-wrap">
+            <table class="dense-table report-table trend-branch-table">
+                <thead><tr><th>Branch / SA / STO</th>{% for period in report.trend_branch %}<th>{{ period.range }}<br><small>{{ period.label }}</small></th>{% endfor %}<th>Total RE</th></tr></thead>
+                <tbody>
+                    <tr class="grand-total-row"><td><button type="button" class="tree-toggle" aria-expanded="true" data-branch-toggle="TREND_BRANCH">▼</button>BRANCH PALANGKARAYA</td>
+                        {% for period in report.trend_branch %}<td>{{ trend_detail(period.total, 'RE Branch Palangkaraya · ' ~ period.range, period.key) }}</td>{% endfor %}
+                        <td>{{ trend_detail(report.dashboard_totals.re_total, 'Total RE Branch Palangkaraya', '') }}</td></tr>
+                    {% for section in report.trend_sections %}
+                    {% set section_index = loop.index %}
+                    <tr class="section-row report-tree-row"><td><button type="button" class="tree-toggle" aria-expanded="true" data-tree-toggle="TREND_{{ loop.index }}">▼</button>{{ section.service_area }}</td>
+                        {% for period in section.rows %}<td>{{ trend_detail(period.total, 'RE ' ~ section.service_area ~ ' · ' ~ period.range, period.key, section.service_area) }}</td>{% endfor %}
+                        <td>{{ trend_detail(section.total, 'Total RE ' ~ section.service_area, '', section.service_area) }}</td></tr>
+                    {% for sto in section.stos %}
+                    <tr class="tree-child report-tree-row" data-tree-parent="TREND_{{ section_index }}"><td class="tree-sto-label">{{ sto }}</td>
+                        {% for period in section.rows %}<td>{{ trend_detail(period.sto_counts[sto], 'RE ' ~ section.service_area ~ ' · ' ~ sto ~ ' · ' ~ period.range, period.key, section.service_area, sto) }}</td>{% endfor %}
+                        <td>{{ trend_detail(section.sto_totals[sto], 'Total RE ' ~ section.service_area ~ ' · ' ~ sto, '', section.service_area, sto) }}</td></tr>
                     {% endfor %}
-                        <tr class="total-row"><td>TOTAL {{ section.service_area }}</td>{% for sto in section.stos %}<td>{{ trend_detail(section.sto_totals[sto], 'Total RE ' ~ section.service_area ~ ' · ' ~ sto, '', section.service_area, sto) }}</td>{% endfor %}<td>{{ trend_detail(section.total, 'Total RE ' ~ section.service_area, '', section.service_area) }}</td></tr>
-                    </tbody>
-                </table>
-            </div>
-        </div>
-        {% endfor %}
-
-        <div class="trend-section">
-            <h4 class="trend-section-title">REKAP BRANCH PALANGKARAYA</h4>
-            <div class="table-wrap">
-                <table class="dense-table trend-branch-table">
-                    <thead><tr><th>Periode RE</th><th>SA Muara Teweh</th><th>SA Palangkaraya</th><th>Total Branch</th><th>Persentase RE</th></tr></thead>
-                    <tbody>
-                    {% for item in report.trend_branch %}
-                        <tr><td><strong>{{ item.range }}</strong><br><span class="source-note">{{ item.label }}</span></td>
-                            <td>{{ trend_detail(item.area_counts['SA MUARA TEWEH'], 'RE SA Muara Teweh · ' ~ item.range, item.key, 'SA MUARA TEWEH') }}</td>
-                            <td>{{ trend_detail(item.area_counts['SA PALANGKARAYA'], 'RE SA Palangkaraya · ' ~ item.range, item.key, 'SA PALANGKARAYA') }}</td>
-                            <td>{{ trend_detail(item.total, 'RE Branch Palangkaraya · ' ~ item.range, item.key) }}</td><td>{{ pct(item.percent) }}</td></tr>
                     {% endfor %}
-                        <tr class="grand-total-row"><td>TOTAL 24 JAM</td>
-                            <td>{{ trend_detail(report.trend_sections[0].total, 'Total RE SA Muara Teweh 24 jam', '', 'SA MUARA TEWEH') }}</td>
-                            <td>{{ trend_detail(report.trend_sections[1].total, 'Total RE SA Palangkaraya 24 jam', '', 'SA PALANGKARAYA') }}</td>
-                            <td>{{ trend_detail(report.dashboard_totals.re_total, 'Total RE Branch Palangkaraya 24 jam', '') }}</td><td>100,00%</td></tr>
-                    </tbody>
-                </table>
-            </div>
+                </tbody>
+            </table>
         </div>
     </section>
 
     <dialog class="report-detail-dialog" id="reportDetailDialog">
         <div class="detail-modal-head"><div><div class="eyebrow">Detail order</div><h3 id="detailModalTitle">Detail</h3></div><div class="report-filter-actions"><a class="primary-btn" id="detailExcelLink" href="#">Download Excel</a><button type="button" class="ghost-btn detail-close" id="detailCloseButton">Tutup</button></div></div>
-        <div class="detail-modal-tools"><label>Baris <select id="detailPerPage"><option>10</option><option>25</option><option>50</option><option>100</option></select></label><span class="pill" id="detailTotal">0 order</span><input class="detail-modal-search" id="detailSearch" type="search" placeholder="Cari nomor order, STO, status, teknisi..."></div>
+        <div class="detail-modal-tools"><label>Baris <select id="detailPerPage"><option>10</option><option>25</option><option>50</option><option>100</option></select></label><span class="pill" id="detailTotal">Siap</span><input class="detail-modal-search" id="detailSearch" type="search" placeholder="Cari nomor order, STO, status, teknisi...">
+            <details class="column-picker" id="detailColumnPicker"><summary>Tampilkan Kolom</summary><div class="column-picker-menu">
+                {% set detail_columns = [('order','Order ID',true),('source','Sumber',true),('service_area','Service Area',true),('sto','STO',true),('area','Area',false),('status','Final Status',true),('crm','CRM Order Type',false),('created','Tanggal',true),('modified','Date Modified',false),('schedule','Booking/MANJA',false),('manja','MANJA',true),('age','Umur',false),('technician','Teknisi',true),('customer','Pelanggan',true),('measurement','Measurement',false),('activity','Aktivitas',false),('kendala','Kendala',true),('suberror','SUBERRORCODE',false),('memo','Engineer Memo',false),('note','Catatan Teknisi',false),('evidence','Evidence',false),('conflicts','Perbedaan Data',false)] %}
+                {% for key,label,visible in detail_columns %}<label><input type="checkbox" data-column-index="{{ loop.index0 }}" {% if visible %}checked{% endif %}>{{ label }}</label>{% endfor %}
+            </div></details>
+        </div>
         <div class="detail-modal-body">
             <table class="detail-order-table dense-table">
                 <thead>
@@ -426,6 +457,13 @@
 
 <script>
 (() => {
+    const reportPage = document.querySelector('.daily-report-page');
+    const reportDialogAnchor = document.getElementById('reportDetailDialog');
+    ['kpiSection','psreSection','wfmSection','ageSection','saldoSection','trendSection','advancedAnalysis','dataSettings']
+        .map(id => document.getElementById(id))
+        .filter(Boolean)
+        .forEach(section => reportPage.insertBefore(section, reportDialogAnchor));
+
     const updateMultiFilter = container => {
         const inputs = [...container.querySelectorAll('input[type="checkbox"]')];
         const checked = inputs.filter(input => input.checked);
@@ -504,10 +542,22 @@
     const perPage = document.getElementById('detailPerPage');
     const pageInfo = document.getElementById('detailPageInfo');
     const excel = document.getElementById('detailExcelLink');
+    const columnPicker = document.getElementById('detailColumnPicker');
     const state = { metric: 'RE_HI', serviceArea: '', sto: '', area: '', manja: '', rePeriod: '', technicianNik: '', page: 1, pageCount: 1, sort: 'date_created', order: 'desc' };
     const apiUrl = {{ url_for('bima_kpro_report_details_api')|tojson }};
     const excelUrl = {{ url_for('bima_kpro_report_details_excel')|tojson }};
     let searchTimer;
+
+    const visibleColumnIndexes = () => new Set(
+        [...columnPicker.querySelectorAll('input[data-column-index]:checked')]
+            .map(input => Number(input.dataset.columnIndex))
+    );
+    const applyColumnVisibility = () => {
+        const visible = visibleColumnIndexes();
+        dialog.querySelectorAll('.detail-order-table tr').forEach(row => {
+            [...row.children].forEach((cell, index) => cell.classList.toggle('column-hidden', !visible.has(index)));
+        });
+    };
 
     const esc = (value) => String(value ?? '').replace(/[&<>'"]/g, char => ({'&':'&amp;','<':'&lt;','>':'&gt;',"'":'&#39;','"':'&quot;'}[char]));
     const params = (includePage = true) => {
@@ -531,7 +581,9 @@
     };
 
     async function loadRows() {
-        body.innerHTML = '<tr><td colspan="22">Memuat detail order...</td></tr>';
+        total.textContent = 'Memuat data…';
+        body.innerHTML = '<tr><td colspan="22">⏳ Memuat detail order dari PostgreSQL…</td></tr>';
+        applyColumnVisibility();
         empty.hidden = true;
         const response = await fetch(`${apiUrl}?${params()}`, {headers:{'Accept':'application/json'}});
         if (!response.ok) throw new Error(`HTTP ${response.status}`);
@@ -559,6 +611,7 @@
             <td title="${esc(row.engineer_memo)}">${esc(row.engineer_memo || '-')}</td><td title="${esc(row.catatan_teknisi)}">${esc(row.catatan_teknisi || '-')}</td>
             <td title="${esc(row.evidence)}">${row.evidence ? `<span class="status-chip">Lihat evidence</span>` : '-'}</td><td title="${esc(row.data_conflicts)}">${esc(row.data_conflicts || '-')}</td>
         </tr>`).join('');
+        applyColumnVisibility();
         empty.hidden = data.rows.length !== 0;
     }
 
@@ -571,10 +624,11 @@
         state.rePeriod = trigger.dataset.rePeriod || '';
         state.technicianNik = trigger.dataset.technicianNik || '';
         state.page = 1; search.value = '';
+        total.textContent = 'Memuat data…';
         dialog.querySelectorAll('[data-filter]').forEach(control => { control.value = ''; });
         title.textContent = `${trigger.dataset.title || 'Detail Order'} — {{ report.date.isoformat() }}`;
         dialog.showModal();
-        try { await loadRows(); } catch (error) { body.innerHTML = `<tr><td colspan="22">Gagal memuat detail: ${esc(error.message)}</td></tr>`; }
+        try { await loadRows(); } catch (error) { total.textContent = 'Gagal memuat'; body.innerHTML = `<tr><td colspan="22">Gagal memuat detail: ${esc(error.message)}</td></tr>`; applyColumnVisibility(); }
     }
 
     document.addEventListener('click', event => {
@@ -605,6 +659,8 @@
     search.addEventListener('input', () => { clearTimeout(searchTimer); searchTimer = setTimeout(() => { state.page = 1; loadRows(); }, 350); });
     dialog.querySelectorAll('[data-filter]').forEach(control => control.addEventListener(control.tagName === 'SELECT' ? 'change' : 'input', () => { clearTimeout(searchTimer); searchTimer = setTimeout(() => { state.page = 1; loadRows(); }, control.tagName === 'SELECT' ? 0 : 350); }));
     dialog.querySelectorAll('th[data-sort]').forEach(header => header.addEventListener('click', () => { const key = header.dataset.sort; state.order = state.sort === key && state.order === 'asc' ? 'desc' : 'asc'; state.sort = key; state.page = 1; loadRows(); }));
+    columnPicker.querySelectorAll('input[data-column-index]').forEach(input => input.addEventListener('change', applyColumnVisibility));
+    applyColumnVisibility();
 })();
 </script>
 {% endblock %}

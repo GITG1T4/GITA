@@ -3714,6 +3714,11 @@ def bima_kpro_report_details_api():
             re_period=request.args.get("re_period", ""),
             technician_nik=request.args.get("technician_nik", ""),
             search=request.args.get("search", ""),
+            column_filters={
+                key.removeprefix("filter_"): value
+                for key, value in request.args.items()
+                if key.startswith("filter_") and str(value).strip()
+            },
             page=page_number,
             per_page=per_page,
             sort_key=request.args.get("sort", "date_created"),
@@ -3780,6 +3785,11 @@ def bima_kpro_report_details_excel():
             re_period=request.args.get("re_period", ""),
             technician_nik=request.args.get("technician_nik", ""),
             search=request.args.get("search", ""),
+            column_filters={
+                key.removeprefix("filter_"): value
+                for key, value in request.args.items()
+                if key.startswith("filter_") and str(value).strip()
+            },
             page=1,
             per_page=50000,
             sort_key=request.args.get("sort", "date_created"),
