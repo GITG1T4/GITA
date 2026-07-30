@@ -4197,6 +4197,13 @@ def work_orders_page() -> str:
         progress_by_flag = postgres_store.fetch_work_order_progress_by_flag(today_value)
         progress_by_sa_sto = postgres_store.fetch_work_order_progress_by_sa_sto(today_value)
         ps_by_technician = postgres_store.fetch_work_order_ps_by_technician(today_value)
+        ps_work_orders = postgres_store.fetch_work_orders(
+            final_status="COMPWORK",
+            active_queue_only=False,
+            ps_date=today_value,
+            limit=500,
+            offset=0,
+        )
         technicians = postgres_store.fetch_active_technicians()
     except Exception as exc:
         app.logger.warning("Work order queue belum tersedia", exc_info=True)
@@ -4206,6 +4213,7 @@ def work_orders_page() -> str:
         progress_by_flag = []
         progress_by_sa_sto = []
         ps_by_technician = []
+        ps_work_orders = {"rows": []}
         technicians = []
     total = int(work_orders.get("total") or 0)
     roadmap_saldo = sum(int(row.get("saldo_active") or 0) for row in progress_by_flag)
@@ -4232,7 +4240,10 @@ def work_orders_page() -> str:
         for row in ps_by_technician
     }
     now_local = datetime.now(bot.LOCAL_TIMEZONE)
-    for row in work_orders.get("rows") or []:
+    active_rows = work_orders.get("rows") or []
+    ps_rows = ps_work_orders.get("rows") or []
+    monitoring_rows = [*active_rows, *ps_rows]
+    for row in monitoring_rows:
         manja_value = row.get("booking_date") or row.get("tgl_manja") or row.get("target_date")
         manja_date = manja_value.date() if isinstance(manja_value, datetime) else manja_value
         if isinstance(manja_date, date):
@@ -4258,6 +4269,8 @@ def work_orders_page() -> str:
             row["update_display"] = "—"
             row["duration_display"] = "—"
         status_code = str(row.get("assignment_status") or "").upper()
+        row["is_ps_order"] = str(row.get("kpro_status") or "").upper() == "COMPWORK"
+        row["monitoring_status"] = "PS" if row["is_ps_order"] else status_code
         row["is_kendala"] = status_code in {"BLOCKED", "QUEUE", "REJECTED"}
         row["kendala_note"] = (
             row.get("latest_update")
@@ -4270,11 +4283,25 @@ def work_orders_page() -> str:
     individual_sections: list[dict[str, Any]] = []
     for service_area in ("SA PALANGKARAYA", "SA MUARA TEWEH"):
         groups: dict[str, dict[str, Any]] = {}
-        for row in work_orders.get("rows") or []:
+        for row in monitoring_rows:
             if row.get("service_area") != service_area:
                 continue
-            nik = str(row.get("main_technician_nik") or "")
-            name = str(row.get("main_technician_name") or "BELUM ASSIGN")
+            nik = str(
+                (
+                    row.get("canonical_technician_nik")
+                    if row.get("is_ps_order")
+                    else row.get("main_technician_nik")
+                )
+                or ""
+            )
+            name = str(
+                (
+                    row.get("canonical_technician_name")
+                    if row.get("is_ps_order")
+                    else row.get("main_technician_name")
+                )
+                or "BELUM ASSIGN"
+            )
             key = nik or "UNASSIGNED"
             group = groups.setdefault(
                 key,
@@ -4283,10 +4310,13 @@ def work_orders_page() -> str:
                     "name": name,
                     "orders": [],
                     "ps": ps_lookup.get((service_area, nik), 0),
+                    "active_count": 0,
                     "partner_names": [],
                 },
             )
             group["orders"].append(row)
+            if not row.get("is_ps_order"):
+                group["active_count"] += 1
             partner_name = str(row.get("partner_technician_name") or "").strip()
             if partner_name and partner_name not in group["partner_names"]:
                 group["partner_names"].append(partner_name)
@@ -4305,11 +4335,24 @@ def work_orders_page() -> str:
                 "name": str(ps_row.get("technician_name") or nik),
                 "orders": [],
                 "ps": ps_count,
+                "active_count": 0,
                 "partner_names": [],
             }
+        for group in groups.values():
+            group["orders"].sort(
+                key=lambda row: (
+                    not bool(row.get("is_ps_order")),
+                    str(row.get("update_display") or ""),
+                )
+            )
         ordered_groups = sorted(
             groups.values(),
-            key=lambda item: (item["name"] == "BELUM ASSIGN", item["name"]),
+            key=lambda item: (
+                item["name"] == "BELUM ASSIGN",
+                -int(item.get("ps") or 0),
+                -int(item.get("active_count") or 0),
+                item["name"],
+            ),
         )
         individual_sections.append({"service_area": service_area, "technicians": ordered_groups})
 

@@ -45,6 +45,19 @@ class WorkOrderDispatchReconciliationTests(unittest.TestCase):
         self.assertIn("co.final_status = 'STARTWORK'", source)
         self.assertIn("co.final_status = 'COMPWORK'", source)
 
+    def test_individual_monitoring_includes_daily_ps_orders_and_sorts_by_ps(self):
+        fetch_source = inspect.getsource(postgres_store.fetch_work_orders)
+        page_source = inspect.getsource(web_app.work_orders_page)
+        template = (Path(__file__).parents[1] / "templates" / "work_orders.html").read_text(encoding="utf-8")
+
+        self.assertIn("co.ps_at::date = %s", fetch_source)
+        self.assertIn('final_status="COMPWORK"', page_source)
+        self.assertIn("ps_date=today_value", page_source)
+        self.assertIn("-int(item.get(\"ps\") or 0)", page_source)
+        self.assertIn("canonical_technician_nik", page_source)
+        self.assertIn("tech.active_count", template)
+        self.assertIn("row.is_ps_order", template)
+
     def test_canonical_refresh_backfills_valid_work_order_area(self):
         source = inspect.getsource(postgres_store.refresh_bima_kpro_reporting_canonical)
 

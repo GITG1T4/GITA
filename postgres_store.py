@@ -5639,6 +5639,7 @@ def fetch_work_orders(
     order_category: str | list[str] | tuple[str, ...] = "",
     crm_order_type: str | list[str] | tuple[str, ...] = "",
     active_queue_only: bool = True,
+    ps_date: Any = None,
     technician_id: int | None = None,
     limit: int = 100,
     offset: int = 0,
@@ -5690,6 +5691,10 @@ def fetch_work_orders(
     if final_status_filter:
         where_parts.append(sql.SQL("co.final_status = any(%s)"))
         params.append(final_status_filter)
+    ps_target = _parse_optional_date(ps_date)
+    if ps_target:
+        where_parts.append(sql.SQL("co.ps_at::date = %s"))
+        params.append(ps_target)
     for column, values in (
         ("co.order_prefix", _filter_values(order_prefix)),
         ("co.product", _filter_values(product)),
@@ -5748,6 +5753,8 @@ def fetch_work_orders(
                         wo.workzone, wo.sector,
                         co.product, co.crm_order_type as crm_type, wo.segment,
                         co.final_status as kpro_status, wo.status_progress,
+                        co.technician_nik as canonical_technician_nik,
+                        co.technician_name as canonical_technician_name,
                         co.canonical_order_id, co.order_prefix, co.order_category,
                         wo.grouping, wo.errorcode, wo.suberrorcode, wo.odp, wo.order_date,
                         wo.booking_date, wo.tgl_re, wo.tgl_update, wo.tgl_manja,
