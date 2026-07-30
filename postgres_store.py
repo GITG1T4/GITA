@@ -113,7 +113,10 @@ def _connect() -> psycopg.Connection:
                 database_url,
                 connect_timeout=connect_timeout,
                 sslmode=sslmode,
-                options=f"-c statement_timeout={statement_timeout}",
+                options=(
+                    f"-c statement_timeout={statement_timeout} "
+                    "-c timezone=Asia/Jakarta"
+                ),
             )
         except psycopg.OperationalError as exc:
             last_error = exc

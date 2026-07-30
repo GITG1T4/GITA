@@ -5,8 +5,10 @@ import re
 from collections import Counter, defaultdict
 from datetime import date, datetime, time
 from typing import Any
+from zoneinfo import ZoneInfo
 
 
+LOCAL_TIMEZONE = ZoneInfo("Asia/Jakarta")
 PALANGKARAYA_STO = {"PLK", "PYM", "KKN", "KRI", "KSO"}
 STO_ORDER = ["AMP", "BNT", "PPS", "MTW", "KKP", "PRC", "TML", "KSO", "KRI", "PLK", "PYM", "KKN"]
 MANJA_COLUMNS = ["H-", "HI", "H+", "H++", "H+++ DAN SETERUSNYA"]
@@ -281,6 +283,12 @@ def _datetime_stamp(value: datetime | None) -> float:
         return float("-inf")
 
 
+def _local_datetime(value: datetime) -> datetime:
+    if value.tzinfo is None:
+        return value.replace(tzinfo=LOCAL_TIMEZONE)
+    return value.astimezone(LOCAL_TIMEZONE)
+
+
 def _source_freshness(records: list[dict[str, Any]], *, now: datetime | None = None) -> dict[str, Any]:
     latest = max(
         (record.get("imported_at") for record in records if record.get("imported_at")),
@@ -296,7 +304,7 @@ def _source_freshness(records: list[dict[str, Any]], *, now: datetime | None = N
             "age_minutes": None,
             "age_text": "-",
         }
-    reference_stamp = _datetime_stamp(now or datetime.now().astimezone())
+    reference_stamp = _datetime_stamp(now or datetime.now(LOCAL_TIMEZONE))
     age_minutes = max(0, int((reference_stamp - _datetime_stamp(latest)) / 60))
     if age_minutes <= 60:
         status, label = "NORMAL", "Normal"
@@ -307,8 +315,8 @@ def _source_freshness(records: list[dict[str, Any]], *, now: datetime | None = N
     return {
         "status": status,
         "label": label,
-        "latest_at": latest,
-        "latest_text": latest.strftime("%d/%m/%Y %H:%M"),
+        "latest_at": _local_datetime(latest),
+        "latest_text": _local_datetime(latest).strftime("%d/%m/%Y %H:%M"),
         "age_minutes": age_minutes,
         "age_text": f"{age_minutes} menit",
     }

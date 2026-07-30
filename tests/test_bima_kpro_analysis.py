@@ -1,7 +1,13 @@
-from datetime import date
+from datetime import date, datetime
 import unittest
+from zoneinfo import ZoneInfo
 
-from bima_kpro_analysis import build_bima_kpro_report, build_reporting_month_snapshot, select_bima_kpro_detail_rows
+from bima_kpro_analysis import (
+    _source_freshness,
+    build_bima_kpro_report,
+    build_reporting_month_snapshot,
+    select_bima_kpro_detail_rows,
+)
 
 
 def _row(**raw):
@@ -9,6 +15,27 @@ def _row(**raw):
 
 
 class DailyReportTests(unittest.TestCase):
+    def test_source_freshness_displays_database_timestamp_in_wib(self):
+        freshness = _source_freshness(
+            [
+                {
+                    "imported_at": datetime(
+                        2026,
+                        7,
+                        30,
+                        10,
+                        6,
+                        tzinfo=ZoneInfo("Asia/Kolkata"),
+                    )
+                }
+            ],
+            now=datetime(2026, 7, 30, 11, 54, tzinfo=ZoneInfo("Asia/Jakarta")),
+        )
+
+        self.assertEqual(freshness["latest_text"], "30/07/2026 11:36")
+        self.assertEqual(freshness["latest_at"].tzinfo, ZoneInfo("Asia/Jakarta"))
+        self.assertEqual(freshness["age_minutes"], 18)
+
     def test_merges_sources_and_calculates_business_metrics(self):
         bima = [
             _row(
