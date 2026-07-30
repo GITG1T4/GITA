@@ -5263,6 +5263,7 @@ def _enrich_work_order_presentation(order: dict[str, Any]) -> dict[str, Any]:
     order["booking_date_display"] = _format_work_order_datetime(order.get("booking_date"))
     order["package_name"] = (
         _work_order_raw_value(kpro_raw, "PACKAGE_NAME", "PACKAGE NAME", "PAKET", "NAMA PAKET")
+        or order.get("package_name")
         or "-"
     )
     order["identity_source"] = (
@@ -5308,7 +5309,7 @@ def sync_work_orders_from_sources(limit: int | None = None) -> dict[str, int]:
                             nullif(branch, '') as branch,
                             nullif(service_area, '') as service_area,
                             nullif(sto2, '') as sto2,
-                            nullif(area, '') as area,
+                            coalesce(nullif(odc_map.area, ''), nullif(source_rows.area, '')) as area,
                             nullif(sto2, '') as workzone,
                             nullif(raw_object->>'OWNERGROUP', '') as sector,
                             nullif(product, '') as product,
@@ -5332,6 +5333,17 @@ def sync_work_orders_from_sources(limit: int | None = None) -> dict[str, int]:
                             raw_object as kpro_raw,
                             coalesce(source, 'kpro') as source
                         from source_rows
+                        left join {schema}.kpro_odc_area_mapping odc_map
+                          on upper(
+                              case
+                                  when coalesce(source_rows.odp, '') = '' then ''
+                                  else replace(
+                                      split_part(split_part(source_rows.odp, ' ', 1), '/', 1),
+                                      'ODP-',
+                                      'ODC-'
+                                  )
+                              end
+                          ) = odc_map.odc
                     ),
                     upserted as (
                         insert into {schema}.work_orders (
@@ -5350,7 +5362,12 @@ def sync_work_orders_from_sources(limit: int | None = None) -> dict[str, int]:
                         from prepared
                         on conflict (order_key) do update set
                             wonum = coalesce(excluded.wonum, {schema}.work_orders.wonum),
-                            sc_order = coalesce(excluded.sc_order, {schema}.work_orders.sc_order),
+                            sc_order = case
+                                when length(coalesce({schema}.work_orders.sc_order, ''))
+                                   > length(coalesce(excluded.sc_order, ''))
+                                then {schema}.work_orders.sc_order
+                                else coalesce(excluded.sc_order, {schema}.work_orders.sc_order)
+                            end,
                             order_code = coalesce(excluded.order_code, {schema}.work_orders.order_code),
                             service_no = coalesce(excluded.service_no, {schema}.work_orders.service_no),
                             branch = coalesce(excluded.branch, {schema}.work_orders.branch),
@@ -5373,14 +5390,39 @@ def sync_work_orders_from_sources(limit: int | None = None) -> dict[str, int]:
                             tgl_re = coalesce(excluded.tgl_re, {schema}.work_orders.tgl_re),
                             tgl_update = coalesce(excluded.tgl_update, {schema}.work_orders.tgl_update),
                             tgl_manja = coalesce(excluded.tgl_manja, {schema}.work_orders.tgl_manja),
-                            customer_name = coalesce(nullif(excluded.customer_name, ''), {schema}.work_orders.customer_name),
-                            contact_phone = coalesce(nullif(excluded.contact_phone, ''), {schema}.work_orders.contact_phone),
-                            customer_address = coalesce(nullif(excluded.customer_address, ''), {schema}.work_orders.customer_address),
-                            kpro_raw = excluded.kpro_raw,
+                            customer_name = case
+                                when coalesce({schema}.work_orders.bima_raw->>'Customer Name', '') <> ''
+                                  and position('*' in {schema}.work_orders.bima_raw->>'Customer Name') = 0
+                                then {schema}.work_orders.bima_raw->>'Customer Name'
+                                when coalesce({schema}.work_orders.customer_name, '') <> ''
+                                      and position('*' in {schema}.work_orders.customer_name) = 0
+                                then {schema}.work_orders.customer_name
+                                else coalesce(nullif(excluded.customer_name, ''), {schema}.work_orders.customer_name)
+                            end,
+                            contact_phone = case
+                                when coalesce({schema}.work_orders.bima_raw->>'Contact Number', '') <> ''
+                                  and position('*' in {schema}.work_orders.bima_raw->>'Contact Number') = 0
+                                then {schema}.work_orders.bima_raw->>'Contact Number'
+                                when coalesce({schema}.work_orders.contact_phone, '') <> ''
+                                      and position('*' in {schema}.work_orders.contact_phone) = 0
+                                then {schema}.work_orders.contact_phone
+                                else coalesce(nullif(excluded.contact_phone, ''), {schema}.work_orders.contact_phone)
+                            end,
+                            customer_address = case
+                                when coalesce({schema}.work_orders.bima_raw->>'Address', '') <> ''
+                                  and position('*' in {schema}.work_orders.bima_raw->>'Address') = 0
+                                then {schema}.work_orders.bima_raw->>'Address'
+                                when coalesce({schema}.work_orders.customer_address, '') <> ''
+                                      and position('*' in {schema}.work_orders.customer_address) = 0
+                                then {schema}.work_orders.customer_address
+                                else coalesce(nullif(excluded.customer_address, ''), {schema}.work_orders.customer_address)
+                            end,
+                            kpro_raw = coalesce({schema}.work_orders.kpro_raw, '{{}}'::jsonb) || excluded.kpro_raw,
                             source = coalesce(excluded.source, {schema}.work_orders.source),
                             last_seen_at = now(),
                             updated_at = now()
                         where excluded.kpro_raw is distinct from {schema}.work_orders.kpro_raw
+                           or excluded.area is distinct from {schema}.work_orders.area
                         returning id
                     )
                     select count(*)::int from upserted
@@ -5470,7 +5512,88 @@ def sync_work_orders_from_sources(limit: int | None = None) -> dict[str, int]:
             )
             wfm_upserted = int(cur.fetchone()[0] or 0)
 
-    return {"kpro_upserted": kpro_upserted, "wfm_upserted": wfm_upserted, "wfm_enriched": wfm_upserted}
+            # Rekonsiliasi ulang seluruh pasangan yang pernah memiliki BIMA.
+            # Ini penting ketika KPRO sempat sinkron lebih dahulu (nilai identitas
+            # masih dimasking), lalu BIMA pulih tanpa perubahan lain pada KPRO.
+            cur.execute(
+                sql.SQL(
+                    """
+                    update {schema}.work_orders
+                    set
+                        customer_name = case
+                            when coalesce(bima_raw->>'Customer Name', '') <> ''
+                              and position('*' in bima_raw->>'Customer Name') = 0
+                            then bima_raw->>'Customer Name'
+                            else customer_name
+                        end,
+                        contact_phone = case
+                            when coalesce(bima_raw->>'Contact Number', '') <> ''
+                              and position('*' in bima_raw->>'Contact Number') = 0
+                            then bima_raw->>'Contact Number'
+                            else contact_phone
+                        end,
+                        customer_address = case
+                            when coalesce(bima_raw->>'Address', '') <> ''
+                              and position('*' in bima_raw->>'Address') = 0
+                            then bima_raw->>'Address'
+                            else customer_address
+                        end,
+                        updated_at = now()
+                    where coalesce(bima_raw, '{{}}'::jsonb) <> '{{}}'::jsonb
+                      and (
+                           (coalesce(bima_raw->>'Customer Name', '') <> ''
+                            and position('*' in bima_raw->>'Customer Name') = 0
+                            and customer_name is distinct from bima_raw->>'Customer Name')
+                        or (coalesce(bima_raw->>'Contact Number', '') <> ''
+                            and position('*' in bima_raw->>'Contact Number') = 0
+                            and contact_phone is distinct from bima_raw->>'Contact Number')
+                        or (coalesce(bima_raw->>'Address', '') <> ''
+                            and position('*' in bima_raw->>'Address') = 0
+                            and customer_address is distinct from bima_raw->>'Address')
+                      )
+                    """
+                ).format(schema=sql.Identifier(schema))
+            )
+            wfm_enriched = int(cur.rowcount or 0)
+
+            # PACKAGE_NAME hanya tersedia pada feed KPRO worker/API tertentu.
+            # Pertahankan nilai tersebut walau snapshot GSheet yang lebih baru
+            # tidak membawa kolom paket.
+            cur.execute(
+                sql.SQL(
+                    """
+                    with latest_package as (
+                        select distinct on (raw_object->>'WONUM')
+                            raw_object->>'WONUM' as wonum,
+                            raw_object->>'PACKAGE_NAME' as package_name,
+                            coalesce(raw_object->>'SCORDERNO', raw_object->>'SC ORDER') as sc_order
+                        from {schema}.integration_data_rows
+                        where integration = 'KPRO'
+                          and coalesce(raw_object->>'WONUM', '') <> ''
+                          and coalesce(raw_object->>'PACKAGE_NAME', '') <> ''
+                        order by raw_object->>'WONUM', imported_at desc, id desc
+                    )
+                    update {schema}.work_orders wo
+                    set
+                        kpro_raw = coalesce(wo.kpro_raw, '{{}}'::jsonb)
+                                   || jsonb_build_object('PACKAGE_NAME', src.package_name),
+                        sc_order = case
+                            when length(coalesce(src.sc_order, '')) > length(coalesce(wo.sc_order, ''))
+                            then src.sc_order
+                            else wo.sc_order
+                        end,
+                        updated_at = now()
+                    from latest_package src
+                    where wo.wonum = src.wonum
+                      and (
+                           coalesce(wo.kpro_raw->>'PACKAGE_NAME', '') is distinct from src.package_name
+                        or length(coalesce(src.sc_order, '')) > length(coalesce(wo.sc_order, ''))
+                      )
+                    """
+                ).format(schema=sql.Identifier(schema))
+            )
+
+    return {"kpro_upserted": kpro_upserted, "wfm_upserted": wfm_upserted, "wfm_enriched": wfm_enriched}
 
 
 def fetch_work_order_filter_options() -> dict[str, list[str]]:
@@ -5609,8 +5732,14 @@ def fetch_work_orders(
                         wo.id, wo.order_key, wo.wonum, wo.sc_order, wo.order_code, wo.service_no,
                         'BRANCH PALANGKARAYA' as branch, co.service_area, co.sto as sto2,
                         coalesce(
+                            nullif(
+                                case
+                                    when upper(trim(coalesce(wo.area, ''))) ~ '^AREA[[:space:]]*[0-9]+$' then null
+                                    else upper(trim(wo.area))
+                                end,
+                                ''
+                            ),
                             nullif(nullif(upper(trim(co.area)), 'BELUM TERMAPPING'), '-'),
-                            nullif(nullif(upper(trim(wo.area)), 'BELUM TERMAPPING'), '-'),
                             'BELUM TERMAPPING'
                         ) as area,
                         wo.workzone, wo.sector,
@@ -5619,7 +5748,7 @@ def fetch_work_orders(
                         co.canonical_order_id, co.order_prefix, co.order_category,
                         wo.grouping, wo.errorcode, wo.suberrorcode, wo.odp, wo.order_date,
                         wo.booking_date, wo.tgl_re, wo.tgl_update, wo.tgl_manja,
-                        wo.customer_name, wo.contact_phone, wo.customer_address,
+                        wo.customer_name, wo.contact_phone, wo.customer_address, wo.kpro_raw, wo.bima_raw,
                         a.id as assignment_id, coalesce(a.status, 'UNASSIGNED') as assignment_status,
                         a.main_technician_id, a.main_technician_name, a.main_technician_nik,
                         a.partner_technician_id, a.partner_technician_name, a.partner_technician_nik,
@@ -5647,7 +5776,7 @@ def fetch_work_orders(
                 [*params, safe_limit, safe_offset],
             )
             columns = [desc.name for desc in cur.description]
-            rows = [dict(zip(columns, row)) for row in cur.fetchall()]
+            rows = [_enrich_work_order_presentation(dict(zip(columns, row))) for row in cur.fetchall()]
             cur.execute(
                 sql.SQL(
                     """
@@ -5815,6 +5944,26 @@ def get_work_order_detail(work_order_id: int) -> dict[str, Any] | None:
             if not row:
                 return None
             order = dict(zip([desc.name for desc in cur.description], row))
+            cur.execute(
+                sql.SQL(
+                    """
+                    select area
+                    from {schema}.kpro_odc_area_mapping
+                    where odc = upper(
+                        replace(
+                            split_part(split_part(%s, ' ', 1), '/', 1),
+                            'ODP-',
+                            'ODC-'
+                        )
+                    )
+                    limit 1
+                    """
+                ).format(schema=sql.Identifier(schema)),
+                (str(order.get("odp") or ""),),
+            )
+            mapped_area = cur.fetchone()
+            if mapped_area and mapped_area[0]:
+                order["area"] = mapped_area[0]
             cur.execute(
                 sql.SQL("select * from {}.work_order_assignments where work_order_id = %s order by created_at desc, id desc").format(
                     sql.Identifier(schema)

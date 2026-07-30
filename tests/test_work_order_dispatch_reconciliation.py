@@ -111,8 +111,31 @@ class WorkOrderDispatchReconciliationTests(unittest.TestCase):
         detail_template = (Path(__file__).parents[1] / "templates" / "work_order_detail.html").read_text(encoding="utf-8")
 
         self.assertNotIn("<dt>Order Code</dt>", detail_template)
+        self.assertIn("Canonical AO", detail_template)
         self.assertIn("Paket (KPRO)", detail_template)
         self.assertIn("service_no_display", detail_template)
+
+    def test_sync_reconciles_bima_identity_package_and_odp_area(self):
+        source = inspect.getsource(postgres_store.sync_work_orders_from_sources)
+
+        self.assertIn("kpro_odc_area_mapping", source)
+        self.assertIn("bima_raw->>'Customer Name'", source)
+        self.assertIn("bima_raw->>'Contact Number'", source)
+        self.assertIn("bima_raw->>'Address'", source)
+        self.assertIn("latest_package", source)
+        self.assertIn("PACKAGE_NAME", source)
+        self.assertIn("length(coalesce", source)
+
+    def test_assignment_message_adds_canonical_order_only_when_distinct(self):
+        message = web_app.build_work_order_assignment_message(
+            {"wonum": "WO1", "sc_order": "PREFIX-AOk123_SUFFIX", "order_code": "AOk123"}
+        )
+        duplicate = web_app.build_work_order_assignment_message(
+            {"wonum": "WO1", "sc_order": "AOk123", "order_code": "AOk123"}
+        )
+
+        self.assertIn("Canonical AO   : AOk123", message)
+        self.assertNotIn("Canonical AO   :", duplicate)
 
 
 if __name__ == "__main__":

@@ -618,11 +618,17 @@ def run_telegram_task(task_factory: Any) -> None:
 
 
 def build_work_order_assignment_message(assignment: dict[str, Any]) -> str:
+    sc_order = str(assignment.get("sc_order") or "").strip()
+    canonical_order = str(assignment.get("order_code") or "").strip()
     lines = [
         "🆕 WO BARU DITUGASKAN",
         "",
         f"WONUM          : {assignment.get('wonum') or '-'}",
-        f"SC Order       : {assignment.get('sc_order') or assignment.get('order_code') or '-'}",
+        f"SC Order       : {sc_order or canonical_order or '-'}",
+    ]
+    if canonical_order and canonical_order.casefold() != sc_order.casefold():
+        lines.append(f"Canonical AO   : {canonical_order}")
+    lines.extend([
         f"Service No     : {assignment.get('service_no_display') or assignment.get('service_no') or '-'}",
         f"Service Area   : {assignment.get('service_area') or '-'}",
         f"Sector         : {assignment.get('sector') or '-'}",
@@ -640,7 +646,7 @@ def build_work_order_assignment_message(assignment: dict[str, Any]) -> str:
         f"Status Sistem  : {assignment.get('kpro_status') or '-'}",
         f"Teknisi        : {assignment.get('main_technician_name') or '-'}"
         + (f" / {assignment.get('partner_technician_name')}" if assignment.get("partner_technician_name") else ""),
-    ]
+    ])
     note = str(assignment.get("note") or "").strip()
     if note:
         lines.extend(["", f"Catatan Assign : {note}"])

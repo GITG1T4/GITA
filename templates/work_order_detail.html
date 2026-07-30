@@ -50,6 +50,9 @@
         <dl class="detail-grid">
             <dt>Wonum</dt><dd>{{ work_order.wonum or "-" }}</dd>
             <dt>SC Order</dt><dd>{{ work_order.sc_order or "-" }}</dd>
+            {% if work_order.order_code and work_order.order_code|lower != (work_order.sc_order or "")|lower %}
+            <dt>Canonical AO</dt><dd>{{ work_order.order_code }}</dd>
+            {% endif %}
             <dt>Service No</dt><dd>{{ work_order.service_no_display or "-" }}</dd>
             <dt>Service Area</dt><dd>{{ work_order.service_area or "-" }}</dd>
             <dt>Sector</dt><dd>{{ work_order.sector or "-" }}</dd>
