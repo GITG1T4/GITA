@@ -5185,6 +5185,97 @@ def _work_order_status_label(status: str) -> str:
     return mapping.get(str(status or "").upper(), str(status or "").strip() or "-")
 
 
+def _work_order_raw_value(raw: Any, *keys: str) -> Any:
+    if not isinstance(raw, dict):
+        return None
+    normalized = {str(key).strip().casefold(): value for key, value in raw.items()}
+    for key in keys:
+        value = normalized.get(str(key).strip().casefold())
+        if value is not None and str(value).strip():
+            return value
+    return None
+
+
+def _is_masked_work_order_value(value: Any) -> bool:
+    text = str(value or "").strip()
+    return not text or "*" in text
+
+
+def _prefer_bima_identity(current: Any, bima_raw: Any, *keys: str) -> Any:
+    bima_value = _work_order_raw_value(bima_raw, *keys)
+    if bima_value is not None and not _is_masked_work_order_value(bima_value):
+        return bima_value
+    return current or bima_value
+
+
+def _format_work_order_number(value: Any) -> str:
+    text = str(value or "").strip()
+    if not text:
+        return "-"
+    compact = text.replace(" ", "")
+    if "e" not in compact.casefold():
+        return compact
+    try:
+        from decimal import Decimal, InvalidOperation
+
+        number = Decimal(compact.replace(",", "."))
+        return format(number.quantize(Decimal("1")), "f")
+    except (InvalidOperation, ValueError):
+        return text
+
+
+def _format_work_order_datetime(value: Any) -> str:
+    if value is None or value == "":
+        return "-"
+    if isinstance(value, datetime):
+        # Timestamp sumber adalah waktu operasional lokal. Jangan menggeser jam
+        # hanya karena timezone koneksi PostgreSQL berbeda.
+        return value.strftime("%d/%m/%Y %H:%M WIB")
+    text = str(value).strip()
+    if not text:
+        return "-"
+    try:
+        parsed = datetime.fromisoformat(text.replace("Z", "+00:00"))
+        return parsed.strftime("%d/%m/%Y %H:%M WIB")
+    except ValueError:
+        return text
+
+
+def _enrich_work_order_presentation(order: dict[str, Any]) -> dict[str, Any]:
+    bima_raw = order.get("bima_raw") or {}
+    kpro_raw = order.get("kpro_raw") or {}
+    order["customer_name"] = _prefer_bima_identity(
+        order.get("customer_name"), bima_raw, "Customer Name", "CUSTOMER_NAME"
+    )
+    order["contact_phone"] = _prefer_bima_identity(
+        order.get("contact_phone"), bima_raw, "Contact Number", "NO_HP", "Contact"
+    )
+    order["customer_address"] = _prefer_bima_identity(
+        order.get("customer_address"), bima_raw, "Address", "CUSTOMER_ADDRESS"
+    )
+    raw_service_no = (
+        _work_order_raw_value(bima_raw, "Service No.", "Service No", "SERVICENUM")
+        or _work_order_raw_value(kpro_raw, "SERVICENUM", "SERVICE_NO", "Service No")
+        or order.get("service_no")
+    )
+    order["service_no_display"] = _format_work_order_number(raw_service_no)
+    order["order_date_display"] = _format_work_order_datetime(order.get("order_date"))
+    order["booking_date_display"] = _format_work_order_datetime(order.get("booking_date"))
+    order["package_name"] = (
+        _work_order_raw_value(kpro_raw, "PACKAGE_NAME", "PACKAGE NAME", "PAKET", "NAMA PAKET")
+        or "-"
+    )
+    order["identity_source"] = (
+        "BIMA"
+        if any(
+            not _is_masked_work_order_value(_work_order_raw_value(bima_raw, key))
+            for key in ("Customer Name", "Contact Number", "Address")
+        )
+        else "KPRO"
+    )
+    return order
+
+
 def sync_work_orders_from_sources(limit: int | None = None) -> dict[str, int]:
     if not is_write_enabled():
         return {"kpro_upserted": 0, "wfm_upserted": 0, "wfm_enriched": 0}
@@ -5749,7 +5840,7 @@ def get_work_order_detail(work_order_id: int) -> dict[str, Any] | None:
             order["updates"] = updates
             order["events"] = events
             order["active_assignment"] = next((item for item in assignments if item.get("active")), None)
-            return order
+            return _enrich_work_order_presentation(order)
 
 
 def get_work_order_assignment(assignment_id: int) -> dict[str, Any] | None:
@@ -5764,7 +5855,7 @@ def get_work_order_assignment(assignment_id: int) -> dict[str, Any] | None:
                     select a.*, wo.wonum, wo.order_code, wo.sc_order, wo.service_no, wo.branch,
                            wo.service_area, wo.sto2, wo.area, wo.sector, wo.product, wo.crm_type, wo.order_date,
                            wo.booking_date, wo.customer_name, wo.contact_phone, wo.customer_address, wo.odp,
-                           wo.kpro_status
+                           wo.kpro_status, wo.kpro_raw, wo.bima_raw
                     from {schema}.work_order_assignments a
                     join {schema}.work_orders wo on wo.id = a.work_order_id
                     where a.id = %s
@@ -5776,7 +5867,7 @@ def get_work_order_assignment(assignment_id: int) -> dict[str, Any] | None:
             row = cur.fetchone()
             if not row:
                 return None
-            return dict(zip([desc.name for desc in cur.description], row))
+            return _enrich_work_order_presentation(dict(zip([desc.name for desc in cur.description], row)))
 
 
 def create_work_order_assignment(

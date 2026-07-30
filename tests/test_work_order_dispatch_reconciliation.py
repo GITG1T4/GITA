@@ -1,5 +1,6 @@
 import inspect
 import unittest
+from datetime import datetime
 from pathlib import Path
 
 import postgres_store
@@ -61,6 +62,57 @@ class WorkOrderDispatchReconciliationTests(unittest.TestCase):
         self.assertIn('name="notify_telegram"', dispatch_template)
         self.assertIn("Assign Tanpa Telegram", dispatch_template)
         self.assertIn('name="notify_telegram"', detail_template)
+
+    def test_work_order_presentation_prefers_unmasked_bima_and_formats_fields(self):
+        order = postgres_store._enrich_work_order_presentation(
+            {
+                "customer_name": "S*****",
+                "contact_phone": "6************",
+                "customer_address": "J*. B******",
+                "service_no": "1,62E+11",
+                "order_date": datetime(2026, 7, 29, 19, 31, 57),
+                "booking_date": None,
+                "kpro_raw": {"SERVICENUM": "1,62E+11", "PACKAGE_NAME": "JITU 1P 30 Mbps"},
+                "bima_raw": {
+                    "Customer Name": "SANTOSO",
+                    "Contact Number": "628123456789",
+                    "Address": "JL. BADAK",
+                },
+            }
+        )
+
+        self.assertEqual(order["customer_name"], "SANTOSO")
+        self.assertEqual(order["contact_phone"], "628123456789")
+        self.assertEqual(order["customer_address"], "JL. BADAK")
+        self.assertEqual(order["service_no_display"], "162000000000")
+        self.assertEqual(order["order_date_display"], "29/07/2026 19:31 WIB")
+        self.assertEqual(order["booking_date_display"], "-")
+        self.assertEqual(order["package_name"], "JITU 1P 30 Mbps")
+        self.assertEqual(order["identity_source"], "BIMA")
+
+    def test_assignment_message_has_no_duplicate_order_code_and_contains_package(self):
+        message = web_app.build_work_order_assignment_message(
+            {
+                "wonum": "WO1",
+                "sc_order": "AO1",
+                "order_code": "AO1",
+                "service_no_display": "162000000000",
+                "order_date_display": "29/07/2026 19:31 WIB",
+                "package_name": "JITU 1P 30 Mbps",
+            }
+        )
+
+        self.assertIn("SC Order       : AO1", message)
+        self.assertNotIn("Order          :", message)
+        self.assertIn("Service No     : 162000000000", message)
+        self.assertIn("Paket          : JITU 1P 30 Mbps", message)
+
+    def test_detail_template_removes_duplicate_order_code(self):
+        detail_template = (Path(__file__).parents[1] / "templates" / "work_order_detail.html").read_text(encoding="utf-8")
+
+        self.assertNotIn("<dt>Order Code</dt>", detail_template)
+        self.assertIn("Paket (KPRO)", detail_template)
+        self.assertIn("service_no_display", detail_template)
 
 
 if __name__ == "__main__":
