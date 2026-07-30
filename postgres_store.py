@@ -5516,7 +5516,13 @@ def fetch_work_orders(
                     """
                     select
                         wo.id, wo.order_key, wo.wonum, wo.sc_order, wo.order_code, wo.service_no,
-                        'BRANCH PALANGKARAYA' as branch, co.service_area, co.sto as sto2, co.area, wo.workzone, wo.sector,
+                        'BRANCH PALANGKARAYA' as branch, co.service_area, co.sto as sto2,
+                        coalesce(
+                            nullif(nullif(upper(trim(co.area)), 'BELUM TERMAPPING'), '-'),
+                            nullif(nullif(upper(trim(wo.area)), 'BELUM TERMAPPING'), '-'),
+                            'BELUM TERMAPPING'
+                        ) as area,
+                        wo.workzone, wo.sector,
                         co.product, co.crm_order_type as crm_type, wo.segment,
                         co.final_status as kpro_status, wo.status_progress,
                         co.canonical_order_id, co.order_prefix, co.order_category,
@@ -6174,6 +6180,22 @@ def refresh_bima_kpro_reporting_canonical() -> dict[str, int]:
                     ).format(sql.Identifier(schema)),
                     values,
                 )
+            cur.execute(
+                sql.SQL(
+                    """
+                    update {schema}.reporting_canonical_orders co
+                    set
+                        area = upper(trim(wo.area)),
+                        refreshed_at = now()
+                    from {schema}.work_orders wo
+                    where wo.order_key = co.work_order_no
+                      and coalesce(nullif(upper(trim(co.area)), ''), 'BELUM TERMAPPING')
+                          in ('BELUM TERMAPPING', '-')
+                      and coalesce(nullif(upper(trim(wo.area)), ''), 'BELUM TERMAPPING')
+                          not in ('BELUM TERMAPPING', '-')
+                    """
+                ).format(schema=sql.Identifier(schema))
+            )
             cur.execute(sql.SQL("truncate table {}.reporting_daily_aggregates").format(sql.Identifier(schema)))
             cur.execute(
                 sql.SQL(

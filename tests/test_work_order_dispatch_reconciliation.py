@@ -14,6 +14,8 @@ class WorkOrderDispatchReconciliationTests(unittest.TestCase):
         self.assertIn("co.final_status = 'STARTWORK'", source)
         self.assertIn("co.order_prefix in ('AO','MO','PDA','SC')", source)
         self.assertIn("co.order_category", source)
+        self.assertIn("upper(trim(wo.area))", source)
+        self.assertIn("'BELUM TERMAPPING'", source)
 
     def test_dispatch_template_exposes_hierarchical_progress_monitoring(self):
         template = (Path(__file__).parents[1] / "templates" / "work_orders.html").read_text(encoding="utf-8")
@@ -41,6 +43,13 @@ class WorkOrderDispatchReconciliationTests(unittest.TestCase):
         self.assertIn("group by 1,2", source)
         self.assertIn("co.final_status = 'STARTWORK'", source)
         self.assertIn("co.final_status = 'COMPWORK'", source)
+
+    def test_canonical_refresh_backfills_valid_work_order_area(self):
+        source = inspect.getsource(postgres_store.refresh_bima_kpro_reporting_canonical)
+
+        self.assertIn("update {schema}.reporting_canonical_orders co", source)
+        self.assertIn("area = upper(trim(wo.area))", source)
+        self.assertIn("wo.order_key = co.work_order_no", source)
 
     def test_assignment_notification_can_be_disabled(self):
         source = inspect.getsource(web_app.work_order_assign)
