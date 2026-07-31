@@ -5609,6 +5609,7 @@ def fetch_work_order_filter_options() -> dict[str, list[str]]:
         "sto2": "select distinct sto from {schema}.reporting_canonical_orders where sto is not null order by 1",
         "statuses": "select distinct coalesce(status, 'UNASSIGNED') from {schema}.work_order_assignments union select 'UNASSIGNED' order by 1",
         "final_statuses": "select distinct final_status from {schema}.reporting_canonical_orders where final_status is not null order by 1",
+        "transactions": "select distinct transaction_type from {schema}.reporting_canonical_orders where transaction_type is not null order by 1",
         "order_prefixes": "select distinct order_prefix from {schema}.reporting_canonical_orders where order_prefix is not null order by 1",
         "products": "select distinct product from {schema}.reporting_canonical_orders where product is not null order by 1",
         "order_categories": "select distinct order_category from {schema}.reporting_canonical_orders where order_category is not null order by 1",
@@ -6775,6 +6776,10 @@ def fetch_performance_dashboard(
     end_date: date,
     grain: str = "day",
     target_rate: float = 0.85,
+    transactions: list[str] | None = None,
+    products: list[str] | None = None,
+    order_categories: list[str] | None = None,
+    crm_order_types: list[str] | None = None,
 ) -> dict[str, Any]:
     """Return deduplicated management KPIs from the canonical BIMA+KPRO table."""
     if not is_read_enabled():
@@ -6797,6 +6802,36 @@ def fetch_performance_dashboard(
 
     def expression(column: str) -> sql.SQL:
         return sql.SQL(period_expression.format(column=column))
+
+    business_conditions: list[sql.Composable] = []
+    business_params: list[Any] = []
+
+    def add_multi(column: str, values: list[str] | None, *, allow_blank: bool = False) -> None:
+        clean = [
+            str(value).strip().upper()
+            for value in (values or [])
+            if str(value).strip() and str(value).strip().upper() not in {"ALL", "SEMUA"}
+        ]
+        if not clean:
+            return
+        identifier = sql.Identifier(column)
+        if allow_blank:
+            business_conditions.append(
+                sql.SQL("(coalesce({}, '') = '' or upper({}) = any(%s))").format(identifier, identifier)
+            )
+        else:
+            business_conditions.append(sql.SQL("upper({}) = any(%s)").format(identifier))
+        business_params.append(clean)
+
+    add_multi("transaction_type", transactions, allow_blank=True)
+    add_multi("product", products)
+    add_multi("order_category", order_categories)
+    add_multi("crm_order_type", crm_order_types)
+    business_filter = (
+        sql.SQL(" and ").join(business_conditions)
+        if business_conditions
+        else sql.SQL("true")
+    )
 
     with _connect() as conn:
         with conn.cursor() as cur:
@@ -6824,9 +6859,10 @@ def fetch_performance_dashboard(
                                     and nullif(trim(technician_nik), '') is not null)::int
                             as productive_technicians,
                         max(refreshed_at) as refreshed_at
-                    from {}.reporting_canonical_orders
+                    from {schema}.reporting_canonical_orders
+                    where {business_filter}
                     """
-                ).format(sql.Identifier(schema)),
+                ).format(schema=sql.Identifier(schema), business_filter=business_filter),
                 (
                     start_date, end_date,
                     start_date, end_date,
@@ -6834,6 +6870,7 @@ def fetch_performance_dashboard(
                     start_date, end_date,
                     start_date, end_date,
                     start_date, end_date,
+                    *business_params,
                 ),
             )
             summary_columns = [desc.name for desc in cur.description]
@@ -6860,13 +6897,14 @@ def fetch_performance_dashboard(
                                     and ps_at::date between %s and %s
                                     and nullif(trim(technician_nik), '') is not null)::int
                             as productive_technicians
-                    from {}.reporting_canonical_orders
-                    where (re_at::date between %s and %s)
-                       or (ps_at::date between %s and %s)
+                    from {schema}.reporting_canonical_orders
+                    where ((re_at::date between %s and %s)
+                       or (ps_at::date between %s and %s))
+                      and {business_filter}
                     group by 1
                     order by 1
                     """
-                ).format(sql.Identifier(schema)),
+                ).format(schema=sql.Identifier(schema), business_filter=business_filter),
                 (
                     start_date, end_date,
                     start_date, end_date,
@@ -6875,6 +6913,7 @@ def fetch_performance_dashboard(
                     start_date, end_date,
                     start_date, end_date,
                     start_date, end_date,
+                    *business_params,
                 ),
             )
             area_columns = [desc.name for desc in cur.description]
@@ -6889,16 +6928,17 @@ def fetch_performance_dashboard(
                         max(nullif(trim(service_area), '')) as service_area,
                         max(nullif(trim(sto), '')) as sto,
                         count(distinct canonical_order_id)::int as ps_count
-                    from {}.reporting_canonical_orders
+                    from {schema}.reporting_canonical_orders
                     where final_status = 'COMPWORK'
                       and ps_at::date between %s and %s
                       and nullif(trim(technician_nik), '') is not null
+                      and {business_filter}
                     group by technician_nik
                     order by ps_count desc, technician_name, technician_nik
                     limit 10
                     """
-                ).format(sql.Identifier(schema)),
-                (start_date, end_date),
+                ).format(schema=sql.Identifier(schema), business_filter=business_filter),
+                (start_date, end_date, *business_params),
             )
             tech_columns = [desc.name for desc in cur.description]
             top_technicians = [dict(zip(tech_columns, row)) for row in cur.fetchall()]
@@ -6917,6 +6957,7 @@ def fetch_performance_dashboard(
                                count(distinct canonical_order_id)::int as value
                         from {schema}.reporting_canonical_orders
                         where {status_condition} {timestamp_column}::date between %s and %s
+                          and {business_filter}
                         group by 1
                         order by 1
                         """
@@ -6925,8 +6966,9 @@ def fetch_performance_dashboard(
                         schema=sql.Identifier(schema),
                         status_condition=sql.SQL(status_condition),
                         timestamp_column=sql.Identifier(timestamp_column),
+                        business_filter=business_filter,
                     ),
-                    (start_date, end_date),
+                    (start_date, end_date, *business_params),
                 )
                 for period_start, value in cur.fetchall():
                     bucket = trend_by_period.setdefault(

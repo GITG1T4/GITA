@@ -4,13 +4,35 @@
 {% set re_count = summary.re_count or 0 %}
 {% set ps_count = summary.ps_count or 0 %}
 {% set issue_count = summary.issue_count or 0 %}
+{% macro multi_select(name, label, options, selected) -%}
+  <div class="performance-multi-field">
+    <span>{{ label }}</span>
+    <details class="performance-multi">
+      <summary><span class="performance-multi-summary">Semua</span><span>⌄</span></summary>
+      <div class="performance-multi-menu">
+        <label><input type="checkbox" name="{{ name }}" value="ALL" {% if 'ALL' in selected %}checked{% endif %}>Semua</label>
+        {% for value in options if value and value|upper not in ['ALL', 'SEMUA'] %}
+        <label><input type="checkbox" name="{{ name }}" value="{{ value }}" {% if value in selected %}checked{% endif %}>{{ value }}</label>
+        {% endfor %}
+      </div>
+    </details>
+  </div>
+{%- endmacro %}
 <style>
   .performance-page{display:grid;gap:14px;min-width:0}
   .performance-hero{display:flex;justify-content:space-between;gap:18px;align-items:center;padding:18px 20px}
   .performance-hero h3{margin:3px 0 6px}.performance-hero p{margin:0;color:var(--muted)}
-  .performance-filter{display:grid;grid-template-columns:repeat(4,minmax(130px,1fr)) auto;gap:8px;align-items:end;min-width:min(100%,720px)}
+  .performance-filter{position:relative;z-index:80;display:grid;grid-template-columns:repeat(4,minmax(130px,1fr));gap:8px;align-items:end;width:min(100%,920px)}
   .performance-filter label{display:grid;gap:5px;color:var(--muted);font-size:.72rem;font-weight:800}
   .performance-filter input,.performance-filter select{width:100%;min-height:42px}
+  .performance-filter-actions{display:flex;gap:8px;align-items:center}
+  .performance-multi-field{position:relative;min-width:0}.performance-multi-field>span{display:block;margin-bottom:5px;color:var(--muted);font-size:.72rem;font-weight:800}
+  .performance-multi-field:has(details[open]){z-index:100}.performance-multi{position:relative}
+  .performance-multi summary{display:flex;align-items:center;justify-content:space-between;gap:8px;min-height:42px;padding:0 13px;border:1px solid var(--line);border-radius:12px;background:rgba(10,24,38,.82);cursor:pointer;list-style:none}
+  .performance-multi summary::-webkit-details-marker{display:none}.performance-multi-summary{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+  .performance-multi-menu{position:absolute;z-index:120;top:calc(100% - 1px);left:0;width:max(100%,240px);max-height:300px;overflow:auto;padding:7px;border:1px solid rgba(34,211,238,.38);border-radius:0 0 12px 12px;background:#101d2a;box-shadow:0 18px 42px rgba(0,0,0,.42)}
+  .performance-multi-menu label{display:flex;grid-template-columns:none;flex-direction:row;align-items:flex-start;gap:9px;padding:9px;border-radius:8px;color:var(--ink);cursor:pointer}
+  .performance-multi-menu label:hover{background:rgba(34,211,238,.09)}.performance-multi-menu input{width:15px;min-height:15px;height:15px;margin:1px 0 0;accent-color:var(--accent)}
   .performance-kpis{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:12px}
   .performance-kpi{position:relative;overflow:hidden;min-height:150px;padding:18px;border:1px solid var(--line);border-radius:18px;background:linear-gradient(145deg,rgba(12,29,45,.96),rgba(7,20,32,.94))}
   .performance-kpi::after{content:"";position:absolute;right:-35px;top:-40px;width:120px;height:120px;border-radius:50%;background:var(--kpi-glow,rgba(34,211,238,.09))}
@@ -70,7 +92,14 @@
       <label>Rentang data
         <input type="text" value="{{ start_date.strftime('%d/%m/%Y') }} – {{ end_date.strftime('%d/%m/%Y') }}" readonly>
       </label>
-      <button class="primary-btn" type="submit">Terapkan</button>
+      {{ multi_select('transaction', 'Transaksi', filter_options.transactions or ['NEW SALES'], selected_transactions) }}
+      {{ multi_select('product', 'Produk', filter_options.products or ['INDIBIZ','INDIHOME','ORBIT'], selected_products) }}
+      {{ multi_select('order_category', 'Kategori Order', filter_options.order_categories or [], selected_order_categories) }}
+      {{ multi_select('crm_order_type', 'CRM Order Type', filter_options.crm_order_types or [], selected_crm_order_types) }}
+      <div class="performance-filter-actions">
+        <button class="primary-btn" type="submit">Terapkan</button>
+        <a class="secondary-btn" href="{{ url_for('performance_dashboard_page') }}">Reset</a>
+      </div>
     </form>
   </section>
 
@@ -164,6 +193,36 @@
     <div><strong>Definisi canonical:</strong> RE menggunakan tanggal <code>re_at</code>, PS dan produktivitas menggunakan <code>ps_at</code> dengan Final Status COMPWORK, sedangkan kendala menggunakan tanggal RE dengan Final Status WORKFAIL atau CANCLWORK. Setiap metrik menghitung Canonical Order ID unik.</div>
   </section>
 </div>
+
+<script>
+(() => {
+  const update = container => {
+    const inputs = [...container.querySelectorAll('input[type="checkbox"]')];
+    const checked = inputs.filter(input => input.checked);
+    const summary = container.querySelector('.performance-multi-summary');
+    if (checked.some(input => input.value === 'ALL')) summary.textContent = 'Semua';
+    else if (checked.length === 1) summary.textContent = checked[0].value;
+    else summary.textContent = `${checked.length} dipilih`;
+    summary.title = checked.map(input => input.value === 'ALL' ? 'Semua' : input.value).join(', ');
+  };
+  document.querySelectorAll('.performance-multi').forEach(container => {
+    const inputs = [...container.querySelectorAll('input[type="checkbox"]')];
+    const all = inputs.find(input => input.value === 'ALL');
+    inputs.forEach(input => input.addEventListener('change', () => {
+      if (input.value === 'ALL' && input.checked) inputs.forEach(other => { if (other !== input) other.checked = false; });
+      else if (input.checked && all) all.checked = false;
+      if (!inputs.some(item => item.checked) && all) all.checked = true;
+      update(container);
+    }));
+    update(container);
+  });
+  document.addEventListener('click', event => {
+    document.querySelectorAll('.performance-multi[open]').forEach(container => {
+      if (!container.contains(event.target)) container.removeAttribute('open');
+    });
+  });
+})();
+</script>
 
 {% if dashboard.trends %}
 <script>

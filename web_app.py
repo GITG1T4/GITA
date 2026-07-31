@@ -3571,6 +3571,14 @@ def bima_kpro_report_page() -> str:
 @app.route("/performance")
 def performance_dashboard_page() -> str:
     selected = parse_selected_date(request.args.get("date")) or datetime.now(bot.LOCAL_TIMEZONE)
+    def selected_values(name: str) -> list[str]:
+        values = [str(value).strip() for value in request.args.getlist(name) if str(value).strip()]
+        return values or ["ALL"]
+
+    transactions = selected_values("transaction")
+    products = selected_values("product")
+    order_categories = selected_values("order_category")
+    crm_order_types = selected_values("crm_order_type")
     period = str(request.args.get("period") or "month").strip().lower()
     if period not in {"year", "month", "day"}:
         period = "month"
@@ -3601,14 +3609,20 @@ def performance_dashboard_page() -> str:
         "trends": [],
         "target_rate": target_rate,
     }
+    filter_options: dict[str, list[str]] = {}
     data_warnings: list[str] = []
     if postgres_store and web_db_read_enabled():
         try:
+            filter_options = postgres_store.fetch_work_order_filter_options()
             dashboard = postgres_store.fetch_performance_dashboard(
                 start_date=start_date,
                 end_date=end_date,
                 grain=grain,
                 target_rate=target_rate,
+                transactions=transactions,
+                products=products,
+                order_categories=order_categories,
+                crm_order_types=crm_order_types,
             )
         except Exception as exc:
             app.logger.warning("Dashboard performansi gagal dibaca: %s", exc, exc_info=True)
@@ -3650,6 +3664,11 @@ def performance_dashboard_page() -> str:
         target_percent=round(target_rate * 100, 1),
         refreshed_label=refreshed_label,
         data_warnings=data_warnings,
+        filter_options=filter_options,
+        selected_transactions=transactions,
+        selected_products=products,
+        selected_order_categories=order_categories,
+        selected_crm_order_types=crm_order_types,
     )
 
 

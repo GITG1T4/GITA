@@ -42,6 +42,7 @@ class PerformanceDashboardTests(unittest.TestCase):
             "target_rate": 0.85,
         }
         store = MagicMock()
+        store.fetch_work_order_filter_options.return_value = {}
         store.fetch_performance_dashboard.return_value = payload
         with (
             patch.object(web_app, "postgres_store", store),
@@ -57,7 +58,41 @@ class PerformanceDashboardTests(unittest.TestCase):
             end_date=date(2026, 7, 31),
             grain="day",
             target_rate=0.85,
+            transactions=["ALL"],
+            products=["ALL"],
+            order_categories=["ALL"],
+            crm_order_types=["ALL"],
         )
+
+    def test_route_passes_multi_select_business_filters_to_every_dashboard_query(self):
+        store = MagicMock()
+        store.fetch_work_order_filter_options.return_value = {
+            "transactions": ["NEW SALES"],
+            "products": ["INDIHOME", "ORBIT"],
+            "order_categories": ["AO — INDIHOME CREATE"],
+            "crm_order_types": ["CREATE"],
+        }
+        store.fetch_performance_dashboard.return_value = {
+            "summary": {}, "areas": [], "top_technicians": [], "trends": [], "target_rate": 0.85,
+        }
+        url = (
+            "/performance?period=day&date=2026-07-31"
+            "&transaction=NEW+SALES&product=INDIHOME&product=ORBIT"
+            "&order_category=AO+%E2%80%94+INDIHOME+CREATE&crm_order_type=CREATE"
+        )
+        with (
+            patch.object(web_app, "postgres_store", store),
+            patch.object(web_app, "web_db_read_enabled", return_value=True),
+            web_app.app.test_request_context(url),
+            patch.object(web_app, "render_template", return_value="ok"),
+        ):
+            self.assertEqual(web_app.performance_dashboard_page(), "ok")
+
+        kwargs = store.fetch_performance_dashboard.call_args.kwargs
+        self.assertEqual(kwargs["transactions"], ["NEW SALES"])
+        self.assertEqual(kwargs["products"], ["INDIHOME", "ORBIT"])
+        self.assertEqual(kwargs["order_categories"], ["AO — INDIHOME CREATE"])
+        self.assertEqual(kwargs["crm_order_types"], ["CREATE"])
 
 
 if __name__ == "__main__":
