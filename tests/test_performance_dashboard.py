@@ -30,6 +30,8 @@ class PerformanceDashboardTests(unittest.TestCase):
         self.assertIn("Top produktivitas teknisi", template)
         self.assertIn("Performa per Service Area", template)
         self.assertIn("performanceTrendChart", template)
+        self.assertIn('class:"value-label"', template)
+        self.assertIn('toLocaleString("id-ID"', template)
 
     def test_month_route_uses_full_selected_month(self):
         payload = {

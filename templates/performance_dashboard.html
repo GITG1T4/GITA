@@ -26,6 +26,7 @@
   .chart-legend span{display:inline-flex;align-items:center;gap:5px}.chart-legend i{width:9px;height:9px;border-radius:50%;background:var(--dot)}
   .trend-chart{display:block;width:100%;height:auto;min-height:240px;margin-top:8px;overflow:visible}
   .trend-chart .grid{stroke:var(--line);stroke-width:1}.trend-chart .axis{fill:var(--muted);font-size:11px}
+  .trend-chart .value-label{fill:var(--ink);font-size:9px;font-weight:800;paint-order:stroke;stroke:var(--bg);stroke-width:3px;stroke-linejoin:round}
   .trend-chart .ps-line,.trend-chart .target-line,.trend-chart .issue-line{fill:none;stroke-width:2.5;vector-effect:non-scaling-stroke}
   .trend-chart .ps-line{stroke:var(--ok)}.trend-chart .target-line{stroke:var(--accent);stroke-dasharray:6 5}.trend-chart .issue-line{stroke:var(--danger)}
   .trend-chart .ps-area{fill:rgba(74,222,128,.08)}.trend-empty{display:grid;place-items:center;min-height:240px;color:var(--muted)}
@@ -190,6 +191,13 @@
   data.forEach((row,i) => {
     if(i%step===0 || i===data.length-1) add("text",{x:x(i),y:H-12,class:"axis","text-anchor":"middle"},row.label);
     add("circle",{cx:x(i),cy:yPct(Number(row.ps_re_pct||0)),r:3.5,fill:"var(--ok)"});
+    const labelY = yPct(Number(row.ps_re_pct||0)) + (i % 2 === 0 ? -10 : 15);
+    add("text",{
+      x:x(i),
+      y:Math.max(12,Math.min(H-pad.b-4,labelY)),
+      class:"value-label",
+      "text-anchor":"middle"
+    },`${Number(row.ps_re_pct||0).toLocaleString("id-ID",{minimumFractionDigits:0,maximumFractionDigits:1})}%`);
     const point=add("circle",{cx:x(i),cy:yPct(Number(row.ps_re_pct||0)),r:9,fill:"transparent"});
     point.innerHTML=`<title>${row.label}: PS/RE ${row.ps_re_pct}% · RE ${row.re_count} · PS ${row.ps_count} · Kendala ${row.issue_count}</title>`;
   });
