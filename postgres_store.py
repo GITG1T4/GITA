@@ -6767,3 +6767,206 @@ def fetch_bima_kpro_reporting_details(
         "per_page": safe_per_page,
         "facets": facets,
     }
+
+
+def fetch_performance_dashboard(
+    *,
+    start_date: date,
+    end_date: date,
+    grain: str = "day",
+    target_rate: float = 0.85,
+) -> dict[str, Any]:
+    """Return deduplicated management KPIs from the canonical BIMA+KPRO table."""
+    if not is_read_enabled():
+        return {}
+    if end_date < start_date:
+        raise ValueError("Rentang tanggal dashboard performansi tidak valid")
+    grain_key = str(grain or "day").strip().lower()
+    if grain_key not in {"month", "day", "two_hour"}:
+        raise ValueError("Grain dashboard performansi tidak valid")
+
+    schema = _schema_name()
+    period_expression = {
+        "month": "date_trunc('month', {column})",
+        "day": "date_trunc('day', {column})",
+        "two_hour": (
+            "date_trunc('day', {column}) + "
+            "(floor(extract(hour from {column}) / 2) * interval '2 hours')"
+        ),
+    }[grain_key]
+
+    def expression(column: str) -> sql.SQL:
+        return sql.SQL(period_expression.format(column=column))
+
+    with _connect() as conn:
+        with conn.cursor() as cur:
+            cur.execute(
+                sql.SQL(
+                    """
+                    select
+                        count(distinct canonical_order_id)
+                            filter (where re_at::date between %s and %s)::int as re_count,
+                        count(distinct canonical_order_id)
+                            filter (where final_status = 'COMPWORK'
+                                    and ps_at::date between %s and %s)::int as ps_count,
+                        count(distinct canonical_order_id)
+                            filter (where final_status in ('WORKFAIL','CANCLWORK')
+                                    and re_at::date between %s and %s)::int as issue_count,
+                        count(distinct canonical_order_id)
+                            filter (where final_status = 'WORKFAIL'
+                                    and re_at::date between %s and %s)::int as workfail_count,
+                        count(distinct canonical_order_id)
+                            filter (where final_status = 'CANCLWORK'
+                                    and re_at::date between %s and %s)::int as canclwork_count,
+                        count(distinct technician_nik)
+                            filter (where final_status = 'COMPWORK'
+                                    and ps_at::date between %s and %s
+                                    and nullif(trim(technician_nik), '') is not null)::int
+                            as productive_technicians,
+                        max(refreshed_at) as refreshed_at
+                    from {}.reporting_canonical_orders
+                    """
+                ).format(sql.Identifier(schema)),
+                (
+                    start_date, end_date,
+                    start_date, end_date,
+                    start_date, end_date,
+                    start_date, end_date,
+                    start_date, end_date,
+                    start_date, end_date,
+                ),
+            )
+            summary_columns = [desc.name for desc in cur.description]
+            summary = dict(zip(summary_columns, cur.fetchone()))
+
+            cur.execute(
+                sql.SQL(
+                    """
+                    select
+                        coalesce(nullif(trim(service_area), ''), 'BELUM TERMAPPING') as service_area,
+                        count(distinct canonical_order_id)
+                            filter (where re_at::date between %s and %s)::int as re_count,
+                        count(distinct canonical_order_id)
+                            filter (where final_status = 'COMPWORK'
+                                    and ps_at::date between %s and %s)::int as ps_count,
+                        count(distinct canonical_order_id)
+                            filter (where final_status = 'WORKFAIL'
+                                    and re_at::date between %s and %s)::int as workfail_count,
+                        count(distinct canonical_order_id)
+                            filter (where final_status = 'CANCLWORK'
+                                    and re_at::date between %s and %s)::int as canclwork_count,
+                        count(distinct technician_nik)
+                            filter (where final_status = 'COMPWORK'
+                                    and ps_at::date between %s and %s
+                                    and nullif(trim(technician_nik), '') is not null)::int
+                            as productive_technicians
+                    from {}.reporting_canonical_orders
+                    where (re_at::date between %s and %s)
+                       or (ps_at::date between %s and %s)
+                    group by 1
+                    order by 1
+                    """
+                ).format(sql.Identifier(schema)),
+                (
+                    start_date, end_date,
+                    start_date, end_date,
+                    start_date, end_date,
+                    start_date, end_date,
+                    start_date, end_date,
+                    start_date, end_date,
+                    start_date, end_date,
+                ),
+            )
+            area_columns = [desc.name for desc in cur.description]
+            area_rows = [dict(zip(area_columns, row)) for row in cur.fetchall()]
+
+            cur.execute(
+                sql.SQL(
+                    """
+                    select
+                        technician_nik,
+                        max(nullif(trim(technician_name), '')) as technician_name,
+                        max(nullif(trim(service_area), '')) as service_area,
+                        max(nullif(trim(sto), '')) as sto,
+                        count(distinct canonical_order_id)::int as ps_count
+                    from {}.reporting_canonical_orders
+                    where final_status = 'COMPWORK'
+                      and ps_at::date between %s and %s
+                      and nullif(trim(technician_nik), '') is not null
+                    group by technician_nik
+                    order by ps_count desc, technician_name, technician_nik
+                    limit 10
+                    """
+                ).format(sql.Identifier(schema)),
+                (start_date, end_date),
+            )
+            tech_columns = [desc.name for desc in cur.description]
+            top_technicians = [dict(zip(tech_columns, row)) for row in cur.fetchall()]
+
+            trend_by_period: dict[datetime, dict[str, Any]] = {}
+            for timestamp_column, status_condition, value_key in (
+                ("re_at", "", "re_count"),
+                ("ps_at", "final_status = 'COMPWORK' and", "ps_count"),
+                ("re_at", "final_status in ('WORKFAIL','CANCLWORK') and", "issue_count"),
+            ):
+                period_sql = expression(timestamp_column)
+                cur.execute(
+                    sql.SQL(
+                        """
+                        select {period} as period_start,
+                               count(distinct canonical_order_id)::int as value
+                        from {schema}.reporting_canonical_orders
+                        where {status_condition} {timestamp_column}::date between %s and %s
+                        group by 1
+                        order by 1
+                        """
+                    ).format(
+                        period=period_sql,
+                        schema=sql.Identifier(schema),
+                        status_condition=sql.SQL(status_condition),
+                        timestamp_column=sql.Identifier(timestamp_column),
+                    ),
+                    (start_date, end_date),
+                )
+                for period_start, value in cur.fetchall():
+                    bucket = trend_by_period.setdefault(
+                        period_start,
+                        {"period_start": period_start, "re_count": 0, "ps_count": 0, "issue_count": 0},
+                    )
+                    bucket[value_key] = int(value or 0)
+
+    target = max(0.0, min(float(target_rate or 0.85), 1.0))
+
+    def calculate(row: dict[str, Any]) -> dict[str, Any]:
+        re_count = int(row.get("re_count") or 0)
+        ps_count = int(row.get("ps_count") or 0)
+        target_ps = int((re_count * target) + 0.999999)
+        row["re_count"] = re_count
+        row["ps_count"] = ps_count
+        row["ps_re_pct"] = round((ps_count / re_count * 100) if re_count else 0.0, 1)
+        row["target_ps"] = target_ps
+        row["gap_ps"] = max(target_ps - ps_count, 0)
+        return row
+
+    summary = calculate(summary)
+    productive = int(summary.get("productive_technicians") or 0)
+    summary["productivity_rate"] = round(summary["ps_count"] / productive, 1) if productive else 0.0
+    summary["issue_rate"] = round(
+        int(summary.get("issue_count") or 0) / summary["re_count"] * 100,
+        1,
+    ) if summary["re_count"] else 0.0
+    area_rows = [calculate(row) for row in area_rows]
+    for row in area_rows:
+        technician_count = int(row.get("productive_technicians") or 0)
+        row["productivity_rate"] = round(row["ps_count"] / technician_count, 1) if technician_count else 0.0
+    trends = [calculate(row) for _, row in sorted(trend_by_period.items())]
+    return {
+        "summary": summary,
+        "areas": area_rows,
+        "top_technicians": top_technicians,
+        "trends": trends,
+        "start_date": start_date,
+        "end_date": end_date,
+        "grain": grain_key,
+        "target_rate": target,
+    }

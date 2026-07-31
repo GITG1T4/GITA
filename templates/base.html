@@ -31,6 +31,7 @@
                 <a href="{{ url_for('surat_tugas_page', date=selected_date_value) }}" class="nav-link {% if request.endpoint == 'surat_tugas_page' %}active{% endif %}">Surat Tugas</a>
                 <a href="{{ url_for('kpro_analysis_page', date=selected_date_value) }}" class="nav-link {% if request.endpoint == 'kpro_analysis_page' %}active{% endif %}">KPRO Analysis</a>
                 <a href="{{ url_for('bima_kpro_report_page', date=selected_date_value) }}" class="nav-link {% if request.endpoint == 'bima_kpro_report_page' %}active{% endif %}">BIMA+KPRO Report</a>
+                <a href="{{ url_for('performance_dashboard_page', date=selected_date_value) }}" class="nav-link {% if request.endpoint == 'performance_dashboard_page' %}active{% endif %}">Dashboard Performansi</a>
                 <a href="{{ url_for('work_orders_page', date=selected_date_value) }}" class="nav-link {% if request.endpoint in ['work_orders_page', 'work_order_detail_page'] %}active{% endif %}">WO Dispatch</a>
                 <a href="{{ url_for('command_center_page', date=selected_date_value) }}" class="nav-link {% if request.endpoint == 'command_center_page' %}active{% endif %}">Command Center</a>
                 <a href="{{ url_for('log_monitor_page', date=selected_date_value) }}" class="nav-link {% if request.endpoint in ['log_monitor_page', 'integration_detail_page'] %}active{% endif %}">Log Monitor</a>

@@ -3568,6 +3568,91 @@ def bima_kpro_report_page() -> str:
     )
 
 
+@app.route("/performance")
+def performance_dashboard_page() -> str:
+    selected = parse_selected_date(request.args.get("date")) or datetime.now(bot.LOCAL_TIMEZONE)
+    period = str(request.args.get("period") or "month").strip().lower()
+    if period not in {"year", "month", "day"}:
+        period = "month"
+    try:
+        target_rate = max(0.0, min(float(request.args.get("target_rate", "85") or "85") / 100, 1.0))
+    except ValueError:
+        target_rate = 0.85
+    if period == "year":
+        start_date = date(selected.year, 1, 1)
+        end_date = date(selected.year, 12, 31)
+        grain = "month"
+        period_label = str(selected.year)
+    elif period == "day":
+        start_date = selected.date()
+        end_date = selected.date()
+        grain = "two_hour"
+        period_label = selected.strftime("%d %B %Y")
+    else:
+        start_date = date(selected.year, selected.month, 1)
+        end_date = date(selected.year, selected.month, calendar.monthrange(selected.year, selected.month)[1])
+        grain = "day"
+        period_label = selected.strftime("%B %Y")
+
+    dashboard: dict[str, Any] = {
+        "summary": {},
+        "areas": [],
+        "top_technicians": [],
+        "trends": [],
+        "target_rate": target_rate,
+    }
+    data_warnings: list[str] = []
+    if postgres_store and web_db_read_enabled():
+        try:
+            dashboard = postgres_store.fetch_performance_dashboard(
+                start_date=start_date,
+                end_date=end_date,
+                grain=grain,
+                target_rate=target_rate,
+            )
+        except Exception as exc:
+            app.logger.warning("Dashboard performansi gagal dibaca: %s", exc, exc_info=True)
+            data_warnings.append(f"Dashboard performansi belum dapat membaca canonical PostgreSQL: {exc}")
+    else:
+        data_warnings.append("PostgreSQL belum aktif; dashboard performansi belum memiliki sumber canonical.")
+
+    for row in dashboard.get("trends", []):
+        period_start = row.get("period_start")
+        if not isinstance(period_start, datetime):
+            row["label"] = str(period_start or "-")
+        elif grain == "month":
+            row["label"] = period_start.strftime("%b")
+        elif grain == "two_hour":
+            row["label"] = f"{period_start:%H}:00"
+        else:
+            row["label"] = period_start.strftime("%d")
+        row["period_iso"] = period_start.isoformat() if hasattr(period_start, "isoformat") else ""
+
+    summary = dashboard.get("summary") or {}
+    refreshed_at = summary.get("refreshed_at")
+    if isinstance(refreshed_at, datetime):
+        if refreshed_at.tzinfo is None:
+            refreshed_at = refreshed_at.replace(tzinfo=bot.LOCAL_TIMEZONE)
+        refreshed_label = refreshed_at.astimezone(bot.LOCAL_TIMEZONE).strftime("%d/%m/%Y %H:%M:%S WIB")
+    else:
+        refreshed_label = "Belum tersedia"
+
+    page = build_page_context(selected)
+    return render_template(
+        "performance_dashboard.html",
+        **page,
+        dashboard=dashboard,
+        summary=summary,
+        period=period,
+        period_label=period_label,
+        start_date=start_date,
+        end_date=end_date,
+        target_percent=round(target_rate * 100, 1),
+        refreshed_label=refreshed_label,
+        data_warnings=data_warnings,
+    )
+
+
 def _report_source_rows(limit: int = 50000) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
     if postgres_store is None:
         raise RuntimeError("PostgreSQL belum aktif")
