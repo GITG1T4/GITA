@@ -4131,20 +4131,22 @@ def resolve_bot_path(path_value: str | Path) -> Path:
 
 def find_latest_download_files(kind: str, limit: int = 1) -> list[Path]:
     normalized_kind = normalize_text(kind).lower()
+    safe_limit = max(1, limit)
+    if normalized_kind not in {"wfm", "bima", "kpro"}:
+        # "semua" berarti jumlah per sumber, bukan satu file terbaru global.
+        # Tanpa pemisahan ini file WFM yang lebih baru selalu menutupi KPRO.
+        combined = [
+            *find_latest_download_files("wfm", limit=safe_limit),
+            *find_latest_download_files("kpro", limit=safe_limit),
+        ]
+        return list(dict.fromkeys(combined))
+
     extensions = {".xlsx", ".xls", ".csv", ".zip"}
     search_dirs: list[Path] = []
     if normalized_kind in {"wfm", "bima"}:
         search_dirs.extend([get_wfm_download_dir(), resolve_bot_path(os.getenv("WFM_DOWNLOAD_DIR", "downloads/wfm"))])
     elif normalized_kind == "kpro":
         search_dirs.append(KPRO_SCREENSHOT_DIR)
-    else:
-        search_dirs.extend(
-            [
-                get_wfm_download_dir(),
-                resolve_bot_path(os.getenv("WFM_DOWNLOAD_DIR", "downloads/wfm")),
-                KPRO_SCREENSHOT_DIR,
-            ]
-        )
 
     candidates: dict[Path, float] = {}
     for directory in search_dirs:
@@ -4158,7 +4160,80 @@ def find_latest_download_files(kind: str, limit: int = 1) -> list[Path]:
                     continue
 
     sorted_paths = sorted(candidates, key=lambda item: candidates[item], reverse=True)
-    return sorted_paths[: max(1, limit)]
+    return sorted_paths[:safe_limit]
+
+
+def export_latest_kpro_snapshot_file() -> Path | None:
+    """Materialize the newest PostgreSQL KPRO snapshot when the VPN worker file is remote."""
+    if postgres_store is None or not postgres_store.is_read_enabled():
+        return None
+    rows = postgres_store.fetch_latest_integration_snapshot(
+        [
+            "KPRO", "KPRO_DOWNLOAD", "KPRO_ENDSTATE", "KPRO_ENDSTATED",
+            "KPRO_FULFILLMENT_ENDSTATE", "AUTO_KPRO_UPDATE",
+        ],
+        limit=50000,
+    )
+    if not rows:
+        return None
+
+    imported_values = [row.get("imported_at") for row in rows if row.get("imported_at")]
+    imported_at = max(imported_values) if imported_values else datetime.now(LOCAL_TIMEZONE)
+    if imported_at.tzinfo is None:
+        imported_at = imported_at.replace(tzinfo=LOCAL_TIMEZONE)
+
+    existing = find_latest_download_files("kpro", limit=1)
+    if existing and existing[0].stat().st_mtime >= imported_at.timestamp() - 1:
+        return existing[0]
+
+    raw_objects = [row.get("raw_object") for row in rows if isinstance(row.get("raw_object"), dict)]
+    if not raw_objects:
+        return None
+    headers: list[str] = []
+    seen: set[str] = set()
+    for raw_object in raw_objects:
+        for key in raw_object:
+            label = str(key)
+            if label not in seen:
+                seen.add(label)
+                headers.append(label)
+
+    try:
+        from openpyxl import Workbook
+    except ImportError as exc:
+        raise RuntimeError("Library openpyxl diperlukan untuk membuat file KPRO") from exc
+
+    def excel_value(value: Any) -> Any:
+        if value is None:
+            return ""
+        if isinstance(value, (dict, list, tuple)):
+            return json.dumps(value, ensure_ascii=False, default=str)
+        if isinstance(value, datetime) and value.tzinfo is not None:
+            return value.astimezone(LOCAL_TIMEZONE).replace(tzinfo=None)
+        return value
+
+    KPRO_SCREENSHOT_DIR.mkdir(parents=True, exist_ok=True)
+    stamp = imported_at.astimezone(LOCAL_TIMEZONE).strftime("%Y%m%d_%H%M%S")
+    target = KPRO_SCREENSHOT_DIR / f"{stamp}_KPRO_snapshot.xlsx"
+    temporary = target.with_suffix(".tmp.xlsx")
+    workbook = Workbook(write_only=True)
+    sheet = workbook.create_sheet("KPRO Terbaru")
+    sheet.append(headers)
+    for raw_object in raw_objects:
+        sheet.append([excel_value(raw_object.get(header)) for header in headers])
+    workbook.save(temporary)
+    temporary.replace(target)
+    os.utime(target, (imported_at.timestamp(), imported_at.timestamp()))
+    return target
+
+
+def download_file_source(file_path: Path) -> str:
+    try:
+        if file_path.resolve().is_relative_to(KPRO_SCREENSHOT_DIR.resolve()):
+            return "KPRO"
+    except (OSError, ValueError):
+        pass
+    return "BIMA/WFM"
 
 
 def build_wfm_target_chat_ids() -> tuple[str, ...]:
@@ -13339,6 +13414,13 @@ async def kirim_file_command(update: Update, context: ContextTypes.DEFAULT_TYPE)
             limit = 1
 
     await log_bot_usage(update, "/kirimfile", detail=f"{kind} limit={limit}", bot=context.bot)
+    kpro_export_error = ""
+    if kind in {"kpro", "semua"}:
+        try:
+            await asyncio.to_thread(export_latest_kpro_snapshot_file)
+        except Exception as exc:
+            kpro_export_error = str(exc).strip()
+            logger.warning("Gagal menyiapkan snapshot file KPRO", exc_info=exc)
     files = find_latest_download_files(kind, limit=limit)
     if not files:
         await update.message.reply_text(
@@ -13347,12 +13429,20 @@ async def kirim_file_command(update: Update, context: ContextTypes.DEFAULT_TYPE)
         )
         return
 
+    available_sources = {download_file_source(path) for path in files}
+    if kind == "semua" and "KPRO" not in available_sources:
+        await update.message.reply_text(
+            "⚠️ Snapshot KPRO belum dapat dibuat dari PostgreSQL. "
+            f"File BIMA tetap dikirim. Detail: {(kpro_export_error or 'data KPRO terbaru belum tersedia')[:350]}"
+        )
+
     await update.message.reply_text(f"📎 Mengirim {len(files)} file terbaru untuk {kind.upper()}...")
     sent = 0
     for file_path in files:
         try:
+            source_label = download_file_source(file_path)
             caption = (
-                f"📎 File {kind.upper()} terbaru\n"
+                f"📎 File {source_label} terbaru\n"
                 f"Nama: {file_path.name}\n"
                 f"Update file: {datetime.fromtimestamp(file_path.stat().st_mtime, LOCAL_TIMEZONE).strftime('%d/%m/%Y %H:%M:%S WIB')}"
             )

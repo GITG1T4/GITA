@@ -2836,6 +2836,49 @@ def fetch_latest_integration_data_rows(
             return rows
 
 
+def fetch_latest_integration_snapshot(
+    integration_names: list[str],
+    *,
+    limit: int = 50000,
+) -> list[dict[str, Any]]:
+    """Return rows from the single newest run across equivalent integration names."""
+    if not is_read_enabled():
+        return []
+    names = [str(name or "").strip().upper() for name in integration_names if str(name or "").strip()]
+    if not names:
+        return []
+    schema = _schema_name()
+    max_rows = max(1, min(int(limit or 50000), 50000))
+    with _connect() as conn:
+        with conn.cursor() as cur:
+            cur.execute(
+                sql.SQL(
+                    """
+                    with latest as (
+                        select integration, run_id, max(imported_at) as imported_at
+                        from {}.integration_data_rows
+                        where upper(integration) = any(%s)
+                        group by integration, run_id
+                        order by imported_at desc
+                        limit 1
+                    )
+                    select rows.id, rows.run_id, rows.integration, rows.source,
+                           rows.row_number, rows.raw_values, rows.raw_object,
+                           rows.row_hash, rows.imported_at
+                    from {}.integration_data_rows rows
+                    join latest
+                      on rows.integration = latest.integration
+                     and rows.run_id = latest.run_id
+                    order by rows.row_number asc
+                    limit %s
+                    """
+                ).format(sql.Identifier(schema), sql.Identifier(schema)),
+                (names, max_rows),
+            )
+            columns = [desc.name for desc in cur.description]
+            return [dict(zip(columns, row)) for row in cur.fetchall()]
+
+
 KPRO_PROCESSED_CTE = """
 with base as (
     select
