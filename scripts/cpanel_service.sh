@@ -87,17 +87,10 @@ start_service() {
     nohup setsid flock -n "$(lock_file "${name}")" \
         "${PYTHON}" "${APP_DIR}/${script}" \
         >> "$(log_file "${name}")" 2>&1 < /dev/null &
-    local wrapper_pid=$!
-    local pid="${wrapper_pid}"
-    for _ in 1 2 3 4 5 6 7 8 9 10; do
-        local child_pid
-        child_pid="$(pgrep -P "${wrapper_pid}" | tail -n 1 || true)"
-        if [[ -n "${child_pid}" ]]; then
-            pid="${child_pid}"
-            break
-        fi
-        sleep 0.1
-    done
+    # setsid membuat wrapper flock sebagai pemimpin process group. Simpan PID
+    # wrapper, bukan PID child Python, supaya stop/restart dapat menghentikan
+    # seluruh tree (Python, Playwright, dan Chromium) secara konsisten.
+    local pid=$!
     echo "${pid}" > "$(pid_file "${name}")"
     sleep 2
 
@@ -114,6 +107,7 @@ start_service() {
 stop_service() {
     local name="$1"
     local pid
+    local pgid
     pid="$(read_pid "${name}")"
     if [[ -z "${pid}" ]]; then
         echo "${name} not running"
@@ -121,13 +115,24 @@ stop_service() {
     fi
 
     if kill -0 "${pid}" 2>/dev/null; then
-        kill -TERM -- "-${pid}" 2>/dev/null || kill -TERM "${pid}" 2>/dev/null || true
+        # Kompatibel dengan PID file lama yang pernah menyimpan PID child:
+        # ambil process-group aktual, lalu hentikan seluruh tree sekaligus.
+        pgid="$(ps -o pgid= -p "${pid}" 2>/dev/null | tr -d '[:space:]')"
+        if [[ -n "${pgid}" ]]; then
+            kill -TERM -- "-${pgid}" 2>/dev/null || true
+        else
+            kill -TERM "${pid}" 2>/dev/null || true
+        fi
         for _ in 1 2 3 4 5 6 7 8 9 10; do
             kill -0 "${pid}" 2>/dev/null || break
             sleep 1
         done
         if kill -0 "${pid}" 2>/dev/null; then
-            kill -KILL -- "-${pid}" 2>/dev/null || kill -KILL "${pid}" 2>/dev/null || true
+            if [[ -n "${pgid}" ]]; then
+                kill -KILL -- "-${pgid}" 2>/dev/null || true
+            else
+                kill -KILL "${pid}" 2>/dev/null || true
+            fi
         fi
     fi
     rm -f "$(pid_file "${name}")"

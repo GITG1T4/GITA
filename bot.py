@@ -14930,8 +14930,38 @@ async def send_tactical_summary_capture(
         timeout_ms=TACTICAL_PAGE_TIMEOUT_SECONDS * 1000,
     )
 
+    capture_timeout_seconds = max(
+        TACTICAL_STEP_TIMEOUT_SECONDS,
+        TACTICAL_PAGE_TIMEOUT_SECONDS + 30,
+    )
     try:
-        result = await client.capture_summary_teknisi(unit=unit, craft=craft)
+        # PTB memproses update secara berurutan pada konfigurasi bot ini. Tanpa
+        # batas waktu keras, satu page/screenshot Playwright yang menggantung
+        # akan menahan /ping, /menu, dan semua perintah berikutnya berjam-jam.
+        async with BROWSER_AUTOMATION_LOCK:
+            result = await asyncio.wait_for(
+                client.capture_summary_teknisi(unit=unit, craft=craft),
+                timeout=capture_timeout_seconds,
+            )
+    except asyncio.TimeoutError:
+        try:
+            await asyncio.wait_for(client.close(), timeout=10)
+        except Exception:
+            pass
+        detail = f"Capture Tactical timeout setelah {capture_timeout_seconds} detik"
+        logger.error(detail)
+        await update.message.reply_text(
+            "❌ Capture Tactical melewati batas waktu dan browser sudah dihentikan.\n"
+            "Bot tetap aktif; silakan ulangi perintah setelah memastikan Tactical dapat diakses."
+        )
+        await log_bot_usage(
+            update,
+            command_name,
+            status="ERROR",
+            detail=detail,
+            bot=context.bot,
+        )
+        return False
     except Exception as exc:
         logger.exception("Gagal capture Tactical Summary Teknisi", exc_info=exc)
         await update.message.reply_text(f"❌ Capture Tactical gagal.\n{str(exc)[:700]}")
