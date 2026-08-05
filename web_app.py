@@ -2137,18 +2137,43 @@ def build_db_teknisi_rows(target_date: datetime | None = None) -> list[dict[str,
         real_job = profile.get("real_job") or bot.normalize_real_job_label(str(latest.get("job_id_real") or ""))
         group_name = bot.map_real_job_to_report_group(real_job) or real_job or "-"
         is_present_today = bool(today_attendance or tactical_today)
+        tactical_code = str((tactical_today or {}).get("attendance_code") or "").strip().upper()
+        if tactical_code:
+            status_today = tactical_code
+            status_category = tactical_code.lower() if tactical_code in {"MASUK", "LIBUR", "CUTI"} else "status lainnya"
+            status_chip_class = "success" if tactical_code == "MASUK" else "warn"
+        elif today_attendance:
+            status_today = str(today_attendance.get("status_absen") or "ABSEN BOT").strip().upper()
+            status_category = "status lainnya"
+            status_chip_class = "success"
+        else:
+            status_today = "BELUM ADA STATUS"
+            status_category = "belum ada status"
+            status_chip_class = "error"
+
+        tactical_sync_at = (tactical_today or {}).get("last_sync_at")
+        if isinstance(tactical_sync_at, datetime):
+            tactical_sync_label = tactical_sync_at.astimezone(bot.LOCAL_TIMEZONE).strftime("%d/%m/%Y %H:%M WIB")
+        else:
+            tactical_sync_label = str(tactical_sync_at or "")
+        display_nik = profile.get("nik", "") or str(latest.get("nik") or "")
         rows.append(
             {
                 "id": profile.get("id"),
                 "nama": nama,
-                "nik": profile.get("nik", "") or str(latest.get("nik") or ""),
+                "nik": display_nik,
                 "real_job": real_job,
                 "group_name": group_name,
                 "sto": profile.get("sto", ""),
                 "username": profile.get("telegram_username", "") or str(latest.get("telegram_username") or ""),
                 "chat_id": profile.get("telegram_chat_id", "") or str(latest.get("telegram_user_id") or ""),
                 "is_present_today": is_present_today,
-                "status_today": "SUDAH ABSEN" if is_present_today else "BELUM ABSEN",
+                "status_today": status_today,
+                "status_category": status_category,
+                "status_chip_class": status_chip_class,
+                "tactical_code": tactical_code,
+                "tactical_last_sync": tactical_sync_label,
+                "nik_valid": bool(postgres_store.normalize_nik(display_nik)),
                 "attendance_source": (
                     "TACTICAL + BOT"
                     if tactical_today and today_attendance
@@ -2165,7 +2190,8 @@ def build_db_teknisi_rows(target_date: datetime | None = None) -> list[dict[str,
             }
         )
 
-    rows.sort(key=lambda item: (item["status_today"] != "BELUM ABSEN", item["nama"]))
+    status_order = {"masuk": 0, "libur": 1, "cuti": 2, "status lainnya": 3, "belum ada status": 4}
+    rows.sort(key=lambda item: (status_order.get(item["status_category"], 3), item["nama"]))
     return rows
 
 
@@ -2183,17 +2209,33 @@ def build_teknisi_rows(target_date: datetime | None = None) -> list[dict[str, An
         is_present_today = nama in stats["hadir_set"]
         latest_for_today = latest if latest.get("tanggal_absen") == target_label else {}
         group_name = bot.map_real_job_to_report_group(profile.get("real_job", "")) or profile.get("real_job", "") or "-"
+        fallback_status = str(latest_for_today.get("status_absen") or "").strip().upper()
+        if is_present_today:
+            status_today = fallback_status or "ABSEN BOT"
+            status_category = "masuk" if status_today in {"MASUK", "HADIR"} else "status lainnya"
+            status_chip_class = "success"
+        else:
+            status_today = "BELUM ADA STATUS"
+            status_category = "belum ada status"
+            status_chip_class = "error"
+        display_nik = profile.get("nik", "")
         rows.append(
             {
                 "nama": nama,
-                "nik": profile.get("nik", ""),
+                "nik": display_nik,
                 "real_job": profile.get("real_job", ""),
                 "group_name": group_name,
                 "sto": profile.get("sto", ""),
                 "username": profile.get("telegram_username", ""),
                 "chat_id": profile.get("telegram_chat_id", ""),
                 "is_present_today": is_present_today,
-                "status_today": "SUDAH ABSEN" if is_present_today else "BELUM ABSEN",
+                "status_today": status_today,
+                "status_category": status_category,
+                "status_chip_class": status_chip_class,
+                "tactical_code": "",
+                "tactical_last_sync": "",
+                "nik_valid": bool(postgres_store.normalize_nik(display_nik)),
+                "attendance_source": "BOT" if is_present_today else "-",
                 "latest_timestamp": latest_for_today.get("timestamp", latest.get("timestamp", "")),
                 "latest_keterangan": latest_for_today.get("keterangan", latest.get("keterangan", "")),
                 "latest_status_absen": latest_for_today.get("status_absen", latest.get("status_absen", "")),
@@ -2201,7 +2243,7 @@ def build_teknisi_rows(target_date: datetime | None = None) -> list[dict[str, An
             }
         )
 
-    rows.sort(key=lambda item: (item["status_today"] != "BELUM ABSEN", item["nama"]))
+    rows.sort(key=lambda item: (item["status_category"] == "belum ada status", item["nama"]))
     return rows
 
 
@@ -2697,8 +2739,8 @@ def teknisi_list() -> str:
             or query in row["sto"].lower()
             or query in row["username"].lower()
         ]
-    if status_filter in {"sudah absen", "belum absen"}:
-        filtered = [row for row in filtered if row["status_today"].lower() == status_filter]
+    if status_filter in {"masuk", "libur", "cuti", "status lainnya", "belum ada status"}:
+        filtered = [row for row in filtered if row.get("status_category") == status_filter]
     if group_filter != "ALL":
         filtered = [row for row in filtered if row["group_name"].upper() == group_filter]
     if sto_filter != "ALL":
@@ -2706,6 +2748,17 @@ def teknisi_list() -> str:
 
     groups = sorted({row["group_name"] for row in rows if row["group_name"] and row["group_name"] != "-"})
     stos = sorted({row["sto"] for row in rows if row["sto"]})
+    status_summary = {
+        "total": len(rows),
+        "masuk": sum(1 for row in rows if row.get("status_category") == "masuk"),
+        "libur": sum(1 for row in rows if row.get("status_category") == "libur"),
+        "cuti": sum(1 for row in rows if row.get("status_category") == "cuti"),
+        "lainnya": sum(1 for row in rows if row.get("status_category") == "status lainnya"),
+        "belum": sum(1 for row in rows if row.get("status_category") == "belum ada status"),
+        "nik_invalid": sum(1 for row in rows if not row.get("nik_valid")),
+    }
+    tactical_sync_values = [row.get("tactical_last_sync") for row in rows if row.get("tactical_last_sync")]
+    tactical_last_sync = max(tactical_sync_values) if tactical_sync_values else "Belum ada sinkronisasi"
     return render_template(
         "teknisi_list.html",
         **page,
@@ -2717,6 +2770,8 @@ def teknisi_list() -> str:
         group_filter=group_filter,
         sto_filter=sto_filter,
         total_rows=len(filtered),
+        status_summary=status_summary,
+        tactical_last_sync=tactical_last_sync,
         data_warnings=data_warnings,
     )
 

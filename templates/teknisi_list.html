@@ -17,8 +17,11 @@
             <span>Status</span>
             <select name="status">
                 <option value="all" {% if status_filter == "all" %}selected{% endif %}>Semua</option>
-                <option value="sudah absen" {% if status_filter == "sudah absen" %}selected{% endif %}>Sudah Absen</option>
-                <option value="belum absen" {% if status_filter == "belum absen" %}selected{% endif %}>Belum Absen</option>
+                <option value="masuk" {% if status_filter == "masuk" %}selected{% endif %}>MASUK</option>
+                <option value="libur" {% if status_filter == "libur" %}selected{% endif %}>LIBUR</option>
+                <option value="cuti" {% if status_filter == "cuti" %}selected{% endif %}>CUTI</option>
+                <option value="status lainnya" {% if status_filter == "status lainnya" %}selected{% endif %}>Status Lainnya</option>
+                <option value="belum ada status" {% if status_filter == "belum ada status" %}selected{% endif %}>Belum Ada Status</option>
             </select>
         </label>
         <label>
@@ -43,10 +46,36 @@
     </form>
 </section>
 
+<section class="card-grid four technician-status-summary">
+    <article class="surface-card kpi-card">
+        <span class="eyebrow">Status Tactical Terisi</span>
+        <div class="big-number">{{ status_summary.total - status_summary.belum }}</div>
+        <p>MASUK, LIBUR, CUTI, atau status harian sah lainnya.</p>
+    </article>
+    <article class="surface-card kpi-card">
+        <span class="eyebrow">MASUK</span>
+        <div class="big-number">{{ status_summary.masuk }}</div>
+        <p>Teknisi dengan status Tactical MASUK.</p>
+    </article>
+    <article class="surface-card kpi-card warn">
+        <span class="eyebrow">LIBUR / CUTI</span>
+        <div class="big-number">{{ status_summary.libur + status_summary.cuti }}</div>
+        <p>{{ status_summary.libur }} libur · {{ status_summary.cuti }} cuti.</p>
+    </article>
+    <article class="surface-card kpi-card alert-card">
+        <span class="eyebrow">Belum Ada Status</span>
+        <div class="big-number">{{ status_summary.belum }}</div>
+        <p>{{ status_summary.nik_invalid }} master memiliki NIK kosong/tidak valid.</p>
+    </article>
+</section>
+
 <section class="surface-card">
     <div class="section-heading">
-        <h3>Teknisi Tanggal {{ target_label }}</h3>
-        <span class="pill">{{ total_rows }} data</span>
+        <div>
+            <h3>Status Harian Teknisi {{ target_label }}</h3>
+            <div class="subtle-meta">Sinkronisasi Tactical terakhir: {{ tactical_last_sync }}</div>
+        </div>
+        <span class="pill">{{ total_rows }} data sesuai filter</span>
     </div>
     <div class="table-wrap">
         <table>
@@ -56,10 +85,10 @@
                     <th>NIK</th>
                     <th>Grup</th>
                     <th>STO</th>
-                    <th>Status Hari Ini</th>
+                    <th>Status Tactical</th>
                     <th>Sumber</th>
-                    <th>Keterangan Terakhir</th>
-                    <th>Waktu Terakhir</th>
+                    <th>Keterangan Bot/Lensa</th>
+                    <th>Sinkron Tactical</th>
                 </tr>
             </thead>
             <tbody>
@@ -69,13 +98,13 @@
                         <a class="text-link" href="{{ url_for('teknisi_detail_by_id', technician_id=row.id, date=selected_date_value) }}">{{ row.nama }}</a>
                         {% if row.username %}<div class="subtle-meta">@{{ row.username }}</div>{% endif %}
                     </td>
-                    <td>{{ row.nik or "Belum ada data" }}</td>
+                    <td>{{ row.nik or "Belum ada data" }}{% if not row.nik_valid %}<div class="subtle-meta">Perlu validasi NIK</div>{% endif %}</td>
                     <td>{{ row.group_name }}</td>
                     <td>{{ row.sto or "Belum ada data" }}</td>
-                    <td><span class="status-chip {{ 'success' if row.is_present_today else 'warn' }}">{{ row.status_today }}</span></td>
+                    <td><span class="status-chip {{ row.status_chip_class }}">{{ row.status_today }}</span></td>
                     <td>{{ row.attendance_source }}</td>
                     <td>{{ row.latest_keterangan or "Belum ada histori" }}</td>
-                    <td>{{ row.latest_timestamp or "Belum ada histori" }}</td>
+                    <td>{{ row.tactical_last_sync or row.latest_timestamp or "Belum ada sinkronisasi" }}</td>
                 </tr>
                 {% else %}
                 <tr><td colspan="8">Tidak ada teknisi yang cocok dengan filter.</td></tr>
