@@ -2787,11 +2787,12 @@ def fetch_integration_data_rows(
 def fetch_latest_integration_data_rows(
     integration_names: list[str],
     *,
-    limit: int = 50000,
+    limit: int | None = 50000,
 ) -> list[dict[str, Any]]:
-    """Return rows from the latest run_id for each integration name.
+    """Return up to ``limit`` rows from the latest run of each integration.
 
-    This is intentionally read-only and bounded because it feeds web dashboards.
+    The bound is per integration, not shared by all sources.  A shared LIMIT
+    silently discarded the tail of BIMA whenever BIMA + KPRO exceeded 50k.
     """
     if not is_read_enabled():
         return []
@@ -2801,9 +2802,13 @@ def fetch_latest_integration_data_rows(
         return []
 
     schema = _schema_name()
-    max_rows = max(1, min(int(limit or 50000), 50000))
+    max_rows = None if limit is None else max(1, min(int(limit or 50000), 250000))
     placeholders = ", ".join(["%s"] * len(names))
-    params: list[Any] = [*names, max_rows]
+    params: list[Any] = [*names]
+    source_limit_sql = ""
+    if max_rows is not None:
+        source_limit_sql = "where source_rank <= %s"
+        params.append(max_rows)
 
     with _connect() as conn:
         with conn.cursor() as cur:
@@ -2816,14 +2821,23 @@ def fetch_latest_integration_data_rows(
                         where upper(integration) in ({placeholders})
                         group by upper(integration)
                     )
-                    select rows.id, rows.run_id, rows.integration, rows.source, rows.row_number,
-                           rows.raw_values, rows.raw_object, rows.row_hash, rows.imported_at
-                    from {{}}.integration_data_rows rows
-                    join latest
-                      on upper(rows.integration) = latest.integration
-                     and rows.run_id = latest.run_id
-                    order by upper(rows.integration), rows.row_number asc
-                    limit %s
+                    , ranked as (
+                        select rows.id, rows.run_id, rows.integration, rows.source, rows.row_number,
+                               rows.raw_values, rows.raw_object, rows.row_hash, rows.imported_at,
+                               row_number() over (
+                                   partition by upper(rows.integration)
+                                   order by rows.row_number asc
+                               ) as source_rank
+                        from {{}}.integration_data_rows rows
+                        join latest
+                          on upper(rows.integration) = latest.integration
+                         and rows.run_id = latest.run_id
+                    )
+                    select id, run_id, integration, source, row_number,
+                           raw_values, raw_object, row_hash, imported_at
+                    from ranked
+                    {source_limit_sql}
+                    order by upper(integration), row_number asc
                     """
                 ).format(sql.Identifier(schema), sql.Identifier(schema)),
                 params,
@@ -6381,7 +6395,7 @@ def refresh_bima_kpro_reporting_canonical() -> dict[str, int]:
 
     source_rows = fetch_latest_integration_data_rows(
         ["BIMA", "WFM", "WFM_DOWNLOAD", "KPRO", "KPRO_ENDSTATE"],
-        limit=50000,
+        limit=None,
     )
     bima_rows = [
         row for row in source_rows

@@ -4797,7 +4797,13 @@ def sync_wfm_download_to_gsheet(file_path: Path) -> dict[str, Any]:
     }
 
 
-async def sync_wfm_download_to_gsheet_async(file_path: Path) -> tuple[dict[str, Any] | None, str | None]:
+async def sync_wfm_download_to_gsheet_async(
+    file_path: Path,
+    *,
+    date_start: str = "",
+    date_end: str = "",
+    region_site: str = "",
+) -> tuple[dict[str, Any] | None, str | None]:
     db_result: dict[str, Any] | None = None
     try:
         values = await asyncio.to_thread(load_wfm_xlsx_values, file_path)
@@ -4807,9 +4813,9 @@ async def sync_wfm_download_to_gsheet_async(file_path: Path) -> tuple[dict[str, 
             values=values,
             file_path=file_path,
             filters={
-                "date_start": WFM_DATE_START,
-                "date_end": WFM_DATE_END,
-                "region_site": WFM_REGION_SITE,
+                "date_start": date_start,
+                "date_end": date_end,
+                "region_site": region_site,
             },
             source="wfm_download",
         )
@@ -5897,8 +5903,20 @@ def build_wfm_download_caption(
     return "\n".join(parts)
 
 
-async def append_wfm_gsheet_status_to_caption(file_path: Path, caption: str) -> tuple[str, str | None]:
-    sync_result, sync_error = await sync_wfm_download_to_gsheet_async(file_path)
+async def append_wfm_gsheet_status_to_caption(
+    file_path: Path,
+    caption: str,
+    *,
+    date_start: str = "",
+    date_end: str = "",
+    region_site: str = "",
+) -> tuple[str, str | None]:
+    sync_result, sync_error = await sync_wfm_download_to_gsheet_async(
+        file_path,
+        date_start=date_start,
+        date_end=date_end,
+        region_site=region_site,
+    )
     sync_line = build_wfm_gsheet_caption_line(sync_result, sync_error)
     if sync_line:
         caption = f"{caption}\n{sync_line}"
@@ -13318,33 +13336,43 @@ async def download_wfm_command(update: Update, context: ContextTypes.DEFAULT_TYP
     )
 
     try:
+        dynamic_start, dynamic_end = reporting_sync_date_range(date_start or WFM_DATE_START)
+        effective_start = date_start or dynamic_start
+        effective_end = date_end or dynamic_end
+        effective_region = region_site or WFM_REGION_SITE
         active_session_key, active_session = get_active_bima_session_for_update(update)
         if active_session is not None:
             batch_dir = get_wfm_download_dir() / datetime.now(LOCAL_TIMEZONE).strftime("%Y%m%d_%H%M%S")
             file_path = await active_session.download_workorders(
-                date_start=date_start or WFM_DATE_START,
-                date_end=date_end or WFM_DATE_END,
-                region_site=region_site or WFM_REGION_SITE,
+                date_start=effective_start,
+                date_end=effective_end,
+                region_site=effective_region,
                 download_dir=batch_dir,
                 timeout_ms=WFM_PAGE_TIMEOUT_SECONDS * 1000,
             )
             source_label = f"BOT /downloadwfm SESSION {active_session_key}"
         else:
             file_path, _ = await run_wfm_download_exclusive(
-                date_start=date_start,
-                date_end=date_end,
-                region_site=region_site,
+                date_start=effective_start,
+                date_end=effective_end,
+                region_site=effective_region,
                 headless=WFM_HEADLESS,
                 fail_if_login_required=True,
             )
             source_label = "BOT /downloadwfm"
         caption = build_wfm_download_caption(
             source_label,
-            date_start=date_start or WFM_DATE_START,
-            date_end=date_end or WFM_DATE_END,
-            region_site=region_site or WFM_REGION_SITE,
+            date_start=effective_start,
+            date_end=effective_end,
+            region_site=effective_region,
         )
-        caption, sync_error = await append_wfm_gsheet_status_to_caption(file_path, caption)
+        caption, sync_error = await append_wfm_gsheet_status_to_caption(
+            file_path,
+            caption,
+            date_start=effective_start,
+            date_end=effective_end,
+            region_site=effective_region,
+        )
         await send_wfm_document(context.bot, str(update.effective_chat.id), file_path, caption)
         if sync_error:
             await update.message.reply_text(
@@ -14588,20 +14616,27 @@ async def bima_otp_input(update: Update, context: ContextTypes.DEFAULT_TYPE) -> 
         await cleanup_bima_session(str(session_key))
         context.user_data.pop("bima_session_id", None)
         try:
+            dynamic_start, dynamic_end = reporting_sync_date_range(WFM_DATE_START)
             file_path, _ = await run_wfm_download_exclusive(
-                date_start=WFM_DATE_START,
-                date_end=WFM_DATE_END,
+                date_start=dynamic_start,
+                date_end=dynamic_end,
                 region_site=WFM_REGION_SITE,
                 headless=WFM_HEADLESS,
                 fail_if_login_required=True,
             )
             caption = build_wfm_download_caption(
                 "B.I.M.A LOGIN OTOMATIS",
-                date_start=WFM_DATE_START,
-                date_end=WFM_DATE_END,
+                date_start=dynamic_start,
+                date_end=dynamic_end,
                 region_site=WFM_REGION_SITE,
             )
-            caption, sync_error = await append_wfm_gsheet_status_to_caption(file_path, caption)
+            caption, sync_error = await append_wfm_gsheet_status_to_caption(
+                file_path,
+                caption,
+                date_start=dynamic_start,
+                date_end=dynamic_end,
+                region_site=WFM_REGION_SITE,
+            )
             await send_wfm_document(context.bot, str(update.effective_chat.id), file_path, caption)
             if sync_error:
                 await update.message.reply_text(
@@ -17959,7 +17994,13 @@ async def _send_wfm_auto_download_unlocked(context: ContextTypes.DEFAULT_TYPE) -
             date_end=dynamic_end,
             region_site=WFM_REGION_SITE,
         )
-        caption, sync_error = await append_wfm_gsheet_status_to_caption(file_path, caption)
+        caption, sync_error = await append_wfm_gsheet_status_to_caption(
+            file_path,
+            caption,
+            date_start=dynamic_start,
+            date_end=dynamic_end,
+            region_site=WFM_REGION_SITE,
+        )
         for chat_id in target_chat_ids if capture_report else ():
             try:
                 if WFM_AUTO_SEND_FILE_TO_TELEGRAM:
@@ -18072,7 +18113,13 @@ async def process_manual_wfm_sync_jobs(context: ContextTypes.DEFAULT_TYPE) -> No
                 date_end=dynamic_end,
                 region_site=WFM_REGION_SITE,
             )
-            _, sync_error = await append_wfm_gsheet_status_to_caption(file_path, caption)
+            _, sync_error = await append_wfm_gsheet_status_to_caption(
+                file_path,
+                caption,
+                date_start=dynamic_start,
+                date_end=dynamic_end,
+                region_site=WFM_REGION_SITE,
+            )
             if sync_error:
                 raise RuntimeError(sync_error)
             if payload.get("followup_kpro"):
