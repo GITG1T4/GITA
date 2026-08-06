@@ -5714,10 +5714,11 @@ def fetch_work_orders(
         where_parts.append(
             sql.SQL(
                 "(wo.wonum ilike %s or wo.sc_order ilike %s or wo.order_code ilike %s or co.canonical_order_id ilike %s or wo.service_no ilike %s "
+                "or co.raw_payload::text ilike %s "
                 "or wo.customer_name ilike %s or wo.customer_address ilike %s or a.main_technician_name ilike %s or a.partner_technician_name ilike %s)"
             )
         )
-        params.extend([f"%{search_text}%"] * 9)
+        params.extend([f"%{search_text}%"] * 10)
     start = _parse_optional_date(start_date)
     end = _parse_optional_date(end_date)
     if start:
@@ -6424,7 +6425,14 @@ def refresh_bima_kpro_reporting_canonical() -> dict[str, int]:
     schema = _schema_name()
     values = []
     for canonical_id, record in records_by_id.items():
-        raw_payload = record.get("raw") if isinstance(record.get("raw"), dict) else {}
+        raw_payload = dict(record.get("raw")) if isinstance(record.get("raw"), dict) else {}
+        related_work_orders = [
+            str(value or "").strip()
+            for value in record.get("related_work_orders", [])
+            if str(value or "").strip()
+        ]
+        if related_work_orders:
+            raw_payload["_related_work_orders"] = list(dict.fromkeys(related_work_orders))
         values.append(
             (
                 canonical_id,

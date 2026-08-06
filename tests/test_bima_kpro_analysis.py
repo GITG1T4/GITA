@@ -189,6 +189,31 @@ class DailyReportTests(unittest.TestCase):
         report = build_bima_kpro_report(rows, [], report_date="13/07/2026")
         self.assertEqual(report["dashboard_totals"]["re_total"], 2)
 
+    def test_duplicate_canonical_order_preserves_all_related_workorders(self):
+        rows = [
+            _row(
+                Workorder="WO061032194",
+                **{"SC Order No/Track ID/CSRM No": "X-AOs3260805095527692074540_1"},
+                Status="COMPWORK",
+                Workzone="MTW",
+                **{"Date Created": "2026-08-05 22:12:42", "Status Date": "2026-08-06 12:33:20"},
+            ),
+            _row(
+                Workorder="WO061032195",
+                **{"SC Order No/Track ID/CSRM No": "X-AOs3260805095527692074540_2"},
+                Status="COMPLETE",
+                Workzone="MTW",
+                **{"Date Created": "2026-08-05 22:12:44", "Status Date": "2026-08-06 12:06:17"},
+            ),
+        ]
+
+        report = build_bima_kpro_report(rows, [], report_date="06/08/2026", product="ALL")
+        self.assertEqual(len(report["detail_records"]), 1)
+        self.assertEqual(
+            set(report["detail_records"][0]["related_work_orders"]),
+            {"WO061032194", "WO061032195"},
+        )
+
     def test_customer_prefers_bima_when_sources_match_by_sc_order(self):
         bima = [_row(WONUM="BIMA-1", SCORDERNO="SC-SHARED", CUSTOMER_NAME="NAMA PELANGGAN LENGKAP", CRM_ORDER_TYPE="CREATE", STO="PLK", FINAL_STATUS="STARTWORK", DATECREATED="13/07/2026")]
         kpro = [_row(WONUM="KPRO-9", SCORDERNO="SC-SHARED", CUSTOMER_NAME="N*** P********", CRMORDERTYPE="MODIFY", STO="PLK", FINAL_STATUS="STARTWORK", DATECREATED="13/07/2026")]

@@ -613,6 +613,13 @@ def _order_record(row: Any, *, source: str, fallback_index: int) -> dict[str, An
 def _dedupe_source_records(records: list[dict[str, Any]]) -> tuple[list[dict[str, Any]], int]:
     latest: dict[str, dict[str, Any]] = {}
 
+    def related_work_orders(*items: dict[str, Any]) -> list[str]:
+        values: list[str] = []
+        for item in items:
+            values.extend(str(value or "").strip() for value in item.get("related_work_orders", []))
+            values.append(str(item.get("work_order_no") or "").strip())
+        return list(dict.fromkeys(value for value in values if value))
+
     def recency(record: dict[str, Any]) -> tuple[float, float, float, int]:
         def stamp(value: datetime | None) -> float:
             if value is None:
@@ -631,8 +638,18 @@ def _dedupe_source_records(records: list[dict[str, Any]]) -> tuple[list[dict[str
     for record in records:
         key = record["canonical_id"]
         current = latest.get(key)
-        if current is None or recency(record) >= recency(current):
-            latest[key] = record
+        if current is None:
+            selected = dict(record)
+            selected["related_work_orders"] = related_work_orders(record)
+            latest[key] = selected
+            continue
+        aliases = related_work_orders(current, record)
+        if recency(record) >= recency(current):
+            selected = dict(record)
+            selected["related_work_orders"] = aliases
+            latest[key] = selected
+        else:
+            current["related_work_orders"] = aliases
     return list(latest.values()), len(records) - len(latest)
 
 
@@ -661,6 +678,13 @@ def _merge_source_records(
             merged[key] = dict(record)
             continue
         result = dict(current)
+        result["related_work_orders"] = list(dict.fromkeys([
+            *[str(value or "").strip() for value in current.get("related_work_orders", [])],
+            str(current.get("work_order_no") or "").strip(),
+            *[str(value or "").strip() for value in record.get("related_work_orders", [])],
+            str(record.get("work_order_no") or "").strip(),
+        ]))
+        result["related_work_orders"] = [value for value in result["related_work_orders"] if value]
         result["source"] = "BIMA+KPRO"
         bima_stamp = _datetime_stamp(current.get("imported_at"))
         kpro_stamp = _datetime_stamp(record.get("imported_at"))
