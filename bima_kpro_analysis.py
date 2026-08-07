@@ -3,7 +3,7 @@ from __future__ import annotations
 import math
 import re
 from collections import Counter, defaultdict
-from datetime import date, datetime, time
+from datetime import UTC, date, datetime, time
 from typing import Any
 from zoneinfo import ZoneInfo
 
@@ -156,6 +156,24 @@ def _parse_datetime(value: Any) -> datetime | None:
     return None
 
 
+def _parse_operational_datetime(value: Any, *, source: str) -> datetime | None:
+    """Parse source timestamps into the operational WIB wall clock.
+
+    WFM/BIMA exports Date Created and Date Modified as UTC values without an
+    explicit timezone suffix.  Treating those values as WIB moves early-morning
+    orders to the previous report date.  KPRO timestamps and BIMA booking dates
+    are already operational wall-clock values and must not be shifted here.
+    """
+    parsed = _parse_datetime(value)
+    if parsed is None:
+        return None
+    if _norm_text(source) not in {"BIMA", "WFM", "WFM_DOWNLOAD"}:
+        return parsed
+    if parsed.tzinfo is None:
+        parsed = parsed.replace(tzinfo=UTC)
+    return parsed.astimezone(LOCAL_TIMEZONE).replace(tzinfo=None)
+
+
 def _date_matches(dt: datetime | None, target: date) -> bool:
     return bool(dt and dt.date() == target)
 
@@ -190,6 +208,12 @@ def _apply_order_classification(record: dict[str, Any]) -> None:
         effective_crm = "MODIFY"
     elif prefix == "AO":
         effective_crm = "CREATE"
+        # WFM/BIMA commonly leaves TRANSAKSI empty even though AO + CREATE is
+        # the auditable equivalent of NEW SALES.  Without this fallback every
+        # BIMA-only order disappears when the report uses its normal
+        # transaction filter.
+        if not _norm_text(record.get("transaction")):
+            record["transaction"] = "NEW SALES"
         if not effective_product and "FBB FFM" in _norm_text(record.get("bima_owner_group")):
             effective_product = "INDIHOME"
             product_inferred = True
@@ -555,7 +579,15 @@ def _order_record(row: Any, *, source: str, fallback_index: int) -> dict[str, An
     odp = _pick(indexed, "odp")
     suberrorcode = _pick(indexed, "suberrorcode")
     technician_note = _pick(indexed, "technician_note")
-    re_at = _parse_datetime(_pick(indexed, "re_date"))
+    integration = _norm_text(row.get("integration")) if isinstance(row, dict) else ""
+    # Persisted integration rows carry their real integration name.  Direct
+    # dictionaries (used by imports/tests) are already treated as local wall
+    # clock values for backward compatibility.
+    timestamp_source = integration
+    re_at = _parse_operational_datetime(_pick(indexed, "re_date"), source=timestamp_source)
+    # WFM Date Modified / Status Date is already emitted in operational wall
+    # clock time, unlike Date Created.  Shifting it again would overcount PS on
+    # the next WIB date.
     ps_at = _parse_datetime(_pick(indexed, "ps_date")) or re_at
     schedule_at = _parse_datetime(_pick(indexed, "schedule_date"))
     sc_order = _pick(indexed, "sc_order")
