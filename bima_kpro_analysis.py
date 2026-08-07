@@ -3,7 +3,7 @@ from __future__ import annotations
 import math
 import re
 from collections import Counter, defaultdict
-from datetime import UTC, date, datetime, time
+from datetime import date, datetime, time
 from typing import Any
 from zoneinfo import ZoneInfo
 
@@ -159,19 +159,17 @@ def _parse_datetime(value: Any) -> datetime | None:
 def _parse_operational_datetime(value: Any, *, source: str) -> datetime | None:
     """Parse source timestamps into the operational WIB wall clock.
 
-    WFM/BIMA exports Date Created and Date Modified as UTC values without an
-    explicit timezone suffix.  Treating those values as WIB moves early-morning
-    orders to the previous report date.  KPRO timestamps and BIMA booking dates
-    are already operational wall-clock values and must not be shifted here.
+    WFM/BIMA and KPRO exports already store Date Created/Modified as operational
+    wall-clock values.  They carry no timezone suffix, so interpreting BIMA as
+    UTC would incorrectly add seven hours and move evening orders into the next
+    report day's ``Dini Hari`` bucket.
     """
     parsed = _parse_datetime(value)
     if parsed is None:
         return None
-    if _norm_text(source) not in {"BIMA", "WFM", "WFM_DOWNLOAD"}:
-        return parsed
-    if parsed.tzinfo is None:
-        parsed = parsed.replace(tzinfo=UTC)
-    return parsed.astimezone(LOCAL_TIMEZONE).replace(tzinfo=None)
+    if parsed.tzinfo is not None:
+        return parsed.astimezone(LOCAL_TIMEZONE).replace(tzinfo=None)
+    return parsed
 
 
 def _date_matches(dt: datetime | None, target: date) -> bool:

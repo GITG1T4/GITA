@@ -384,6 +384,26 @@ def reporting_sync_date_range(configured_start: str = "") -> tuple[str, str]:
         except Exception:
             logger.warning("Gagal membaca periode ACTIVE; memakai tanggal awal konfigurasi", exc_info=True)
     return start.isoformat(), datetime.now(LOCAL_TIMEZONE).date().isoformat()
+
+
+def reporting_wfm_sync_date_range(configured_start: str = "") -> tuple[str, str]:
+    """Return WFM's half-open Date Created range.
+
+    The WFM export treats ``date_end`` as an exclusive upper bound.  Passing
+    the operational date itself therefore omits every order created on that
+    date.  Keep the shared reporting range inclusive for KPRO and advance only
+    the WFM upper bound by one day.
+    """
+    start, inclusive_end = reporting_sync_date_range(configured_start)
+    return start, (date.fromisoformat(inclusive_end) + timedelta(days=1)).isoformat()
+
+
+def wfm_exclusive_end_date(inclusive_end: str) -> str:
+    """Translate an operator supplied inclusive date into WFM's upper bound."""
+    value = str(inclusive_end or "").strip()
+    if not value:
+        return value
+    return (date.fromisoformat(value[:10]) + timedelta(days=1)).isoformat()
 WFM_REGION_SITE = os.getenv(
     "WFM_REGION_SITE",
     "PLK,PYM,KKN,KRI,KSO,AMP,BNT,MTW,KKP,PPS,TML,PRC",
@@ -13336,9 +13356,9 @@ async def download_wfm_command(update: Update, context: ContextTypes.DEFAULT_TYP
     )
 
     try:
-        dynamic_start, dynamic_end = reporting_sync_date_range(date_start or WFM_DATE_START)
+        dynamic_start, dynamic_end = reporting_wfm_sync_date_range(date_start or WFM_DATE_START)
         effective_start = date_start or dynamic_start
-        effective_end = date_end or dynamic_end
+        effective_end = wfm_exclusive_end_date(date_end) if date_end else dynamic_end
         effective_region = region_site or WFM_REGION_SITE
         active_session_key, active_session = get_active_bima_session_for_update(update)
         if active_session is not None:
@@ -14616,7 +14636,7 @@ async def bima_otp_input(update: Update, context: ContextTypes.DEFAULT_TYPE) -> 
         await cleanup_bima_session(str(session_key))
         context.user_data.pop("bima_session_id", None)
         try:
-            dynamic_start, dynamic_end = reporting_sync_date_range(WFM_DATE_START)
+            dynamic_start, dynamic_end = reporting_wfm_sync_date_range(WFM_DATE_START)
             file_path, _ = await run_wfm_download_exclusive(
                 date_start=dynamic_start,
                 date_end=dynamic_end,
@@ -17975,7 +17995,7 @@ async def _send_wfm_auto_download_unlocked(context: ContextTypes.DEFAULT_TYPE) -
     # two-hour scheduler to prevent duplicate reports from WFM, KPRO and watcher.
     capture_report = context.job is None
     try:
-        dynamic_start, dynamic_end = reporting_sync_date_range(WFM_DATE_START)
+        dynamic_start, dynamic_end = reporting_wfm_sync_date_range(WFM_DATE_START)
         if BIMA_LOGIN_SESSIONS:
             logger.info("Auto WFM dilewati karena login BIMA interaktif sedang aktif")
             return
@@ -18099,7 +18119,7 @@ async def process_manual_wfm_sync_jobs(context: ContextTypes.DEFAULT_TYPE) -> No
     async with WFM_SYNC_LOCK:
         try:
             payload = job.get("payload") if isinstance(job.get("payload"), dict) else {}
-            dynamic_start, dynamic_end = reporting_sync_date_range(str(payload.get("date_start") or WFM_DATE_START))
+            dynamic_start, dynamic_end = reporting_wfm_sync_date_range(str(payload.get("date_start") or WFM_DATE_START))
             file_path, _ = await run_wfm_download_exclusive(
                 date_start=dynamic_start,
                 date_end=dynamic_end,

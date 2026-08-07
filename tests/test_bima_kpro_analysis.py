@@ -763,7 +763,7 @@ class DailyReportTests(unittest.TestCase):
         self.assertEqual(detail["suberrorcode"], "ODP PENUH")
         self.assertEqual(detail["catatan_teknisi"], "Perlu tambah splitter")
 
-    def test_bima_only_utc_created_time_and_blank_transaction_enter_daily_re(self):
+    def test_bima_wall_clock_created_time_and_blank_transaction_enter_daily_re(self):
         bima = [{
             "integration": "WFM",
             "raw_object": {
@@ -774,7 +774,7 @@ class DailyReportTests(unittest.TestCase):
                 "Owner Group": "TIF FBB FFM DISTRICT PALANGKARAYA",
                 "Status": "STARTWORK",
                 "Workzone": "PLK",
-                "Date Created": "2026-08-06 18:05:00",
+                "Date Created": "2026-08-07 08:05:00",
             },
             "imported_at": "2026-08-07 12:00:00",
         }]
@@ -792,8 +792,43 @@ class DailyReportTests(unittest.TestCase):
         self.assertEqual(report["dashboard_totals"]["re_total"], 1)
         detail = select_bima_kpro_detail_rows(report, metric="RE_HI")[0]
         self.assertTrue(detail["source"].startswith("BIMA"))
-        self.assertEqual(detail["date_created"], "07/08/2026 01:05:00")
+        self.assertEqual(detail["date_created"], "07/08/2026 08:05:00")
         self.assertEqual(detail["transaction"], "NEW SALES")
+
+    def test_bima_wall_clock_re_uses_operational_time_buckets_without_utc_shift(self):
+        bima = []
+        for suffix, created_at in (
+            ("01", "2026-08-07 07:52:00"),
+            ("02", "2026-08-07 10:20:00"),
+            ("03", "2026-08-07 15:28:00"),
+        ):
+            bima.append({
+                "integration": "WFM",
+                "raw_object": {
+                    "Workorder": f"WO-{suffix}",
+                    "SC Order No/Track ID/CSRM No": f"X-AOI426080700000000000{suffix}_1",
+                    "CRM Order Type": "CREATE",
+                    "Product Name": "INDIHOME",
+                    "Status": "STARTWORK",
+                    "Workzone": "PLK",
+                    "Date Created": created_at,
+                },
+            })
+
+        report = build_bima_kpro_report(
+            bima,
+            [],
+            report_date="07/08/2026",
+            transaction="NEW SALES",
+            product="INDIHOME",
+            crm_order_type="CREATE",
+        )
+
+        self.assertEqual(report["dashboard_totals"]["re_total"], 3)
+        self.assertEqual(report["dashboard_totals"]["re_pagi"], 1)
+        self.assertEqual(report["dashboard_totals"]["re_siang"], 1)
+        self.assertEqual(report["dashboard_totals"]["re_sore"], 1)
+        self.assertEqual(report["dashboard_totals"]["re_dini_hari"], 0)
 
 
 if __name__ == "__main__":
