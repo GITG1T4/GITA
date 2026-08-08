@@ -949,9 +949,18 @@ def build_bima_kpro_report(
             rec["branch"] = _norm_text(mapped.get("branch")) or rec.get("branch") or "BRANCH PALANGKARAYA"
             rec["sub_branch"] = _norm_text(mapped.get("sub_branch")) or rec.get("sub_branch")
             rec["sto"] = _norm_text(mapped.get("sto2")) or rec.get("sto")
-            rec["area"] = _norm_text(mapped.get("area")) or rec.get("area") or rec.get("sto")
+            mapped_area = _norm_text(mapped.get("area"))
+            raw_area = _norm_text(rec.get("area"))
+            invalid_areas = {"", "UNKNOWN", "-", "BELUM TERMAPPING"}
+            rec["area"] = (
+                mapped_area if mapped_area not in invalid_areas
+                else raw_area if raw_area not in invalid_areas
+                else rec.get("sto") or "BELUM TERMAPPING"
+            )
             rec["service_area"] = _norm_text(mapped.get("service_area")) or _service_area_for_sto(rec.get("sto"))
-            rec["mapping_status"] = "TERMAPPING"
+            rec["mapping_status"] = (
+                "TERMAPPING" if mapped_area not in invalid_areas else "TERMAPPING_FALLBACK_STO"
+            )
             rec["mapping_source"] = "ODC_MASTER"
         else:
             rec["sto"] = _sto_from_odp(odp) or rec.get("sto") or "UNKNOWN"

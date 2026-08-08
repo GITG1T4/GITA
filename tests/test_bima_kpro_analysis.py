@@ -825,6 +825,17 @@ class DailyReportTests(unittest.TestCase):
         self.assertEqual(re_hi[0]["area"], "SAMBA")
         self.assertEqual(report["saldo_mapping_audit"]["unmapped"], 0)
 
+    def test_odc_master_with_placeholder_area_falls_back_to_valid_sto(self):
+        kpro = [_row(WONUM="LIVE-3", SCORDERNO="X-AO-LIVE3_1", CRMORDERTYPE="CREATE", FINAL_STATUS="STARTWORK", PRODUCT="INDIHOME", ODP_NAME="ODP-KSO-FC/017", STO="KSO", DATECREATED="15/07/2026")]
+        mapping = [{"odp": "KSO-FC", "sto2": "KSO", "area": "-", "service_area": "SA PALANGKARAYA"}]
+        report = build_bima_kpro_report([], kpro, kpro_mapping_rows=mapping, report_date="15/07/2026")
+        saldo = select_bima_kpro_detail_rows(report, metric="SALDO_WO")
+        re_hi = select_bima_kpro_detail_rows(report, metric="RE_HI")
+        self.assertEqual(saldo[0]["area"], "KSO")
+        self.assertEqual(re_hi[0]["area"], "KSO")
+        self.assertEqual(saldo[0]["mapping_status"], "TERMAPPING_FALLBACK_STO")
+        self.assertEqual(report["saldo_mapping_audit"]["unmapped"], 0)
+
     def test_saldo_wo_breakdown_counts_manja_and_filters_detail(self):
         kpro = [
             _row(WONUM="LATE", SCORDERNO="X-AO-LATE_1", CRMORDERTYPE="CREATE", FINAL_STATUS="STARTWORK", PRODUCT="INDIHOME", STO="PLK", TGL_MANJA="14/07/2026"),
