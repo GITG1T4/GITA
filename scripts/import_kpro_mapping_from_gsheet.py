@@ -11,12 +11,20 @@ import bot  # noqa: E402
 import postgres_store  # noqa: E402
 
 
-SPREADSHEET_ID = "1lDPqbegXv2nMG5ksjFrp-crxne1sEqe7YBa5YzZILoo"
-WORKSHEET_NAME = "Mapping DISTRIK"
+SPREADSHEET_ID = "196kPkhfsLwaaOknTACBYqjboqLBNWeT4fwFnn75M3UU"
+WORKSHEET_NAME = "DATA"
 
 
 def _clean(value: object) -> str:
     return str(value or "").strip()
+
+
+def _odc_key(value: object) -> str:
+    text = _clean(value).upper().split(" ", 1)[0]
+    for prefix in ("ODP-", "ODC-"):
+        if text.startswith(prefix):
+            text = text[len(prefix):]
+    return text.split("/", 1)[0]
 
 
 def main() -> int:
@@ -24,25 +32,25 @@ def main() -> int:
     worksheet = bot.get_external_google_worksheet(SPREADSHEET_ID, WORKSHEET_NAME)
 
     sto_rows: list[tuple[str, str, str, str]] = []
-    for row in worksheet.get("A2:H500", value_render_option="FORMATTED_VALUE"):
-        values = list(row) + [""] * 8
+    for row in worksheet.get("A2:C1000", value_render_option="FORMATTED_VALUE"):
+        values = list(row) + [""] * 3
         sto = _clean(values[0]).upper()
         if not sto:
             continue
-        branch = _clean(values[5]).upper()
-        sub_branch = _clean(values[6]).upper()
-        service_area = _clean(values[7]).upper()
+        branch = "BRANCH PALANGKARAYA"
+        sub_branch = _clean(values[1]).upper()
+        service_area = f"SA {sub_branch}" if sub_branch else ""
         if service_area:
             sto_rows.append((sto, branch, sub_branch, service_area))
 
     odc_rows: list[tuple[str, str, str]] = []
-    for row in worksheet.get("BC2:BE3000", value_render_option="FORMATTED_VALUE"):
-        values = list(row) + [""] * 3
-        odc = _clean(values[0]).upper()
+    for row in worksheet.get("H2:I1000", value_render_option="FORMATTED_VALUE"):
+        values = list(row) + [""] * 2
+        odc = _odc_key(values[0])
         if not odc or odc == "ODC":
             continue
-        lokasi = _clean(values[1]).upper()
-        area = _clean(values[2]).upper()
+        lokasi = ""
+        area = _clean(values[1]).upper()
         if area:
             odc_rows.append((odc, lokasi, area))
 

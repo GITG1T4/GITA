@@ -808,12 +808,22 @@ class DailyReportTests(unittest.TestCase):
         details = select_bima_kpro_detail_rows(report, metric="SALDO_WO")
         self.assertEqual(len(details), 1)
         self.assertEqual(details[0]["sto"], "KRI")
-        self.assertEqual(details[0]["area"], "BELUM TERMAPPING")
-        self.assertEqual(details[0]["mapping_status"], "BELUM TERMAPPING")
+        self.assertEqual(details[0]["area"], "KRI")
+        self.assertEqual(details[0]["mapping_status"], "TERMAPPING_FALLBACK_STO")
         self.assertEqual(
             {key: report["saldo_mapping_audit"][key] for key in ("total", "mapped", "unmapped")},
-            {"total": 1, "mapped": 0, "unmapped": 1},
+            {"total": 1, "mapped": 1, "unmapped": 0},
         )
+
+    def test_odc_master_maps_full_odp_with_port_suffix_for_all_metrics(self):
+        kpro = [_row(WONUM="LIVE-2", SCORDERNO="X-AO-LIVE2_1", CRMORDERTYPE="CREATE", FINAL_STATUS="STARTWORK", PRODUCT="INDIHOME", ODP_NAME="ODP-KRI-FB/013", STO="KRI", DATECREATED="15/07/2026")]
+        mapping = [{"odp": "KRI-FB", "sto2": "KRI", "area": "SAMBA", "service_area": "SA PALANGKARAYA"}]
+        report = build_bima_kpro_report([], kpro, kpro_mapping_rows=mapping, report_date="15/07/2026")
+        saldo = select_bima_kpro_detail_rows(report, metric="SALDO_WO")
+        re_hi = select_bima_kpro_detail_rows(report, metric="RE_HI")
+        self.assertEqual(saldo[0]["area"], "SAMBA")
+        self.assertEqual(re_hi[0]["area"], "SAMBA")
+        self.assertEqual(report["saldo_mapping_audit"]["unmapped"], 0)
 
     def test_saldo_wo_breakdown_counts_manja_and_filters_detail(self):
         kpro = [

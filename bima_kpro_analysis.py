@@ -575,12 +575,20 @@ def _canonical_order_id(*values: Any) -> str:
 
 
 def _odp_key(value: Any) -> str:
+    """Return the ODC-level mapping key used by the operational master.
+
+    Raw sources use several equivalent forms (ODP-KRI-FB/013, ODC-KRI-FB,
+    KRI-FB).  The Google Sheet and PostgreSQL master identify the area at the
+    KRI-FB level, so retaining the port suffix makes almost every lookup miss.
+    """
     text = _norm_text(value).split(" ", 1)[0]
-    return re.sub(r"[^A-Z0-9/-]+", "", text)
+    text = re.sub(r"[^A-Z0-9/-]+", "", text)
+    text = re.sub(r"^(?:ODP|ODC)-", "", text)
+    return text.split("/", 1)[0]
 
 
 def _sto_from_odp(value: Any) -> str:
-    match = re.match(r"^ODP-([A-Z0-9]+)-", _odp_key(value))
+    match = re.match(r"^([A-Z0-9]+)-", _odp_key(value))
     return match.group(1) if match else ""
 
 
@@ -924,7 +932,36 @@ def build_bima_kpro_report(
             mapping_by_order.setdefault(canonical_id, mapped)
         odp_key = _odp_key(mapped.get("odp"))
         if odp_key and (_norm_text(mapped.get("sto2")) or _norm_text(mapped.get("area"))):
-            mapping_by_odp.setdefault(odp_key, mapped)
+            if _norm_text(mapped.get("transaksi")) == "ODC_MASTER":
+                mapping_by_odp[odp_key] = mapped
+            else:
+                mapping_by_odp.setdefault(odp_key, mapped)
+
+    # Resolve mapping once for every canonical record.  This keeps RE, PS,
+    # productivity, dispatch and SALDO WO on the same AREA truth instead of
+    # enriching SALDO only.  The sheet's own formula falls back to STO2 when
+    # an ODC has no dedicated area row, therefore a known STO is not labelled
+    # as "BELUM TERMAPPING".
+    for rec in operational_records:
+        odp = rec.get("kpro_odp") or rec.get("odp")
+        mapped = mapping_by_odp.get(_odp_key(odp)) or mapping_by_order.get(rec.get("canonical_id"))
+        if mapped:
+            rec["branch"] = _norm_text(mapped.get("branch")) or rec.get("branch") or "BRANCH PALANGKARAYA"
+            rec["sub_branch"] = _norm_text(mapped.get("sub_branch")) or rec.get("sub_branch")
+            rec["sto"] = _norm_text(mapped.get("sto2")) or rec.get("sto")
+            rec["area"] = _norm_text(mapped.get("area")) or rec.get("area") or rec.get("sto")
+            rec["service_area"] = _norm_text(mapped.get("service_area")) or _service_area_for_sto(rec.get("sto"))
+            rec["mapping_status"] = "TERMAPPING"
+            rec["mapping_source"] = "ODC_MASTER"
+        else:
+            rec["sto"] = _sto_from_odp(odp) or rec.get("sto") or "UNKNOWN"
+            rec["service_area"] = rec.get("service_area") or _service_area_for_sto(rec["sto"]) or "BELUM TERMAPPING"
+            raw_area = _norm_text(rec.get("area"))
+            rec["area"] = raw_area if raw_area not in {"", "UNKNOWN", "-", "BELUM TERMAPPING"} else (
+                rec["sto"] if rec["sto"] != "UNKNOWN" else "BELUM TERMAPPING"
+            )
+            rec["mapping_status"] = "TERMAPPING_FALLBACK_STO" if rec["area"] != "BELUM TERMAPPING" else "BELUM TERMAPPING"
+            rec["mapping_source"] = "RAW_OR_STO"
 
     saldo_wo_records: list[dict[str, Any]] = []
     for rec in operational_records:
@@ -945,20 +982,6 @@ def build_bima_kpro_report(
         saldo_rec = dict(rec)
         saldo_rec["effective_product"] = effective_product
         saldo_rec["effective_product_inferred"] = product_inferred
-        odp = saldo_rec.get("kpro_odp") or saldo_rec.get("odp")
-        mapped = mapping_by_order.get(saldo_rec.get("canonical_id")) or mapping_by_odp.get(_odp_key(odp))
-        if mapped:
-            saldo_rec["branch"] = _norm_text(mapped.get("branch"))
-            saldo_rec["sub_branch"] = _norm_text(mapped.get("sub_branch"))
-            saldo_rec["sto"] = _norm_text(mapped.get("sto2")) or saldo_rec.get("sto")
-            saldo_rec["area"] = _norm_text(mapped.get("area")) or "BELUM TERMAPPING"
-            saldo_rec["service_area"] = _norm_text(mapped.get("service_area")) or _service_area_for_sto(saldo_rec.get("sto"))
-            saldo_rec["mapping_status"] = "TERMAPPING"
-        else:
-            saldo_rec["sto"] = _sto_from_odp(odp) or saldo_rec.get("sto") or "UNKNOWN"
-            saldo_rec["service_area"] = saldo_rec.get("service_area") or _service_area_for_sto(saldo_rec["sto"]) or "BELUM TERMAPPING"
-            saldo_rec["area"] = "BELUM TERMAPPING"
-            saldo_rec["mapping_status"] = "BELUM TERMAPPING"
         if saldo_rec.get("service_area") in {"SA PALANGKARAYA", "SA MUARA TEWEH", "BELUM TERMAPPING"}:
             saldo_wo_records.append(saldo_rec)
     product_options = sorted(
@@ -1321,7 +1344,7 @@ def build_bima_kpro_report(
             "total": sum(row["total"] for row in rows),
         })
     top_saldo_sto = saldo_by_sto.most_common(3)
-    saldo_unmapped = sum(rec.get("mapping_status") != "TERMAPPING" for rec in saldo_wo_records)
+    saldo_unmapped = sum(not str(rec.get("mapping_status") or "").startswith("TERMAPPING") for rec in saldo_wo_records)
     top_productivity = productivity_rows[:3]
     top_productivity_card = {
         "title": "TOP 3 PRODUKTIVITAS TEKNISI",

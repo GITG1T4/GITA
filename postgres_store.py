@@ -3335,7 +3335,7 @@ def upsert_kpro_endstated_branch_rows(
 
 
 def fetch_kpro_endstated_order_mapping() -> list[dict[str, Any]]:
-    """Return the current GSheet-backed SC ORDER to SUB BRANCH/STO2/AREA mapping."""
+    """Return order mappings plus the lightweight PostgreSQL ODC area master."""
     if not is_read_enabled():
         return []
     schema = _schema_name()
@@ -3348,8 +3348,19 @@ def fetch_kpro_endstated_order_mapping() -> list[dict[str, Any]]:
                            status, product, transaksi, updated_at
                     from {}.kpro_endstated_branch_rows
                     where source = 'gsheet:ENDSTATED_BRANCH'
+                    union all
+                    select '' as wonum, '' as sc_order, odc as odp,
+                           'BRANCH PALANGKARAYA' as branch, '' as sub_branch,
+                           case
+                               when split_part(odc, '-', 1) in ('AMP','BNT','MTW','KKP','PPS','TML','PRC') then 'SA MUARA TEWEH'
+                               when split_part(odc, '-', 1) in ('KKN','KRI','KSO','PLK','PYM') then 'SA PALANGKARAYA'
+                               else ''
+                           end as service_area,
+                           split_part(odc, '-', 1) as sto2, area,
+                           '' as status, '' as product, 'ODC_MASTER' as transaksi, updated_at
+                    from {}.kpro_odc_area_mapping
                     """
-                ).format(sql.Identifier(schema))
+                ).format(sql.Identifier(schema), sql.Identifier(schema))
             )
             columns = [desc.name for desc in cur.description]
             return [dict(zip(columns, row)) for row in cur.fetchall()]
