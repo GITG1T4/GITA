@@ -140,8 +140,8 @@ class DailyReportTests(unittest.TestCase):
                 DATECREATED="13/07/2026 08:00",
                 TGL_MANJA="15/07/2026",
             ),
-            _row(WONUM="WO-3", FINAL_STATUS="WORKFAIL", STO="MTW", DATECREATED="13/07/2026 10:00", TGL_MANJA="10/07/2026"),
-            _row(WONUM="WO-4", FINAL_STATUS="CANCLWORK", STO="AMP", DATECREATED="13/07/2026 12:00", TGL_MANJA="05/07/2026"),
+            _row(WONUM="WO-3", FINAL_STATUS="WORKFAIL", STO="MTW", DATECREATED="13/07/2026 10:00", STATUSDATE="13/07/2026 14:00", TGL_MANJA="10/07/2026"),
+            _row(WONUM="WO-4", FINAL_STATUS="CANCLWORK", STO="AMP", DATECREATED="13/07/2026 12:00", STATUSDATE="13/07/2026 15:00", TGL_MANJA="05/07/2026"),
             _row(WONUM="WO-5", FINAL_STATUS="ACTCOMP", STO="MTW", DATECREATED="13/07/2026 13:00", TGL_MANJA="16/07/2026"),
         ]
 
@@ -823,7 +823,7 @@ class DailyReportTests(unittest.TestCase):
     def test_kendala_wfm_exposes_kpro_suberror_and_technician_note(self):
         kpro = [_row(
             WONUM="FAIL-1", SCORDERNO="X-AO-FAIL_1", TRANSAKSI="NEW SALES", PRODUCT="INDIHOME",
-            FINAL_STATUS="WORKFAIL", STO="PLK", DATECREATED="15/07/2026 10:00",
+            FINAL_STATUS="WORKFAIL", STO="PLK", DATECREATED="15/07/2026 10:00", STATUSDATE="15/07/2026 13:00",
             ERRORCODE="KENDALA TEKNIK", SUBERRORCODE="ODP PENUH", CATATAN_TEKNISI="Perlu tambah splitter",
         )]
         report = build_bima_kpro_report([], kpro, report_date="15/07/2026")
@@ -835,6 +835,33 @@ class DailyReportTests(unittest.TestCase):
         detail = select_bima_kpro_detail_rows(report, metric="WFM")[0]
         self.assertEqual(detail["suberrorcode"], "ODP PENUH")
         self.assertEqual(detail["catatan_teknisi"], "Perlu tambah splitter")
+
+    def test_wfm_hi_uses_status_date_not_date_created(self):
+        kpro = [
+            _row(
+                WONUM="FAIL-TODAY", SCORDERNO="X-AO-FAIL-TODAY_1",
+                TRANSAKSI="NEW SALES", PRODUCT="INDIHOME", CRMORDERTYPE="CREATE",
+                FINAL_STATUS="WORKFAIL", STO="PLK",
+                DATECREATED="07/08/2026 09:00", STATUSDATE="08/08/2026 10:30",
+            ),
+            _row(
+                WONUM="FAIL-YESTERDAY", SCORDERNO="X-AO-FAIL-YESTERDAY_1",
+                TRANSAKSI="NEW SALES", PRODUCT="INDIHOME", CRMORDERTYPE="CREATE",
+                FINAL_STATUS="CANCLWORK", STO="KKN",
+                DATECREATED="08/08/2026 08:00", STATUSDATE="07/08/2026 16:00",
+            ),
+        ]
+
+        report = build_bima_kpro_report(
+            [], kpro, report_date="08/08/2026", transaction="NEW SALES",
+            product="INDIHOME", crm_order_type="CREATE",
+        )
+
+        self.assertEqual(report["dashboard_totals"]["wfm"], 1)
+        self.assertEqual(len(report["kendala_rows"]), 1)
+        detail = select_bima_kpro_detail_rows(report, metric="WFM")
+        self.assertEqual([row["work_order_no"] for row in detail], ["FAIL-TODAY"])
+        self.assertEqual(detail[0]["date_created"], "07/08/2026 09:00:00")
 
     def test_bima_wall_clock_created_time_and_blank_transaction_enter_daily_re(self):
         bima = [{

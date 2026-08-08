@@ -9,15 +9,24 @@ import web_app
 
 
 class PerformanceDashboardTests(unittest.TestCase):
-    def test_canonical_query_uses_separate_re_and_ps_dates(self):
+    def test_canonical_query_uses_separate_re_ps_and_wfm_status_dates(self):
         source = inspect.getsource(postgres_store.fetch_performance_dashboard)
 
         self.assertIn("count(distinct canonical_order_id)", source)
         self.assertIn("re_at::date between %s and %s", source)
         self.assertIn("ps_at::date between %s and %s", source)
+        self.assertIn("status_at::date between %s and %s", source)
         self.assertIn("final_status = 'COMPWORK'", source)
         self.assertIn("final_status in ('WORKFAIL','CANCLWORK')", source)
         self.assertIn("technician_nik", source)
+
+    def test_reporting_detail_wfm_uses_status_date(self):
+        source = inspect.getsource(postgres_store.fetch_bima_kpro_reporting_details)
+
+        self.assertIn(
+            "status_at::date = %s and final_status in ('WORKFAIL','CANCLWORK')",
+            source,
+        )
 
     def test_navigation_and_template_expose_performance_dashboard(self):
         base = (Path(__file__).parents[1] / "templates" / "base.html").read_text(encoding="utf-8")

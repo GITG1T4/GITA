@@ -410,6 +410,7 @@ def _finalize_dashboard_metric(row: dict[str, Any]) -> dict[str, Any]:
 def _build_dashboard_view(
     re_records: list[dict[str, Any]],
     ps_records: list[dict[str, Any]],
+    issue_records: list[dict[str, Any]],
     *,
     target: date,
     target_rate: float,
@@ -433,10 +434,16 @@ def _build_dashboard_view(
         if manja_key:
             metric[manja_key] += 1
         status = rec.get("status") or ""
-        if status in {"CANCLWORK", "WORKFAIL"}:
-            metric["wfm"] += 1
         if status in POTENSI_STATUS_MAP:
             metric[POTENSI_STATUS_MAP[status]] += 1
+
+    for rec in issue_records:
+        sto = rec.get("sto") or "UNKNOWN"
+        metric = sto_metrics.setdefault(sto, _empty_dashboard_metric(sto, level=4, row_type="sto"))
+        metric["service_area"] = rec.get("service_area") or _service_area_for_sto(sto)
+        metric["sto"] = sto
+        metric["area"] = rec.get("area") or metric.get("area") or "-"
+        metric["wfm"] += 1
 
     for rec in ps_records:
         sto = rec.get("sto") or "UNKNOWN"
@@ -975,7 +982,7 @@ def build_bima_kpro_report(
     issue_records = [
         rec
         for rec in filtered
-        if rec["status"] in {"WORKFAIL", "CANCLWORK"} and _date_matches(rec["re_at"], target)
+        if rec["status"] in {"WORKFAIL", "CANCLWORK"} and _date_matches(rec.get("status_at"), target)
     ]
 
     progress_map: dict[tuple[str, str], dict[str, Any]] = {}
@@ -1001,7 +1008,10 @@ def build_bima_kpro_report(
         row["re"] = row.get("re", 0) + 1
         if rec["status"] == "STARTWORK":
             row["startwork"] = row.get("startwork", 0) + 1
-        elif rec["status"] == "WORKFAIL":
+
+    for rec in issue_records:
+        row = progress_map.setdefault((rec["service_area"], rec["sto"]), {"service_area": rec["service_area"], "sto": rec["sto"]})
+        if rec["status"] == "WORKFAIL":
             row["workfail"] = row.get("workfail", 0) + 1
         elif rec["status"] == "CANCLWORK":
             row["cancel"] = row.get("cancel", 0) + 1
@@ -1212,7 +1222,7 @@ def build_bima_kpro_report(
         }
         for nik, count in productivity_full.most_common(20)
     ]
-    dashboard = _build_dashboard_view(re_records, ps_records, target=target, target_rate=target_rate)
+    dashboard = _build_dashboard_view(re_records, ps_records, issue_records, target=target, target_rate=target_rate)
     saldo_by_sto = Counter(rec.get("sto") or "UNKNOWN" for rec in saldo_wo_records)
     saldo_by_area = Counter(
         (rec.get("service_area") or "-", rec.get("sto") or "UNKNOWN", rec.get("area") or "-")
@@ -1440,6 +1450,7 @@ def select_bima_kpro_detail_rows(
 
         is_re = _date_matches(rec.get("re_at"), target)
         is_ps = rec.get("status") == "COMPWORK" and _date_matches(rec.get("ps_at"), target)
+        is_wfm = rec.get("status") in {"CANCLWORK", "WORKFAIL"} and _date_matches(rec.get("status_at"), target)
         is_potential = is_re and rec.get("status") in POTENSI_STATUS_MAP
         metric_final_status = metric_key.removeprefix("FINAL_STATUS_") if metric_key.startswith("FINAL_STATUS_") else ""
         metric_activity = _norm_key(metric_key.removeprefix("ACTIVITY_")) if metric_key.startswith("ACTIVITY_") else ""
@@ -1455,7 +1466,7 @@ def select_bima_kpro_detail_rows(
             "MANJA_HMINUS": is_re and rec.get("manja") == "H-",
             "MANJA_HI": is_re and rec.get("manja") == "HI",
             "MANJA_PLUS": is_re and rec.get("manja") in {"H+", "H++", "H+++ DAN SETERUSNYA"},
-            "WFM": is_re and rec.get("status") in {"CANCLWORK", "WORKFAIL"},
+            "WFM": is_wfm,
             "POTENSI": is_potential,
             "PS": is_ps,
             "PS_HI": is_ps,

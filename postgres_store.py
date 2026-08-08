@@ -6789,17 +6789,37 @@ def refresh_bima_kpro_reporting_canonical() -> dict[str, int]:
                         crm_order_type, order_category, re_count, ps_count,
                         wfm_count, potential_count
                     )
-                    select coalesce(re_at::date, ps_at::date), service_area, sto,
+                    with metric_events as (
+                        select re_at::date as report_date, service_area, sto,
+                               transaction_type, product, crm_order_type, order_category,
+                               1 as re_count, 0 as ps_count, 0 as wfm_count,
+                               case when final_status in ('INSTCOMP','ACTCOMP','VALSTART','VALCOMP') then 1 else 0 end as potential_count
+                        from {}.reporting_canonical_orders
+                        where re_at is not null
+                        union all
+                        select ps_at::date, service_area, sto,
+                               transaction_type, product, crm_order_type, order_category,
+                               0, 1, 0, 0
+                        from {}.reporting_canonical_orders
+                        where final_status = 'COMPWORK' and ps_at is not null
+                        union all
+                        select status_at::date, service_area, sto,
+                               transaction_type, product, crm_order_type, order_category,
+                               0, 0, 1, 0
+                        from {}.reporting_canonical_orders
+                        where final_status in ('WORKFAIL','CANCLWORK') and status_at is not null
+                    )
+                    select report_date, service_area, sto,
                            transaction_type, product, crm_order_type, order_category,
-                           count(*) filter (where re_at is not null)::int,
-                           count(*) filter (where final_status = 'COMPWORK' and ps_at is not null)::int,
-                           count(*) filter (where final_status in ('WORKFAIL','CANCLWORK'))::int,
-                           count(*) filter (where final_status in ('INSTCOMP','ACTCOMP','VALSTART','VALCOMP'))::int
-                    from {}.reporting_canonical_orders
-                    where coalesce(re_at::date, ps_at::date) is not null
+                           sum(re_count)::int, sum(ps_count)::int,
+                           sum(wfm_count)::int, sum(potential_count)::int
+                    from metric_events
                     group by 1,2,3,4,5,6,7
                     """
-                ).format(sql.Identifier(schema), sql.Identifier(schema))
+                ).format(
+                    sql.Identifier(schema), sql.Identifier(schema),
+                    sql.Identifier(schema), sql.Identifier(schema),
+                )
             )
             cur.execute(sql.SQL("truncate table {}.reporting_technician_productivity_daily").format(sql.Identifier(schema)))
             cur.execute(
@@ -6879,7 +6899,7 @@ def fetch_bima_kpro_reporting_details(
         conditions.append(sql.SQL("final_status = 'COMPWORK' and ps_at::date = %s"))
         params.append(report_date)
     elif metric_key == "WFM":
-        conditions.append(sql.SQL("re_at::date = %s and final_status in ('WORKFAIL','CANCLWORK')"))
+        conditions.append(sql.SQL("status_at::date = %s and final_status in ('WORKFAIL','CANCLWORK')"))
         params.append(report_date)
     elif metric_key == "POTENSI":
         conditions.append(sql.SQL("re_at::date = %s and final_status in ('INSTCOMP','ACTCOMP','VALSTART','VALCOMP')"))
@@ -7179,13 +7199,13 @@ def fetch_performance_dashboard(
                                     and ps_at::date between %s and %s)::int as ps_count,
                         count(distinct canonical_order_id)
                             filter (where final_status in ('WORKFAIL','CANCLWORK')
-                                    and re_at::date between %s and %s)::int as issue_count,
+                                    and status_at::date between %s and %s)::int as issue_count,
                         count(distinct canonical_order_id)
                             filter (where final_status = 'WORKFAIL'
-                                    and re_at::date between %s and %s)::int as workfail_count,
+                                    and status_at::date between %s and %s)::int as workfail_count,
                         count(distinct canonical_order_id)
                             filter (where final_status = 'CANCLWORK'
-                                    and re_at::date between %s and %s)::int as canclwork_count,
+                                    and status_at::date between %s and %s)::int as canclwork_count,
                         count(distinct technician_nik)
                             filter (where final_status = 'COMPWORK'
                                     and ps_at::date between %s and %s
@@ -7221,10 +7241,10 @@ def fetch_performance_dashboard(
                                     and ps_at::date between %s and %s)::int as ps_count,
                         count(distinct canonical_order_id)
                             filter (where final_status = 'WORKFAIL'
-                                    and re_at::date between %s and %s)::int as workfail_count,
+                                    and status_at::date between %s and %s)::int as workfail_count,
                         count(distinct canonical_order_id)
                             filter (where final_status = 'CANCLWORK'
-                                    and re_at::date between %s and %s)::int as canclwork_count,
+                                    and status_at::date between %s and %s)::int as canclwork_count,
                         count(distinct technician_nik)
                             filter (where final_status = 'COMPWORK'
                                     and ps_at::date between %s and %s
@@ -7232,13 +7252,15 @@ def fetch_performance_dashboard(
                             as productive_technicians
                     from {schema}.reporting_canonical_orders
                     where ((re_at::date between %s and %s)
-                       or (ps_at::date between %s and %s))
+                       or (ps_at::date between %s and %s)
+                       or (status_at::date between %s and %s))
                       and {business_filter}
                     group by 1
                     order by 1
                     """
                 ).format(schema=sql.Identifier(schema), business_filter=business_filter),
                 (
+                    start_date, end_date,
                     start_date, end_date,
                     start_date, end_date,
                     start_date, end_date,
@@ -7280,7 +7302,7 @@ def fetch_performance_dashboard(
             for timestamp_column, status_condition, value_key in (
                 ("re_at", "", "re_count"),
                 ("ps_at", "final_status = 'COMPWORK' and", "ps_count"),
-                ("re_at", "final_status in ('WORKFAIL','CANCLWORK') and", "issue_count"),
+                ("status_at", "final_status in ('WORKFAIL','CANCLWORK') and", "issue_count"),
             ):
                 period_sql = expression(timestamp_column)
                 cur.execute(
