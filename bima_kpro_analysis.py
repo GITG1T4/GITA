@@ -411,6 +411,7 @@ def _build_dashboard_view(
     re_records: list[dict[str, Any]],
     ps_records: list[dict[str, Any]],
     issue_records: list[dict[str, Any]],
+    potential_records: list[dict[str, Any]],
     *,
     target: date,
     target_rate: float,
@@ -433,6 +434,15 @@ def _build_dashboard_view(
         manja_key = MANJA_METRIC_MAP.get(rec.get("manja"))
         if manja_key:
             metric[manja_key] += 1
+
+    # POTENSI follows the daily status transition. An older RE that enters a
+    # potential status today must still appear in today's operational report.
+    for rec in potential_records:
+        sto = rec.get("sto") or "UNKNOWN"
+        metric = sto_metrics.setdefault(sto, _empty_dashboard_metric(sto, level=4, row_type="sto"))
+        metric["service_area"] = rec.get("service_area") or _service_area_for_sto(sto)
+        metric["sto"] = sto
+        metric["area"] = rec.get("area") or metric.get("area") or "-"
         status = rec.get("status") or ""
         if status in POTENSI_STATUS_MAP:
             metric[POTENSI_STATUS_MAP[status]] += 1
@@ -984,6 +994,11 @@ def build_bima_kpro_report(
         for rec in filtered
         if rec["status"] in {"WORKFAIL", "CANCLWORK"} and _date_matches(rec.get("status_at"), target)
     ]
+    potential_records = [
+        rec
+        for rec in filtered
+        if rec["status"] in POTENSI_STATUS_MAP and _date_matches(rec.get("status_at"), target)
+    ]
 
     progress_map: dict[tuple[str, str], dict[str, Any]] = {}
     for sto in STO_ORDER:
@@ -1222,7 +1237,14 @@ def build_bima_kpro_report(
         }
         for nik, count in productivity_full.most_common(20)
     ]
-    dashboard = _build_dashboard_view(re_records, ps_records, issue_records, target=target, target_rate=target_rate)
+    dashboard = _build_dashboard_view(
+        re_records,
+        ps_records,
+        issue_records,
+        potential_records,
+        target=target,
+        target_rate=target_rate,
+    )
     saldo_by_sto = Counter(rec.get("sto") or "UNKNOWN" for rec in saldo_wo_records)
     saldo_by_area = Counter(
         (rec.get("service_area") or "-", rec.get("sto") or "UNKNOWN", rec.get("area") or "-")
@@ -1451,7 +1473,10 @@ def select_bima_kpro_detail_rows(
         is_re = _date_matches(rec.get("re_at"), target)
         is_ps = rec.get("status") == "COMPWORK" and _date_matches(rec.get("ps_at"), target)
         is_wfm = rec.get("status") in {"CANCLWORK", "WORKFAIL"} and _date_matches(rec.get("status_at"), target)
-        is_potential = is_re and rec.get("status") in POTENSI_STATUS_MAP
+        is_potential = (
+            rec.get("status") in POTENSI_STATUS_MAP
+            and _date_matches(rec.get("status_at"), target)
+        )
         metric_final_status = metric_key.removeprefix("FINAL_STATUS_") if metric_key.startswith("FINAL_STATUS_") else ""
         metric_activity = _norm_key(metric_key.removeprefix("ACTIVITY_")) if metric_key.startswith("ACTIVITY_") else ""
         match = {

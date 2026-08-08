@@ -143,6 +143,11 @@ class DailyReportTests(unittest.TestCase):
             _row(WONUM="WO-3", FINAL_STATUS="WORKFAIL", STO="MTW", DATECREATED="13/07/2026 10:00", STATUSDATE="13/07/2026 14:00", TGL_MANJA="10/07/2026"),
             _row(WONUM="WO-4", FINAL_STATUS="CANCLWORK", STO="AMP", DATECREATED="13/07/2026 12:00", STATUSDATE="13/07/2026 15:00", TGL_MANJA="05/07/2026"),
             _row(WONUM="WO-5", FINAL_STATUS="ACTCOMP", STO="MTW", DATECREATED="13/07/2026 13:00", TGL_MANJA="16/07/2026"),
+            _row(
+                WONUM="WO-6", FINAL_STATUS="VALSTART", STO="PRC",
+                DATECREATED="12/07/2026 13:00", STATUSDATE="13/07/2026 13:30",
+                TGL_MANJA="16/07/2026",
+            ),
         ]
 
         report = build_bima_kpro_report(bima, kpro, report_date=date(2026, 7, 13))
@@ -172,7 +177,9 @@ class DailyReportTests(unittest.TestCase):
 
         self.assertEqual(len(select_bima_kpro_detail_rows(report, metric="RE_HI")), 5)
         self.assertEqual(len(select_bima_kpro_detail_rows(report, metric="WFM")), 2)
-        self.assertEqual(len(select_bima_kpro_detail_rows(report, metric="POTENSI")), 1)
+        potential_rows = select_bima_kpro_detail_rows(report, metric="POTENSI")
+        self.assertEqual(len(potential_rows), 1)
+        self.assertEqual(potential_rows[0]["work_order_no"], "WO-6")
         self.assertEqual(len(select_bima_kpro_detail_rows(report, metric="PS_HI")), 1)
         self.assertEqual(len(select_bima_kpro_detail_rows(report, metric="ESTIMASI")), 2)
         self.assertEqual(len(select_bima_kpro_detail_rows(report, metric="RE_HI", sto="PLK")), 1)

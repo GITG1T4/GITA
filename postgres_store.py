@@ -6793,7 +6793,7 @@ def refresh_bima_kpro_reporting_canonical() -> dict[str, int]:
                         select re_at::date as report_date, service_area, sto,
                                transaction_type, product, crm_order_type, order_category,
                                1 as re_count, 0 as ps_count, 0 as wfm_count,
-                               case when final_status in ('INSTCOMP','ACTCOMP','VALSTART','VALCOMP') then 1 else 0 end as potential_count
+                               0 as potential_count
                         from {}.reporting_canonical_orders
                         where re_at is not null
                         union all
@@ -6808,6 +6808,12 @@ def refresh_bima_kpro_reporting_canonical() -> dict[str, int]:
                                0, 0, 1, 0
                         from {}.reporting_canonical_orders
                         where final_status in ('WORKFAIL','CANCLWORK') and status_at is not null
+                        union all
+                        select status_at::date, service_area, sto,
+                               transaction_type, product, crm_order_type, order_category,
+                               0, 0, 0, 1
+                        from {}.reporting_canonical_orders
+                        where final_status in ('INSTCOMP','ACTCOMP','VALSTART','VALCOMP') and status_at is not null
                     )
                     select report_date, service_area, sto,
                            transaction_type, product, crm_order_type, order_category,
@@ -6819,6 +6825,7 @@ def refresh_bima_kpro_reporting_canonical() -> dict[str, int]:
                 ).format(
                     sql.Identifier(schema), sql.Identifier(schema),
                     sql.Identifier(schema), sql.Identifier(schema),
+                    sql.Identifier(schema),
                 )
             )
             cur.execute(sql.SQL("truncate table {}.reporting_technician_productivity_daily").format(sql.Identifier(schema)))
@@ -6902,13 +6909,13 @@ def fetch_bima_kpro_reporting_details(
         conditions.append(sql.SQL("status_at::date = %s and final_status in ('WORKFAIL','CANCLWORK')"))
         params.append(report_date)
     elif metric_key == "POTENSI":
-        conditions.append(sql.SQL("re_at::date = %s and final_status in ('INSTCOMP','ACTCOMP','VALSTART','VALCOMP')"))
+        conditions.append(sql.SQL("status_at::date = %s and final_status in ('INSTCOMP','ACTCOMP','VALSTART','VALCOMP')"))
         params.append(report_date)
     elif metric_key == "ESTIMASI":
         conditions.append(
             sql.SQL(
                 "((final_status = 'COMPWORK' and ps_at::date = %s) or "
-                "(re_at::date = %s and final_status in ('INSTCOMP','ACTCOMP','VALSTART','VALCOMP')))"
+                "(status_at::date = %s and final_status in ('INSTCOMP','ACTCOMP','VALSTART','VALCOMP')))"
             )
         )
         params.extend([report_date, report_date])
