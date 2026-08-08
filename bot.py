@@ -4470,14 +4470,29 @@ def persist_integration_values_to_db(
     run_id = None
     try:
         run_id = postgres_store.insert_integration_run(payload)
-        if (
-            run_id
-            and INTEGRATION_DB_REPLACE_LATEST_ENABLED
-            and str(integration or "").strip().upper() in INTEGRATION_DB_REPLACE_LATEST_INTEGRATIONS
-        ):
-            postgres_store.clear_previous_integration_runs(integration, keep_run_id=run_id)
         written = 0
         if run_id and rows:
+            previous_count = postgres_store.fetch_previous_integration_row_count(
+                integration,
+                exclude_run_id=run_id,
+            )
+            incoming_count = max(len(rows) - 1, 0)
+            minimum_ratio = max(0.1, min(float(os.getenv("INTEGRATION_SNAPSHOT_MIN_RATIO", "0.65")), 1.0))
+            if previous_count and incoming_count < int(previous_count * minimum_ratio):
+                validation_detail = (
+                    f"Snapshot ditolak: {incoming_count} baris hanya "
+                    f"{incoming_count / previous_count:.1%} dari snapshot sebelumnya ({previous_count})."
+                )
+                postgres_store.insert_integration_run(
+                    {**payload, "status": "INVALID", "detail": validation_detail, "rows_written": 0}
+                )
+                return {
+                    "enabled": True,
+                    "run_id": run_id,
+                    "rows_written": 0,
+                    "validation_status": "INVALID",
+                    "error": validation_detail,
+                }
             row_limit = INTEGRATION_DB_ROW_LIMIT or None
             written = postgres_store.replace_integration_data_rows(
                 run_id,
@@ -4491,6 +4506,14 @@ def persist_integration_values_to_db(
                 ),
             )
             postgres_store.insert_integration_run({**payload, "rows_written": written})
+            if (
+                INTEGRATION_DB_REPLACE_LATEST_ENABLED
+                and str(integration or "").strip().upper() in INTEGRATION_DB_REPLACE_LATEST_INTEGRATIONS
+            ):
+                # Delete the old snapshot only after the replacement is fully
+                # written and validated; a failed import must leave production
+                # canonical data untouched.
+                postgres_store.clear_previous_integration_runs(integration, keep_run_id=run_id)
             if str(integration or "").strip().upper() in {"KPRO", "WFM", "BIMA"}:
                 try:
                     postgres_store.sync_work_orders_from_sources()

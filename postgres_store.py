@@ -4458,6 +4458,45 @@ def clear_previous_integration_runs(
             return {"enabled": 1, "runs_deleted": int(cur.rowcount or 0)}
 
 
+def fetch_previous_integration_row_count(integration: str, *, exclude_run_id: int | None = None) -> int:
+    """Return the preceding snapshot size while a replacement is being staged."""
+    if not is_read_enabled():
+        return 0
+    schema = _schema_name()
+    integration_text = str(integration or "").strip().upper()
+    if not integration_text:
+        return 0
+    exclude_clause = sql.SQL("and run_id <> %s") if exclude_run_id else sql.SQL("")
+    params: list[Any] = [integration_text]
+    if exclude_run_id:
+        params.append(int(exclude_run_id))
+    inner_params = list(params)
+    with _connect() as conn:
+        with conn.cursor() as cur:
+            cur.execute(
+                sql.SQL(
+                    """
+                    select count(*)
+                    from {schema}.integration_data_rows
+                    where upper(integration) = %s
+                      {outer_exclude}
+                      and run_id = (
+                          select max(run_id)
+                          from {schema}.integration_data_rows
+                          where upper(integration) = %s
+                            {inner_exclude}
+                      )
+                    """
+                ).format(
+                    schema=sql.Identifier(schema),
+                    outer_exclude=exclude_clause,
+                    inner_exclude=exclude_clause,
+                ),
+                [*params, *inner_params],
+            )
+            return int(cur.fetchone()[0] or 0)
+
+
 def cleanup_integration_data_rows(
     *,
     retention_days: int = 2,
@@ -5349,6 +5388,49 @@ def sync_work_orders_from_sources(limit: int | None = None) -> dict[str, int]:
                 "select set_config('statement_timeout', %s, true)",
                 (str(max(_env_int("DB_BULK_STATEMENT_TIMEOUT_SECONDS", 180000), 180000)),),
             )
+            dedupe_audit = report.get("dedupe_audit", {})
+            for source_name, source_values, removed_key in (
+                ("BIMA", bima_rows, "bima_duplicates_removed"),
+                ("KPRO", kpro_rows, "kpro_duplicates_removed"),
+            ):
+                unique_count = max(
+                    len(source_values) - int(dedupe_audit.get(removed_key, 0) or 0),
+                    0,
+                )
+                cur.execute(
+                    sql.SQL(
+                        """
+                        select unique_order_count
+                        from {}.reporting_snapshot_audits
+                        where source = %s
+                        order by created_at desc limit 1
+                        """
+                    ).format(sql.Identifier(schema)),
+                    (source_name,),
+                )
+                previous_audit = cur.fetchone()
+                previous_unique = int(previous_audit[0] or 0) if previous_audit else 0
+                ratio = (unique_count / previous_unique) if previous_unique else None
+                cur.execute(
+                    sql.SQL(
+                        """
+                        insert into {}.reporting_snapshot_audits (
+                            source, imported_at, row_count, unique_order_count,
+                            previous_unique_order_count, completeness_ratio,
+                            validation_status, validation_detail
+                        ) values (%s,%s,%s,%s,%s,%s,'VALID',%s)
+                        """
+                    ).format(sql.Identifier(schema)),
+                    (
+                        source_name,
+                        max(
+                            (row.get("imported_at") for row in source_values if row.get("imported_at")),
+                            default=None,
+                        ),
+                        len(source_values), unique_count, previous_unique, ratio,
+                        "Snapshot diterima dan dipakai untuk rekonsiliasi canonical",
+                    ),
+                )
             cur.execute(
                 sql.SQL(
                     """
@@ -6387,6 +6469,39 @@ def health_check() -> dict[str, Any]:
     return result
 
 
+def _latest_integration_family_rows(
+    rows: list[dict[str, Any]],
+    integration_names: set[str],
+) -> list[dict[str, Any]]:
+    """Choose one newest snapshot from aliases of the same source system."""
+    candidates = [
+        row for row in rows
+        if str(row.get("integration") or "").strip().upper() in integration_names
+    ]
+    if not candidates:
+        return []
+
+    def stamp(value: Any) -> float:
+        if not isinstance(value, datetime):
+            return float("-inf")
+        try:
+            return value.timestamp()
+        except (OSError, OverflowError, ValueError):
+            return float("-inf")
+
+    newest_integration = max(
+        integration_names,
+        key=lambda name: max(
+            (stamp(row.get("imported_at")) for row in candidates if str(row.get("integration") or "").strip().upper() == name),
+            default=float("-inf"),
+        ),
+    )
+    return [
+        row for row in candidates
+        if str(row.get("integration") or "").strip().upper() == newest_integration
+    ]
+
+
 def refresh_bima_kpro_reporting_canonical() -> dict[str, int]:
     """Build the read-optimized canonical report tables after source synchronization."""
     if not is_write_enabled():
@@ -6398,14 +6513,10 @@ def refresh_bima_kpro_reporting_canonical() -> dict[str, int]:
         ["BIMA", "WFM", "WFM_DOWNLOAD", "KPRO", "KPRO_ENDSTATE"],
         limit=None,
     )
-    bima_rows = [
-        row for row in source_rows
-        if str(row.get("integration") or "").strip().upper() in {"BIMA", "WFM", "WFM_DOWNLOAD"}
-    ]
-    kpro_rows = [
-        row for row in source_rows
-        if str(row.get("integration") or "").strip().upper() in {"KPRO", "KPRO_ENDSTATE"}
-    ]
+    bima_rows = _latest_integration_family_rows(source_rows, {"BIMA", "WFM", "WFM_DOWNLOAD"})
+    # ENDSTATE is historical mapping/enrichment and must not replace the live
+    # KPRO snapshot merely because it was imported later.
+    kpro_rows = _latest_integration_family_rows(source_rows, {"KPRO"})
     kpro_mapping_rows = fetch_kpro_endstated_order_mapping()
     report = build_bima_kpro_report(
         bima_rows,
@@ -6433,6 +6544,10 @@ def refresh_bima_kpro_reporting_canonical() -> dict[str, int]:
         ]
         if related_work_orders:
             raw_payload["_related_work_orders"] = list(dict.fromkeys(related_work_orders))
+        raw_payload["_bima_status"] = str(record.get("bima_status") or "")
+        raw_payload["_kpro_status"] = str(record.get("kpro_status") or "")
+        raw_payload["_bima_status_at"] = str(record.get("bima_status_at") or "")
+        raw_payload["_kpro_status_at"] = str(record.get("kpro_status_at") or "")
         values.append(
             (
                 canonical_id,
@@ -6464,6 +6579,9 @@ def refresh_bima_kpro_reporting_canonical() -> dict[str, int]:
                 str(record.get("engineer_memo") or ""),
                 str(record.get("evidence") or ""),
                 list(record.get("data_conflicts") or []),
+                record.get("status_at"),
+                str(record.get("operational_source") or record.get("source") or ""),
+                "STATUS_CONFLICT" if "status" in list(record.get("data_conflicts") or []) else "VALID",
                 json.dumps(raw_payload, default=str),
             )
         )
@@ -6474,6 +6592,154 @@ def refresh_bima_kpro_reporting_canonical() -> dict[str, int]:
                 "select set_config('statement_timeout', %s, true)",
                 (str(max(_env_int("DB_BULK_STATEMENT_TIMEOUT_SECONDS", 180000), 180000)),),
             )
+            cur.execute(
+                sql.SQL(
+                    """
+                    select canonical_order_id, work_order_no, final_status,
+                           source, status_at, raw_payload
+                    from {}.reporting_canonical_orders
+                    """
+                ).format(sql.Identifier(schema))
+            )
+            previous_rows = {
+                str(row[0] or "").strip().upper(): {
+                    "work_order_no": str(row[1] or ""),
+                    "status": str(row[2] or ""),
+                    "source": str(row[3] or ""),
+                    "status_at": row[4],
+                    "payload": row[5] if isinstance(row[5], dict) else {},
+                }
+                for row in cur.fetchall()
+                if str(row[0] or "").strip()
+            }
+            for quarantined in report.get("quarantine_records", []):
+                quarantine_id = str(quarantined.get("canonical_id") or "").strip().upper()
+                if not quarantine_id:
+                    continue
+                quarantine_payload = (
+                    dict(quarantined.get("raw"))
+                    if isinstance(quarantined.get("raw"), dict)
+                    else {}
+                )
+                cur.execute(
+                    sql.SQL(
+                        """
+                        insert into {}.reporting_canonical_quarantine (
+                            canonical_order_id, work_order_no, previous_status,
+                            previous_source, reason, previous_payload
+                        ) values (%s,%s,%s,%s,%s,%s::jsonb)
+                        on conflict (canonical_order_id) do update set
+                            work_order_no = excluded.work_order_no,
+                            previous_status = excluded.previous_status,
+                            previous_source = excluded.previous_source,
+                            reason = excluded.reason,
+                            missing_cycles = {}.reporting_canonical_quarantine.missing_cycles + 1,
+                            last_missing_at = now(), resolved_at = null,
+                            previous_payload = excluded.previous_payload
+                        """
+                    ).format(sql.Identifier(schema), sql.Identifier(schema)),
+                    (
+                        quarantine_id,
+                        str(quarantined.get("work_order_no") or ""),
+                        str(quarantined.get("status") or ""),
+                        "KPRO",
+                        "KPRO-only dari snapshot stale saat BIMA aktif",
+                        json.dumps(quarantine_payload, default=str),
+                    ),
+                )
+            incoming_rows = {
+                str(value[0] or "").strip().upper(): value
+                for value in values
+                if str(value[0] or "").strip()
+            }
+            missing_ids = sorted(set(previous_rows) - set(incoming_rows))
+            reappeared_ids = sorted(set(incoming_rows) & set(previous_rows))
+
+            for canonical_id in missing_ids:
+                previous = previous_rows[canonical_id]
+                cur.execute(
+                    sql.SQL(
+                        """
+                        insert into {}.reporting_canonical_quarantine (
+                            canonical_order_id, work_order_no, previous_status,
+                            previous_source, reason, previous_payload
+                        ) values (%s,%s,%s,%s,%s,%s::jsonb)
+                        on conflict (canonical_order_id) do update set
+                            work_order_no = excluded.work_order_no,
+                            previous_status = excluded.previous_status,
+                            previous_source = excluded.previous_source,
+                            reason = excluded.reason,
+                            missing_cycles = {}.reporting_canonical_quarantine.missing_cycles + 1,
+                            last_missing_at = now(), resolved_at = null,
+                            previous_payload = excluded.previous_payload
+                        """
+                    ).format(sql.Identifier(schema), sql.Identifier(schema)),
+                    (
+                        canonical_id,
+                        previous["work_order_no"],
+                        previous["status"],
+                        previous["source"],
+                        "Tidak ditemukan pada snapshot canonical terbaru",
+                        json.dumps(previous["payload"], default=str),
+                    ),
+                )
+                cur.execute(
+                    sql.SQL(
+                        """
+                        insert into {}.reporting_reconciliation_audits (
+                            canonical_order_id, work_order_no, event_type,
+                            previous_status, status_source, status_at, detail
+                        ) values (%s,%s,'MISSING',%s,%s,%s,%s::jsonb)
+                        """
+                    ).format(sql.Identifier(schema)),
+                    (
+                        canonical_id, previous["work_order_no"], previous["status"],
+                        previous["source"], previous["status_at"],
+                        json.dumps({"reason": "absent_from_latest_snapshot"}),
+                    ),
+                )
+
+            if reappeared_ids:
+                cur.execute(
+                    sql.SQL(
+                        """
+                        update {}.reporting_canonical_quarantine
+                        set resolved_at = now()
+                        where canonical_order_id = any(%s) and resolved_at is null
+                        """
+                    ).format(sql.Identifier(schema)),
+                    (reappeared_ids,),
+                )
+
+            for canonical_id, current in incoming_rows.items():
+                previous = previous_rows.get(canonical_id)
+                current_status = str(current[9] or "")
+                if previous and previous["status"] != current_status:
+                    event_type = "STATUS_CHANGED"
+                elif "status" in list(current[28] or []):
+                    event_type = "STATUS_CONFLICT"
+                else:
+                    continue
+                raw_payload = json.loads(current[32]) if current[32] else {}
+                cur.execute(
+                    sql.SQL(
+                        """
+                        insert into {}.reporting_reconciliation_audits (
+                            canonical_order_id, work_order_no, event_type,
+                            previous_status, current_status, bima_status,
+                            kpro_status, status_source, status_at, detail
+                        ) values (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s::jsonb)
+                        """
+                    ).format(sql.Identifier(schema)),
+                    (
+                        canonical_id, str(current[1] or ""), event_type,
+                        previous["status"] if previous else "", current_status,
+                        str(raw_payload.get("_bima_status") or ""),
+                        str(raw_payload.get("_kpro_status") or ""),
+                        str(current[30] or ""), current[29],
+                        json.dumps({"data_conflicts": list(current[28] or [])}),
+                    ),
+                )
             cur.execute(sql.SQL("truncate table {}.reporting_canonical_orders").format(sql.Identifier(schema)))
             if values:
                 cur.executemany(
@@ -6486,11 +6752,13 @@ def refresh_bima_kpro_reporting_canonical() -> dict[str, int]:
                             order_category, re_at, ps_at, schedule_at, technician_nik,
                             technician_name, customer, kendala, suberrorcode,
                             technician_note, measurement, activity, engineer_memo,
-                            evidence, data_conflicts, raw_payload
+                            evidence, data_conflicts, status_at, operational_source,
+                            reconciliation_state, raw_payload
                         ) values (
                             %s,%s,%s,%s,%s,%s,%s,%s,%s,%s,
                             %s,%s,%s,%s,%s,%s,%s,%s,%s,%s,
-                            %s,%s,%s,%s,%s,%s,%s,%s,%s,%s::jsonb
+                            %s,%s,%s,%s,%s,%s,%s,%s,%s,%s,
+                            %s,%s,%s::jsonb
                         )
                         """
                     ).format(sql.Identifier(schema)),

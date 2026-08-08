@@ -3,6 +3,8 @@ import unittest
 from zoneinfo import ZoneInfo
 
 from bima_kpro_analysis import (
+    _merge_source_records,
+    _order_record,
     _source_freshness,
     build_bima_kpro_report,
     build_reporting_month_snapshot,
@@ -15,6 +17,75 @@ def _row(**raw):
 
 
 class DailyReportTests(unittest.TestCase):
+    def test_bima_owns_status_when_both_sources_are_usable(self):
+        bima = _order_record(_row(WONUM="WO-B", SCORDERNO="X-AO-SAME_1", FINAL_STATUS="STARTWORK"), source="BIMA", fallback_index=0)
+        kpro = _order_record(_row(WONUM="WO-K", SCORDERNO="X-AO-SAME_2", FINAL_STATUS="COMPWORK"), source="KPRO", fallback_index=0)
+
+        merged = _merge_source_records(
+            [bima], [kpro],
+            bima_freshness={"status": "NORMAL"},
+            kpro_freshness={"status": "NORMAL"},
+        )[0]
+
+        self.assertEqual(merged["status"], "STARTWORK")
+        self.assertEqual(merged["operational_source"], "BIMA")
+        self.assertEqual(merged["kpro_status"], "COMPWORK")
+
+    def test_kpro_is_fallback_only_when_bima_is_stale(self):
+        bima = _order_record(_row(WONUM="WO-B", SCORDERNO="X-AO-SAME_1", FINAL_STATUS="STARTWORK"), source="BIMA", fallback_index=0)
+        kpro = _order_record(_row(WONUM="WO-K", SCORDERNO="X-AO-SAME_2", FINAL_STATUS="COMPWORK"), source="KPRO", fallback_index=0)
+
+        merged = _merge_source_records(
+            [bima], [kpro],
+            bima_freshness={"status": "STALE"},
+            kpro_freshness={"status": "NORMAL"},
+        )[0]
+
+        self.assertEqual(merged["status"], "COMPWORK")
+        self.assertEqual(merged["operational_source"], "KPRO")
+
+    def test_compwork_uses_raw_status_event_time(self):
+        record = _order_record(
+            {
+                "imported_at": "08/08/2026 18:00",
+                "raw_object": {
+                    "WONUM": "WO-PS",
+                    "FINAL_STATUS": "COMPWORK",
+                    "STATUSDATE": "08/08/2026 14:25",
+                    "DATE MODIFIED": "08/08/2026 15:00",
+                },
+            },
+            source="KPRO",
+            fallback_index=0,
+        )
+
+        self.assertEqual(record["ps_at"].strftime("%d/%m/%Y %H:%M"), "08/08/2026 14:25")
+
+    def test_stale_kpro_only_is_quarantined_while_bima_is_active(self):
+        now_text = datetime.now(ZoneInfo("Asia/Jakarta")).strftime("%d/%m/%Y %H:%M")
+        bima = [{
+            "imported_at": now_text,
+            "raw_object": {
+                "WONUM": "WO-BIMA", "SCORDERNO": "X-AO-BIMA_1",
+                "FINAL_STATUS": "STARTWORK", "CRMORDERTYPE": "CREATE",
+                "PRODUCT": "INDIHOME", "STO": "PLK",
+            },
+        }]
+        kpro = [{
+            "imported_at": "01/01/2026 00:00",
+            "raw_object": {
+                "WONUM": "WO-STALE", "SCORDERNO": "X-AO-STALE_1",
+                "FINAL_STATUS": "STARTWORK", "CRMORDERTYPE": "CREATE",
+                "PRODUCT": "INDIHOME", "STO": "PLK",
+            },
+        }]
+
+        report = build_bima_kpro_report(bima, kpro, product="ALL", transaction="ALL")
+
+        self.assertEqual(len(report["quarantine_records"]), 1)
+        self.assertEqual(report["quarantine_records"][0]["work_order_no"], "WO-STALE")
+        self.assertNotIn("WO-STALE", {row["work_order_no"] for row in report["detail_records"]})
+
     def test_source_freshness_displays_database_timestamp_in_wib(self):
         freshness = _source_freshness(
             [
@@ -530,7 +601,7 @@ class DailyReportTests(unittest.TestCase):
 
         self.assertEqual(report["saldo_wo_records"], [])
 
-    def test_saldo_wo_prefers_kpro_product_when_both_sources_exist(self):
+    def test_saldo_wo_prefers_bima_product_when_bima_is_operational_authority(self):
         sc_order = "X-AO-SHARED-PRODUCT_1"
         bima = [
             {
@@ -562,9 +633,11 @@ class DailyReportTests(unittest.TestCase):
         ]
         report = build_bima_kpro_report(bima, kpro, report_date="15/07/2026")
 
-        self.assertEqual(select_bima_kpro_detail_rows(report, metric="SALDO_WO"), [])
+        details = select_bima_kpro_detail_rows(report, metric="SALDO_WO")
+        self.assertEqual(len(details), 1)
+        self.assertEqual(details[0]["product"], "INDIHOME")
 
-    def test_newer_kpro_snapshot_owns_operational_fields_but_customer_stays_from_bima(self):
+    def test_import_time_does_not_override_bima_operational_status(self):
         sc_order = "X-AO-FRESH-KPRO_1"
         bima = {
             "imported_at": "13/07/2026 08:00",
@@ -596,13 +669,13 @@ class DailyReportTests(unittest.TestCase):
         }
 
         report = build_bima_kpro_report([bima], [kpro], report_date="13/07/2026")
-        details = select_bima_kpro_detail_rows(report, metric="PS_HI")
+        ps_details = select_bima_kpro_detail_rows(report, metric="PS_HI")
+        saldo_details = select_bima_kpro_detail_rows(report, metric="SALDO_WO")
 
-        self.assertEqual(len(details), 1)
-        self.assertEqual(details[0]["final_status"], "COMPWORK")
-        self.assertEqual(details[0]["customer"], "PELANGGAN LENGKAP")
-        self.assertIn("KPRO terbaru", details[0]["source"])
-        self.assertEqual(select_bima_kpro_detail_rows(report, metric="SALDO_WO"), [])
+        self.assertEqual(ps_details, [])
+        self.assertEqual(len(saldo_details), 1)
+        self.assertEqual(saldo_details[0]["final_status"], "STARTWORK")
+        self.assertEqual(saldo_details[0]["customer"], "PELANGGAN LENGKAP")
 
     def test_newer_bima_snapshot_keeps_operational_authority_when_kpro_is_stale(self):
         sc_order = "X-AO-FRESH-BIMA_1"

@@ -68,7 +68,8 @@ ALIASES = {
     "sto": ["STO", "STO2", "WORKZONE", "WORKZONEID", "WORKZONE ID"],
     "area": ["AREA", "AREA NAME", "WORKZONE_NAME", "LOKASI"],
     "re_date": ["ORDER DATE", "TGL RE", "TGL_RE", "DATECREATED", "DATE CREATED", "CREATED DATE", "CREATED_AT", "START DATE"],
-    "ps_date": ["DATE MODIFIED", "LAST UPDATE", "UPDATED AT", "TGL UPDATE", "TGL_UPDATE", "TGL PS", "TGL_PS", "LAST SYNC AT", "STATUSDATE"],
+    "status_date": ["STATUS DATE", "STATUSDATE", "TGL STATUS", "TGL_STATUS", "TGL PS", "TGL_PS"],
+    "ps_date": ["DATE MODIFIED", "LAST UPDATE", "UPDATED AT", "TGL UPDATE", "TGL_UPDATE", "LAST SYNC AT"],
     "schedule_date": ["TGL_MANJA", "TGL MANJA", "BOOKING DATE", "BOOKING_DATE", "BOOKINGDATE"],
     "technician": ["TEKNISI", "NAMA TEKNISI", "TECHNICIAN", "TECHNICIAN NAME", "CHIEF_NAME", "NAMA_TEKNISI"],
     "technician_nik": ["NIK", "NIK TEKNISI", "CHIEF_CODE", "TECHNICIAN_NIK"],
@@ -353,7 +354,9 @@ def _apply_source_status(
     for record in records:
         source = record.get("source")
         if source == "BIMA+KPRO":
-            if bima_status == "STALE" and kpro_status in {"NORMAL", "LATE"}:
+            if bima_status == "UNKNOWN" and kpro_status == "UNKNOWN":
+                record["source_status"] = "BIMA+KPRO"
+            elif bima_status == "STALE" and kpro_status in {"NORMAL", "LATE"}:
                 record["source_status"] = "BIMA STALE · KPRO aktif"
             elif kpro_status == "STALE" and bima_status in {"NORMAL", "LATE"}:
                 record["source_status"] = "KPRO STALE · BIMA aktif"
@@ -586,7 +589,11 @@ def _order_record(row: Any, *, source: str, fallback_index: int) -> dict[str, An
     # WFM Date Modified / Status Date is already emitted in operational wall
     # clock time, unlike Date Created.  Shifting it again would overcount PS on
     # the next WIB date.
-    ps_at = _parse_datetime(_pick(indexed, "ps_date")) or re_at
+    status_at = _parse_operational_datetime(_pick(indexed, "status_date"), source=timestamp_source)
+    modified_at = _parse_operational_datetime(_pick(indexed, "ps_date"), source=timestamp_source)
+    # Imported-at only describes snapshot freshness.  A completed order must
+    # retain the status event time supplied by BIMA/KPRO.
+    ps_at = (status_at or modified_at or re_at) if status == "COMPWORK" else (modified_at or re_at)
     schedule_at = _parse_datetime(_pick(indexed, "schedule_date"))
     sc_order = _pick(indexed, "sc_order")
     track_order = _pick(indexed, "track_order")
@@ -611,12 +618,17 @@ def _order_record(row: Any, *, source: str, fallback_index: int) -> dict[str, An
         "crm_order_type": _norm_text(_pick(indexed, "crm_order_type")),
         "kpro_crm_order_type": _norm_text(_pick(indexed, "crm_order_type")) if source == "KPRO" else "",
         "status": status,
+        "bima_status": status if source == "BIMA" else "",
         "kpro_status": status if source == "KPRO" else "",
         "sto": sto,
         "area": _pick(indexed, "area") or sto,
         "service_area": _service_area_for_sto(sto),
         "re_at": re_at,
         "ps_at": ps_at,
+        "status_at": status_at or modified_at,
+        "bima_status_at": (status_at or modified_at) if source == "BIMA" else None,
+        "kpro_status_at": (status_at or modified_at) if source == "KPRO" else None,
+        "modified_at": modified_at,
         "technician": _pick(indexed, "technician"),
         "technician_nik": _pick(indexed, "technician_nik"),
         "sc_order": sc_order,
@@ -686,19 +698,26 @@ def _dedupe_source_records(records: list[dict[str, Any]]) -> tuple[list[dict[str
 def _merge_source_records(
     bima_records: list[dict[str, Any]],
     kpro_records: list[dict[str, Any]],
+    *,
+    bima_freshness: dict[str, Any] | None = None,
+    kpro_freshness: dict[str, Any] | None = None,
 ) -> list[dict[str, Any]]:
-    """Merge sources by canonical ID while the newest snapshot owns operational fields."""
+    """Merge sources while a usable BIMA snapshot owns operational fields.
+
+    Imported-at describes snapshot freshness, not order chronology.  KPRO is
+    therefore an operational fallback only while BIMA is stale or unavailable.
+    """
     merged = {record["canonical_id"]: dict(record) for record in bima_records}
     fill_fields = (
-        "work_order_no", "transaction", "product", "bima_product", "kpro_product", "owner_group", "bima_owner_group", "odp", "kpro_odp", "crm_order_type", "kpro_crm_order_type", "status", "kpro_status", "sto", "area",
-        "service_area", "re_at", "ps_at", "schedule_at", "technician", "technician_nik",
+        "work_order_no", "transaction", "product", "bima_product", "kpro_product", "owner_group", "bima_owner_group", "odp", "kpro_odp", "crm_order_type", "kpro_crm_order_type", "status", "bima_status", "kpro_status", "sto", "area",
+        "service_area", "re_at", "ps_at", "status_at", "bima_status_at", "kpro_status_at", "modified_at", "schedule_at", "technician", "technician_nik",
         "sc_order", "track_order", "customer", "group", "error", "kpro_suberrorcode", "kpro_technician_note",
         "measurement", "engineer_memo", "evidence", "activity",
     )
-    conflict_fields = ("transaction", "product", "crm_order_type", "status", "sto", "re_at", "ps_at", "schedule_at", "customer")
+    conflict_fields = ("transaction", "product", "crm_order_type", "status", "sto", "re_at", "status_at", "ps_at", "schedule_at", "customer")
     operational_fields = (
         "transaction", "product", "owner_group", "crm_order_type", "status", "sto", "area", "service_area",
-        "re_at", "ps_at", "schedule_at", "technician", "technician_nik", "group", "error",
+        "re_at", "ps_at", "status_at", "modified_at", "schedule_at", "technician", "technician_nik", "group", "error",
         "measurement", "engineer_memo", "evidence", "activity",
     )
     for record in kpro_records:
@@ -716,11 +735,17 @@ def _merge_source_records(
         ]))
         result["related_work_orders"] = [value for value in result["related_work_orders"] if value]
         result["source"] = "BIMA+KPRO"
+        bima_state = str((bima_freshness or {}).get("status") or "UNKNOWN")
+        kpro_state = str((kpro_freshness or {}).get("status") or "UNKNOWN")
+        bima_usable = bima_state in {"NORMAL", "LATE"}
+        kpro_usable = kpro_state in {"NORMAL", "LATE"}
+        # Import timestamps are used only for display wording. They never
+        # decide the canonical operational status.
         bima_stamp = _datetime_stamp(current.get("imported_at"))
         kpro_stamp = _datetime_stamp(record.get("imported_at"))
-        kpro_is_newer = kpro_stamp > bima_stamp
-        freshness_known = bima_stamp != float("-inf") or kpro_stamp != float("-inf")
-        result["operational_source"] = ("KPRO" if kpro_is_newer else "BIMA") if freshness_known else ""
+        kpro_is_newer = (not bima_usable) and kpro_usable
+        freshness_known = bima_usable or kpro_usable
+        result["operational_source"] = "KPRO" if kpro_is_newer else "BIMA"
         result["source_status"] = (
             "BIMA+KPRO · KPRO terbaru" if kpro_is_newer
             else "BIMA+KPRO · BIMA terbaru" if freshness_known and bima_stamp != kpro_stamp
@@ -837,20 +862,39 @@ def build_bima_kpro_report(
     kpro_records = [_order_record(row, source="KPRO", fallback_index=index) for index, row in enumerate(kpro_rows)]
     bima_records, bima_duplicates_removed = _dedupe_source_records(bima_records)
     kpro_records, kpro_duplicates_removed = _dedupe_source_records(kpro_records)
-    combined_records = _merge_source_records(bima_records, kpro_records)
     source_freshness = {
         "BIMA": _source_freshness(bima_records),
         "KPRO": _source_freshness(kpro_records),
     }
+    combined_records = _merge_source_records(
+        bima_records,
+        kpro_records,
+        bima_freshness=source_freshness["BIMA"],
+        kpro_freshness=source_freshness["KPRO"],
+    )
     _apply_source_status(combined_records, source_freshness)
 
     for rec in combined_records:
         _apply_order_classification(rec)
         rec["manja"], rec["overdue_days"] = _manja_bucket(rec.get("schedule_at"), target)
 
+    # A stale KPRO-only row may already have disappeared from a newer BIMA
+    # snapshot. Keep it auditable, but do not let it inflate current SALDO/RE.
+    quarantine_records = [
+        rec for rec in combined_records
+        if rec.get("source") == "KPRO"
+        and source_freshness["BIMA"].get("status") in {"NORMAL", "LATE"}
+        and source_freshness["KPRO"].get("status") == "STALE"
+    ]
+    quarantined_ids = {rec.get("canonical_id") for rec in quarantine_records}
+    operational_records = [
+        rec for rec in combined_records
+        if rec.get("canonical_id") not in quarantined_ids
+    ]
+
     scoped_records = [
         rec
-        for rec in combined_records
+        for rec in operational_records
         if rec["service_area"] in {"SA PALANGKARAYA", "SA MUARA TEWEH"}
     ]
     # Historical ENDSTATED_BRANCH rows enrich mapping only; live canonical
@@ -866,7 +910,7 @@ def build_bima_kpro_report(
             mapping_by_odp.setdefault(odp_key, mapped)
 
     saldo_wo_records: list[dict[str, Any]] = []
-    for rec in combined_records:
+    for rec in operational_records:
         effective_product = rec.get("product") or rec.get("kpro_product") or rec.get("bima_product")
         product_inferred = bool(rec.get("classification_product_inferred"))
         if not effective_product and "FBB FFM" in _norm_text(rec.get("bima_owner_group")):
@@ -1334,6 +1378,7 @@ def build_bima_kpro_report(
         "dashboard_totals": dashboard["totals"],
         "updated_regions": dashboard["updated_regions"],
         "detail_records": filtered,
+        "quarantine_records": quarantine_records,
         "saldo_wo_records": saldo_wo_records,
         "saldo_area_rows": saldo_area_rows,
         "saldo_area_sections": saldo_area_sections,

@@ -1,10 +1,23 @@
 import unittest
+from datetime import datetime, timedelta
 from unittest.mock import patch
 
 import postgres_store
 
 
 class ReportingCanonicalRefreshTests(unittest.TestCase):
+    def test_latest_bima_alias_snapshot_is_selected_without_unioning_old_rows(self):
+        now = datetime.now()
+        rows = [
+            {"integration": "WFM", "imported_at": now - timedelta(minutes=5), "row_index": 1},
+            {"integration": "BIMA", "imported_at": now, "row_index": 2},
+            {"integration": "BIMA", "imported_at": now, "row_index": 3},
+        ]
+
+        selected = postgres_store._latest_integration_family_rows(rows, {"BIMA", "WFM", "WFM_DOWNLOAD"})
+
+        self.assertEqual([row["row_index"] for row in selected], [2, 3])
+
     def test_refresh_passes_endstated_mapping_into_report_builder(self):
         mapping_rows = [{"sc_order": "AO1", "sto2": "PLK", "area": "PALANGKARAYA"}]
 
