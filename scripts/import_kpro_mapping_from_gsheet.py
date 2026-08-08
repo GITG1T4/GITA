@@ -27,19 +27,30 @@ def _odc_key(value: object) -> str:
     return text.split("/", 1)[0]
 
 
+def _service_area(value: object) -> tuple[str, str]:
+    raw = _clean(value).upper()
+    compact = "".join(raw.split())
+    if compact == "MUARATEWEH":
+        sub_branch = "MUARA TEWEH"
+    elif compact == "PALANGKARAYA":
+        sub_branch = "PALANGKARAYA"
+    else:
+        sub_branch = raw
+    return sub_branch, f"SA {sub_branch}" if sub_branch else ""
+
+
 def main() -> int:
     postgres_store.run_migrations()
     worksheet = bot.get_external_google_worksheet(SPREADSHEET_ID, WORKSHEET_NAME)
 
     sto_rows: list[tuple[str, str, str, str]] = []
-    for row in worksheet.get("A2:C1000", value_render_option="FORMATTED_VALUE"):
-        values = list(row) + [""] * 3
+    for row in worksheet.get("B2:C1000", value_render_option="FORMATTED_VALUE"):
+        values = list(row) + [""] * 2
         sto = _clean(values[0]).upper()
         if not sto:
             continue
         branch = "BRANCH PALANGKARAYA"
-        sub_branch = _clean(values[1]).upper()
-        service_area = f"SA {sub_branch}" if sub_branch else ""
+        sub_branch, service_area = _service_area(values[1])
         if service_area:
             sto_rows.append((sto, branch, sub_branch, service_area))
 
