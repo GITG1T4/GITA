@@ -21,7 +21,9 @@ class WorkOrderDispatchReconciliationTests(unittest.TestCase):
     def test_dispatch_template_exposes_hierarchical_progress_monitoring(self):
         template = (Path(__file__).parents[1] / "templates" / "work_orders.html").read_text(encoding="utf-8")
 
-        self.assertIn("RINGKASAN TINDAKAN PER SA &amp; STO", template)
+        self.assertIn("RINGKASAN TINDAKAN PER SA, STO &amp; KATEGORI ORDER", template)
+        self.assertIn("category.order_prefix", template)
+        self.assertIn("category.order_category", template)
         self.assertIn("DETAIL PROGRESS INDIVIDUAL TEKNISI", template)
         self.assertIn("BRANCH PALANGKARAYA", template)
         self.assertIn("DONE AHR", template)
@@ -44,6 +46,14 @@ class WorkOrderDispatchReconciliationTests(unittest.TestCase):
         self.assertIn("group by 1,2", source)
         self.assertIn("co.final_status = 'STARTWORK'", source)
         self.assertIn("co.final_status = 'COMPWORK'", source)
+
+    def test_hierarchy_aggregates_categories_below_each_sto(self):
+        source = inspect.getsource(postgres_store.fetch_work_order_progress_by_sa_sto_category)
+
+        self.assertIn("reporting_canonical_orders co", source)
+        self.assertIn("co.order_prefix", source)
+        self.assertIn("co.order_category", source)
+        self.assertIn("group by 1,2,3,4", source)
 
     def test_individual_monitoring_includes_daily_ps_orders_and_sorts_by_ps(self):
         fetch_source = inspect.getsource(postgres_store.fetch_work_orders)

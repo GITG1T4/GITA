@@ -4355,6 +4355,7 @@ def work_orders_page() -> str:
         filter_options = postgres_store.fetch_work_order_filter_options()
         progress_by_flag = postgres_store.fetch_work_order_progress_by_flag(today_value)
         progress_by_sa_sto = postgres_store.fetch_work_order_progress_by_sa_sto(today_value)
+        progress_by_sa_sto_category = postgres_store.fetch_work_order_progress_by_sa_sto_category(today_value)
         ps_by_technician = postgres_store.fetch_work_order_ps_by_technician(today_value)
         ps_work_orders = postgres_store.fetch_work_orders(
             final_status="COMPWORK",
@@ -4371,6 +4372,7 @@ def work_orders_page() -> str:
         filter_options = {}
         progress_by_flag = []
         progress_by_sa_sto = []
+        progress_by_sa_sto_category = []
         ps_by_technician = []
         ps_work_orders = {"rows": []}
         technicians = []
@@ -4387,6 +4389,11 @@ def work_orders_page() -> str:
     branch_total = {key: 0 for key in metric_keys}
     for service_area in ("SA PALANGKARAYA", "SA MUARA TEWEH"):
         sto_rows = [row for row in progress_by_sa_sto if row.get("service_area") == service_area]
+        for sto_row in sto_rows:
+            sto_row["categories"] = [
+                row for row in progress_by_sa_sto_category
+                if row.get("service_area") == service_area and row.get("sto") == sto_row.get("sto")
+            ]
         subtotal = {key: sum(int(row.get(key) or 0) for row in sto_rows) for key in metric_keys}
         for key in metric_keys:
             branch_total[key] += subtotal[key]
