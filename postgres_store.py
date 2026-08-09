@@ -5399,49 +5399,6 @@ def sync_work_orders_from_sources(limit: int | None = None) -> dict[str, int]:
                 "select set_config('statement_timeout', %s, true)",
                 (str(max(_env_int("DB_BULK_STATEMENT_TIMEOUT_SECONDS", 180000), 180000)),),
             )
-            dedupe_audit = report.get("dedupe_audit", {})
-            for source_name, source_values, removed_key in (
-                ("BIMA", bima_rows, "bima_duplicates_removed"),
-                ("KPRO", kpro_rows, "kpro_duplicates_removed"),
-            ):
-                unique_count = max(
-                    len(source_values) - int(dedupe_audit.get(removed_key, 0) or 0),
-                    0,
-                )
-                cur.execute(
-                    sql.SQL(
-                        """
-                        select unique_order_count
-                        from {}.reporting_snapshot_audits
-                        where source = %s
-                        order by created_at desc limit 1
-                        """
-                    ).format(sql.Identifier(schema)),
-                    (source_name,),
-                )
-                previous_audit = cur.fetchone()
-                previous_unique = int(previous_audit[0] or 0) if previous_audit else 0
-                ratio = (unique_count / previous_unique) if previous_unique else None
-                cur.execute(
-                    sql.SQL(
-                        """
-                        insert into {}.reporting_snapshot_audits (
-                            source, imported_at, row_count, unique_order_count,
-                            previous_unique_order_count, completeness_ratio,
-                            validation_status, validation_detail
-                        ) values (%s,%s,%s,%s,%s,%s,'VALID',%s)
-                        """
-                    ).format(sql.Identifier(schema)),
-                    (
-                        source_name,
-                        max(
-                            (row.get("imported_at") for row in source_values if row.get("imported_at")),
-                            default=None,
-                        ),
-                        len(source_values), unique_count, previous_unique, ratio,
-                        "Snapshot diterima dan dipakai untuk rekonsiliasi canonical",
-                    ),
-                )
             cur.execute(
                 sql.SQL(
                     """
@@ -6603,6 +6560,49 @@ def refresh_bima_kpro_reporting_canonical() -> dict[str, int]:
                 "select set_config('statement_timeout', %s, true)",
                 (str(max(_env_int("DB_BULK_STATEMENT_TIMEOUT_SECONDS", 180000), 180000)),),
             )
+            dedupe_audit = report.get("dedupe_audit", {})
+            for source_name, source_values, removed_key in (
+                ("BIMA", bima_rows, "bima_duplicates_removed"),
+                ("KPRO", kpro_rows, "kpro_duplicates_removed"),
+            ):
+                unique_count = max(
+                    len(source_values) - int(dedupe_audit.get(removed_key, 0) or 0),
+                    0,
+                )
+                cur.execute(
+                    sql.SQL(
+                        """
+                        select unique_order_count
+                        from {}.reporting_snapshot_audits
+                        where source = %s
+                        order by created_at desc limit 1
+                        """
+                    ).format(sql.Identifier(schema)),
+                    (source_name,),
+                )
+                previous_audit = cur.fetchone()
+                previous_unique = int(previous_audit[0] or 0) if previous_audit else 0
+                ratio = (unique_count / previous_unique) if previous_unique else None
+                cur.execute(
+                    sql.SQL(
+                        """
+                        insert into {}.reporting_snapshot_audits (
+                            source, imported_at, row_count, unique_order_count,
+                            previous_unique_order_count, completeness_ratio,
+                            validation_status, validation_detail
+                        ) values (%s,%s,%s,%s,%s,%s,'VALID',%s)
+                        """
+                    ).format(sql.Identifier(schema)),
+                    (
+                        source_name,
+                        max(
+                            (row.get("imported_at") for row in source_values if row.get("imported_at")),
+                            default=None,
+                        ),
+                        len(source_values), unique_count, previous_unique, ratio,
+                        "Snapshot diterima dan dipakai untuk rekonsiliasi canonical",
+                    ),
+                )
             cur.execute(
                 sql.SQL(
                     """
