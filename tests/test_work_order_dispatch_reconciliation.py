@@ -202,6 +202,19 @@ class WorkOrderDispatchReconciliationTests(unittest.TestCase):
         self.assertIn("Canonical AO   : AOk123", message)
         self.assertNotIn("Canonical AO   :", duplicate)
 
+    def test_dispatch_hierarchy_does_not_overwrite_service_area_filter(self):
+        source = inspect.getsource(web_app.work_orders_page)
+
+        self.assertNotIn(
+            'for service_area in ("SA PALANGKARAYA", "SA MUARA TEWEH")',
+            source,
+        )
+        self.assertIn(
+            'for section_service_area in ("SA PALANGKARAYA", "SA MUARA TEWEH")',
+            source,
+        )
+        self.assertIn('"service_area": service_area', source)
+
 
 if __name__ == "__main__":
     unittest.main()

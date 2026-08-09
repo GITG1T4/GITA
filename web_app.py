@@ -4435,18 +4435,18 @@ def work_orders_page() -> str:
     )
     sa_progress_sections: list[dict[str, Any]] = []
     branch_total = {key: 0 for key in metric_keys}
-    for service_area in ("SA PALANGKARAYA", "SA MUARA TEWEH"):
-        sto_rows = [row for row in progress_by_sa_sto if row.get("service_area") == service_area]
+    for section_service_area in ("SA PALANGKARAYA", "SA MUARA TEWEH"):
+        sto_rows = [row for row in progress_by_sa_sto if row.get("service_area") == section_service_area]
         for sto_row in sto_rows:
             sto_row["categories"] = [
                 row for row in progress_by_sa_sto_category
-                if row.get("service_area") == service_area and row.get("sto") == sto_row.get("sto")
+                if row.get("service_area") == section_service_area and row.get("sto") == sto_row.get("sto")
             ]
         subtotal = {key: sum(int(row.get(key) or 0) for row in sto_rows) for key in metric_keys}
         for key in metric_keys:
             branch_total[key] += subtotal[key]
         sa_progress_sections.append(
-            {"service_area": service_area, "rows": sto_rows, "total": subtotal}
+            {"service_area": section_service_area, "rows": sto_rows, "total": subtotal}
         )
 
     ps_lookup = {
@@ -4537,10 +4537,10 @@ def work_orders_page() -> str:
     )
 
     individual_sections: list[dict[str, Any]] = []
-    for service_area in ("SA PALANGKARAYA", "SA MUARA TEWEH"):
+    for section_service_area in ("SA PALANGKARAYA", "SA MUARA TEWEH"):
         groups: dict[str, dict[str, Any]] = {}
         for row in monitoring_rows:
-            if row.get("service_area") != service_area:
+            if row.get("service_area") != section_service_area:
                 continue
             nik = str(
                 (
@@ -4570,7 +4570,7 @@ def work_orders_page() -> str:
                     "nik": nik,
                     "name": name,
                     "orders": [],
-                    "ps": ps_lookup.get((service_area, nik), 0),
+                    "ps": ps_lookup.get((section_service_area, nik), 0),
                     "active_count": 0,
                     "partner_names": [],
                 },
@@ -4583,12 +4583,12 @@ def work_orders_page() -> str:
                 group["partner_names"].append(partner_name)
         for (ps_sa, nik), ps_count in ps_lookup.items():
             ps_key = f"TECH:{nik}" if nik else "PS:UNIDENTIFIED"
-            if ps_sa != service_area or ps_key in groups:
+            if ps_sa != section_service_area or ps_key in groups:
                 continue
             ps_row = next(
                 (
                     item for item in ps_by_technician
-                    if item.get("service_area") == service_area and str(item.get("technician_nik") or "") == nik
+                    if item.get("service_area") == section_service_area and str(item.get("technician_nik") or "") == nik
                 ),
                 {},
             )
@@ -4616,7 +4616,7 @@ def work_orders_page() -> str:
                 item["name"],
             ),
         )
-        individual_sections.append({"service_area": service_area, "technicians": ordered_groups})
+        individual_sections.append({"service_area": section_service_area, "technicians": ordered_groups})
 
     individual_ps_total = sum(
         int(tech.get("ps") or 0)
