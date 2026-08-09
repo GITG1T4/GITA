@@ -5955,7 +5955,10 @@ def fetch_work_order_progress_by_flag(report_date: Any = None) -> list[dict[str,
                     left join {}.work_order_assignments a
                       on a.id = wo.latest_assignment_id and a.active is true
                     where co.order_prefix in ('AO','MO','PDA','SC')
-                      and co.service_area in ('SA PALANGKARAYA','SA MUARA TEWEH')
+                      and (
+                        co.service_area in ('SA PALANGKARAYA','SA MUARA TEWEH')
+                        or upper(replace(co.service_area, ' ', '')) = 'SAMUARATAWEH'
+                      )
                       and (co.final_status = 'STARTWORK' or (co.final_status = 'COMPWORK' and co.ps_at::date = %s))
                     group by 1,2,3,4
                     having count(*) filter (where co.final_status = 'STARTWORK') > 0
@@ -5981,7 +5984,10 @@ def fetch_work_order_progress_by_sa_sto(report_date: Any = None) -> list[dict[st
                 sql.SQL(
                     """
                     select
-                        co.service_area,
+                        case
+                            when upper(replace(co.service_area, ' ', '')) = 'SAMUARATAWEH' then 'SA MUARA TEWEH'
+                            else co.service_area
+                        end as service_area,
                         co.sto,
                         count(*) filter (where co.final_status = 'STARTWORK')::int as saldo,
                         count(*) filter (where co.final_status = 'STARTWORK' and a.id is null)::int as unassigned,
@@ -6003,15 +6009,16 @@ def fetch_work_order_progress_by_sa_sto(report_date: Any = None) -> list[dict[st
                     left join {}.work_order_assignments a
                       on a.id = wo.latest_assignment_id and a.active is true
                     where co.order_prefix in ('AO','MO','PDA','SC')
-                      and co.service_area in ('SA PALANGKARAYA','SA MUARA TEWEH')
+                      and (
+                        co.service_area in ('SA PALANGKARAYA','SA MUARA TEWEH')
+                        or upper(replace(co.service_area, ' ', '')) = 'SAMUARATAWEH'
+                      )
                       and (
                         co.final_status = 'STARTWORK'
                         or (co.final_status = 'COMPWORK' and co.ps_at::date = %s)
                       )
                     group by 1,2
-                    order by
-                      case co.service_area when 'SA PALANGKARAYA' then 1 else 2 end,
-                      co.sto
+                    order by 1, 2
                     """
                 ).format(sql.Identifier(schema), sql.Identifier(schema), sql.Identifier(schema)),
                 (target, target),
@@ -6032,7 +6039,10 @@ def fetch_work_order_progress_by_sa_sto_category(report_date: Any = None) -> lis
                 sql.SQL(
                     """
                     select
-                        co.service_area,
+                        case
+                            when upper(replace(co.service_area, ' ', '')) = 'SAMUARATAWEH' then 'SA MUARA TEWEH'
+                            else co.service_area
+                        end as service_area,
                         co.sto,
                         co.order_prefix,
                         co.order_category,
@@ -6051,14 +6061,15 @@ def fetch_work_order_progress_by_sa_sto_category(report_date: Any = None) -> lis
                     left join {}.work_order_assignments a
                       on a.id = wo.latest_assignment_id and a.active is true
                     where co.order_prefix in ('AO','MO','PDA','SC')
-                      and co.service_area in ('SA PALANGKARAYA','SA MUARA TEWEH')
+                      and (
+                        co.service_area in ('SA PALANGKARAYA','SA MUARA TEWEH')
+                        or upper(replace(co.service_area, ' ', '')) = 'SAMUARATAWEH'
+                      )
                       and (co.final_status = 'STARTWORK' or (co.final_status = 'COMPWORK' and co.ps_at::date = %s))
                     group by 1,2,3,4
                     having count(*) filter (where co.final_status = 'STARTWORK') > 0
                         or count(*) filter (where co.final_status = 'COMPWORK' and co.ps_at::date = %s) > 0
-                    order by
-                      case co.service_area when 'SA PALANGKARAYA' then 1 else 2 end,
-                      co.sto,
+                    order by 1, 2,
                       case co.order_prefix when 'AO' then 1 when 'MO' then 2 when 'PDA' then 3 else 4 end,
                       co.order_category
                     """
@@ -6081,16 +6092,21 @@ def fetch_work_order_ps_by_technician(report_date: Any = None) -> list[dict[str,
                 sql.SQL(
                     """
                     select
-                        service_area,
-                        technician_nik,
-                        max(technician_name) as technician_name,
+                        case
+                            when upper(replace(service_area, ' ', '')) = 'SAMUARATAWEH' then 'SA MUARA TEWEH'
+                            else service_area
+                        end as service_area,
+                        coalesce(technician_nik, '') as technician_nik,
+                        coalesce(max(nullif(technician_name, '')), 'TEKNISI BELUM TERIDENTIFIKASI') as technician_name,
                         count(*)::int as ps
                     from {}.reporting_canonical_orders
                     where final_status = 'COMPWORK'
                       and ps_at::date = %s
                       and order_prefix in ('AO','MO','PDA','SC')
-                      and service_area in ('SA PALANGKARAYA','SA MUARA TEWEH')
-                      and coalesce(technician_nik, '') <> ''
+                      and (
+                        service_area in ('SA PALANGKARAYA','SA MUARA TEWEH')
+                        or upper(replace(service_area, ' ', '')) = 'SAMUARATAWEH'
+                      )
                     group by 1,2
                     order by 1,3
                     """

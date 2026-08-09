@@ -4306,6 +4306,45 @@ def kpro_analysis_page() -> str:
     )
 
 
+def _normalize_dispatch_service_area(value: Any) -> str:
+    """Normalize known source spelling variants without hiding unknown areas."""
+    text = " ".join(str(value or "").strip().upper().split())
+    compact = text.replace(" ", "")
+    if compact == "SAMUARATAWEH":
+        return "SA MUARA TEWEH"
+    return text
+
+
+def _reconcile_dispatch_technicians(row: dict[str, Any]) -> dict[str, str]:
+    """Keep assignment ownership separate from the technician recorded by BIMA/KPRO."""
+    assigned_nik = str(row.get("main_technician_nik") or "").strip()
+    assigned_name = str(row.get("main_technician_name") or "").strip()
+    partner_nik = str(row.get("partner_technician_nik") or "").strip()
+    partner_name = str(row.get("partner_technician_name") or "").strip()
+    actual_nik = str(row.get("canonical_technician_nik") or "").strip()
+    actual_name = str(row.get("canonical_technician_name") or "").strip()
+
+    if not actual_nik:
+        status = "TEKNISI BELUM TERIDENTIFIKASI"
+    elif assigned_nik and actual_nik == assigned_nik:
+        status = "SESUAI"
+    elif partner_nik and actual_nik == partner_nik:
+        status = "SELESAI OLEH TIM"
+    elif assigned_nik:
+        status = "BERBEDA TEKNISI"
+    else:
+        status = "TANPA ASSIGNMENT"
+    return {
+        "assigned_nik": assigned_nik,
+        "assigned_name": assigned_name or "BELUM ASSIGN",
+        "partner_nik": partner_nik,
+        "partner_name": partner_name,
+        "actual_nik": actual_nik,
+        "actual_name": actual_name or "TEKNISI BELUM TERIDENTIFIKASI",
+        "status": status,
+        "assignment_display_status": "CLOSED_BY_OTHER" if status == "BERBEDA TEKNISI" else str(row.get("assignment_status") or "UNASSIGNED"),
+    }
+
 @app.route("/work-orders")
 @app.route("/dispatch")
 def work_orders_page() -> str:
@@ -4359,6 +4398,7 @@ def work_orders_page() -> str:
         ps_by_technician = postgres_store.fetch_work_order_ps_by_technician(today_value)
         ps_work_orders = postgres_store.fetch_work_orders(
             final_status="COMPWORK",
+            order_prefix=["AO", "MO", "PDA", "SC"],
             active_queue_only=False,
             ps_date=today_value,
             limit=500,
@@ -4402,7 +4442,7 @@ def work_orders_page() -> str:
         )
 
     ps_lookup = {
-        (str(row.get("service_area") or ""), str(row.get("technician_nik") or "")): int(row.get("ps") or 0)
+        (_normalize_dispatch_service_area(row.get("service_area")), str(row.get("technician_nik") or "")): int(row.get("ps") or 0)
         for row in ps_by_technician
     }
     now_local = datetime.now(bot.LOCAL_TIMEZONE)
@@ -4410,6 +4450,7 @@ def work_orders_page() -> str:
     ps_rows = ps_work_orders.get("rows") or []
     monitoring_rows = [*active_rows, *ps_rows]
     for row in monitoring_rows:
+        row["service_area"] = _normalize_dispatch_service_area(row.get("service_area"))
         manja_value = row.get("booking_date") or row.get("tgl_manja") or row.get("target_date")
         manja_date = manja_value.date() if isinstance(manja_value, datetime) else manja_value
         if isinstance(manja_date, date):
@@ -4436,6 +4477,7 @@ def work_orders_page() -> str:
             row["duration_display"] = "—"
         status_code = str(row.get("assignment_status") or "").upper()
         row["is_ps_order"] = str(row.get("kpro_status") or "").upper() == "COMPWORK"
+        row["technician_reconciliation"] = _reconcile_dispatch_technicians(row)
         row["monitoring_status"] = "PS" if row["is_ps_order"] else status_code
         row["is_kendala"] = status_code in {"BLOCKED", "QUEUE", "REJECTED"}
         row["kendala_note"] = (
@@ -4468,7 +4510,12 @@ def work_orders_page() -> str:
                 )
                 or "BELUM ASSIGN"
             )
-            key = nik or "UNASSIGNED"
+            if row.get("is_ps_order"):
+                key = f"TECH:{nik}" if nik else "PS:UNIDENTIFIED"
+                if not nik:
+                    name = "TEKNISI BELUM TERIDENTIFIKASI"
+            else:
+                key = f"TECH:{nik}" if nik else "ACTIVE:UNASSIGNED"
             group = groups.setdefault(
                 key,
                 {
@@ -4487,7 +4534,8 @@ def work_orders_page() -> str:
             if partner_name and partner_name not in group["partner_names"]:
                 group["partner_names"].append(partner_name)
         for (ps_sa, nik), ps_count in ps_lookup.items():
-            if ps_sa != service_area or nik in groups:
+            ps_key = f"TECH:{nik}" if nik else "PS:UNIDENTIFIED"
+            if ps_sa != service_area or ps_key in groups:
                 continue
             ps_row = next(
                 (
@@ -4496,9 +4544,9 @@ def work_orders_page() -> str:
                 ),
                 {},
             )
-            groups[nik] = {
+            groups[ps_key] = {
                 "nik": nik,
-                "name": str(ps_row.get("technician_name") or nik),
+                "name": str(ps_row.get("technician_name") or nik or "TEKNISI BELUM TERIDENTIFIKASI"),
                 "orders": [],
                 "ps": ps_count,
                 "active_count": 0,
@@ -4522,6 +4570,13 @@ def work_orders_page() -> str:
         )
         individual_sections.append({"service_area": service_area, "technicians": ordered_groups})
 
+    individual_ps_total = sum(
+        int(tech.get("ps") or 0)
+        for section in individual_sections
+        for tech in section.get("technicians", [])
+    )
+    expected_ps_total = int(branch_total.get("ps") or 0)
+
     return render_template(
         "work_orders.html",
         **page,
@@ -4531,6 +4586,12 @@ def work_orders_page() -> str:
         sa_progress_sections=sa_progress_sections,
         branch_progress_total=branch_total,
         individual_sections=individual_sections,
+        individual_ps_validation={
+            "expected": expected_ps_total,
+            "actual": individual_ps_total,
+            "difference": individual_ps_total - expected_ps_total,
+            "is_aligned": individual_ps_total == expected_ps_total,
+        },
         monitoring_last_update=datetime.now(bot.LOCAL_TIMEZONE).strftime("%d/%m/%Y %H:%M:%S"),
         dispatch_reconciliation={
             "saldo_canonical": roadmap_saldo,

@@ -62,11 +62,37 @@ class WorkOrderDispatchReconciliationTests(unittest.TestCase):
 
         self.assertIn("co.ps_at::date = %s", fetch_source)
         self.assertIn('final_status="COMPWORK"', page_source)
+        self.assertIn('order_prefix=["AO", "MO", "PDA", "SC"]', page_source)
         self.assertIn("ps_date=today_value", page_source)
         self.assertIn("-int(item.get(\"ps\") or 0)", page_source)
         self.assertIn("canonical_technician_nik", page_source)
         self.assertIn("tech.active_count", template)
         self.assertIn("row.is_ps_order", template)
+        self.assertIn("individual_ps_validation", template)
+        self.assertIn("TEKNISI BELUM TERIDENTIFIKASI", page_source)
+
+    def test_assignment_and_actual_technician_are_reconciled_without_overwrite(self):
+        row = {
+            "assignment_status": "ASSIGNED",
+            "main_technician_nik": "A",
+            "main_technician_name": "TEKNISI A",
+            "canonical_technician_nik": "B",
+            "canonical_technician_name": "TEKNISI B",
+        }
+
+        result = web_app._reconcile_dispatch_technicians(row)
+
+        self.assertEqual(result["assigned_name"], "TEKNISI A")
+        self.assertEqual(result["actual_name"], "TEKNISI B")
+        self.assertEqual(result["status"], "BERBEDA TEKNISI")
+        self.assertEqual(result["assignment_display_status"], "CLOSED_BY_OTHER")
+
+    def test_ps_query_keeps_unidentified_technicians_and_normalizes_sa_typo(self):
+        source = inspect.getsource(postgres_store.fetch_work_order_ps_by_technician)
+
+        self.assertIn("TEKNISI BELUM TERIDENTIFIKASI", source)
+        self.assertIn("SAMUARATAWEH", source)
+        self.assertNotIn("coalesce(technician_nik, '') <> ''", source)
 
     def test_canonical_refresh_backfills_valid_work_order_area(self):
         source = inspect.getsource(postgres_store.refresh_bima_kpro_reporting_canonical)

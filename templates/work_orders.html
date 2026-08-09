@@ -108,6 +108,10 @@
         <input type="date" value="{{ selected_date_value }}" aria-label="Tanggal monitoring">
       </div>
     </div>
+    <div class="dispatch-reconciliation {% if individual_ps_validation.is_aligned %}aligned{% else %}mismatch{% endif %}">
+      <strong>{% if individual_ps_validation.is_aligned %}✓ LURUS{% else %}⚠ BELUM LURUS{% endif %}</strong>
+      <span>PS ringkasan {{ individual_ps_validation.expected }} · PS individual {{ individual_ps_validation.actual }}{% if not individual_ps_validation.is_aligned %} · Selisih {{ individual_ps_validation.difference }}{% endif %}</span>
+    </div>
     <div class="table-wrap"><table class="individual-table">
       <colgroup><col style="width:31%"><col style="width:8%"><col style="width:10%"><col style="width:11%"><col style="width:10%"><col style="width:10%"><col style="width:9%"><col style="width:7%"><col style="width:4%"></colgroup>
       <thead><tr><th>TEKNISI / ORDER</th><th>FLAG</th><th>STO / AREA</th><th>MANJA</th><th>STATUS REAL</th><th>FINAL STATUS</th><th>UPDATE / DURASI</th><th>PRIORITAS</th><th>AKSI</th></tr></thead>
@@ -122,7 +126,7 @@
             <td><span class="flag-badge">{{ row.order_prefix or '-' }}</span><span class="order-secondary">{{ row.product or '-' }} · {{ row.crm_type or '-' }}</span></td>
             <td><span class="order-primary">{{ row.sto2 or '—' }}</span><span class="order-secondary">{{ row.area or 'BELUM TERMAPPING' }}</span></td>
             <td><span class="cell-stack"><span>{{ row.manja_display }}</span>{% if row.manja_label %}<span class="manja-tag">{{ row.manja_label }}</span>{% endif %}</span></td>
-            <td><span class="dispatch-status {% if row.is_ps_order %}ps{% elif row.is_kendala %}blocked{% else %}{{ row.assignment_status|lower }}{% endif %}">{% if row.is_ps_order %}PS{% elif row.is_kendala %}KENDALA{% else %}{{ row.assignment_status }}{% endif %}</span></td><td><span class="dispatch-status final">{{ row.kpro_status or '-' }}</span></td>
+            <td><span class="dispatch-status {% if row.is_ps_order %}ps{% elif row.is_kendala %}blocked{% else %}{{ row.assignment_status|lower }}{% endif %}">{% if row.is_ps_order %}PS{% elif row.is_kendala %}KENDALA{% else %}{{ row.assignment_status }}{% endif %}</span>{% if row.is_ps_order %}<span class="order-secondary">Assign: {{ row.technician_reconciliation.assigned_name }}<br>Aktual: {{ row.technician_reconciliation.actual_name }}<br><strong>{{ row.technician_reconciliation.status }}</strong>{% if row.technician_reconciliation.assignment_display_status == 'CLOSED_BY_OTHER' %} · CLOSED_BY_OTHER{% endif %}</span>{% endif %}</td><td><span class="dispatch-status final">{{ row.kpro_status or '-' }}</span></td>
             <td><span class="cell-stack"><span>{{ row.update_display }}</span><span class="order-secondary">{{ row.duration_display }}</span></span></td>
             <td><span class="priority-tag {{ (row.priority or 'NORMAL')|lower }}">{{ row.priority or 'NORMAL' }}</span></td>
             <td><div class="row-actions"><a class="icon-action action-more" href="{{ url_for('work_order_detail_page', work_order_id=row.id) }}">•••</a><button type="button" class="icon-action assign-trigger" title="Assign teknisi" data-id="{{ row.id }}" data-order="{{ row.order_code or row.sc_order or row.wonum or row.order_key }}" data-customer="{{ row.customer_name or '-' }}" data-location="{{ row.area or row.customer_address or '-' }}" data-sto="{{ row.sto2 or '-' }}" data-manja="{{ row.booking_date or row.tgl_manja or '-' }}" data-main="{{ row.main_technician_id or '' }}" data-partner="{{ row.partner_technician_id or '' }}" data-priority="{{ row.priority or 'NORMAL' }}">✎</button></div></td>
