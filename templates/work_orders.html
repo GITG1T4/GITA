@@ -10,7 +10,7 @@
   .dispatch-kpis{display:grid;grid-template-columns:repeat(6,minmax(0,1fr));gap:8px;min-width:0}
   .dispatch-kpi{min-width:0;min-height:88px;padding:13px 14px;border:1px solid var(--line);border-radius:15px;background:linear-gradient(145deg,rgba(11,28,44,.96),rgba(7,19,31,.94));position:relative;overflow:hidden}
   .dispatch-kpi::after{content:"";position:absolute;right:-24px;top:-24px;width:78px;height:78px;border-radius:50%;background:rgba(34,211,238,.07)}
-  .dispatch-kpi span{display:block;color:var(--muted);font-size:.62rem;font-weight:900;letter-spacing:.06em;text-transform:uppercase;white-space:normal}.dispatch-kpi strong{display:block;margin-top:5px;font-size:1.65rem}
+  .dispatch-kpi span{display:block;color:var(--muted);font-size:.62rem;font-weight:900;letter-spacing:.06em;text-transform:uppercase;white-space:normal}.dispatch-kpi strong{display:block;margin-top:5px;font-size:1.65rem}.dispatch-kpi small{display:block;margin-top:5px;color:var(--muted);font-size:.62rem;font-weight:700}.dispatch-scope{grid-column:1/-1;display:flex;align-items:center;justify-content:space-between;gap:8px;color:var(--muted);font-size:.68rem}.dispatch-scope strong{color:#67e8f9}.filter-active{display:inline-flex;padding:4px 8px;border:1px solid rgba(34,211,238,.28);border-radius:999px;background:rgba(8,145,178,.08);color:#67e8f9}
   .dispatch-kpi.warning{border-color:rgba(245,158,11,.42)}.dispatch-kpi.danger{border-color:rgba(248,113,113,.42)}.dispatch-kpi.success{border-color:rgba(74,222,128,.4)}.dispatch-kpi.purple{border-color:rgba(168,85,247,.42)}
   .dispatch-filter{display:grid;grid-template-columns:1.7fr repeat(8,minmax(0,1fr)) auto;gap:7px;align-items:end;min-width:0}.dispatch-filter label{min-width:0}.dispatch-filter label span{display:block;margin-bottom:4px;color:var(--muted);font-size:.62rem;font-weight:800}.dispatch-filter .search-field{grid-column:auto}.dispatch-filter select,.dispatch-filter input{width:100%;min-width:0;min-height:38px;padding:7px 9px;font-size:.76rem}.dispatch-filter-actions{display:flex;gap:6px}.dispatch-filter-actions .primary-btn,.dispatch-filter-actions .ghost-btn{min-height:38px;padding:8px 11px}
   .dispatch-table{min-width:1180px}.dispatch-table td,.dispatch-table th{white-space:nowrap}.dispatch-table td:first-child{white-space:normal;min-width:205px}.dispatch-table small{display:block;color:var(--muted);margin-top:4px}
@@ -41,16 +41,17 @@
   </header>
 
   <section class="dispatch-kpis">
-    <article class="dispatch-kpi warning"><span>Belum di-assign</span><strong>{{ summary.unassigned or 0 }}</strong></article>
-    <article class="dispatch-kpi"><span>Assigned</span><strong>{{ summary.assigned or 0 }}</strong></article>
-    <article class="dispatch-kpi"><span>Accepted / OTW</span><strong>{{ (summary.accepted or 0) + (summary.otw or 0) }}</strong></article>
-    <article class="dispatch-kpi"><span>In Progress</span><strong>{{ (summary.on_site or 0) + (summary.progress or 0) }}</strong></article>
-    <article class="dispatch-kpi danger"><span>Kendala</span><strong>{{ summary.needs_followup or 0 }}</strong></article>
-    <article class="dispatch-kpi success"><span>Done AHR / PS Hari Ini</span><strong>{{ summary.ahr_done or 0 }} <small>/ {{ summary.ps_today or 0 }}</small></strong></article>
+    <div class="dispatch-scope"><span>KPI tindakan mengikuti <strong>filter antrean aktif</strong>.</span>{% if active_filter_count %}<span class="filter-active">{{ active_filter_count }} filter aktif</span>{% else %}<span class="filter-active">Seluruh antrean</span>{% endif %}</div>
+    <article class="dispatch-kpi warning"><span>Perlu Assign HI / Terlambat</span><strong>{{ summary.due_unassigned or 0 }}</strong><small>Belum assign dengan MANJA HI atau sudah lewat</small></article>
+    <article class="dispatch-kpi warning"><span>Progress Tidak Bergerak</span><strong>{{ summary.stale_progress or 0 }}</strong><small>Sudah ditugaskan tetapi tidak update &gt; 2 jam</small></article>
+    <article class="dispatch-kpi danger"><span>Kendala Perlu Eskalasi</span><strong>{{ summary.needs_followup or 0 }}</strong><small>Status BLOCKED atau QUEUE</small></article>
+    <article class="dispatch-kpi purple"><span>Done AHR Menunggu PS</span><strong>{{ summary.done_waiting_ps or 0 }}</strong><small>Selesai teknisi, Final Status belum COMPWORK</small></article>
+    <article class="dispatch-kpi"><span>Coverage Assignment</span><strong>{{ summary.coverage_pct or 0 }}%</strong><small>{{ (summary.total_orders or 0) - (summary.unassigned or 0) }} dari {{ summary.total_orders or 0 }} order sudah ditugaskan</small></article>
+    <article class="dispatch-kpi success"><span>PS Hari Ini</span><strong>{{ summary.ps_today or 0 }}</strong><small>COMPWORK hari ini sesuai filter aktif</small></article>
   </section>
 
   <section class="surface-card" id="dispatchFilter">
-    <form method="get" class="dispatch-filter">
+    <form method="get" class="dispatch-filter" id="dispatchFilterForm" autocomplete="off">
       <label class="search-field"><span>Cari Order / Pelanggan / Teknisi</span><input name="q" value="{{ filters.q }}" placeholder="AO..., WONUM, pelanggan, teknisi"></label>
       <label><span>Tanggal awal</span><input type="date" name="start_date" value="{{ filters.start_date }}"></label>
       <label><span>Tanggal akhir</span><input type="date" name="end_date" value="{{ filters.end_date }}"></label>
@@ -62,7 +63,7 @@
       <label><span>Kategori Order</span><select name="order_category"><option value="">Semua</option>{% for option in filter_options.order_categories or [] %}<option value="{{ option }}" {% if option in filters.order_category %}selected{% endif %}>{{ option }}</option>{% endfor %}</select></label>
       <label><span>CRM Order Type</span><select name="crm_order_type"><option value="">Semua</option>{% for option in filter_options.crm_order_types or [] %}<option value="{{ option }}" {% if option in filters.crm_order_type %}selected{% endif %}>{{ option }}</option>{% endfor %}</select></label>
       <label><span>Teknisi</span><select name="technician_id"><option value="">Semua</option>{% for tech in technicians %}<option value="{{ tech.id }}" {% if filters.technician_id == tech.id|string %}selected{% endif %}>{{ tech.full_name }}</option>{% endfor %}</select></label>
-      <div class="dispatch-filter-actions"><button class="primary-btn" type="submit">Terapkan</button><a class="ghost-btn" href="{{ url_for('work_orders_page') }}">Reset</a></div>
+      <div class="dispatch-filter-actions"><button class="primary-btn" type="submit">Terapkan</button><a class="ghost-btn" href="{{ url_for('work_orders_page') }}">Bersihkan</a></div>
     </form>
   </section>
 
@@ -71,7 +72,7 @@
       <div class="monitor-title"><h3>MONITORING PROGRESS TEKNISI</h3><p>Branch Palangkaraya · BIMA + KPRO Canonical</p></div>
       <div class="update-stamp"><span>◷</span><span>LAST UPDATE<strong>{{ monitoring_last_update }}</strong></span></div>
     </div>
-    <div class="section-heading"><div class="eyebrow">▣ &nbsp; RINGKASAN TINDAKAN PER SA, STO &amp; KATEGORI ORDER</div></div>
+    <div class="section-heading"><div class="eyebrow">▣ &nbsp; RINGKASAN BRANCH CANONICAL · PER SA, STO &amp; KATEGORI ORDER</div></div>
     <div class="table-wrap"><table class="hierarchy-table">
       <thead><tr><th>SA / STO</th><th>SALDO</th><th>UNASSIGNED</th><th>ASSIGNED</th><th>ACCEPTED</th><th>OTW</th><th>ON SITE</th><th>IN PROGRESS</th><th>KENDALA</th><th>DONE AHR</th><th>PS</th></tr></thead>
       <tbody>
@@ -154,6 +155,23 @@
   </div>
 </dialog>
 <script>
+  const dispatchFilterForm=document.getElementById('dispatchFilterForm');
+  function restoreDispatchFiltersFromUrl(){
+    if(!dispatchFilterForm)return;
+    const params=new URLSearchParams(window.location.search);
+    // Browser dapat memulihkan nilai select dari halaman sebelumnya walaupun
+    // URL sudah bersih. URL menjadi satu-satunya sumber filter yang berlaku.
+    dispatchFilterForm.querySelectorAll('[name]').forEach(control=>{
+      const name=control.name;
+      if(!name)return;
+      if(!params.has(name)){
+        control.value='';
+      }
+    });
+  }
+  restoreDispatchFiltersFromUrl();
+  window.addEventListener('pageshow',restoreDispatchFiltersFromUrl);
+
   const assignDialog=document.getElementById('assignDialog'),assignForm=document.getElementById('assignForm');
   document.querySelectorAll('.assign-trigger').forEach(btn=>btn.addEventListener('click',()=>{
     assignForm.action=`/work-orders/${btn.dataset.id}/assign`;

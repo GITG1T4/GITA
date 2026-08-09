@@ -21,7 +21,8 @@ class WorkOrderDispatchReconciliationTests(unittest.TestCase):
     def test_dispatch_template_exposes_hierarchical_progress_monitoring(self):
         template = (Path(__file__).parents[1] / "templates" / "work_orders.html").read_text(encoding="utf-8")
 
-        self.assertIn("RINGKASAN TINDAKAN PER SA, STO &amp; KATEGORI ORDER", template)
+        self.assertIn("RINGKASAN BRANCH CANONICAL", template)
+        self.assertIn("PER SA, STO &amp; KATEGORI ORDER", template)
         self.assertIn("category.order_prefix", template)
         self.assertIn("category.order_category", template)
         self.assertIn("DETAIL PROGRESS INDIVIDUAL TEKNISI", template)
@@ -38,6 +39,21 @@ class WorkOrderDispatchReconciliationTests(unittest.TestCase):
         self.assertIn('name="product"', template)
         self.assertIn('name="order_category"', template)
         self.assertIn('name="crm_order_type"', template)
+        self.assertIn('id="dispatchFilterForm"', template)
+        self.assertIn("restoreDispatchFiltersFromUrl", template)
+
+    def test_dispatch_kpis_are_action_oriented_and_filtered(self):
+        page_source = inspect.getsource(web_app.work_orders_page)
+        template = (Path(__file__).parents[1] / "templates" / "work_orders.html").read_text(encoding="utf-8")
+
+        self.assertIn('filtered_summary["due_unassigned"]', page_source)
+        self.assertIn('filtered_summary["stale_progress"]', page_source)
+        self.assertIn('filtered_summary["done_waiting_ps"]', page_source)
+        self.assertIn('filtered_summary["coverage_pct"]', page_source)
+        self.assertIn('service_area=service_area', page_source)
+        self.assertIn("Perlu Assign HI / Terlambat", template)
+        self.assertIn("Progress Tidak Bergerak", template)
+        self.assertIn("Coverage Assignment", template)
 
     def test_hierarchy_aggregates_canonical_orders_by_sa_and_sto(self):
         source = inspect.getsource(postgres_store.fetch_work_order_progress_by_sa_sto)
@@ -62,7 +78,7 @@ class WorkOrderDispatchReconciliationTests(unittest.TestCase):
 
         self.assertIn("co.ps_at::date = %s", fetch_source)
         self.assertIn('final_status="COMPWORK"', page_source)
-        self.assertIn('order_prefix=["AO", "MO", "PDA", "SC"]', page_source)
+        self.assertIn('order_prefix=order_prefix or ["AO", "MO", "PDA", "SC"]', page_source)
         self.assertIn("ps_date=today_value", page_source)
         self.assertIn("-int(item.get(\"ps\") or 0)", page_source)
         self.assertIn("canonical_technician_nik", page_source)

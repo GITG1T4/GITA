@@ -4397,8 +4397,17 @@ def work_orders_page() -> str:
         progress_by_sa_sto_category = postgres_store.fetch_work_order_progress_by_sa_sto_category(today_value)
         ps_by_technician = postgres_store.fetch_work_order_ps_by_technician(today_value)
         ps_work_orders = postgres_store.fetch_work_orders(
+            search=search,
+            start_date=start_date,
+            end_date=end_date,
+            branch=branch,
+            service_area=service_area,
+            sto2=sto2,
             final_status="COMPWORK",
-            order_prefix=["AO", "MO", "PDA", "SC"],
+            order_prefix=order_prefix or ["AO", "MO", "PDA", "SC"],
+            product=product,
+            order_category=order_category,
+            crm_order_type=crm_order_type,
             active_queue_only=False,
             ps_date=today_value,
             limit=500,
@@ -4418,8 +4427,7 @@ def work_orders_page() -> str:
         technicians = []
     total = int(work_orders.get("total") or 0)
     roadmap_saldo = sum(int(row.get("saldo_active") or 0) for row in progress_by_flag)
-    roadmap_ps = sum(int(row.get("ps_today") or 0) for row in progress_by_flag)
-    work_orders.setdefault("summary", {})["ps_today"] = roadmap_ps
+    work_orders.setdefault("summary", {})["ps_today"] = int(ps_work_orders.get("total") or 0)
 
     metric_keys = (
         "saldo", "unassigned", "assigned", "accepted", "otw",
@@ -4487,6 +4495,46 @@ def work_orders_page() -> str:
             or row.get("errorcode")
             or "Perlu tindak lanjut Korlap"
         ) if row["is_kendala"] else ""
+
+    # KPI bagian atas harus mengikuti populasi antrean yang sedang difilter.
+    # Ringkasan Branch canonical di bawahnya sengaja tetap lintas filter agar
+    # pengguna dapat membandingkan hasil filter dengan kondisi Branch penuh.
+    filtered_summary = work_orders.setdefault("summary", {})
+    filtered_rows = work_orders.get("rows") or []
+    actionable_statuses = {"ASSIGNED", "ACCEPTED", "OTW", "ON_SITE", "PROGRESS"}
+    filtered_summary["due_unassigned"] = sum(
+        1
+        for row in filtered_rows
+        if str(row.get("assignment_status") or "UNASSIGNED").upper() == "UNASSIGNED"
+        and str(row.get("manja_label") or "") in {"H-", "HI"}
+    )
+    filtered_summary["stale_progress"] = sum(
+        1
+        for row in filtered_rows
+        if str(row.get("assignment_status") or "").upper() in actionable_statuses
+        and isinstance(row.get("status_updated_at") or row.get("assigned_at"), datetime)
+        and (
+            now_local
+            - (
+                (row.get("status_updated_at") or row.get("assigned_at")).replace(tzinfo=bot.LOCAL_TIMEZONE)
+                if (row.get("status_updated_at") or row.get("assigned_at")).tzinfo is None
+                else (row.get("status_updated_at") or row.get("assigned_at")).astimezone(bot.LOCAL_TIMEZONE)
+            )
+        ).total_seconds() >= 7200
+    )
+    filtered_summary["done_waiting_ps"] = int(filtered_summary.get("ahr_done") or 0)
+    filtered_summary["coverage_pct"] = round(
+        ((total - int(filtered_summary.get("unassigned") or 0)) / total * 100.0) if total else 0.0,
+        1,
+    )
+    active_filter_count = sum(
+        bool(value)
+        for value in (
+            search, start_date, end_date, branch, service_area, sto2,
+            assignment_status, final_status, order_prefix, product,
+            order_category, crm_order_type, technician_id,
+        )
+    )
 
     individual_sections: list[dict[str, Any]] = []
     for service_area in ("SA PALANGKARAYA", "SA MUARA TEWEH"):
@@ -4585,6 +4633,7 @@ def work_orders_page() -> str:
         progress_by_flag=progress_by_flag,
         sa_progress_sections=sa_progress_sections,
         branch_progress_total=branch_total,
+        active_filter_count=active_filter_count,
         individual_sections=individual_sections,
         individual_ps_validation={
             "expected": expected_ps_total,
