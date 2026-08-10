@@ -7247,14 +7247,22 @@ def fetch_ffg_warranty_dashboard(
         conditions.append("coalesce(fm.measurement_status, 'BELUM_DIUKUR') = %s")
         params.append(measurement_status.upper())
     if search:
-        conditions.append("(co.canonical_order_id ilike %s or co.work_order_no ilike %s or co.customer ilike %s or coalesce(wo.service_no,'') ilike %s)")
+        conditions.append("(co.canonical_order_id ilike %s or co.work_order_no ilike %s or co.customer ilike %s or coalesce(wo.service_number,'') ilike %s)")
         term = f"%{search.strip()}%"
         params.extend([term, term, term, term])
     where_sql = " and ".join(conditions)
     base_sql = f"""
         from {schema}.reporting_canonical_orders co
         left join lateral (
-            select w.service_no
+            select coalesce(
+                nullif(w.bima_raw->>'Service No.', ''),
+                nullif(w.bima_raw->>'Service No', ''),
+                nullif(w.bima_raw->>'SERVICENUM', ''),
+                nullif(w.kpro_raw->>'SERVICENUM', ''),
+                nullif(w.kpro_raw->>'SERVICE_NO', ''),
+                nullif(w.kpro_raw->>'Service No', ''),
+                nullif(w.service_no, '')
+            ) as service_number
             from {schema}.work_orders w
             where w.order_key in (co.work_order_no, co.sc_order, co.canonical_order_id)
                or w.wonum = co.work_order_no or w.sc_order = co.sc_order
@@ -7277,7 +7285,7 @@ def fetch_ffg_warranty_dashboard(
                     {expiry_sql} as warranty_end,
                     ({expiry_sql} - %s) as remaining_days,
                     co.technician_nik, co.technician_name, co.customer,
-                    coalesce(nullif(wo.service_no,''), '-') as service_number,
+                    coalesce(nullif(wo.service_number,''), '-') as service_number,
                     coalesce(fm.measurement_status, 'BELUM_DIUKUR') as measurement_status,
                     fm.measured_at, co.refreshed_at
                     {base_sql}
@@ -7290,12 +7298,12 @@ def fetch_ffg_warranty_dashboard(
             cur.execute(
                 f"""select
                     count(*) filter (where ({expiry_sql} - %s) between 0 and 7),
-                    count(*) filter (where coalesce(wo.service_no,'') like %s),
+                    count(*) filter (where coalesce(wo.service_number,'') ~ %s),
                     count(*) filter (where coalesce(fm.measurement_status,'BELUM_DIUKUR')='ONLINE_SPEC'),
                     count(*) filter (where coalesce(fm.measurement_status,'BELUM_DIUKUR')='ONLINE_UNDERSPEC'),
                     count(*) filter (where coalesce(fm.measurement_status,'BELUM_DIUKUR')='LOS'),
                     max(co.refreshed_at) {base_sql}""",
-                [as_of, "16240%", *params],
+                [as_of, "^16240[0-9]+$", *params],
             )
             summary_row = cur.fetchone()
             cur.execute(f"select distinct service_area from {schema}.reporting_canonical_orders where service_area<>'' order by 1")

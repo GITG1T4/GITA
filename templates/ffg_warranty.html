@@ -5,7 +5,7 @@
 .ffg{display:grid;gap:14px}.ffg-hero{display:flex;justify-content:space-between;gap:18px;align-items:center;padding:20px}.ffg-hero h2{margin:4px 0}.ffg-hero p{margin:0;color:var(--muted)}
 .ffg-filter{position:relative;z-index:20;display:grid;grid-template-columns:1.2fr repeat(4,minmax(130px,1fr)) auto;gap:9px;align-items:end}.ffg-filter label{display:grid;gap:5px;color:var(--muted);font-size:.72rem;font-weight:800}.ffg-filter input,.ffg-filter select{width:100%;min-height:42px}
 .cat-box{display:flex;gap:10px;flex-wrap:wrap;padding:10px 12px;border:1px solid var(--line);border-radius:12px;background:rgba(10,24,38,.82)}.cat-box label{display:flex;align-items:center;gap:5px;color:var(--ink)}
-.ffg-kpis{display:grid;grid-template-columns:repeat(5,minmax(0,1fr));gap:10px}.ffg-kpi{padding:16px;border:1px solid var(--line);border-radius:16px;background:rgba(8,24,38,.9)}.ffg-kpi span{display:block;color:var(--muted);font-size:.74rem}.ffg-kpi strong{display:block;margin-top:8px;font-size:1.8rem}.ffg-kpi.warn{border-color:rgba(251,191,36,.45)}.ffg-kpi.danger{border-color:rgba(251,113,133,.45)}
+.ffg-kpis{display:grid;grid-template-columns:repeat(5,minmax(0,1fr));gap:10px}.ffg-kpi{padding:16px;border:1px solid var(--line);border-radius:16px;background:rgba(8,24,38,.9)}.ffg-kpi span{display:block;color:var(--muted);font-size:.74rem}.ffg-kpi strong{display:block;margin-top:8px;font-size:1.8rem}.ffg-kpi small{display:block;margin-top:5px;color:var(--muted);font-size:.68rem}.ffg-kpi.warn{border-color:rgba(251,191,36,.45)}.ffg-kpi.danger{border-color:rgba(251,113,133,.45)}
 .ffg-table td,.ffg-table th{white-space:nowrap}.ffg-table td:first-child,.ffg-table th:first-child{text-align:left}.warranty-bar{min-width:125px}.warranty-bar small{display:block;color:var(--muted);margin-top:4px}.measure-pending{color:var(--muted)}.measure-ok{color:var(--ok)}.measure-bad{color:var(--danger)}
 .ffg-note{display:flex;gap:10px;color:var(--muted);font-size:.78rem}.ffg-pagination{display:flex;justify-content:center;align-items:center;gap:8px}.ffg-pagination a{padding:8px 12px;border:1px solid var(--line);border-radius:10px}
 @media(max-width:1100px){.ffg-filter{grid-template-columns:repeat(2,1fr)}.ffg-kpis{grid-template-columns:repeat(2,1fr)}}@media(max-width:620px){.ffg-hero{align-items:flex-start;flex-direction:column}.ffg-filter,.ffg-kpis{grid-template-columns:1fr}}
@@ -26,7 +26,7 @@
  <section class="ffg-kpis">
   <article class="ffg-kpi"><span>Garansi aktif</span><strong>{{ dashboard.summary.active or 0 }}</strong></article>
   <article class="ffg-kpi warn"><span>Berakhir &le; 7 hari</span><strong>{{ dashboard.summary.expiring_7_days or 0 }}</strong></article>
-  <article class="ffg-kpi"><span>No. internet 16240 siap ukur</span><strong>{{ dashboard.summary.internet_ready or 0 }}</strong></article>
+  <article class="ffg-kpi"><span>No. internet valid untuk pengukuran</span><strong>{{ dashboard.summary.internet_ready or 0 }}</strong><small>Digit lengkap dengan awalan 16240; belum berarti sudah diukur.</small></article>
   <article class="ffg-kpi"><span>Online spec</span><strong>{{ dashboard.summary.online_spec or 0 }}</strong></article>
   <article class="ffg-kpi danger"><span>Underspec / LOS</span><strong>{{ (dashboard.summary.online_underspec or 0) + (dashboard.summary.los or 0) }}</strong></article>
  </section>
