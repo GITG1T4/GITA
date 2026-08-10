@@ -5334,6 +5334,51 @@ def _format_work_order_number(value: Any) -> str:
         return text
 
 
+def _normalize_canonical_service_number(value: Any) -> str:
+    """Keep No. Internet complete without imposing a prefix."""
+    text = str(value or "").strip().lstrip("'")
+    if not text or text.casefold() in {"-", "nan", "none", "null"}:
+        return ""
+    compact = text.replace(" ", "")
+    if "e" in compact.casefold():
+        try:
+            from decimal import Decimal, InvalidOperation
+            number = Decimal(compact.replace(",", "."))
+            return format(number.quantize(Decimal("1")), "f")
+        except (InvalidOperation, ValueError):
+            pass
+    if compact.endswith(".0") and compact[:-2].isdigit():
+        return compact[:-2]
+    return compact
+
+
+def _canonical_service_number(record: dict[str, Any], raw_payload: dict[str, Any]) -> str:
+    keys = (
+        "service_number", "service_no", "service_no_display", "servicenum",
+        "service no.", "service no", "no internet", "internet number",
+    )
+    normalized_record = {str(key).strip().casefold(): value for key, value in record.items()}
+    candidates: list[Any] = [normalized_record.get(key) for key in keys]
+
+    def collect(value: Any) -> None:
+        if isinstance(value, dict):
+            normalized = {str(key).strip().casefold(): item for key, item in value.items()}
+            candidates.extend(normalized.get(key) for key in keys)
+            for item in value.values():
+                if isinstance(item, (dict, list, tuple)):
+                    collect(item)
+        elif isinstance(value, (list, tuple)):
+            for item in value:
+                collect(item)
+
+    collect(raw_payload)
+    for candidate in candidates:
+        normalized = _normalize_canonical_service_number(candidate)
+        if normalized:
+            return normalized
+    return ""
+
+
 def _format_work_order_datetime(value: Any) -> str:
     if value is None or value == "":
         return "-"
@@ -6616,6 +6661,7 @@ def refresh_bima_kpro_reporting_canonical() -> dict[str, int]:
                 str(record.get("operational_source") or record.get("source") or ""),
                 "STATUS_CONFLICT" if "status" in list(record.get("data_conflicts") or []) else "VALID",
                 json.dumps(raw_payload, default=str),
+                _canonical_service_number(record, raw_payload),
             )
         )
 
@@ -6829,12 +6875,12 @@ def refresh_bima_kpro_reporting_canonical() -> dict[str, int]:
                             technician_name, customer, kendala, suberrorcode,
                             technician_note, measurement, activity, engineer_memo,
                             evidence, data_conflicts, status_at, operational_source,
-                            reconciliation_state, raw_payload
+                            reconciliation_state, raw_payload, service_number
                         ) values (
                             %s,%s,%s,%s,%s,%s,%s,%s,%s,%s,
                             %s,%s,%s,%s,%s,%s,%s,%s,%s,%s,
                             %s,%s,%s,%s,%s,%s,%s,%s,%s,%s,
-                            %s,%s,%s::jsonb
+                            %s,%s,%s::jsonb,%s
                         )
                         """
                     ).format(sql.Identifier(schema)),
@@ -6856,6 +6902,43 @@ def refresh_bima_kpro_reporting_canonical() -> dict[str, int]:
                     """
                 ).format(schema=sql.Identifier(schema))
             )
+            # Enrich once per canonical refresh; readers no longer scan raw JSON.
+            cur.execute(
+                sql.SQL(
+                    """
+                    select co.canonical_order_id,
+                           wo.bima_raw->>'Service No.', wo.bima_raw->>'Service No',
+                           wo.bima_raw->>'SERVICENUM', wo.kpro_raw->>'SERVICENUM',
+                           wo.kpro_raw->>'SERVICE_NO', wo.kpro_raw->>'Service No',
+                           wo.service_no
+                    from {schema}.reporting_canonical_orders co
+                    join lateral (
+                        select w.* from {schema}.work_orders w
+                        where w.order_key in (co.work_order_no, co.sc_order, co.canonical_order_id)
+                           or w.wonum = co.work_order_no or w.sc_order = co.sc_order
+                        order by w.updated_at desc limit 1
+                    ) wo on true
+                    where coalesce(co.service_number, '') = ''
+                    """
+                ).format(schema=sql.Identifier(schema))
+            )
+            service_number_updates = []
+            for fallback_row in cur.fetchall():
+                normalized = next(
+                    (value for value in
+                     (_normalize_canonical_service_number(item) for item in fallback_row[1:])
+                     if value),
+                    "",
+                )
+                if normalized:
+                    service_number_updates.append((normalized, fallback_row[0]))
+            if service_number_updates:
+                cur.executemany(
+                    sql.SQL(
+                        "update {}.reporting_canonical_orders set service_number=%s where canonical_order_id=%s"
+                    ).format(sql.Identifier(schema)),
+                    service_number_updates,
+                )
             cur.execute(sql.SQL("truncate table {}.reporting_daily_aggregates").format(sql.Identifier(schema)))
             cur.execute(
                 sql.SQL(
@@ -7247,27 +7330,12 @@ def fetch_ffg_warranty_dashboard(
         conditions.append("coalesce(fm.measurement_status, 'BELUM_DIUKUR') = %s")
         params.append(measurement_status.upper())
     if search:
-        conditions.append("(co.canonical_order_id ilike %s or co.work_order_no ilike %s or co.customer ilike %s or coalesce(wo.service_number,'') ilike %s)")
+        conditions.append("(co.canonical_order_id ilike %s or co.work_order_no ilike %s or co.customer ilike %s or coalesce(co.service_number,'') ilike %s)")
         term = f"%{search.strip()}%"
         params.extend([term, term, term, term])
     where_sql = " and ".join(conditions)
     base_sql = f"""
         from {schema}.reporting_canonical_orders co
-        left join lateral (
-            select coalesce(
-                nullif(w.bima_raw->>'Service No.', ''),
-                nullif(w.bima_raw->>'Service No', ''),
-                nullif(w.bima_raw->>'SERVICENUM', ''),
-                nullif(w.kpro_raw->>'SERVICENUM', ''),
-                nullif(w.kpro_raw->>'SERVICE_NO', ''),
-                nullif(w.kpro_raw->>'Service No', ''),
-                nullif(w.service_no, '')
-            ) as service_number
-            from {schema}.work_orders w
-            where w.order_key in (co.work_order_no, co.sc_order, co.canonical_order_id)
-               or w.wonum = co.work_order_no or w.sc_order = co.sc_order
-            order by w.updated_at desc limit 1
-        ) wo on true
         left join {schema}.ffg_service_measurements fm
           on fm.canonical_order_id = co.canonical_order_id
         where {where_sql}
@@ -7285,7 +7353,7 @@ def fetch_ffg_warranty_dashboard(
                     {expiry_sql} as warranty_end,
                     ({expiry_sql} - %s) as remaining_days,
                     co.technician_nik, co.technician_name, co.customer,
-                    coalesce(nullif(wo.service_number,''), '-') as service_number,
+                    coalesce(nullif(co.service_number,''), '-') as service_number,
                     coalesce(fm.measurement_status, 'BELUM_DIUKUR') as measurement_status,
                     fm.measured_at, co.refreshed_at
                     {base_sql}
@@ -7298,12 +7366,11 @@ def fetch_ffg_warranty_dashboard(
             cur.execute(
                 f"""select
                     count(*) filter (where ({expiry_sql} - %s) between 0 and 7),
-                    count(*) filter (where coalesce(wo.service_number,'') ~ %s),
                     count(*) filter (where coalesce(fm.measurement_status,'BELUM_DIUKUR')='ONLINE_SPEC'),
                     count(*) filter (where coalesce(fm.measurement_status,'BELUM_DIUKUR')='ONLINE_UNDERSPEC'),
                     count(*) filter (where coalesce(fm.measurement_status,'BELUM_DIUKUR')='LOS'),
                     max(co.refreshed_at) {base_sql}""",
-                [as_of, "^16240[0-9]+$", *params],
+                [as_of, *params],
             )
             summary_row = cur.fetchone()
             cur.execute(f"select distinct service_area from {schema}.reporting_canonical_orders where service_area<>'' order by 1")
@@ -7316,9 +7383,9 @@ def fetch_ffg_warranty_dashboard(
         "page_count": page_count, "per_page": safe_per_page,
         "summary": {
             "active": total, "expiring_7_days": int(summary_row[0] or 0),
-            "internet_ready": int(summary_row[1] or 0), "online_spec": int(summary_row[2] or 0),
-            "online_underspec": int(summary_row[3] or 0), "los": int(summary_row[4] or 0),
-            "refreshed_at": summary_row[5],
+            "online_spec": int(summary_row[1] or 0),
+            "online_underspec": int(summary_row[2] or 0), "los": int(summary_row[3] or 0),
+            "refreshed_at": summary_row[4],
         },
         "service_areas": service_areas, "stos": stos,
     }
