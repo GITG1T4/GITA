@@ -7290,12 +7290,12 @@ def fetch_ffg_warranty_dashboard(
             cur.execute(
                 f"""select
                     count(*) filter (where ({expiry_sql} - %s) between 0 and 7),
-                    count(*) filter (where coalesce(wo.service_no,'') like '16240%'),
+                    count(*) filter (where coalesce(wo.service_no,'') like %s),
                     count(*) filter (where coalesce(fm.measurement_status,'BELUM_DIUKUR')='ONLINE_SPEC'),
                     count(*) filter (where coalesce(fm.measurement_status,'BELUM_DIUKUR')='ONLINE_UNDERSPEC'),
                     count(*) filter (where coalesce(fm.measurement_status,'BELUM_DIUKUR')='LOS'),
                     max(co.refreshed_at) {base_sql}""",
-                [as_of, *params],
+                [as_of, "16240%", *params],
             )
             summary_row = cur.fetchone()
             cur.execute(f"select distinct service_area from {schema}.reporting_canonical_orders where service_area<>'' order by 1")
