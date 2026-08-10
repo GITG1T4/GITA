@@ -1,0 +1,42 @@
+{% extends "base.html" %}
+{% block page_title %}FFG Garansi Pasang Baru{% endblock %}
+{% block content %}
+<style>
+.ffg{display:grid;gap:14px}.ffg-hero{display:flex;justify-content:space-between;gap:18px;align-items:center;padding:20px}.ffg-hero h2{margin:4px 0}.ffg-hero p{margin:0;color:var(--muted)}
+.ffg-filter{position:relative;z-index:20;display:grid;grid-template-columns:1.2fr repeat(4,minmax(130px,1fr)) auto;gap:9px;align-items:end}.ffg-filter label{display:grid;gap:5px;color:var(--muted);font-size:.72rem;font-weight:800}.ffg-filter input,.ffg-filter select{width:100%;min-height:42px}
+.cat-box{display:flex;gap:10px;flex-wrap:wrap;padding:10px 12px;border:1px solid var(--line);border-radius:12px;background:rgba(10,24,38,.82)}.cat-box label{display:flex;align-items:center;gap:5px;color:var(--ink)}
+.ffg-kpis{display:grid;grid-template-columns:repeat(5,minmax(0,1fr));gap:10px}.ffg-kpi{padding:16px;border:1px solid var(--line);border-radius:16px;background:rgba(8,24,38,.9)}.ffg-kpi span{display:block;color:var(--muted);font-size:.74rem}.ffg-kpi strong{display:block;margin-top:8px;font-size:1.8rem}.ffg-kpi.warn{border-color:rgba(251,191,36,.45)}.ffg-kpi.danger{border-color:rgba(251,113,133,.45)}
+.ffg-table td,.ffg-table th{white-space:nowrap}.ffg-table td:first-child,.ffg-table th:first-child{text-align:left}.warranty-bar{min-width:125px}.warranty-bar small{display:block;color:var(--muted);margin-top:4px}.measure-pending{color:var(--muted)}.measure-ok{color:var(--ok)}.measure-bad{color:var(--danger)}
+.ffg-note{display:flex;gap:10px;color:var(--muted);font-size:.78rem}.ffg-pagination{display:flex;justify-content:center;align-items:center;gap:8px}.ffg-pagination a{padding:8px 12px;border:1px solid var(--line);border-radius:10px}
+@media(max-width:1100px){.ffg-filter{grid-template-columns:repeat(2,1fr)}.ffg-kpis{grid-template-columns:repeat(2,1fr)}}@media(max-width:620px){.ffg-hero{align-items:flex-start;flex-direction:column}.ffg-filter,.ffg-kpis{grid-template-columns:1fr}}
+</style>
+<div class="ffg">
+ <section class="surface-card ffg-hero"><div><div class="eyebrow">Fulfillment Guaranteed &middot; BIMA + KPRO Canonical</div><h2>Garansi Pasang Baru</h2><p>Order COMPWORK yang masih berada dalam masa karantina garansi.</p></div><span class="pill">Tanggal acuan {{ target_label }}</span></section>
+ {% if warning %}<div class="flash warning">{{ warning }}</div>{% endif %}
+ <form class="surface-card ffg-filter" method="get">
+  <label>Cari order / WONUM / pelanggan / internet<input name="q" value="{{ search_value }}" placeholder="AO..., WO..., 16240..."></label>
+  <label>Model garansi<select name="warranty_mode"><option value="calendar2" {% if warranty_mode=='calendar2' %}selected{% endif %}>2 bulan kalender</option><option value="days60" {% if warranty_mode=='days60' %}selected{% endif %}>60 hari</option></select></label>
+  <label>Service Area<select name="service_area"><option value="">Semua</option>{% for v in dashboard.service_areas %}<option value="{{ v }}" {% if v==selected_service_area %}selected{% endif %}>{{ v }}</option>{% endfor %}</select></label>
+  <label>STO<select name="sto"><option value="">Semua</option>{% for v in dashboard.stos %}<option value="{{ v }}" {% if v==selected_sto %}selected{% endif %}>{{ v }}</option>{% endfor %}</select></label>
+  <label>Status ukur<select name="measurement_status"><option value="">Semua</option>{% for v in ['BELUM_DIUKUR','ONLINE_SPEC','ONLINE_UNDERSPEC','LOS','ERROR'] %}<option value="{{ v }}" {% if v==selected_measurement %}selected{% endif %}>{{ v|replace('_',' ') }}</option>{% endfor %}</select></label>
+  <button class="primary-btn" type="submit">Terapkan</button>
+  <div class="cat-box">{% for c in ['AO','MO','PDA','INDIBIZ'] %}<label><input type="checkbox" name="category" value="{{ c }}" {% if c in selected_categories %}checked{% endif %}>{{ c }}</label>{% endfor %}</div>
+  <input type="hidden" name="date" value="{{ selected_date_value }}">
+ </form>
+ <section class="ffg-kpis">
+  <article class="ffg-kpi"><span>Garansi aktif</span><strong>{{ dashboard.summary.active or 0 }}</strong></article>
+  <article class="ffg-kpi warn"><span>Berakhir &le; 7 hari</span><strong>{{ dashboard.summary.expiring_7_days or 0 }}</strong></article>
+  <article class="ffg-kpi"><span>No. internet 16240 siap ukur</span><strong>{{ dashboard.summary.internet_ready or 0 }}</strong></article>
+  <article class="ffg-kpi"><span>Online spec</span><strong>{{ dashboard.summary.online_spec or 0 }}</strong></article>
+  <article class="ffg-kpi danger"><span>Underspec / LOS</span><strong>{{ (dashboard.summary.online_underspec or 0) + (dashboard.summary.los or 0) }}</strong></article>
+ </section>
+ <section class="surface-card"><div class="section-heading"><div><div class="eyebrow">Daftar aktif &middot; {{ dashboard.total or 0 }} order</div><h3>Monitoring Karantina Garansi</h3></div><span class="pill">Pengukuran API: menunggu integrasi</span></div>
+  <div class="table-wrap"><table class="dense-table ffg-table"><thead><tr><th>Order / WONUM</th><th>No. Internet</th><th>Kategori</th><th>SA / STO / Area</th><th>Tanggal PS</th><th>Umur PS</th><th>Akhir Garansi</th><th>Sisa</th><th>Status Ukur</th><th>Teknisi</th></tr></thead><tbody>
+  {% for r in dashboard.rows %}<tr><td><strong>{{ r.canonical_order_id }}</strong><br><small>{{ r.work_order_no or '-' }} &middot; {{ r.source }}</small></td><td>{{ r.service_number }}</td><td>{{ 'INDIBIZ' if r.order_prefix|upper=='SC' or r.product|upper=='INDIBIZ' else r.order_prefix|upper }}</td><td>{{ r.service_area }}<br><small>{{ r.sto or '-' }} &middot; {{ r.area or 'Belum termapping' }}</small></td><td>{{ r.ps_at.strftime('%d/%m/%Y %H:%M') if r.ps_at else '-' }}</td><td>{{ r.age_days }} hari</td><td>{{ r.warranty_end.strftime('%d/%m/%Y') }}</td><td class="warranty-bar"><strong>{{ r.remaining_days }} hari</strong><small>{{ 'Segera berakhir' if r.remaining_days <= 7 else 'Aktif' }}</small></td><td class="{% if r.measurement_status=='ONLINE_SPEC' %}measure-ok{% elif r.measurement_status in ['LOS','ONLINE_UNDERSPEC','ERROR'] %}measure-bad{% else %}measure-pending{% endif %}">{{ r.measurement_status|replace('_',' ') }}</td><td>{{ r.technician_name or r.technician_nik or '-' }}</td></tr>
+  {% else %}<tr><td colspan="10">Tidak ada order aktif untuk filter dan model garansi ini.</td></tr>{% endfor %}
+  </tbody></table></div>
+ </section>
+ <div class="ffg-pagination">{% if dashboard.page>1 %}<a href="{{ previous_page_url }}">Sebelumnya</a>{% endif %}<span>Halaman {{ dashboard.page }} / {{ dashboard.page_count }}</span>{% if dashboard.page<dashboard.page_count %}<a href="{{ next_page_url }}">Berikutnya</a>{% endif %}</div>
+ <section class="surface-card ffg-note"><strong>Definisi:</strong><span>PS memakai <code>ps_at</code> canonical dari sumber fresh. Order hilang otomatis dari daftar aktif setelah melewati akhir garansi. Status ukur tidak diisi otomatis sebelum API tersedia.</span></section>
+</div>
+{% endblock %}

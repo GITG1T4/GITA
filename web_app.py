@@ -13,7 +13,7 @@ from datetime import date, datetime, timedelta
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
-from urllib.parse import urlsplit
+from urllib.parse import urlencode, urlsplit
 
 from dotenv import load_dotenv
 from flask import Flask, Response, abort, flash, jsonify, redirect, render_template, request, session, url_for
@@ -3724,6 +3724,55 @@ def performance_dashboard_page() -> str:
         selected_products=products,
         selected_order_categories=order_categories,
         selected_crm_order_types=crm_order_types,
+    )
+
+
+@app.route("/ffg-warranty")
+def ffg_warranty_page() -> str:
+    selected = parse_selected_date(request.args.get("date")) or datetime.now(bot.LOCAL_TIMEZONE)
+    mode = str(request.args.get("warranty_mode") or "calendar2").strip().lower()
+    if mode not in {"calendar2", "days60"}:
+        mode = "calendar2"
+    categories = [value.strip().upper() for value in request.args.getlist("category") if value.strip()]
+    if not categories:
+        categories = ["AO", "MO", "PDA", "INDIBIZ"]
+    try:
+        page_number = max(1, int(request.args.get("page", "1")))
+        per_page = max(10, min(200, int(request.args.get("per_page", "50"))))
+    except ValueError:
+        page_number, per_page = 1, 50
+    dashboard = {"rows": [], "summary": {}, "total": 0, "page": 1, "page_count": 1, "service_areas": [], "stos": []}
+    warning = ""
+    if postgres_store and web_db_read_enabled():
+        try:
+            dashboard = postgres_store.fetch_ffg_warranty_dashboard(
+                as_of=selected.date(), warranty_mode=mode, categories=categories,
+                service_area=str(request.args.get("service_area") or "").strip(),
+                sto=str(request.args.get("sto") or "").strip(),
+                measurement_status=str(request.args.get("measurement_status") or "").strip(),
+                search=str(request.args.get("q") or "").strip(), page=page_number, per_page=per_page,
+            )
+        except Exception as exc:
+            app.logger.warning("Dashboard FFG gagal dibaca: %s", exc, exc_info=True)
+            warning = f"Dashboard FFG belum dapat membaca PostgreSQL: {exc}"
+    page = build_page_context(selected)
+    pagination_args = request.args.to_dict(flat=False)
+    pagination_args.pop("page", None)
+    pagination_base = url_for("ffg_warranty_page")
+
+    def pagination_url(target_page: int) -> str:
+        values = {key: list(value) for key, value in pagination_args.items()}
+        values["page"] = [str(target_page)]
+        return f"{pagination_base}?{urlencode(values, doseq=True)}"
+
+    return render_template(
+        "ffg_warranty.html", **page, dashboard=dashboard, warranty_mode=mode,
+        selected_categories=categories, selected_service_area=str(request.args.get("service_area") or ""),
+        selected_sto=str(request.args.get("sto") or ""),
+        selected_measurement=str(request.args.get("measurement_status") or ""),
+        search_value=str(request.args.get("q") or ""), warning=warning,
+        previous_page_url=pagination_url(max(1, int(dashboard.get("page") or 1) - 1)),
+        next_page_url=pagination_url(int(dashboard.get("page") or 1) + 1),
     )
 
 

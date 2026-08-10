@@ -7206,6 +7206,116 @@ def fetch_bima_kpro_reporting_details(
     }
 
 
+def fetch_ffg_warranty_dashboard(
+    *,
+    as_of: date,
+    warranty_mode: str = "calendar2",
+    categories: list[str] | None = None,
+    service_area: str = "",
+    sto: str = "",
+    measurement_status: str = "",
+    search: str = "",
+    page: int = 1,
+    per_page: int = 50,
+) -> dict[str, Any]:
+    """Active FFG warranty orders based on canonical COMPWORK/PS timestamps."""
+    if not is_read_enabled():
+        return {}
+    mode = str(warranty_mode or "calendar2").lower()
+    if mode not in {"days60", "calendar2"}:
+        mode = "calendar2"
+    safe_page = max(1, int(page or 1))
+    safe_per_page = max(10, min(int(per_page or 50), 200))
+    clean_categories = [
+        str(value).strip().upper() for value in (categories or [])
+        if str(value).strip().upper() not in {"", "ALL", "SEMUA"}
+    ]
+    schema = _schema_name()
+    expiry_sql = "(co.ps_at::date + interval '60 days')::date" if mode == "days60" else "(co.ps_at + interval '2 months')::date"
+    conditions = ["upper(co.final_status) = 'COMPWORK'", "co.ps_at is not null", f"{expiry_sql} >= %s"]
+    params: list[Any] = [as_of]
+    if clean_categories:
+        conditions.append("(case when upper(co.order_prefix)='SC' or upper(co.product)='INDIBIZ' then 'INDIBIZ' else upper(co.order_prefix) end) = any(%s)")
+        params.append(clean_categories)
+    if service_area:
+        conditions.append("upper(co.service_area) = %s")
+        params.append(service_area.upper())
+    if sto:
+        conditions.append("upper(co.sto) = %s")
+        params.append(sto.upper())
+    if measurement_status:
+        conditions.append("coalesce(fm.measurement_status, 'BELUM_DIUKUR') = %s")
+        params.append(measurement_status.upper())
+    if search:
+        conditions.append("(co.canonical_order_id ilike %s or co.work_order_no ilike %s or co.customer ilike %s or coalesce(wo.service_no,'') ilike %s)")
+        term = f"%{search.strip()}%"
+        params.extend([term, term, term, term])
+    where_sql = " and ".join(conditions)
+    base_sql = f"""
+        from {schema}.reporting_canonical_orders co
+        left join lateral (
+            select w.service_no
+            from {schema}.work_orders w
+            where w.order_key in (co.work_order_no, co.sc_order, co.canonical_order_id)
+               or w.wonum = co.work_order_no or w.sc_order = co.sc_order
+            order by w.updated_at desc limit 1
+        ) wo on true
+        left join {schema}.ffg_service_measurements fm
+          on fm.canonical_order_id = co.canonical_order_id
+        where {where_sql}
+    """
+    with _connect() as conn:
+        with conn.cursor() as cur:
+            cur.execute(f"select count(*) {base_sql}", params)
+            total = int(cur.fetchone()[0])
+            cur.execute(
+                f"""select
+                    co.canonical_order_id, co.work_order_no, co.source, co.source_status,
+                    co.service_area, co.sto, co.area, co.order_prefix, co.order_category,
+                    co.product, co.crm_order_type, co.ps_at,
+                    (%s - co.ps_at::date) as age_days,
+                    {expiry_sql} as warranty_end,
+                    ({expiry_sql} - %s) as remaining_days,
+                    co.technician_nik, co.technician_name, co.customer,
+                    coalesce(nullif(wo.service_no,''), '-') as service_number,
+                    coalesce(fm.measurement_status, 'BELUM_DIUKUR') as measurement_status,
+                    fm.measured_at, co.refreshed_at
+                    {base_sql}
+                    order by warranty_end asc, co.ps_at desc
+                    limit %s offset %s""",
+                [as_of, as_of, *params, safe_per_page, (safe_page - 1) * safe_per_page],
+            )
+            columns = [item.name for item in cur.description]
+            rows = [dict(zip(columns, row)) for row in cur.fetchall()]
+            cur.execute(
+                f"""select
+                    count(*) filter (where ({expiry_sql} - %s) between 0 and 7),
+                    count(*) filter (where coalesce(wo.service_no,'') like '16240%'),
+                    count(*) filter (where coalesce(fm.measurement_status,'BELUM_DIUKUR')='ONLINE_SPEC'),
+                    count(*) filter (where coalesce(fm.measurement_status,'BELUM_DIUKUR')='ONLINE_UNDERSPEC'),
+                    count(*) filter (where coalesce(fm.measurement_status,'BELUM_DIUKUR')='LOS'),
+                    max(co.refreshed_at) {base_sql}""",
+                [as_of, *params],
+            )
+            summary_row = cur.fetchone()
+            cur.execute(f"select distinct service_area from {schema}.reporting_canonical_orders where service_area<>'' order by 1")
+            service_areas = [row[0] for row in cur.fetchall()]
+            cur.execute(f"select distinct sto from {schema}.reporting_canonical_orders where sto<>'' order by 1")
+            stos = [row[0] for row in cur.fetchall()]
+    page_count = max(1, (total + safe_per_page - 1) // safe_per_page)
+    return {
+        "rows": rows, "total": total, "page": min(safe_page, page_count),
+        "page_count": page_count, "per_page": safe_per_page,
+        "summary": {
+            "active": total, "expiring_7_days": int(summary_row[0] or 0),
+            "internet_ready": int(summary_row[1] or 0), "online_spec": int(summary_row[2] or 0),
+            "online_underspec": int(summary_row[3] or 0), "los": int(summary_row[4] or 0),
+            "refreshed_at": summary_row[5],
+        },
+        "service_areas": service_areas, "stos": stos,
+    }
+
+
 def fetch_performance_dashboard(
     *,
     start_date: date,
