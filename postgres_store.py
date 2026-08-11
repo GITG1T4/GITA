@@ -7292,21 +7292,23 @@ def fetch_bima_kpro_reporting_details(
 def fetch_ffg_warranty_dashboard(
     *,
     as_of: date,
-    warranty_mode: str = "calendar2",
+    warranty_mode: str = "days60",
     categories: list[str] | None = None,
     service_area: str = "",
     sto: str = "",
     measurement_status: str = "",
     search: str = "",
+    detail_service_area: str = "",
+    detail_sto: str = "",
+    detail_bucket: str = "",
     page: int = 1,
     per_page: int = 50,
 ) -> dict[str, Any]:
     """Active FFG warranty orders based on canonical COMPWORK/PS timestamps."""
     if not is_read_enabled():
         return {}
-    mode = str(warranty_mode or "calendar2").lower()
-    if mode not in {"days60", "calendar2"}:
-        mode = "calendar2"
+    # FFG uses one operational definition only: 60 calendar days from PS.
+    mode = "days60"
     safe_page = max(1, int(page or 1))
     safe_per_page = max(10, min(int(per_page or 50), 200))
     clean_categories = [
@@ -7314,7 +7316,7 @@ def fetch_ffg_warranty_dashboard(
         if str(value).strip().upper() not in {"", "ALL", "SEMUA"}
     ]
     schema = _schema_name()
-    expiry_sql = "(co.ps_at::date + interval '60 days')::date" if mode == "days60" else "(co.ps_at + interval '2 months')::date"
+    expiry_sql = "(co.ps_at::date + interval '60 days')::date"
     conditions = ["upper(co.final_status) = 'COMPWORK'", "co.ps_at is not null", f"{expiry_sql} >= %s"]
     params: list[Any] = [as_of]
     if clean_categories:
@@ -7333,6 +7335,22 @@ def fetch_ffg_warranty_dashboard(
         conditions.append("(co.canonical_order_id ilike %s or co.work_order_no ilike %s or co.customer ilike %s or coalesce(co.service_number,'') ilike %s)")
         term = f"%{search.strip()}%"
         params.extend([term, term, term, term])
+    if detail_service_area:
+        conditions.append("upper(co.service_area) = %s")
+        params.append(detail_service_area.upper())
+    if detail_sto:
+        conditions.append("upper(co.sto) = %s")
+        params.append(detail_sto.upper())
+    bucket_key = str(detail_bucket or "").strip().lower()
+    bucket_condition = {
+        "release_24h": f"({expiry_sql} - %s) = 0",
+        "release_7_days": f"({expiry_sql} - %s) between 1 and 7",
+        "release_1_month": f"({expiry_sql} - %s) between 8 and 30",
+        "new_ps": f"({expiry_sql} - %s) between 31 and 60",
+    }.get(bucket_key)
+    if bucket_condition:
+        conditions.append(bucket_condition)
+        params.append(as_of)
     where_sql = " and ".join(conditions)
     base_sql = f"""
         from {schema}.reporting_canonical_orders co
@@ -7373,20 +7391,92 @@ def fetch_ffg_warranty_dashboard(
                 [as_of, *params],
             )
             summary_row = cur.fetchone()
+            # Hierarchy and KPI data are aggregated once in PostgreSQL. Detail rows
+            # are only rendered when the user drills into a subtotal.
+            hierarchy_conditions = [
+                "upper(co.final_status) = 'COMPWORK'", "co.ps_at is not null",
+                f"{expiry_sql} >= %s",
+            ]
+            hierarchy_params: list[Any] = [as_of]
+            if clean_categories:
+                hierarchy_conditions.append("(case when upper(co.order_prefix)='SC' or upper(co.product)='INDIBIZ' then 'INDIBIZ' else upper(co.order_prefix) end) = any(%s)")
+                hierarchy_params.append(clean_categories)
+            if service_area:
+                hierarchy_conditions.append("upper(co.service_area) = %s")
+                hierarchy_params.append(service_area.upper())
+            if sto:
+                hierarchy_conditions.append("upper(co.sto) = %s")
+                hierarchy_params.append(sto.upper())
+            if measurement_status:
+                hierarchy_conditions.append("coalesce(fm.measurement_status, 'BELUM_DIUKUR') = %s")
+                hierarchy_params.append(measurement_status.upper())
+            hierarchy_where = " and ".join(hierarchy_conditions)
+            cur.execute(
+                f"""select co.service_area, co.sto, count(*) as active,
+                    count(*) filter (where ({expiry_sql} - %s) = 0) as release_24h,
+                    count(*) filter (where ({expiry_sql} - %s) between 1 and 7) as release_7_days,
+                    count(*) filter (where ({expiry_sql} - %s) between 8 and 30) as release_1_month,
+                    count(*) filter (where ({expiry_sql} - %s) between 31 and 60) as new_ps,
+                    count(*) filter (where coalesce(fm.measurement_status,'BELUM_DIUKUR')='ONLINE_SPEC') as online_spec,
+                    count(*) filter (where coalesce(fm.measurement_status,'BELUM_DIUKUR')='ONLINE_UNDERSPEC') as online_underspec,
+                    count(*) filter (where coalesce(fm.measurement_status,'BELUM_DIUKUR')='LOS') as los,
+                    count(*) filter (where coalesce(fm.measurement_status,'BELUM_DIUKUR')='BELUM_DIUKUR') as unmeasured
+                    from {schema}.reporting_canonical_orders co
+                    left join {schema}.ffg_service_measurements fm on fm.canonical_order_id=co.canonical_order_id
+                    where {hierarchy_where}
+                    group by co.service_area, co.sto
+                    order by co.service_area, active desc, co.sto""",
+                [as_of, as_of, as_of, as_of, *hierarchy_params],
+            )
+            hierarchy_columns = [item.name for item in cur.description]
+            hierarchy_leaf = [dict(zip(hierarchy_columns, row)) for row in cur.fetchall()]
             cur.execute(f"select distinct service_area from {schema}.reporting_canonical_orders where service_area<>'' order by 1")
             service_areas = [row[0] for row in cur.fetchall()]
             cur.execute(f"select distinct sto from {schema}.reporting_canonical_orders where sto<>'' order by 1")
             stos = [row[0] for row in cur.fetchall()]
     page_count = max(1, (total + safe_per_page - 1) // safe_per_page)
+    hierarchy_by_sa: dict[str, dict[str, Any]] = {}
+    metric_keys = (
+        "active", "release_24h", "release_7_days", "release_1_month", "new_ps",
+        "online_spec", "online_underspec", "los", "unmeasured",
+    )
+    for leaf in hierarchy_leaf:
+        sa_name = str(leaf.get("service_area") or "BELUM MAPPING")
+        group = hierarchy_by_sa.setdefault(
+            sa_name, {"service_area": sa_name, "stos": [], **{key: 0 for key in metric_keys}},
+        )
+        normalized_leaf = dict(leaf)
+        normalized_leaf["sto"] = str(leaf.get("sto") or "BELUM MAPPING")
+        group["stos"].append(normalized_leaf)
+        for key in metric_keys:
+            group[key] += int(leaf.get(key) or 0)
+    hierarchy = sorted(hierarchy_by_sa.values(), key=lambda item: item["service_area"])
+    sto_totals: dict[str, int] = {}
+    for row in hierarchy_leaf:
+        sto_name = str(row.get("sto") or "BELUM MAPPING")
+        sto_totals[sto_name] = sto_totals.get(sto_name, 0) + int(row.get("active") or 0)
+    detail_active = bool(detail_service_area or detail_sto or bucket_condition or search)
     return {
-        "rows": rows, "total": total, "page": min(safe_page, page_count),
+        "rows": rows if detail_active else [], "total": total if detail_active else 0,
+        "detail_active": detail_active, "page": min(safe_page, page_count),
         "page_count": page_count, "per_page": safe_per_page,
         "summary": {
-            "active": total, "expiring_7_days": int(summary_row[0] or 0),
-            "online_spec": int(summary_row[1] or 0),
-            "online_underspec": int(summary_row[2] or 0), "los": int(summary_row[3] or 0),
+            "active": sum(int(row["active"] or 0) for row in hierarchy_leaf),
+            "release_24h": sum(int(row["release_24h"] or 0) for row in hierarchy_leaf),
+            "release_7_days": sum(int(row["release_7_days"] or 0) for row in hierarchy_leaf),
+            "release_1_month": sum(int(row["release_1_month"] or 0) for row in hierarchy_leaf),
+            "new_ps": sum(int(row["new_ps"] or 0) for row in hierarchy_leaf),
+            "top_stos": sorted(
+                ({"sto": sto_name, "count": count} for sto_name, count in sto_totals.items()),
+                key=lambda item: (-item["count"], item["sto"]),
+            )[:3],
+            "online_spec": sum(int(row["online_spec"] or 0) for row in hierarchy_leaf),
+            "online_underspec": sum(int(row["online_underspec"] or 0) for row in hierarchy_leaf),
+            "los": sum(int(row["los"] or 0) for row in hierarchy_leaf),
+            "unmeasured": sum(int(row["unmeasured"] or 0) for row in hierarchy_leaf),
             "refreshed_at": summary_row[4],
         },
+        "hierarchy": hierarchy,
         "service_areas": service_areas, "stos": stos,
     }
 

@@ -3730,9 +3730,7 @@ def performance_dashboard_page() -> str:
 @app.route("/ffg-warranty")
 def ffg_warranty_page() -> str:
     selected = parse_selected_date(request.args.get("date")) or datetime.now(bot.LOCAL_TIMEZONE)
-    mode = str(request.args.get("warranty_mode") or "calendar2").strip().lower()
-    if mode not in {"calendar2", "days60"}:
-        mode = "calendar2"
+    mode = "days60"
     categories = [value.strip().upper() for value in request.args.getlist("category") if value.strip()]
     if not categories:
         categories = ["AO", "MO", "PDA", "INDIBIZ"]
@@ -3751,6 +3749,9 @@ def ffg_warranty_page() -> str:
                 sto=str(request.args.get("sto") or "").strip(),
                 measurement_status=str(request.args.get("measurement_status") or "").strip(),
                 search=str(request.args.get("q") or "").strip(), page=page_number, per_page=per_page,
+                detail_service_area=str(request.args.get("detail_service_area") or "").strip(),
+                detail_sto=str(request.args.get("detail_sto") or "").strip(),
+                detail_bucket=str(request.args.get("detail_bucket") or "").strip(),
             )
         except Exception as exc:
             app.logger.warning("Dashboard FFG gagal dibaca: %s", exc, exc_info=True)
@@ -3765,12 +3766,34 @@ def ffg_warranty_page() -> str:
         values["page"] = [str(target_page)]
         return f"{pagination_base}?{urlencode(values, doseq=True)}"
 
+    def drill_url(service_area: str = "", sto: str = "", bucket: str = "") -> str:
+        values = {key: list(value) for key, value in request.args.to_dict(flat=False).items()}
+        values.pop("page", None)
+        values["date"] = [selected.strftime("%Y-%m-%d")]
+        if service_area:
+            values["detail_service_area"] = [service_area]
+        else:
+            values.pop("detail_service_area", None)
+        if sto:
+            values["detail_sto"] = [sto]
+        else:
+            values.pop("detail_sto", None)
+        if bucket:
+            values["detail_bucket"] = [bucket]
+        else:
+            values.pop("detail_bucket", None)
+        return f"{pagination_base}?{urlencode(values, doseq=True)}#ffg-detail"
+
     return render_template(
         "ffg_warranty.html", **page, dashboard=dashboard, warranty_mode=mode,
         selected_categories=categories, selected_service_area=str(request.args.get("service_area") or ""),
         selected_sto=str(request.args.get("sto") or ""),
         selected_measurement=str(request.args.get("measurement_status") or ""),
         search_value=str(request.args.get("q") or ""), warning=warning,
+        selected_detail_service_area=str(request.args.get("detail_service_area") or ""),
+        selected_detail_sto=str(request.args.get("detail_sto") or ""),
+        selected_detail_bucket=str(request.args.get("detail_bucket") or ""),
+        drill_url=drill_url,
         previous_page_url=pagination_url(max(1, int(dashboard.get("page") or 1) - 1)),
         next_page_url=pagination_url(int(dashboard.get("page") or 1) + 1),
     )
