@@ -22,7 +22,8 @@ class FfgCanonicalServiceNumberTests(unittest.TestCase):
         self.assertNotIn("No. internet valid", template)
         self.assertIn("repeat(6,minmax(0,1fr))", template)
         self.assertIn("Rilis &lt;24 jam", template)
-        self.assertIn("r.remaining_days==0", template)
+        self.assertIn("Number(row.remaining_days) === 0", template)
+        self.assertIn("ffg-modal-excel", template)
         self.assertNotIn("2 bulan kalender", template)
 
 

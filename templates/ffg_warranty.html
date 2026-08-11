@@ -6,11 +6,11 @@
 .ffg-filter{position:relative;z-index:20;display:grid;grid-template-columns:1.2fr repeat(3,minmax(130px,1fr)) auto;gap:9px;align-items:end}.ffg-filter label{display:grid;gap:5px;color:var(--muted);font-size:.72rem;font-weight:800}.ffg-filter input,.ffg-filter select{width:100%;min-height:42px}
 .cat-box{display:flex;gap:10px;flex-wrap:wrap;padding:10px 12px;border:1px solid var(--line);border-radius:12px;background:rgba(10,24,38,.82)}.cat-box label{display:flex;align-items:center;gap:5px;color:var(--ink)}
 .ffg-kpis{display:grid;grid-template-columns:repeat(6,minmax(0,1fr));gap:10px}.ffg-kpi{padding:16px;border:1px solid var(--line);border-radius:16px;background:rgba(8,24,38,.9)}.ffg-kpi span{display:block;color:var(--muted);font-size:.74rem}.ffg-kpi strong{display:block;margin-top:8px;font-size:1.8rem}.ffg-kpi small{display:block;margin-top:5px;color:var(--muted);font-size:.68rem}.ffg-kpi.warn{border-color:rgba(251,191,36,.45)}.ffg-kpi.danger{border-color:rgba(251,113,133,.45)}
-.ffg-kpi a{color:inherit;text-decoration:none}.ffg-top-sto{display:flex;gap:5px;flex-wrap:wrap;margin-top:8px}.ffg-top-sto a{font-size:.68rem;padding:4px 7px;border:1px solid var(--line);border-radius:999px;color:var(--cyan)}
-.ffg-summary th,.ffg-summary td{text-align:center;white-space:nowrap}.ffg-summary th:first-child,.ffg-summary td:first-child{text-align:left}.ffg-sa-row{background:rgba(10,55,72,.45);font-weight:800}.ffg-sto-row td:first-child{padding-left:38px}.ffg-count{color:var(--cyan);text-decoration:underline;text-underline-offset:3px}.ffg-zero{color:var(--muted)}
-.ffg-toggle{display:inline-flex;align-items:center;gap:8px;padding:3px 5px;border:0;background:transparent;color:inherit;font:inherit;font-weight:inherit;cursor:pointer}.ffg-toggle:hover,.ffg-toggle:focus-visible{color:var(--cyan);outline:none}.ffg-toggle-icon{display:inline-block;width:14px;color:var(--cyan);text-align:center}.ffg-row-hidden{display:none}
+.ffg-detail-trigger{border:0;background:transparent;color:inherit;font:inherit;text-align:inherit;cursor:pointer;padding:0}.ffg-kpi>.ffg-detail-trigger{display:block;width:100%}.ffg-top-sto{display:flex;gap:5px;flex-wrap:wrap;margin-top:8px}.ffg-top-sto button{font-size:.68rem;padding:4px 7px;border:1px solid var(--line);border-radius:999px;color:var(--cyan)}
+.ffg-summary th,.ffg-summary td{text-align:center;white-space:nowrap}.ffg-summary th:first-child,.ffg-summary td:first-child{text-align:left}.ffg-sa-row{background:rgba(10,55,72,.45);font-weight:800}.ffg-count{color:var(--cyan);text-decoration:underline;text-underline-offset:3px}.ffg-zero{color:var(--muted)}
+.ffg-scope-trigger{display:inline-flex;align-items:center;gap:8px;color:var(--ink);font-weight:800}.ffg-scope-trigger::before{content:'\25A3';color:var(--cyan)}.ffg-scope-trigger:hover,.ffg-scope-trigger:focus-visible{color:var(--cyan);outline:none}
 .ffg-table td,.ffg-table th{white-space:nowrap}.ffg-table td:first-child,.ffg-table th:first-child{text-align:left}.warranty-bar{min-width:125px}.warranty-bar small{display:block;color:var(--muted);margin-top:4px}.measure-pending{color:var(--muted)}.measure-ok{color:var(--ok)}.measure-bad{color:var(--danger)}
-.ffg-note{display:flex;gap:10px;color:var(--muted);font-size:.78rem}.ffg-pagination{display:flex;justify-content:center;align-items:center;gap:8px}.ffg-pagination a{padding:8px 12px;border:1px solid var(--line);border-radius:10px}
+.ffg-note{display:flex;gap:10px;color:var(--muted);font-size:.78rem}.ffg-modal[hidden]{display:none}.ffg-modal{position:fixed;inset:0;z-index:1400;display:grid;place-items:center;padding:18px;background:rgba(1,8,15,.82);backdrop-filter:blur(5px)}.ffg-modal-card{width:min(1480px,97vw);max-height:92vh;display:flex;flex-direction:column;border:1px solid var(--line);border-radius:20px;background:#071522;box-shadow:0 24px 80px rgba(0,0,0,.55)}.ffg-modal-head,.ffg-modal-foot{display:flex;justify-content:space-between;align-items:center;gap:12px;padding:16px 18px}.ffg-modal-head{border-bottom:1px solid var(--line)}.ffg-modal-head h3{margin:3px 0}.ffg-modal-actions{display:flex;gap:8px}.ffg-modal-scroll{overflow:auto;padding:0 18px}.ffg-modal-foot{border-top:1px solid var(--line)}.ffg-modal-close,.ffg-modal-page{border:1px solid var(--line);border-radius:10px;padding:8px 12px;background:transparent;color:var(--ink);cursor:pointer}.ffg-modal-page:disabled{opacity:.4;cursor:not-allowed}.ffg-loading{padding:35px;text-align:center;color:var(--muted)}
 @media(max-width:1100px){.ffg-filter{grid-template-columns:repeat(2,1fr)}.ffg-kpis{grid-template-columns:repeat(2,1fr)}}@media(max-width:620px){.ffg-hero{align-items:flex-start;flex-direction:column}.ffg-filter,.ffg-kpis{grid-template-columns:1fr}}
 </style>
 <div class="ffg">
@@ -26,62 +26,157 @@
   <input type="hidden" name="date" value="{{ selected_date_value }}">
  </form>
  <section class="ffg-kpis">
-  <article class="ffg-kpi"><span>Garansi aktif</span><strong>{{ dashboard.summary.active or 0 }}</strong></article>
-  <article class="ffg-kpi"><span>Top 3 STO Karantina</span><strong>{{ dashboard.summary.active or 0 }}</strong><div class="ffg-top-sto">{% for item in dashboard.summary.top_stos or [] %}<a href="{{ drill_url('', item.sto, '') }}">{{ item.sto }}: {{ item.count }}</a>{% endfor %}</div></article>
-  <article class="ffg-kpi"><a href="{{ drill_url('', '', 'new_ps') }}"><span>Baru PS</span><strong>{{ dashboard.summary.new_ps or 0 }}</strong><small>Sisa 31–60 hari</small></a></article>
-  <article class="ffg-kpi"><a href="{{ drill_url('', '', 'release_1_month') }}"><span>Rilis &lt;1 bulan</span><strong>{{ dashboard.summary.release_1_month or 0 }}</strong><small>Sisa 8–30 hari</small></a></article>
-  <article class="ffg-kpi warn"><a href="{{ drill_url('', '', 'release_7_days') }}"><span>Rilis &le;7 hari</span><strong>{{ dashboard.summary.release_7_days or 0 }}</strong><small>Sisa 1–7 hari</small></a></article>
-  <article class="ffg-kpi warn"><a href="{{ drill_url('', '', 'release_24h') }}"><span>Rilis &lt;24 jam</span><strong>{{ dashboard.summary.release_24h or 0 }}</strong><small>Hari terakhir karantina</small></a></article>
+  <article class="ffg-kpi"><button class="ffg-detail-trigger" type="button" data-ffg-metric="active"><span>Garansi aktif</span><strong>{{ dashboard.summary.active or 0 }}</strong></button></article>
+  <article class="ffg-kpi"><button class="ffg-detail-trigger" type="button" data-ffg-metric="active"><span>Top 3 STO Karantina</span><strong>{{ dashboard.summary.active or 0 }}</strong></button><div class="ffg-top-sto">{% for item in dashboard.summary.top_stos or [] %}<button class="ffg-detail-trigger" type="button" data-ffg-metric="active" data-ffg-sto="{{ item.sto }}">{{ item.sto }}: {{ item.count }}</button>{% endfor %}</div></article>
+  <article class="ffg-kpi"><button class="ffg-detail-trigger" type="button" data-ffg-metric="new_ps"><span>Baru PS</span><strong>{{ dashboard.summary.new_ps or 0 }}</strong><small>Sisa 31–60 hari</small></button></article>
+  <article class="ffg-kpi"><button class="ffg-detail-trigger" type="button" data-ffg-metric="release_1_month"><span>Rilis &lt;1 bulan</span><strong>{{ dashboard.summary.release_1_month or 0 }}</strong><small>Sisa 8–30 hari</small></button></article>
+  <article class="ffg-kpi warn"><button class="ffg-detail-trigger" type="button" data-ffg-metric="release_7_days"><span>Rilis &le;7 hari</span><strong>{{ dashboard.summary.release_7_days or 0 }}</strong><small>Sisa 1–7 hari</small></button></article>
+  <article class="ffg-kpi warn"><button class="ffg-detail-trigger" type="button" data-ffg-metric="release_24h"><span>Rilis &lt;24 jam</span><strong>{{ dashboard.summary.release_24h or 0 }}</strong><small>Hari terakhir karantina</small></button></article>
  </section>
- <section class="surface-card"><div class="section-heading"><div><div class="eyebrow">Ringkasan FFG &middot; Model tetap 60 hari</div><h3>Karantina per Branch, SA &amp; STO</h3></div><span class="pill">Klik angka untuk detail</span></div>
-  <div class="table-wrap"><table class="dense-table ffg-summary"><thead><tr><th>Branch / SA / STO</th><th>Garansi aktif</th><th>Baru PS</th><th>Rilis &lt;1 bulan</th><th>Rilis &le;7 hari</th><th>Rilis &lt;24 jam</th><th>Online spec</th><th>Underspec</th><th>LOS</th><th>Belum diukur</th></tr></thead><tbody>
-   <tr class="ffg-sa-row"><td><button class="ffg-toggle" type="button" data-ffg-toggle="branch" aria-expanded="true"><span class="ffg-toggle-icon" aria-hidden="true">▼</span>BRANCH PALANGKARAYA</button></td>{% for key in ['active','new_ps','release_1_month','release_7_days','release_24h','online_spec','online_underspec','los','unmeasured'] %}<td>{{ dashboard.summary[key] or 0 }}</td>{% endfor %}</tr>
+ <section class="surface-card"><div class="section-heading"><div><div class="eyebrow">Ringkasan FFG &middot; Model tetap 60 hari</div><h3>Karantina per Branch &amp; SA</h3></div><span class="pill">Klik nama atau angka untuk detail &amp; Excel</span></div>
+  <div class="table-wrap"><table class="dense-table ffg-summary"><thead><tr><th>Branch / SA</th><th>Garansi aktif</th><th>Baru PS</th><th>Rilis &lt;1 bulan</th><th>Rilis &le;7 hari</th><th>Rilis &lt;24 jam</th><th>Online spec</th><th>Underspec</th><th>LOS</th><th>Belum diukur</th></tr></thead><tbody>
+   <tr class="ffg-sa-row"><td><button class="ffg-detail-trigger ffg-scope-trigger" type="button" data-ffg-metric="active">BRANCH PALANGKARAYA</button></td>{% for key in ['active','new_ps','release_1_month','release_7_days','release_24h','online_spec','online_underspec','los','unmeasured'] %}<td>{% if dashboard.summary[key] %}<button class="ffg-detail-trigger ffg-count" type="button" data-ffg-metric="{{ key }}">{{ dashboard.summary[key] }}</button>{% else %}<span class="ffg-zero">0</span>{% endif %}</td>{% endfor %}</tr>
    {% for sa in dashboard.hierarchy or [] %}
-   {% set sa_index = loop.index %}
-   <tr class="ffg-sa-row" data-ffg-branch-child><td><button class="ffg-toggle" type="button" data-ffg-toggle="sa" data-ffg-sa="{{ sa_index }}" aria-expanded="true"><span class="ffg-toggle-icon" aria-hidden="true">▼</span>{{ sa.service_area }}</button></td>{% for key in ['active','new_ps','release_1_month','release_7_days','release_24h','online_spec','online_underspec','los','unmeasured'] %}<td>{% if sa[key] %}<a class="ffg-count" href="{{ drill_url(sa.service_area, '', '') }}">{{ sa[key] }}</a>{% else %}<span class="ffg-zero">0</span>{% endif %}</td>{% endfor %}</tr>
-   {% for row in sa.stos %}<tr class="ffg-sto-row" data-ffg-branch-child data-ffg-sa-child="{{ sa_index }}"><td>↳ {{ row.sto }}</td>{% for key in ['active','new_ps','release_1_month','release_7_days','release_24h','online_spec','online_underspec','los','unmeasured'] %}<td>{% if row[key] %}<a class="ffg-count" href="{{ drill_url(sa.service_area, row.sto, '') }}">{{ row[key] }}</a>{% else %}<span class="ffg-zero">0</span>{% endif %}</td>{% endfor %}</tr>{% endfor %}
+   <tr class="ffg-sa-row"><td><button class="ffg-detail-trigger ffg-scope-trigger" type="button" data-ffg-metric="active" data-ffg-service-area="{{ sa.service_area }}">{{ sa.service_area }}</button></td>{% for key in ['active','new_ps','release_1_month','release_7_days','release_24h','online_spec','online_underspec','los','unmeasured'] %}<td>{% if sa[key] %}<button class="ffg-detail-trigger ffg-count" type="button" data-ffg-metric="{{ key }}" data-ffg-service-area="{{ sa.service_area }}">{{ sa[key] }}</button>{% else %}<span class="ffg-zero">0</span>{% endif %}</td>{% endfor %}</tr>
    {% endfor %}
   </tbody></table></div>
  </section>
- {% if dashboard.detail_active %}<section class="surface-card" id="ffg-detail"><div class="section-heading"><div><div class="eyebrow">Drill-down &middot; {{ dashboard.total or 0 }} order</div><h3>Detail Order Garansi</h3></div><a class="pill" href="{{ url_for('ffg_warranty_page', date=selected_date_value) }}">Tutup detail</a></div>
-  <div class="table-wrap"><table class="dense-table ffg-table"><thead><tr><th>Order / WONUM</th><th>No. Internet</th><th>Kategori</th><th>SA / STO / Area</th><th>Tanggal PS</th><th>Umur PS</th><th>Akhir Garansi</th><th>Sisa</th><th>Status Ukur</th><th>Teknisi</th></tr></thead><tbody>
-  {% for r in dashboard.rows %}<tr><td><strong>{{ r.canonical_order_id }}</strong><br><small>{{ r.work_order_no or '-' }} &middot; {{ r.source }}</small></td><td>{{ r.service_number }}</td><td>{{ 'INDIBIZ' if r.order_prefix|upper=='SC' or r.product|upper=='INDIBIZ' else r.order_prefix|upper }}</td><td>{{ r.service_area }}<br><small>{{ r.sto or '-' }} &middot; {{ r.area or 'Belum termapping' }}</small></td><td>{{ r.ps_at.strftime('%d/%m/%Y %H:%M') if r.ps_at else '-' }}</td><td>{{ r.age_days }} hari</td><td>{{ r.warranty_end.strftime('%d/%m/%Y') }}</td><td class="warranty-bar"><strong>{% if r.remaining_days==0 %}Rilis &lt;24 jam{% else %}{{ r.remaining_days }} hari{% endif %}</strong><small>{% if r.remaining_days==0 %}Hari terakhir karantina{% elif r.remaining_days<=7 %}Rilis ≤7 hari{% elif r.remaining_days<=30 %}Rilis &lt;1 bulan{% else %}Baru PS{% endif %}</small></td><td class="{% if r.measurement_status=='ONLINE_SPEC' %}measure-ok{% elif r.measurement_status in ['LOS','ONLINE_UNDERSPEC','ERROR'] %}measure-bad{% else %}measure-pending{% endif %}">{{ r.measurement_status|replace('_',' ') }}</td><td>{{ r.technician_name or r.technician_nik or '-' }}</td></tr>
-  {% else %}<tr><td colspan="10">Tidak ada order aktif untuk filter dan model garansi ini.</td></tr>{% endfor %}
-  </tbody></table></div>
- </section>
- <div class="ffg-pagination">{% if dashboard.page>1 %}<a href="{{ previous_page_url }}">Sebelumnya</a>{% endif %}<span>Halaman {{ dashboard.page }} / {{ dashboard.page_count }}</span>{% if dashboard.page<dashboard.page_count %}<a href="{{ next_page_url }}">Berikutnya</a>{% endif %}</div>
- {% endif %}
  <section class="surface-card ffg-note"><strong>Definisi:</strong><span>Garansi tetap 60 hari dari <code>ps_at</code> canonical sumber fresh. Sisa 0 ditampilkan sebagai Rilis &lt;24 jam dan tetap aktif sampai akhir hari. Order keluar otomatis pada hari berikutnya.</span></section>
+</div>
+<div class="ffg-modal" id="ffg-detail-modal" hidden>
+ <section class="ffg-modal-card" role="dialog" aria-modal="true" aria-labelledby="ffg-modal-title">
+  <header class="ffg-modal-head"><div><div class="eyebrow" id="ffg-modal-scope">Detail FFG</div><h3 id="ffg-modal-title">Detail Order Garansi</h3></div><div class="ffg-modal-actions"><a class="primary-btn" id="ffg-modal-excel" href="#">Download Excel</a><button class="ffg-modal-close" id="ffg-modal-close" type="button">Tutup</button></div></header>
+  <div class="ffg-loading" id="ffg-modal-loading">Memuat detail order...</div>
+  <div class="ffg-modal-scroll"><table class="dense-table ffg-table" id="ffg-modal-table" hidden><thead><tr><th>Order / WONUM</th><th>No. Internet</th><th>Kategori</th><th>SA / STO / Area</th><th>Tanggal PS</th><th>Umur PS</th><th>Akhir Garansi</th><th>Sisa</th><th>Status Ukur</th><th>Teknisi</th></tr></thead><tbody id="ffg-modal-body"></tbody></table></div>
+  <footer class="ffg-modal-foot"><button class="ffg-modal-page" id="ffg-modal-prev" type="button">Sebelumnya</button><span id="ffg-modal-page-info">Halaman 1 / 1</span><button class="ffg-modal-page" id="ffg-modal-next" type="button">Berikutnya</button></footer>
+ </section>
 </div>
 <script>
 (() => {
- const setToggleState = (button, expanded) => {
-  button.setAttribute('aria-expanded', expanded ? 'true' : 'false');
-  const icon = button.querySelector('.ffg-toggle-icon');
-  if (icon) icon.textContent = expanded ? '▼' : '▶';
+ const modal = document.getElementById('ffg-detail-modal');
+ const modalCard = modal && modal.querySelector('.ffg-modal-card');
+ const closeButton = document.getElementById('ffg-modal-close');
+ const loading = document.getElementById('ffg-modal-loading');
+ const table = document.getElementById('ffg-modal-table');
+ const tableBody = document.getElementById('ffg-modal-body');
+ const title = document.getElementById('ffg-modal-title');
+ const scopeLabel = document.getElementById('ffg-modal-scope');
+ const excelLink = document.getElementById('ffg-modal-excel');
+ const prevButton = document.getElementById('ffg-modal-prev');
+ const nextButton = document.getElementById('ffg-modal-next');
+ const pageInfo = document.getElementById('ffg-modal-page-info');
+ const detailsEndpoint = {{ url_for('ffg_warranty_details')|tojson }};
+ const excelEndpoint = {{ url_for('ffg_warranty_details_excel')|tojson }};
+ const metricLabels = {
+  active: 'Garansi aktif', new_ps: 'Baru PS', release_1_month: 'Rilis <1 bulan',
+  release_7_days: 'Rilis ≤7 hari', release_24h: 'Rilis <24 jam',
+  online_spec: 'Online spec', online_underspec: 'Online underspec',
+  los: 'LOS', unmeasured: 'Belum diukur'
  };
- const setHidden = (row, hidden) => row.classList.toggle('ffg-row-hidden', hidden);
+ let detailState = { page: 1, pageCount: 1, metric: 'active', serviceArea: '', sto: '' };
 
- document.querySelectorAll('[data-ffg-toggle="sa"]').forEach((button) => {
-  button.addEventListener('click', () => {
-   const expanded = button.getAttribute('aria-expanded') === 'true';
-   document.querySelectorAll(`[data-ffg-sa-child="${button.dataset.ffgSa}"]`).forEach((row) => setHidden(row, expanded));
-   setToggleState(button, !expanded);
-  });
- });
-
- const branchButton = document.querySelector('[data-ffg-toggle="branch"]');
- if (branchButton) branchButton.addEventListener('click', () => {
-  const expanded = branchButton.getAttribute('aria-expanded') === 'true';
-  document.querySelectorAll('[data-ffg-branch-child]').forEach((row) => setHidden(row, expanded));
-  setToggleState(branchButton, !expanded);
-  if (!expanded) {
-   document.querySelectorAll('[data-ffg-toggle="sa"]').forEach((button) => {
-    const saExpanded = button.getAttribute('aria-expanded') === 'true';
-    document.querySelectorAll(`[data-ffg-sa-child="${button.dataset.ffgSa}"]`).forEach((row) => setHidden(row, !saExpanded));
-   });
+ const buildDetailParams = (includePage = true) => {
+  const params = new URLSearchParams(window.location.search);
+  ['page', 'per_page', 'detail_service_area', 'detail_sto', 'detail_bucket'].forEach((key) => params.delete(key));
+  params.set('metric', detailState.metric);
+  if (detailState.serviceArea) params.set('detail_service_area', detailState.serviceArea);
+  else params.delete('detail_service_area');
+  if (detailState.sto) params.set('detail_sto', detailState.sto);
+  else params.delete('detail_sto');
+  if (includePage) {
+   params.set('page', String(detailState.page));
+   params.set('per_page', '10');
   }
- });
+  return params;
+ };
+
+ const setText = (cell, value, fallback = '-') => {
+  cell.textContent = value === null || value === undefined || value === '' ? fallback : String(value);
+ };
+ const formatDateTime = (value) => {
+  if (!value) return '-';
+  const parsed = new Date(value);
+  return Number.isNaN(parsed.getTime()) ? String(value) : new Intl.DateTimeFormat('id-ID', {
+   day: '2-digit', month: '2-digit', year: 'numeric', hour: '2-digit', minute: '2-digit', hour12: false,
+   timeZone: 'Asia/Jakarta'
+  }).format(parsed).replace(',', '');
+ };
+ const appendLines = (cell, values) => {
+  values.filter((value) => value !== null && value !== undefined && value !== '').forEach((value, index) => {
+   if (index) cell.appendChild(document.createElement('br'));
+   cell.appendChild(document.createTextNode(String(value)));
+  });
+  if (!cell.textContent) cell.textContent = '-';
+ };
+ const renderRows = (rows) => {
+  tableBody.replaceChildren();
+  rows.forEach((row) => {
+   const tr = document.createElement('tr');
+   const cells = Array.from({ length: 10 }, () => tr.appendChild(document.createElement('td')));
+   appendLines(cells[0], [row.canonical_order_id, row.work_order_no]);
+   setText(cells[1], row.service_number);
+   setText(cells[2], String(row.order_prefix || '').toUpperCase() === 'SC' || String(row.product || '').toUpperCase() === 'INDIBIZ' ? 'INDIBIZ' : row.order_prefix);
+   appendLines(cells[3], [row.service_area, row.sto, row.area]);
+   setText(cells[4], formatDateTime(row.ps_at));
+   setText(cells[5], row.age_days === null || row.age_days === undefined ? '-' : `${row.age_days} hari`);
+   setText(cells[6], formatDateTime(row.warranty_end).split(' ')[0]);
+   setText(cells[7], Number(row.remaining_days) === 0 ? 'Rilis <24 jam' : `${row.remaining_days} hari`);
+   setText(cells[8], String(row.measurement_status || 'BELUM_DIUKUR').replaceAll('_', ' '));
+   appendLines(cells[9], [row.technician_name, row.technician_nik]);
+   tableBody.appendChild(tr);
+  });
+ };
+
+ const loadDetail = async () => {
+  loading.hidden = false;
+  loading.textContent = 'Memuat detail order...';
+  table.hidden = true;
+  prevButton.disabled = true;
+  nextButton.disabled = true;
+  excelLink.href = `${excelEndpoint}?${buildDetailParams(false).toString()}`;
+  try {
+   const response = await fetch(`${detailsEndpoint}?${buildDetailParams(true).toString()}`, { headers: { Accept: 'application/json' } });
+   const payload = await response.json();
+   if (!response.ok || !payload.ok) throw new Error(payload.error || `HTTP ${response.status}`);
+   detailState.page = Number(payload.page || 1);
+   detailState.pageCount = Number(payload.page_count || 1);
+   renderRows(payload.rows || []);
+   loading.hidden = (payload.rows || []).length > 0;
+   if (!(payload.rows || []).length) loading.textContent = 'Tidak ada order pada lingkup ini.';
+   table.hidden = !(payload.rows || []).length;
+   pageInfo.textContent = `Halaman ${detailState.page} / ${detailState.pageCount} · ${payload.total || 0} order`;
+   prevButton.disabled = detailState.page <= 1;
+   nextButton.disabled = detailState.page >= detailState.pageCount;
+  } catch (error) {
+   loading.hidden = false;
+   loading.textContent = `Gagal memuat detail: ${error.message}`;
+   pageInfo.textContent = 'Halaman 1 / 1';
+  }
+ };
+
+ const openDetail = (button) => {
+  detailState = {
+   page: 1, pageCount: 1, metric: button.dataset.ffgMetric || 'active',
+   serviceArea: button.dataset.ffgServiceArea || '', sto: button.dataset.ffgSto || ''
+  };
+  const scope = [detailState.serviceArea || 'BRANCH PALANGKARAYA', detailState.sto].filter(Boolean).join(' · ');
+  title.textContent = `Detail ${metricLabels[detailState.metric] || 'FFG'}`;
+  scopeLabel.textContent = scope;
+  modal.hidden = false;
+  document.body.style.overflow = 'hidden';
+  loadDetail();
+ };
+ const closeDetail = () => {
+  modal.hidden = true;
+  document.body.style.overflow = '';
+ };
+ document.querySelectorAll('.ffg-detail-trigger').forEach((button) => button.addEventListener('click', () => openDetail(button)));
+ closeButton.addEventListener('click', closeDetail);
+ modal.addEventListener('click', (event) => { if (event.target === modal) closeDetail(); });
+ modalCard.addEventListener('click', (event) => event.stopPropagation());
+ document.addEventListener('keydown', (event) => { if (event.key === 'Escape' && !modal.hidden) closeDetail(); });
+ prevButton.addEventListener('click', () => { if (detailState.page > 1) { detailState.page -= 1; loadDetail(); } });
+ nextButton.addEventListener('click', () => { if (detailState.page < detailState.pageCount) { detailState.page += 1; loadDetail(); } });
 })();
 </script>
 {% endblock %}
