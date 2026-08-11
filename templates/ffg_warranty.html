@@ -8,6 +8,7 @@
 .ffg-kpis{display:grid;grid-template-columns:repeat(6,minmax(0,1fr));gap:10px}.ffg-kpi{padding:16px;border:1px solid var(--line);border-radius:16px;background:rgba(8,24,38,.9)}.ffg-kpi span{display:block;color:var(--muted);font-size:.74rem}.ffg-kpi strong{display:block;margin-top:8px;font-size:1.8rem}.ffg-kpi small{display:block;margin-top:5px;color:var(--muted);font-size:.68rem}.ffg-kpi.warn{border-color:rgba(251,191,36,.45)}.ffg-kpi.danger{border-color:rgba(251,113,133,.45)}
 .ffg-kpi a{color:inherit;text-decoration:none}.ffg-top-sto{display:flex;gap:5px;flex-wrap:wrap;margin-top:8px}.ffg-top-sto a{font-size:.68rem;padding:4px 7px;border:1px solid var(--line);border-radius:999px;color:var(--cyan)}
 .ffg-summary th,.ffg-summary td{text-align:center;white-space:nowrap}.ffg-summary th:first-child,.ffg-summary td:first-child{text-align:left}.ffg-sa-row{background:rgba(10,55,72,.45);font-weight:800}.ffg-sto-row td:first-child{padding-left:38px}.ffg-count{color:var(--cyan);text-decoration:underline;text-underline-offset:3px}.ffg-zero{color:var(--muted)}
+.ffg-toggle{display:inline-flex;align-items:center;gap:8px;padding:3px 5px;border:0;background:transparent;color:inherit;font:inherit;font-weight:inherit;cursor:pointer}.ffg-toggle:hover,.ffg-toggle:focus-visible{color:var(--cyan);outline:none}.ffg-toggle-icon{display:inline-block;width:14px;color:var(--cyan);text-align:center}.ffg-row-hidden{display:none}
 .ffg-table td,.ffg-table th{white-space:nowrap}.ffg-table td:first-child,.ffg-table th:first-child{text-align:left}.warranty-bar{min-width:125px}.warranty-bar small{display:block;color:var(--muted);margin-top:4px}.measure-pending{color:var(--muted)}.measure-ok{color:var(--ok)}.measure-bad{color:var(--danger)}
 .ffg-note{display:flex;gap:10px;color:var(--muted);font-size:.78rem}.ffg-pagination{display:flex;justify-content:center;align-items:center;gap:8px}.ffg-pagination a{padding:8px 12px;border:1px solid var(--line);border-radius:10px}
 @media(max-width:1100px){.ffg-filter{grid-template-columns:repeat(2,1fr)}.ffg-kpis{grid-template-columns:repeat(2,1fr)}}@media(max-width:620px){.ffg-hero{align-items:flex-start;flex-direction:column}.ffg-filter,.ffg-kpis{grid-template-columns:1fr}}
@@ -34,10 +35,11 @@
  </section>
  <section class="surface-card"><div class="section-heading"><div><div class="eyebrow">Ringkasan FFG &middot; Model tetap 60 hari</div><h3>Karantina per Branch, SA &amp; STO</h3></div><span class="pill">Klik angka untuk detail</span></div>
   <div class="table-wrap"><table class="dense-table ffg-summary"><thead><tr><th>Branch / SA / STO</th><th>Garansi aktif</th><th>Baru PS</th><th>Rilis &lt;1 bulan</th><th>Rilis &le;7 hari</th><th>Rilis &lt;24 jam</th><th>Online spec</th><th>Underspec</th><th>LOS</th><th>Belum diukur</th></tr></thead><tbody>
-   <tr class="ffg-sa-row"><td>BRANCH PALANGKARAYA</td>{% for key in ['active','new_ps','release_1_month','release_7_days','release_24h','online_spec','online_underspec','los','unmeasured'] %}<td>{{ dashboard.summary[key] or 0 }}</td>{% endfor %}</tr>
+   <tr class="ffg-sa-row"><td><button class="ffg-toggle" type="button" data-ffg-toggle="branch" aria-expanded="true"><span class="ffg-toggle-icon" aria-hidden="true">▼</span>BRANCH PALANGKARAYA</button></td>{% for key in ['active','new_ps','release_1_month','release_7_days','release_24h','online_spec','online_underspec','los','unmeasured'] %}<td>{{ dashboard.summary[key] or 0 }}</td>{% endfor %}</tr>
    {% for sa in dashboard.hierarchy or [] %}
-   <tr class="ffg-sa-row"><td>▼ {{ sa.service_area }}</td>{% for key in ['active','new_ps','release_1_month','release_7_days','release_24h','online_spec','online_underspec','los','unmeasured'] %}<td>{% if sa[key] %}<a class="ffg-count" href="{{ drill_url(sa.service_area, '', '') }}">{{ sa[key] }}</a>{% else %}<span class="ffg-zero">0</span>{% endif %}</td>{% endfor %}</tr>
-   {% for row in sa.stos %}<tr class="ffg-sto-row"><td>↳ {{ row.sto }}</td>{% for key in ['active','new_ps','release_1_month','release_7_days','release_24h','online_spec','online_underspec','los','unmeasured'] %}<td>{% if row[key] %}<a class="ffg-count" href="{{ drill_url(sa.service_area, row.sto, '') }}">{{ row[key] }}</a>{% else %}<span class="ffg-zero">0</span>{% endif %}</td>{% endfor %}</tr>{% endfor %}
+   {% set sa_index = loop.index %}
+   <tr class="ffg-sa-row" data-ffg-branch-child><td><button class="ffg-toggle" type="button" data-ffg-toggle="sa" data-ffg-sa="{{ sa_index }}" aria-expanded="true"><span class="ffg-toggle-icon" aria-hidden="true">▼</span>{{ sa.service_area }}</button></td>{% for key in ['active','new_ps','release_1_month','release_7_days','release_24h','online_spec','online_underspec','los','unmeasured'] %}<td>{% if sa[key] %}<a class="ffg-count" href="{{ drill_url(sa.service_area, '', '') }}">{{ sa[key] }}</a>{% else %}<span class="ffg-zero">0</span>{% endif %}</td>{% endfor %}</tr>
+   {% for row in sa.stos %}<tr class="ffg-sto-row" data-ffg-branch-child data-ffg-sa-child="{{ sa_index }}"><td>↳ {{ row.sto }}</td>{% for key in ['active','new_ps','release_1_month','release_7_days','release_24h','online_spec','online_underspec','los','unmeasured'] %}<td>{% if row[key] %}<a class="ffg-count" href="{{ drill_url(sa.service_area, row.sto, '') }}">{{ row[key] }}</a>{% else %}<span class="ffg-zero">0</span>{% endif %}</td>{% endfor %}</tr>{% endfor %}
    {% endfor %}
   </tbody></table></div>
  </section>
@@ -51,4 +53,35 @@
  {% endif %}
  <section class="surface-card ffg-note"><strong>Definisi:</strong><span>Garansi tetap 60 hari dari <code>ps_at</code> canonical sumber fresh. Sisa 0 ditampilkan sebagai Rilis &lt;24 jam dan tetap aktif sampai akhir hari. Order keluar otomatis pada hari berikutnya.</span></section>
 </div>
+<script>
+(() => {
+ const setToggleState = (button, expanded) => {
+  button.setAttribute('aria-expanded', expanded ? 'true' : 'false');
+  const icon = button.querySelector('.ffg-toggle-icon');
+  if (icon) icon.textContent = expanded ? '▼' : '▶';
+ };
+ const setHidden = (row, hidden) => row.classList.toggle('ffg-row-hidden', hidden);
+
+ document.querySelectorAll('[data-ffg-toggle="sa"]').forEach((button) => {
+  button.addEventListener('click', () => {
+   const expanded = button.getAttribute('aria-expanded') === 'true';
+   document.querySelectorAll(`[data-ffg-sa-child="${button.dataset.ffgSa}"]`).forEach((row) => setHidden(row, expanded));
+   setToggleState(button, !expanded);
+  });
+ });
+
+ const branchButton = document.querySelector('[data-ffg-toggle="branch"]');
+ if (branchButton) branchButton.addEventListener('click', () => {
+  const expanded = branchButton.getAttribute('aria-expanded') === 'true';
+  document.querySelectorAll('[data-ffg-branch-child]').forEach((row) => setHidden(row, expanded));
+  setToggleState(branchButton, !expanded);
+  if (!expanded) {
+   document.querySelectorAll('[data-ffg-toggle="sa"]').forEach((button) => {
+    const saExpanded = button.getAttribute('aria-expanded') === 'true';
+    document.querySelectorAll(`[data-ffg-sa-child="${button.dataset.ffgSa}"]`).forEach((row) => setHidden(row, !saExpanded));
+   });
+  }
+ });
+})();
+</script>
 {% endblock %}
