@@ -3749,54 +3749,105 @@ def ffg_warranty_page() -> str:
                 sto=str(request.args.get("sto") or "").strip(),
                 measurement_status=str(request.args.get("measurement_status") or "").strip(),
                 search=str(request.args.get("q") or "").strip(), page=page_number, per_page=per_page,
-                detail_service_area=str(request.args.get("detail_service_area") or "").strip(),
-                detail_sto=str(request.args.get("detail_sto") or "").strip(),
-                detail_bucket=str(request.args.get("detail_bucket") or "").strip(),
             )
         except Exception as exc:
             app.logger.warning("Dashboard FFG gagal dibaca: %s", exc, exc_info=True)
             warning = f"Dashboard FFG belum dapat membaca PostgreSQL: {exc}"
     page = build_page_context(selected)
-    pagination_args = request.args.to_dict(flat=False)
-    pagination_args.pop("page", None)
-    pagination_base = url_for("ffg_warranty_page")
-
-    def pagination_url(target_page: int) -> str:
-        values = {key: list(value) for key, value in pagination_args.items()}
-        values["page"] = [str(target_page)]
-        return f"{pagination_base}?{urlencode(values, doseq=True)}"
-
-    def drill_url(service_area: str = "", sto: str = "", bucket: str = "") -> str:
-        values = {key: list(value) for key, value in request.args.to_dict(flat=False).items()}
-        values.pop("page", None)
-        values["date"] = [selected.strftime("%Y-%m-%d")]
-        if service_area:
-            values["detail_service_area"] = [service_area]
-        else:
-            values.pop("detail_service_area", None)
-        if sto:
-            values["detail_sto"] = [sto]
-        else:
-            values.pop("detail_sto", None)
-        if bucket:
-            values["detail_bucket"] = [bucket]
-        else:
-            values.pop("detail_bucket", None)
-        return f"{pagination_base}?{urlencode(values, doseq=True)}#ffg-detail"
-
     return render_template(
         "ffg_warranty.html", **page, dashboard=dashboard, warranty_mode=mode,
         selected_categories=categories, selected_service_area=str(request.args.get("service_area") or ""),
         selected_sto=str(request.args.get("sto") or ""),
         selected_measurement=str(request.args.get("measurement_status") or ""),
         search_value=str(request.args.get("q") or ""), warning=warning,
-        selected_detail_service_area=str(request.args.get("detail_service_area") or ""),
-        selected_detail_sto=str(request.args.get("detail_sto") or ""),
-        selected_detail_bucket=str(request.args.get("detail_bucket") or ""),
-        drill_url=drill_url,
-        previous_page_url=pagination_url(max(1, int(dashboard.get("page") or 1) - 1)),
-        next_page_url=pagination_url(int(dashboard.get("page") or 1) + 1),
     )
+
+
+_FFG_MEASUREMENT_METRICS = {
+    "online_spec": "ONLINE_SPEC",
+    "online_underspec": "ONLINE_UNDERSPEC",
+    "los": "LOS",
+    "unmeasured": "BELUM_DIUKUR",
+}
+
+
+def _ffg_detail_dashboard(page: int, per_page: int) -> tuple[dict[str, Any], date, str]:
+    if postgres_store is None or not web_db_read_enabled():
+        raise RuntimeError("PostgreSQL belum aktif")
+    selected = parse_selected_date(request.args.get("date")) or datetime.now(bot.LOCAL_TIMEZONE)
+    categories = [value.strip().upper() for value in request.args.getlist("category") if value.strip()]
+    if not categories:
+        categories = ["AO", "MO", "PDA", "INDIBIZ"]
+    metric = str(request.args.get("metric") or "active").strip().lower()
+    measurement = _FFG_MEASUREMENT_METRICS.get(metric, str(request.args.get("measurement_status") or "").strip())
+    bucket = metric if metric in {"active", "new_ps", "release_1_month", "release_7_days", "release_24h"} else ""
+    dashboard = postgres_store.fetch_ffg_warranty_dashboard(
+        as_of=selected.date(), warranty_mode="days60", categories=categories,
+        service_area=str(request.args.get("service_area") or "").strip(),
+        sto=str(request.args.get("sto") or "").strip(), measurement_status=measurement,
+        search=str(request.args.get("q") or "").strip(), page=page, per_page=per_page,
+        detail_service_area=str(request.args.get("detail_service_area") or "").strip(),
+        detail_sto=str(request.args.get("detail_sto") or "").strip(), detail_bucket=bucket,
+    )
+    return dashboard, selected.date(), metric
+
+
+def _ffg_json_value(value: Any) -> Any:
+    if isinstance(value, (date, datetime)):
+        return value.isoformat()
+    return value
+
+
+@app.route("/ffg-warranty/details")
+def ffg_warranty_details():
+    try:
+        page = max(1, int(request.args.get("page", "1")))
+        per_page = max(10, min(100, int(request.args.get("per_page", "10"))))
+        dashboard, selected, metric = _ffg_detail_dashboard(page, per_page)
+        rows = [{key: _ffg_json_value(value) for key, value in row.items()} for row in dashboard.get("rows", [])]
+        return jsonify({"ok": True, "rows": rows, "total": dashboard.get("total", 0),
+                        "page": dashboard.get("page", page), "page_count": dashboard.get("page_count", 1),
+                        "per_page": per_page, "date": selected.isoformat(), "metric": metric})
+    except Exception as exc:
+        app.logger.exception("Detail FFG gagal dibaca")
+        return jsonify({"ok": False, "error": str(exc)}), 400
+
+
+@app.route("/ffg-warranty/details.xlsx")
+def ffg_warranty_details_excel():
+    try:
+        from openpyxl import Workbook
+        all_rows: list[dict[str, Any]] = []
+        page = 1
+        selected: date | None = None
+        metric = "active"
+        while True:
+            dashboard, selected, metric = _ffg_detail_dashboard(page, 200)
+            all_rows.extend(dashboard.get("rows", []))
+            if page >= int(dashboard.get("page_count") or 1):
+                break
+            page += 1
+        workbook = Workbook(write_only=True)
+        sheet = workbook.create_sheet("Detail FFG")
+        columns = [("canonical_order_id", "Canonical Order ID"), ("work_order_no", "WONUM"),
+                   ("service_number", "No. Internet"), ("source", "Sumber"),
+                   ("order_prefix", "Kategori"), ("product", "Produk"), ("crm_order_type", "CRM Order Type"),
+                   ("service_area", "Service Area"), ("sto", "STO"), ("area", "Area"),
+                   ("ps_at", "Tanggal PS"), ("age_days", "Umur PS (hari)"),
+                   ("warranty_end", "Akhir Garansi"), ("remaining_days", "Sisa (hari)"),
+                   ("measurement_status", "Status Ukur"), ("technician_nik", "NIK Teknisi"),
+                   ("technician_name", "Nama Teknisi"), ("customer", "Pelanggan")]
+        sheet.append([label for _, label in columns])
+        for row in all_rows:
+            sheet.append([row.get(key) for key, _ in columns])
+        output = io.BytesIO()
+        workbook.save(output)
+        filename = f"FFG-{metric.upper()}-{selected.isoformat() if selected else 'DETAIL'}.xlsx"
+        return Response(output.getvalue(), mimetype="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+                        headers={"Content-Disposition": f'attachment; filename="{filename}"'})
+    except Exception as exc:
+        app.logger.exception("Export detail FFG gagal")
+        return Response(f"Export gagal: {exc}", status=400, mimetype="text/plain")
 
 
 def _report_source_rows(limit: int = 50000) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:

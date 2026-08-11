@@ -7455,7 +7455,10 @@ def fetch_ffg_warranty_dashboard(
     for row in hierarchy_leaf:
         sto_name = str(row.get("sto") or "BELUM MAPPING")
         sto_totals[sto_name] = sto_totals.get(sto_name, 0) + int(row.get("active") or 0)
-    detail_active = bool(detail_service_area or detail_sto or bucket_condition or search)
+    # ``bucket_key`` juga mengaktifkan detail untuk metrik ``active`` yang tidak
+    # membutuhkan kondisi SQL tambahan. Measurement harus dapat dibuka pada
+    # level Branch walaupun SA/STO tidak dipilih.
+    detail_active = bool(detail_service_area or detail_sto or bucket_key or measurement_status or search)
     return {
         "rows": rows if detail_active else [], "total": total if detail_active else 0,
         "detail_active": detail_active, "page": min(safe_page, page_count),
