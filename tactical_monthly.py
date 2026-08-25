@@ -56,11 +56,14 @@ def _month_start(value: date) -> date:
 def _find_header(rows: list[list[Any]]) -> tuple[int, list[str]]:
     for index, row in enumerate(rows):
         headers = [_normalized_header(cell) for cell in row]
-        if "NIK" in headers and "UNIT" in headers and "CRAFT" in headers and any(
+        has_unit = any(header in {"UNIT", "CRAFT ASAL"} for header in headers)
+        if "NIK" in headers and has_unit and "CRAFT" in headers and any(
             header in {"NAMA", "NAMA TEKNISI"} for header in headers
         ):
             return index, headers
-    raise ValueError("Header rekap bulanan Tactical (NIK/NAMA/UNIT/CRAFT) tidak ditemukan")
+    raise ValueError(
+        "Header rekap bulanan Tactical (NIK/NAMA/UNIT atau CRAFT_ASAL/CRAFT) tidak ditemukan"
+    )
 
 
 def _find_position(headers: list[str], *aliases: str) -> int | None:
@@ -115,7 +118,9 @@ def parse_tactical_monthly_presence(
         "sto": _find_position(headers, "STO"),
         "nik": _find_position(headers, "NIK"),
         "full_name": _find_position(headers, "NAMA TEKNISI", "NAMA"),
-        "unit": _find_position(headers, "UNIT"),
+        # XLSX Tactical currently exports the visible UNIT column as CRAFT_ASAL.
+        # Keep UNIT as the primary alias for compatibility with older exports.
+        "unit": _find_position(headers, "UNIT", "CRAFT ASAL"),
         "craft": _find_position(headers, "CRAFT"),
     }
     required_missing = [key for key in ("nik", "full_name", "unit", "craft") if positions[key] is None]

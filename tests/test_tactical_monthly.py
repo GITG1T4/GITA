@@ -30,6 +30,27 @@ class TacticalMonthlyParserTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "Header rekap bulanan"):
             tactical_monthly.parse_tactical_monthly_presence([["NAMA", "TANGGAL"]], date(2026, 8, 1))
 
+    def test_parser_accepts_current_export_craft_asal_as_unit(self):
+        values = [
+            [
+                "REG", "WITEL", "SEKTOR", "STO", "NIK", "NAMA",
+                "CRAFT_ASAL", "CRAFT", "Presensi Teknisi 2026-08", "",
+            ],
+            ["", "", "", "", "", "", "", "", "01", "02"],
+            [
+                "REG 11", "PALANGKARAYA", "SEKTOR - KALTENG - PALANGKARAYA 1",
+                "PLK, PYM", "25940147", "ABDA SABIKUL HASAN MAULANA",
+                "B2C", "TEKNISI_B2C", "M", "L",
+            ],
+        ]
+
+        parsed = tactical_monthly.parse_tactical_monthly_presence(values, date(2026, 8, 1))
+
+        self.assertEqual(parsed.technician_count, 1)
+        self.assertEqual(parsed.status_cell_count, 2)
+        self.assertEqual(parsed.rows[0]["unit"], "B2C")
+        self.assertEqual(parsed.rows[0]["craft"], "TEKNISI_B2C")
+
 
 class TacticalMonthlyWebTests(unittest.TestCase):
     def test_monthly_overview_uses_db_snapshot_and_separates_unknown(self):
