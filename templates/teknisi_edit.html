@@ -12,6 +12,10 @@
         <a class="ghost-btn" href="{{ url_for('teknisi_detail_by_id', technician_id=technician.id) }}">Kembali</a>
     </div>
     <form method="post" class="technician-edit-form">
+        <div class="tactical-readonly-notice">
+            <strong>Tactical terbaru · read-only</strong>
+            <span>Kolom berlabel Tactical tidak dapat diubah dari web. Nilainya tetap dapat dipilih dan disalin, serta hanya berubah melalui sinkronisasi Tactical terbaru.</span>
+        </div>
         <div class="profile-form-grid">
             {% for key, label in [
                 ('full_name', 'Nama Teknisi'), ('nik', 'NIK'),
@@ -21,9 +25,10 @@
                 ('sub_area', 'Sub Area'), ('sektor', 'Sektor'), ('mitra', 'Mitra'),
                 ('unit', 'Unit'), ('craft', 'Craft'), ('vehicle_plate', 'Plat KBM')
             ] %}
-            <label>
-                <span>{{ label }}</span>
-                <input name="{{ key }}" value="{{ technician[key] or '' }}">
+            {% set is_tactical_readonly = key in tactical_readonly_fields %}
+            <label class="{{ 'tactical-owned-field' if is_tactical_readonly else '' }}">
+                <span>{{ label }}{% if is_tactical_readonly %}<small class="field-source-badge">TACTICAL · READ ONLY</small>{% endif %}</span>
+                <input name="{{ key }}" value="{{ technician[key] or '' }}" {% if is_tactical_readonly %}readonly aria-readonly="true" title="Data Tactical terbaru; dapat disalin tetapi tidak dapat diedit"{% endif %}>
             </label>
             {% endfor %}
             <label class="form-span-2">
@@ -53,6 +58,77 @@
         </div>
     </form>
 </section>
+
+{% if merge_candidates %}
+<section class="surface-card">
+    <div class="section-heading">
+        <div>
+            <div class="eyebrow">Riwayat Identitas Teknisi</div>
+            <h3>Tautkan NIK Lama</h3>
+        </div>
+        <span class="pill">{{ merge_candidates|length }} kandidat nama sama</span>
+    </div>
+    <form method="get" class="filter-grid master-filter-grid">
+        <label>
+            <span>NIK lama</span>
+            <select name="legacy_id" required>
+                <option value="">Pilih kandidat</option>
+                {% for candidate in merge_candidates %}
+                <option value="{{ candidate.id }}" {% if merge_preview and merge_preview.legacy_technician_id == candidate.id %}selected{% endif %}>
+                    {{ candidate.nik or '-' }} · {{ candidate.full_name }} · {{ 'aktif' if candidate.active else 'nonaktif' }}
+                </option>
+                {% endfor %}
+            </select>
+        </label>
+        <button type="submit" class="primary-btn">Tampilkan Preview</button>
+    </form>
+    {% if merge_preview %}
+    <p class="subtle-meta">
+        Aturan: hanya nilai kosong pada NIK aktif {{ merge_preview.active_nik }} yang diisi dari NIK lama {{ merge_preview.legacy_nik }}.
+        Nilai aktif yang sudah ada tidak ditimpa.
+    </p>
+    <div class="table-wrap">
+        <table class="master-compare-table">
+            <thead><tr><th>Data</th><th>NIK Aktif</th><th>NIK Lama</th><th>Keputusan</th></tr></thead>
+            <tbody>
+                {% for item in merge_preview.fields %}
+                {% if item.action != 'KEEP_ACTIVE' %}
+                <tr>
+                    <td>{{ item.field|replace('_', ' ')|title }}</td>
+                    <td>{{ item.active or '-' }}</td>
+                    <td>{{ item.legacy or '-' }}</td>
+                    <td><span class="status-chip {{ 'success' if item.action == 'COPY' else 'warn' }}">{{ 'ISI YANG KOSONG' if item.action == 'COPY' else 'PERTAHANKAN AKTIF' }}</span></td>
+                </tr>
+                {% endif %}
+                {% endfor %}
+                {% for item in merge_preview.assets %}
+                <tr>
+                    <td>Alker · {{ item.asset_name }}</td>
+                    <td>{{ item.active or '-' }}</td>
+                    <td>{{ item.legacy or '-' }}</td>
+                    <td><span class="status-chip {{ 'success' if item.action == 'COPY' else 'warn' }}">{{ 'SALIN KE AKTIF' if item.action == 'COPY' else 'PERTAHANKAN AKTIF' }}</span></td>
+                </tr>
+                {% endfor %}
+                {% for item in merge_preview.data_fields %}
+                {% if item.action != 'KEEP_ACTIVE' %}
+                <tr>
+                    <td>DATA · {{ item.field|replace('_', ' ')|title }}</td>
+                    <td>{{ item.active or '-' }}</td>
+                    <td>{{ item.legacy or '-' }}</td>
+                    <td><span class="status-chip {{ 'success' if item.action == 'COPY' else 'warn' }}">{{ 'ISI YANG KOSONG' if item.action == 'COPY' else 'PERTAHANKAN AKTIF' }}</span></td>
+                </tr>
+                {% endif %}
+                {% endfor %}
+            </tbody>
+        </table>
+    </div>
+    <form method="post" action="{{ url_for('teknisi_merge_legacy', technician_id=technician.id) }}" class="form-actions" onsubmit="return confirm('Tautkan NIK lama {{ merge_preview.legacy_nik }} ke NIK aktif {{ merge_preview.active_nik }}? Histori lama tidak akan dihapus.');">
+        <input type="hidden" name="legacy_technician_id" value="{{ merge_preview.legacy_technician_id }}">
+        <button type="submit" class="primary-btn">Konfirmasi Tautkan NIK Lama</button>
+    </form>
+    {% endif %}
+</section>
+{% endif %}
 
 <section class="surface-card">
     <div class="section-heading">

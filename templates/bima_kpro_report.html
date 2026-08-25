@@ -427,36 +427,36 @@
         <div class="detail-modal-tools"><label>Baris <select id="detailPerPage"><option>10</option><option>25</option><option>50</option><option>100</option></select></label><span class="pill" id="detailTotal">Siap</span><input class="detail-modal-search" id="detailSearch" type="search" placeholder="Cari nomor order, STO, status, teknisi...">
             <details class="column-picker" id="detailColumnPicker"><summary>Tampilkan Kolom</summary><div class="column-picker-menu">
                 {% set detail_columns = [('order','Order ID',true),('source','Sumber',true),('service_area','Service Area',true),('sto','STO',true),('area','Area',false),('status','Final Status',true),('crm','CRM Order Type',false),('created','Tanggal',true),('modified','Date Modified',false),('schedule','Booking/MANJA',false),('manja','MANJA',true),('age','Umur',false),('technician','Teknisi',true),('customer','Pelanggan',true),('measurement','Measurement',false),('activity','Aktivitas',false),('kendala','Kendala',true),('suberror','SUBERRORCODE',false),('memo','Engineer Memo',false),('note','Catatan Teknisi',false),('evidence','Evidence',false),('conflicts','Perbedaan Data',false)] %}
-                {% for key,label,visible in detail_columns %}<label><input type="checkbox" data-column-index="{{ loop.index0 }}" {% if visible %}checked{% endif %}>{{ label }}</label>{% endfor %}
+                {% for key,label,visible in detail_columns %}<label><input type="checkbox" data-column-key="{{ key }}" {% if visible %}checked{% endif %}>{{ label }}</label>{% endfor %}
             </div></details>
         </div>
         <div class="detail-modal-body">
             <table class="detail-order-table dense-table">
                 <thead>
-                    <tr><th data-sort="order_no">Canonical Order ID</th><th data-sort="source">Sumber</th><th data-sort="service_area">Service Area</th><th data-sort="sto">STO2</th><th data-sort="area">Area</th><th data-sort="final_status">Final Status</th><th data-sort="crm_order_type">CRM Order Type</th><th data-sort="date_created">Date Created</th><th data-sort="date_modified">Date Modified</th><th data-sort="schedule_date">TGL_MANJA / Booking</th><th data-sort="manja">MANJA</th><th>Umur</th><th>Teknisi</th><th>Pelanggan</th><th>Measurement</th><th>Description / Aktivitas</th><th>Error / Kendala</th><th>SUBERRORCODE</th><th>Engineer Memo</th><th>CATATAN_TEKNISI</th><th>Evidence</th><th data-sort="data_conflicts">Perbedaan Data</th></tr>
+                    <tr><th data-column="order" data-sort="order_no">Canonical Order ID</th><th data-column="source" data-sort="source">Sumber</th><th data-column="service_area" data-sort="service_area">Service Area</th><th data-column="sto" data-sort="sto">STO2</th><th data-column="area" data-sort="area">Area</th><th data-column="status" data-sort="final_status">Final Status</th><th data-column="crm" data-sort="crm_order_type">CRM Order Type</th><th data-column="created" data-sort="date_created">Date Created</th><th data-column="modified" data-sort="date_modified">Date Modified</th><th data-column="schedule" data-sort="schedule_date">TGL_MANJA / Booking</th><th data-column="manja" data-sort="manja">MANJA</th><th data-column="age">Umur</th><th data-column="technician">Teknisi</th><th data-column="customer">Pelanggan</th><th data-column="measurement">Measurement</th><th data-column="activity">Description / Aktivitas</th><th data-column="kendala">Error / Kendala</th><th data-column="suberror">SUBERRORCODE</th><th data-column="memo">Engineer Memo</th><th data-column="note">CATATAN_TEKNISI</th><th data-column="evidence">Evidence</th><th data-column="conflicts" data-sort="data_conflicts">Perbedaan Data</th></tr>
                     <tr class="detail-filter-row">
-                        <th><input class="detail-column-filter" data-filter="order_no" placeholder="Filter order"></th>
-                        <th><select class="detail-column-filter" data-filter="source"><option value="">Semua</option></select></th>
-                        <th><select class="detail-column-filter" data-filter="service_area"><option value="">Semua</option></select></th>
-                        <th><select class="detail-column-filter" data-filter="sto"><option value="">Semua</option></select></th>
-                        <th><input class="detail-column-filter" data-filter="area" placeholder="Area"></th>
-                        <th><select class="detail-column-filter" data-filter="final_status"><option value="">Semua</option></select></th>
-                        <th><select class="detail-column-filter" data-filter="crm_order_type"><option value="">Semua</option></select></th>
-                        <th><input class="detail-column-filter" data-filter="date_created" placeholder="Tanggal/jam"></th>
-                        <th><input class="detail-column-filter" data-filter="date_modified" placeholder="Tanggal/jam"></th>
-                        <th><input class="detail-column-filter" data-filter="schedule_date" placeholder="Tanggal/jam"></th>
-                        <th><select class="detail-column-filter" data-filter="manja"><option value="">Semua</option></select></th>
-                        <th><input class="detail-column-filter" data-filter="overdue_days" placeholder="Hari"></th>
-                        <th><input class="detail-column-filter" data-filter="technician" placeholder="Teknisi"></th>
-                        <th><input class="detail-column-filter" data-filter="customer" placeholder="Pelanggan"></th>
-                        <th><input class="detail-column-filter" data-filter="measurement" placeholder="Measurement"></th>
-                        <th><input class="detail-column-filter" data-filter="activity" placeholder="Aktivitas"></th>
-                        <th><input class="detail-column-filter" data-filter="kendala" placeholder="Kendala"></th>
-                        <th><input class="detail-column-filter" data-filter="suberrorcode" placeholder="Suberror"></th>
-                        <th><input class="detail-column-filter" data-filter="engineer_memo" placeholder="Engineer memo"></th>
-                        <th><input class="detail-column-filter" data-filter="catatan_teknisi" placeholder="Catatan"></th>
-                        <th><input class="detail-column-filter" data-filter="evidence" placeholder="Evidence"></th>
-                        <th><input class="detail-column-filter" data-filter="data_conflicts" placeholder="Kolom berbeda"></th>
+                        <th data-column="order"><input class="detail-column-filter" data-filter="order_no" placeholder="Filter order"></th>
+                        <th data-column="source"><select class="detail-column-filter" data-filter="source"><option value="">Semua</option></select></th>
+                        <th data-column="service_area"><select class="detail-column-filter" data-filter="service_area"><option value="">Semua</option></select></th>
+                        <th data-column="sto"><select class="detail-column-filter" data-filter="sto"><option value="">Semua</option></select></th>
+                        <th data-column="area"><input class="detail-column-filter" data-filter="area" placeholder="Area"></th>
+                        <th data-column="status"><select class="detail-column-filter" data-filter="final_status"><option value="">Semua</option></select></th>
+                        <th data-column="crm"><select class="detail-column-filter" data-filter="crm_order_type"><option value="">Semua</option></select></th>
+                        <th data-column="created"><input class="detail-column-filter" data-filter="date_created" placeholder="Tanggal/jam"></th>
+                        <th data-column="modified"><input class="detail-column-filter" data-filter="date_modified" placeholder="Tanggal/jam"></th>
+                        <th data-column="schedule"><input class="detail-column-filter" data-filter="schedule_date" placeholder="Tanggal/jam"></th>
+                        <th data-column="manja"><select class="detail-column-filter" data-filter="manja"><option value="">Semua</option></select></th>
+                        <th data-column="age"><input class="detail-column-filter" data-filter="overdue_days" placeholder="Hari"></th>
+                        <th data-column="technician"><input class="detail-column-filter" data-filter="technician" placeholder="Teknisi"></th>
+                        <th data-column="customer"><input class="detail-column-filter" data-filter="customer" placeholder="Pelanggan"></th>
+                        <th data-column="measurement"><input class="detail-column-filter" data-filter="measurement" placeholder="Measurement"></th>
+                        <th data-column="activity"><input class="detail-column-filter" data-filter="activity" placeholder="Aktivitas"></th>
+                        <th data-column="kendala"><input class="detail-column-filter" data-filter="kendala" placeholder="Kendala"></th>
+                        <th data-column="suberror"><input class="detail-column-filter" data-filter="suberrorcode" placeholder="Suberror"></th>
+                        <th data-column="memo"><input class="detail-column-filter" data-filter="engineer_memo" placeholder="Engineer memo"></th>
+                        <th data-column="note"><input class="detail-column-filter" data-filter="catatan_teknisi" placeholder="Catatan"></th>
+                        <th data-column="evidence"><input class="detail-column-filter" data-filter="evidence" placeholder="Evidence"></th>
+                        <th data-column="conflicts"><input class="detail-column-filter" data-filter="data_conflicts" placeholder="Kolom berbeda"></th>
                     </tr>
                 </thead>
                 <tbody id="detailTableBody"></tbody>
@@ -560,14 +560,14 @@
     const excelUrl = {{ url_for('bima_kpro_report_details_excel')|tojson }};
     let searchTimer;
 
-    const visibleColumnIndexes = () => new Set(
-        [...columnPicker.querySelectorAll('input[data-column-index]:checked')]
-            .map(input => Number(input.dataset.columnIndex))
+    const visibleColumnKeys = () => new Set(
+        [...columnPicker.querySelectorAll('input[data-column-key]:checked')]
+            .map(input => input.dataset.columnKey)
     );
     const applyColumnVisibility = () => {
-        const visible = visibleColumnIndexes();
-        dialog.querySelectorAll('.detail-order-table tr').forEach(row => {
-            [...row.children].forEach((cell, index) => cell.classList.toggle('column-hidden', !visible.has(index)));
+        const visible = visibleColumnKeys();
+        dialog.querySelectorAll('.detail-order-table [data-column]').forEach(cell => {
+            cell.classList.toggle('column-hidden', !visible.has(cell.dataset.column));
         });
     };
 
@@ -614,14 +614,14 @@
             control.value = selected;
         });
         body.innerHTML = data.rows.map(row => `<tr>
-            <td title="${esc(row.sc_order || row.track_order)}"><strong>${esc(row.order_no || '-')}</strong><br><small>WONUM: ${esc(row.work_order_no || '-')}</small></td>
-            <td>${esc(row.source)}</td><td>${esc(row.service_area)}</td><td>${esc(row.sto)}</td><td>${esc(row.area || '-')}</td><td><span class="status-chip">${esc(row.final_status)}</span></td><td>${esc(row.crm_order_type || '-')}</td>
-            <td>${esc(row.date_created)}</td><td>${esc(row.date_modified)}</td><td>${esc(row.schedule_date)}</td><td>${esc(row.manja)}</td><td>${esc(row.overdue_days || 0)} hari</td>
-            <td title="${esc(row.technician)}">${esc(row.technician || '-')}</td><td title="${esc(row.customer)}">${esc(row.customer || '-')}</td>
-            <td title="${esc(row.measurement)}">${esc(row.measurement || '-')}</td><td title="${esc(row.activity)}">${esc(row.activity || '-')}</td>
-            <td title="${esc(row.kendala)}">${esc(row.kendala || '-')}</td><td title="${esc(row.suberrorcode)}">${esc(row.suberrorcode || '-')}</td>
-            <td title="${esc(row.engineer_memo)}">${esc(row.engineer_memo || '-')}</td><td title="${esc(row.catatan_teknisi)}">${esc(row.catatan_teknisi || '-')}</td>
-            <td title="${esc(row.evidence)}">${row.evidence ? `<span class="status-chip">Lihat evidence</span>` : '-'}</td><td title="${esc(row.data_conflicts)}">${esc(row.data_conflicts || '-')}</td>
+            <td data-column="order" title="${esc(row.sc_order || row.track_order)}"><strong>${esc(row.order_no || '-')}</strong><br><small>WONUM: ${esc(row.work_order_no || '-')}</small></td>
+            <td data-column="source">${esc(row.source)}</td><td data-column="service_area">${esc(row.service_area)}</td><td data-column="sto">${esc(row.sto)}</td><td data-column="area">${esc(row.area || '-')}</td><td data-column="status"><span class="status-chip">${esc(row.final_status)}</span></td><td data-column="crm">${esc(row.crm_order_type || '-')}</td>
+            <td data-column="created">${esc(row.date_created)}</td><td data-column="modified">${esc(row.date_modified)}</td><td data-column="schedule">${esc(row.schedule_date)}</td><td data-column="manja">${esc(row.manja)}</td><td data-column="age">${esc(row.overdue_days || 0)} hari</td>
+            <td data-column="technician" title="${esc(row.technician)}">${esc(row.technician || '-')}</td><td data-column="customer" title="${esc(row.customer)}">${esc(row.customer || '-')}</td>
+            <td data-column="measurement" title="${esc(row.measurement)}">${esc(row.measurement || '-')}</td><td data-column="activity" title="${esc(row.activity)}">${esc(row.activity || '-')}</td>
+            <td data-column="kendala" title="${esc(row.kendala)}">${esc(row.kendala || '-')}</td><td data-column="suberror" title="${esc(row.suberrorcode)}">${esc(row.suberrorcode || '-')}</td>
+            <td data-column="memo" title="${esc(row.engineer_memo)}">${esc(row.engineer_memo || '-')}</td><td data-column="note" title="${esc(row.catatan_teknisi)}">${esc(row.catatan_teknisi || '-')}</td>
+            <td data-column="evidence" title="${esc(row.evidence)}">${row.evidence ? `<span class="status-chip">Lihat evidence</span>` : '-'}</td><td data-column="conflicts" title="${esc(row.data_conflicts)}">${esc(row.data_conflicts || '-')}</td>
         </tr>`).join('');
         applyColumnVisibility();
         empty.hidden = data.rows.length !== 0;
@@ -671,7 +671,7 @@
     search.addEventListener('input', () => { clearTimeout(searchTimer); searchTimer = setTimeout(() => { state.page = 1; loadRows(); }, 350); });
     dialog.querySelectorAll('[data-filter]').forEach(control => control.addEventListener(control.tagName === 'SELECT' ? 'change' : 'input', () => { clearTimeout(searchTimer); searchTimer = setTimeout(() => { state.page = 1; loadRows(); }, control.tagName === 'SELECT' ? 0 : 350); }));
     dialog.querySelectorAll('th[data-sort]').forEach(header => header.addEventListener('click', () => { const key = header.dataset.sort; state.order = state.sort === key && state.order === 'asc' ? 'desc' : 'asc'; state.sort = key; state.page = 1; loadRows(); }));
-    columnPicker.querySelectorAll('input[data-column-index]').forEach(input => input.addEventListener('change', applyColumnVisibility));
+    columnPicker.querySelectorAll('input[data-column-key]').forEach(input => input.addEventListener('change', applyColumnVisibility));
     applyColumnVisibility();
 })();
 </script>

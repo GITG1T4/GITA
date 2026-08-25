@@ -86,6 +86,7 @@ except Exception:
 from bima_client import BimaLoginSession
 from kpro_client import KproEndstateClient, KproLoginSession
 from tactical_client import TacticalLoginSession, TacticalSummaryClient
+from tactical_monthly import parse_tactical_monthly_presence
 
 
 logging.basicConfig(
@@ -297,9 +298,11 @@ REMINDER_HOURS = parse_env_hour_tuple("ABSEN_REMINDER_HOURS", (0, 4, 6, 8))
 PERSONAL_REMINDER_HOURS = parse_env_hour_tuple("ABSEN_PERSONAL_REMINDER_HOURS", REMINDER_HOURS)
 REKAP_SYNC_HOURS = parse_env_hour_tuple("REKAP_SYNC_HOURS", REMINDER_HOURS + (14,))
 APPROVAL_REMINDER_HOURS = (0, 4, 8, 12, 16, 20)
+BRIEFING_DEADLINE_HOUR = 8
+BRIEFING_DEADLINE_MINUTE = 30
 REPORT_SEPARATOR = "=" * 28
 OPS_DETAIL_SEPARATOR = "=" * 39
-REPORT_GROUP_ORDER = ["PROVISIONING", "B2C", "B2B", "MYREP", "MAINTENANCE", "WILSUS"]
+REPORT_GROUP_ORDER = ["PROVISIONING", "B2C", "B2B", "MYREP", "MAINTENANCE", "WILSUS", "BELUM TERMAPPING"]
 DB_READ_DISABLED_UNTIL = 0.0
 DB_WRITE_DISABLED_UNTIL = 0.0
 DATA_MASTER_MEMORY_RECORDS: list[dict[str, Any]] = []
@@ -422,6 +425,13 @@ TACTICAL_LOGIN_URL = os.getenv("TACTICAL_LOGIN_URL", "https://tacticalpro.co.id/
 TACTICAL_OTP_URL = os.getenv("TACTICAL_OTP_URL", "https://tacticalpro.co.id/auth/otp")
 TACTICAL_SUMMARY_URL = os.getenv("TACTICAL_SUMMARY_URL", "https://tacticalpro.co.id/lensa/summary3")
 TACTICAL_TECHNICIAN_URL = os.getenv("TACTICAL_TECHNICIAN_URL", "")
+TACTICAL_MONTHLY_URL = os.getenv(
+    "TACTICAL_MONTHLY_URL",
+    "https://tacticalpro.co.id/lensa/teknisi/bylist/dashboard/index",
+)
+TACTICAL_MONTHLY_AREA = os.getenv("TACTICAL_MONTHLY_AREA", "AREA PAMASUKA")
+TACTICAL_MONTHLY_REGIONAL = os.getenv("TACTICAL_MONTHLY_REGIONAL", "KALBAGBAR")
+TACTICAL_MONTHLY_WITEL = os.getenv("TACTICAL_MONTHLY_WITEL", "PALANGKARAYA")
 TACTICAL_USERNAME = os.getenv("TACTICAL_USERNAME", "")
 TACTICAL_PASSWORD = os.getenv("TACTICAL_PASSWORD", "")
 TACTICAL_BROWSER = os.getenv("TACTICAL_BROWSER", "chromium")
@@ -450,6 +460,7 @@ TACTICAL_ATTENDANCE_SYNC_INTERVAL_MINUTES = max(
     5,
 )
 TACTICAL_MASTER_SYNC_ENABLED = parse_env_bool("TACTICAL_MASTER_SYNC_ENABLED", True)
+TACTICAL_MONTHLY_SYNC_ENABLED = parse_env_bool("TACTICAL_MONTHLY_SYNC_ENABLED", False)
 TACTICAL_ATTENDANCE_GSHEET_SYNC_ENABLED = parse_env_bool(
     "TACTICAL_ATTENDANCE_GSHEET_SYNC_ENABLED",
     True,
@@ -590,7 +601,16 @@ SESSION_WATCHDOG_TARGET_CHAT_IDS = tuple(
     if chat_id.strip()
 )
 JADWAL_GROUP_ORDER = ["PROVISIONING", "B2C", "B2B", "MAINTENANCE"]
-STATUS_REPORT_ORDER = ["HADIR", "SAKIT", "IZIN", "CUTI", "LIBUR"]
+STATUS_REPORT_ORDER = [
+    "MASUK",
+    "LIBUR",
+    "CUTI",
+    "IZIN",
+    "SAKIT",
+    "STATUS LAINNYA",
+    "BELUM",
+    "HADIR",
+]
 EXCLUDED_TEKNISI_NAMES = {
     "SAMEDRY",
     "BOY TULUS PERDANA SITOHANG",
@@ -778,6 +798,7 @@ STATE_BIMA_OTP = 72
 STATE_KPRO_CAPTCHA = 73
 STATE_KPRO_OTP = 74
 STATE_WO_UPDATE_NOTE = 80
+STATE_BRIEFING_EVIDENCE = 90
 
 TEKNISI_OPTIONS = [
     "ABDA SABIKUL HASAN MAULANA",
@@ -1830,29 +1851,89 @@ STATIC_TEKNISI_NAME_ALIASES = {
 
 
 REAL_JOB_LABEL_ALIASES = {
-    "TEKNISI_B2C": "ASSURANCE [SEKTOR]",
-    "TEKNISI_ASSURANCE": "ASSURANCE [SEKTOR]",
-    "ASSURANCE B2C": "ASSURANCE [SEKTOR]",
-    "TEKNISI_PROVISIONING": "PROVISIONING",
-    "TEKNISI_PROV": "PROVISIONING",
-    "TEKNISI_TSEL": "NODE B",
-    "TEKNISI_NODE B": "NODE B",
-    "TEKNISI_NODEB": "NODE B",
-    "TEKNISI_SPBU": "BGES SPBU",
-    "TEKNISI_MITRATEL": "MTEL",
-    "TEKNISI_MTEL": "MTEL",
-    "TEKNISI_PROV_MYREPUBLIC": "MT MYREP",
-    "TEKNISI_MYREP": "MT MYREP",
-    "TEKNISI_WIFI": "WIFI ID",
-    "TEKNISI_WILSUS": "WILSUS",
-    "TEKNISI_MAINTENANCE": "MAINTENANCE",
-    "TEKNISI_FTM": "BGES CCAN",
+    "ASSURANCE [SEKTOR]": "TEKNISI_B2C",
+    "TEKNISI_ASSURANCE": "TEKNISI_B2C",
+    "ASSURANCE B2C": "TEKNISI_B2C",
+    "PROVISIONING": "TEKNISI_PROVISIONING",
+    "TEKNISI_PROV": "TEKNISI_PROVISIONING",
+    "NODE B": "TEKNISI_TSEL",
+    "TEKNISI_NODE B": "TEKNISI_TSEL",
+    "TEKNISI_NODEB": "TEKNISI_TSEL",
+    "BGES SPBU": "TEKNISI_SPBU",
+    "MTEL": "TEKNISI_MITRATEL",
+    "TEKNISI_MTEL": "TEKNISI_MITRATEL",
+    "MT MYREP": "TEKNISI_PROV_MYREPUBLIC",
+    "TEKNISI_MYREP": "TEKNISI_PROV_MYREPUBLIC",
+    "WIFI ID": "TEKNISI_WIFI",
+    "WILSUS": "TEKNISI_WILSUS",
+    "MAINTENANCE": "TEKNISI_MAINTENANCE",
+    "BGES CCAN": "TEKNISI_BGES_SERVICES",
+    "TEKNISI_FTM": "TEKNISI_BGES_SERVICES",
 }
 
 
 def normalize_real_job_label(real_job: str) -> str:
     normalized = normalize_text(real_job).upper()
     return REAL_JOB_LABEL_ALIASES.get(normalized, normalized)
+
+
+TARGET_ATTENDANCE_SERVICE_AREA = "PALANGKARAYA"
+BRANCH_ATTENDANCE_SERVICE_AREAS = ("PALANGKARAYA", "MUARA TEWEH")
+
+
+def is_target_attendance_technician(
+    technician: dict[str, Any],
+    service_areas: tuple[str, ...] | None = None,
+) -> bool:
+    if technician.get("active") is not True:
+        return False
+    service_area = normalize_text(str(technician.get("service_area") or "")).upper()
+    allowed = service_areas or (TARGET_ATTENDANCE_SERVICE_AREA,)
+    normalized_allowed = {
+        value
+        for label in allowed
+        for value in (normalize_text(label).upper(), f"SA {normalize_text(label).upper()}")
+    }
+    return service_area in normalized_allowed
+
+
+def fetch_valid_db_tacc_technicians(
+    target_date: datetime | None = None,
+    *,
+    service_areas: tuple[str, ...] | None = None,
+) -> list[dict[str, Any]]:
+    """Active DB technicians in the requested Service Area scope.
+
+    For a dated attendance report, the daily Tactical roster is authoritative.
+    The latest TACC master remains the fallback for pages without daily rows.
+    """
+    if postgres_store is None or not db_read_available():
+        return []
+    technicians = postgres_store.fetch_active_technicians()
+    target_technicians = [
+        technician
+        for technician in technicians
+        if is_target_attendance_technician(technician, service_areas)
+    ]
+    if target_date is not None:
+        # A daily roster must not be derived from attendance rows: doing so
+        # removes precisely the technicians who have not submitted a status.
+        return target_technicians
+    tactical_rows: list[dict[str, Any]] = []
+    if not tactical_rows:
+        _, tactical_rows = postgres_store.fetch_latest_tactical_master_rows()
+    tactical_niks = {
+        postgres_store.normalize_nik(row.get("nik"))
+        for row in tactical_rows
+        if postgres_store.normalize_nik(row.get("nik"))
+    }
+    if not tactical_niks:
+        return []
+    return [
+        technician
+        for technician in target_technicians
+        if postgres_store.normalize_nik(technician.get("nik")) in tactical_niks
+    ]
 
 
 def build_static_teknisi_records() -> list[dict[str, str]]:
@@ -3244,16 +3325,22 @@ async def resolve_teknisi_for_absen_async(
 
 
 def infer_stream_from_real_job(real_job: str) -> str:
-    normalized = normalize_text(real_job).upper()
-    if normalized in {"PROVISIONING", "MO", "RESIGN"}:
+    normalized = normalize_real_job_label(real_job)
+    if normalized in {"TEKNISI_PROVISIONING", "MO", "RESIGN"}:
         return "PROVISIONING"
-    if normalized in {"ASSURANCE [SEKTOR]", "WILSUS"}:
+    if normalized in {"TEKNISI_B2C", "TEKNISI_WILSUS"}:
         return "ASSURANCE B2C"
-    if normalized in {"BGES CCAN", "BGES SPBU", "NODE B", "WIFI ID"}:
+    if normalized in {
+        "TEKNISI_BGES_SERVICES",
+        "TEKNISI_SPBU",
+        "TEKNISI_TSEL",
+        "TEKNISI_WIFI",
+        "TEKNISI_OLO",
+    }:
         return "ASSURANCE B2B"
-    if normalized in {"MTEL", "MT MYREP"}:
+    if normalized in {"TEKNISI_MITRATEL", "TEKNISI_PROV_MYREPUBLIC"}:
         return "EXSTERNAL (MTEL,LA,MYREP)"
-    if normalized == "MAINTENANCE":
+    if normalized == "TEKNISI_MAINTENANCE":
         return "MAINTENANCE"
     return ""
 
@@ -3853,16 +3940,21 @@ def safe_sync_absent_to_rekap(target_date: datetime | None = None, caller: str =
         return False
 
 
-def build_job_real_groups() -> dict[str, list[str]]:
+def build_job_real_groups(technicians: list[dict[str, Any]] | None = None) -> dict[str, list[str]]:
     groups: dict[str, list[str]] = {}
-    for record in get_teknisi_master_records():
-        nama = find_record_value(record, "nama teknisi", "nama", "teknisi")
-        job_id_real = find_record_value(
-            record,
-            "job id real",
-            "real job",
-            "real_job",
-        ) or "TIDAK DIKETAHUI"
+    records = technicians if technicians is not None else get_teknisi_master_records()
+    for record in records:
+        if technicians is not None:
+            nama = normalize_text(str(record.get("full_name") or ""))
+            job_id_real = str(record.get("job_id_real") or "TIDAK DIKETAHUI")
+        else:
+            nama = find_record_value(record, "nama teknisi", "nama", "teknisi")
+            job_id_real = find_record_value(
+                record,
+                "job id real",
+                "real job",
+                "real_job",
+            ) or "TIDAK DIKETAHUI"
         job_id_real = normalize_real_job_label(job_id_real)
         if nama:
             groups.setdefault(job_id_real, []).append(nama)
@@ -3871,15 +3963,21 @@ def build_job_real_groups() -> dict[str, list[str]]:
 
 def build_job_real_attendance_stats(
     hadir_set: set[str],
+    technicians: list[dict[str, Any]] | None = None,
+    status_by_name: dict[str, str] | None = None,
 ) -> list[dict[str, Any]]:
     stats: list[dict[str, Any]] = []
-    groups = build_job_real_groups()
+    groups = build_job_real_groups(technicians)
 
     for job_id_real, teknisi_list in groups.items():
         unique_teknisi = list(dict.fromkeys(teknisi_list))
         total = len(unique_teknisi)
         hadir = sum(1 for nama in unique_teknisi if nama in hadir_set)
         belum = total - hadir
+        status_counts = {
+            status: sum(1 for nama in unique_teknisi if (status_by_name or {}).get(nama) == status)
+            for status in ("MASUK", "LIBUR", "CUTI", "IZIN", "SAKIT", "STATUS LAINNYA")
+        }
         persen_hadir = round((hadir / total) * 100, 1) if total else 0.0
         persen_belum = round((belum / total) * 100, 1) if total else 0.0
         stats.append(
@@ -3890,6 +3988,7 @@ def build_job_real_attendance_stats(
                 "belum": belum,
                 "persen_hadir": persen_hadir,
                 "persen_belum": persen_belum,
+                "status_counts": status_counts,
             }
         )
 
@@ -3901,19 +4000,26 @@ def map_real_job_to_report_group(real_job: str) -> str:
     normalized = normalize_real_job_label(real_job)
     if normalized == "RESIGN":
         return ""
-    if normalized == "ASSURANCE [SEKTOR]":
+    if normalized == "TEKNISI_B2C":
         return "B2C"
-    if normalized in {"BGES CCAN", "BGES SPBU", "MTEL", "NODE B", "WIFI ID"}:
+    if normalized in {
+        "TEKNISI_BGES_SERVICES",
+        "TEKNISI_SPBU",
+        "TEKNISI_MITRATEL",
+        "TEKNISI_TSEL",
+        "TEKNISI_WIFI",
+        "TEKNISI_OLO",
+    }:
         return "B2B"
-    if normalized == "MT MYREP":
+    if normalized == "TEKNISI_PROV_MYREPUBLIC":
         return "MYREP"
-    if normalized == "MAINTENANCE":
+    if normalized == "TEKNISI_MAINTENANCE":
         return "MAINTENANCE"
-    if normalized == "WILSUS":
+    if normalized == "TEKNISI_WILSUS":
         return "WILSUS"
-    if normalized in {"PROVISIONING", "MO"}:
+    if normalized in {"TEKNISI_PROVISIONING", "MO"}:
         return "PROVISIONING"
-    return ""
+    return "BELUM TERMAPPING"
 
 
 def split_sto_labels(sto_value: str) -> list[str]:
@@ -3926,18 +4032,9 @@ def build_group_status_report(target_date: datetime | None = None) -> str:
     tanggal_absen = target.strftime("%d/%m/%Y")
     if db_read_available():
         try:
-            technicians = postgres_store.fetch_technicians()
-            attendance_rows = postgres_store.fetch_attendance_for_date(target)
-            profiles_by_name: dict[str, dict[str, Any]] = {
-                normalize_name_key(item.get("full_name", "")): item
-                for item in technicians
-                if item.get("full_name")
-            }
-            rows_by_name: dict[str, dict[str, Any]] = {
-                normalize_name_key(row.get("full_name", "")): row
-                for row in attendance_rows
-                if row.get("full_name")
-            }
+            technicians = fetch_valid_db_tacc_technicians(target)
+            attendance_stats = build_absen_stats(target)
+            status_by_name = attendance_stats.get("status_by_name", {})
             grouped_counts: dict[str, dict[str, Any]] = {
                 group: {
                     "total_master": 0,
@@ -3947,19 +4044,18 @@ def build_group_status_report(target_date: datetime | None = None) -> str:
                 for group in REPORT_GROUP_ORDER
             }
 
-            for name_key, technician in profiles_by_name.items():
+            for technician in technicians:
+                name_key = normalize_name_key(str(technician.get("full_name") or ""))
+                if not name_key:
+                    continue
                 group_name = map_real_job_to_report_group(str(technician.get("job_id_real") or ""))
                 if not group_name:
                     continue
                 profile = technician
                 grouped_counts[group_name]["total_master"] += 1
-                row = rows_by_name.get(name_key)
-                if not row:
+                status_code = status_by_name.get(normalize_text(str(technician.get("full_name") or "")), "BELUM")
+                if status_code == "BELUM ADA STATUS":
                     status_code = "BELUM"
-                else:
-                    status_code = get_rekap_status_code(str(row.get("keterangan") or ""), str(row.get("status_absen") or ""))
-                    if not status_code:
-                        status_code = "HADIR"
                 if status_code not in grouped_counts[group_name]["status_counts"]:
                     grouped_counts[group_name]["status_counts"][status_code] = 0
                     grouped_counts[group_name]["sto_counts"][status_code] = {}
@@ -10899,13 +10995,20 @@ def get_target_absen_date(now: datetime | None = None) -> datetime:
     return target.replace(hour=0, minute=0, second=0, microsecond=0)
 
 
-def build_absen_stats(target_date: datetime | None = None) -> dict[str, Any]:
+def build_absen_stats(
+    target_date: datetime | None = None,
+    *,
+    technicians_override: list[dict[str, Any]] | None = None,
+) -> dict[str, Any]:
     target = target_date or get_target_absen_date()
     tanggal_absen = target.strftime("%d/%m/%Y")
     if db_read_available():
         try:
-            technicians = postgres_store.fetch_technicians()
-            attendance_rows = postgres_store.fetch_attendance_for_date(target)
+            technicians = (
+                technicians_override
+                if technicians_override is not None
+                else fetch_valid_db_tacc_technicians(target)
+            )
             tactical_rows = postgres_store.fetch_tactical_status_for_date(target)
             semua_teknisi = list(
                 dict.fromkeys(
@@ -10914,68 +11017,80 @@ def build_absen_stats(target_date: datetime | None = None) -> dict[str, Any]:
                     if normalize_text(item.get("full_name", ""))
                 )
             )
-            present_by_name: dict[str, dict[str, Any]] = {}
-            for row in attendance_rows:
-                name = normalize_text(row.get("full_name", ""))
-                if not name:
-                    continue
-                present_by_name.setdefault(name, row)
-                if name not in semua_teknisi:
-                    semua_teknisi.append(name)
-
             technician_by_nik = {
                 postgres_store.normalize_nik(item.get("nik")): normalize_text(item.get("full_name", ""))
                 for item in technicians
                 if postgres_store.normalize_nik(item.get("nik"))
             }
+            status_by_name: dict[str, str] = {}
+            tactical_by_name: dict[str, dict[str, Any]] = {}
             for row in tactical_rows:
-                if not row.get("is_present"):
-                    continue
-                name = technician_by_nik.get(
-                    postgres_store.normalize_nik(row.get("nik")),
-                    normalize_text(row.get("full_name", "")),
-                )
+                name = technician_by_nik.get(postgres_store.normalize_nik(row.get("nik")), "")
                 if not name:
                     continue
-                present_by_name.setdefault(
-                    name,
-                    {
-                        "full_name": name,
-                        "nik": row.get("nik"),
-                        "is_late": False,
-                        "status_waktu": "TACTICAL",
-                        "status_absen": row.get("attendance_code") or "HADIR TACTICAL",
-                        "source": "TACTICAL",
-                    },
-                )
-                if name not in semua_teknisi:
-                    semua_teknisi.append(name)
+                category = postgres_store.tactical_row_status_category(row, target)
+                status_by_name[name] = category
+                if category != "BELUM ADA STATUS":
+                    tactical_by_name[name] = row
 
-            hadir_hari_ini = set(present_by_name.keys())
-            belum_absen_unik = [nama for nama in semua_teknisi if nama not in hadir_hari_ini]
-            telat_count = sum(
-                1
-                for row in present_by_name.values()
-                if bool(row.get("is_late"))
-                or "TELAT" in str(row.get("status_waktu") or row.get("status_absen") or "").upper()
-                or "TERLAMBAT" in str(row.get("status_waktu") or "").upper()
-            )
-            hadir_count = len(hadir_hari_ini)
+            status_terisi_set = {
+                name for name, status in status_by_name.items() if status != "BELUM ADA STATUS"
+            }
+            masuk_set = {name for name, status in status_by_name.items() if status == "MASUK"}
+            belum_absen_unik = [nama for nama in semua_teknisi if nama not in status_terisi_set]
+            status_counts = {
+                status: sum(1 for value in status_by_name.values() if value == status)
+                for status in ("MASUK", "LIBUR", "CUTI", "IZIN", "SAKIT", "STATUS LAINNYA")
+            }
+            status_counts["BELUM ADA STATUS"] = len(belum_absen_unik)
+
+            tepat_waktu_count = 0
+            telat_count = 0
+            waktu_tidak_tersedia_count = 0
+            for name in status_terisi_set:
+                presence_at = tactical_by_name.get(name, {}).get("presence_at")
+                if not isinstance(presence_at, datetime):
+                    waktu_tidak_tersedia_count += 1
+                elif is_late_submission(presence_at):
+                    telat_count += 1
+                else:
+                    tepat_waktu_count += 1
+
+            hadir_count = len(status_terisi_set)
             total_count = len(semua_teknisi)
             belum_count = len(belum_absen_unik)
             return {
                 "tanggal_absen": tanggal_absen,
                 "semua_teknisi": semua_teknisi,
-                "hadir_set": hadir_hari_ini,
+                # Legacy key retained for reminder compatibility: it means a
+                # valid status was submitted, not physical presence.
+                "hadir_set": status_terisi_set,
+                "status_terisi_set": status_terisi_set,
+                "masuk_set": masuk_set,
+                "status_by_name": status_by_name,
+                "status_counts": status_counts,
                 "belum_absen_list": belum_absen_unik,
                 "hadir_count": hadir_count,
+                "status_terisi_count": hadir_count,
+                "masuk_count": len(masuk_set),
+                "libur_count": status_counts["LIBUR"],
+                "cuti_count": status_counts["CUTI"],
+                "izin_count": status_counts["IZIN"],
+                "sakit_count": status_counts["SAKIT"],
+                "status_lainnya_count": status_counts["STATUS LAINNYA"],
+                "tacc_matched_count": len(tactical_by_name),
+                "tacc_unmatched_count": max(total_count - len(tactical_by_name), 0),
                 "belum_count": belum_count,
-                "tepat_waktu_count": max(hadir_count - telat_count, 0),
+                "tepat_waktu_count": tepat_waktu_count,
                 "telat_count": telat_count,
+                "waktu_tidak_tersedia_count": waktu_tidak_tersedia_count,
                 "total_count": total_count,
                 "persen_hadir": round((hadir_count / total_count) * 100, 1) if total_count else 0.0,
                 "persen_belum": round((belum_count / total_count) * 100, 1) if total_count else 0.0,
-                "job_real_stats": build_job_real_attendance_stats(hadir_hari_ini),
+                "job_real_stats": build_job_real_attendance_stats(
+                    status_terisi_set, technicians, status_by_name
+                ),
+                "valid_db_tacc": True,
             }
         except Exception as exc:
             mark_db_read_error(exc, "Statistik absen PostgreSQL ArenHost")
@@ -10987,11 +11102,25 @@ def build_absen_stats(target_date: datetime | None = None) -> dict[str, Any]:
             "tanggal_absen": tanggal_absen,
             "semua_teknisi": semua_teknisi,
             "hadir_set": set(),
+            "status_terisi_set": set(),
+            "masuk_set": set(),
+            "status_by_name": {},
+            "status_counts": {},
             "belum_absen_list": semua_teknisi,
             "hadir_count": 0,
+            "status_terisi_count": 0,
+            "masuk_count": 0,
+            "libur_count": 0,
+            "cuti_count": 0,
+            "izin_count": 0,
+            "sakit_count": 0,
+            "status_lainnya_count": 0,
+            "tacc_matched_count": 0,
+            "tacc_unmatched_count": len(semua_teknisi),
             "belum_count": len(semua_teknisi),
             "tepat_waktu_count": 0,
             "telat_count": 0,
+            "waktu_tidak_tersedia_count": 0,
             "total_count": len(semua_teknisi),
             "persen_hadir": 0.0,
             "persen_belum": 100.0 if semua_teknisi else 0.0,
@@ -11043,11 +11172,25 @@ def build_absen_stats(target_date: datetime | None = None) -> dict[str, Any]:
         "tanggal_absen": tanggal_absen,
         "semua_teknisi": semua_teknisi,
         "hadir_set": hadir_hari_ini,
+        "status_terisi_set": hadir_hari_ini,
+        "masuk_set": hadir_hari_ini,
+        "status_by_name": {nama: "MASUK" for nama in hadir_hari_ini},
+        "status_counts": {"MASUK": hadir_count, "BELUM ADA STATUS": belum_count},
         "belum_absen_list": belum_absen_unik,
         "hadir_count": hadir_count,
+        "status_terisi_count": hadir_count,
+        "masuk_count": hadir_count,
+        "libur_count": 0,
+        "cuti_count": 0,
+        "izin_count": 0,
+        "sakit_count": 0,
+        "status_lainnya_count": 0,
+        "tacc_matched_count": hadir_count,
+        "tacc_unmatched_count": belum_count,
         "belum_count": belum_count,
         "tepat_waktu_count": tepat_waktu_count,
         "telat_count": telat_count,
+        "waktu_tidak_tersedia_count": max(hadir_count - tepat_waktu_count - telat_count, 0),
         "total_count": total_count,
         "persen_hadir": persen_hadir,
         "persen_belum": persen_belum,
@@ -11180,10 +11323,13 @@ def build_reminder_message(target_date: datetime | None = None) -> str:
         f"===============\n"
         f"✅ Sudah absen: {stats['hadir_count']} ({stats['persen_hadir']}%)\n"
         f"❌ Belum absen: {stats['belum_count']} ({stats['persen_belum']}%)\n"
+        f"🟢 MASUK: {stats.get('masuk_count', 0)}\n"
+        f"🏖 LIBUR: {stats.get('libur_count', 0)}\n"
         f"🟢 Di bawah jam 07:00: {stats['tepat_waktu_count']}\n"
-        f"🟡 Telat absen: {stats['telat_count']}\n\n"
+        f"🟡 Telat absen: {stats['telat_count']}\n"
+        f"⚪ Waktu tidak tersedia: {stats.get('waktu_tidak_tersedia_count', 0)}\n\n"
         f"===============\n"
-        f"📊 Persentase hadir per JOB ID REAL:\n"
+        f"📊 Persentase status terisi per JOB ID REAL:\n"
         f"{laporan_job_real_hadir}\n\n"
         f"===============\n"
         f"📋 Laporan teknisi yang belum absen:\n"
@@ -11197,29 +11343,28 @@ def build_pretty_reminder_message(target_date: datetime | None = None) -> str:
     safe_sync_absent_to_rekap(target_date, "reminder grup")
     stats = build_absen_stats(target_date)
     target = target_date or get_target_absen_date()
-    laporan_job_real_hadir = build_job_real_report_lines(
-        stats["job_real_stats"],
-        "persen_hadir",
-    )
     ringkasan_utama = (
+        f"👥 Wajib absen (DB aktif): {stats['total_count']}\n"
+        f"🔗 NIK terbaca di TACC: {stats.get('tacc_matched_count', 0)}\n"
         f"✅ Sudah absen: {stats['hadir_count']} ({stats['persen_hadir']}%)\n"
         f"❌ Belum absen: {stats['belum_count']} ({stats['persen_belum']}%)\n"
-        f"🟢 Di bawah jam 07:00: {stats['tepat_waktu_count']}\n"
-        f"🟡 Telat absen: {stats['telat_count']}"
+        f"🟢 MASUK: {stats.get('masuk_count', 0)}\n"
+        f"🏖 LIBUR: {stats.get('libur_count', 0)}\n"
+        f"📝 CUTI/IZIN/SAKIT: "
+        f"{stats.get('cuti_count', 0)}/{stats.get('izin_count', 0)}/{stats.get('sakit_count', 0)}\n"
+        f"⏱ Tepat/Telat/Tanpa waktu: {stats['tepat_waktu_count']}/"
+        f"{stats['telat_count']}/{stats.get('waktu_tidak_tersedia_count', 0)}"
     )
     belum_preview = build_belum_absen_names_report(
         stats["belum_absen_list"],
         stats["job_real_stats"],
     )
     return (
-        f"{report_title('🔔 PENGINGAT ABSEN LENSA')}\n"
+        f"{report_title('🔔 PENGINGAT KEHADIRAN · SA PALANGKARAYA')}\n"
         f"📅 Tanggal absen: {stats['tanggal_absen']}\n"
         f"⏳ {format_remaining_time(target)}\n\n"
         f"{report_section('RINGKASAN UTAMA', ringkasan_utama)}\n\n"
-        f"{report_section('PERSENTASE HADIR PER JOB ID REAL', laporan_job_real_hadir)}\n\n"
-        f"{report_section('LAPORAN TEKNISI YANG BELUM ABSEN', belum_preview)}\n\n"
-        f"{REPORT_SEPARATOR}\n"
-        f"Absen lensa sudah bisa dimulai dari jam 00:00."
+        f"{report_section('BELUM ABSEN PER REAL JOB', belum_preview)}"
     )
 
 
@@ -11227,7 +11372,7 @@ def build_pretty_belum_absen_message(target_date: datetime | None = None) -> str
     stats = build_absen_stats(target_date)
     if not stats["belum_absen_list"]:
         return (
-            f"{report_title('📋 LAPORAN BELUM ABSEN')}\n"
+            f"{report_title('📋 BELUM ABSEN · SA PALANGKARAYA')}\n"
             f"📅 Tanggal: {stats['tanggal_absen']}\n\n"
             f"{REPORT_SEPARATOR}\n"
             f"✅ Semua teknisi sudah tercatat absen."
@@ -11239,11 +11384,12 @@ def build_pretty_belum_absen_message(target_date: datetime | None = None) -> str
     )
     ringkasan = (
         f"🔴 Belum absen: {stats['belum_count']} ({stats['persen_belum']}%)\n"
-        f"👥 Total teknisi: {stats['total_count']}\n"
+        f"👥 Wajib absen (DB aktif): {stats['total_count']}\n"
+        f"🔗 NIK terbaca di TACC: {stats.get('tacc_matched_count', 0)}\n"
         f"⏳ {format_remaining_time(target_date or get_target_absen_date())}"
     )
     return (
-        f"{report_title('📋 LAPORAN BELUM ABSEN')}\n"
+        f"{report_title('📋 BELUM ABSEN · SA PALANGKARAYA')}\n"
         f"📅 Tanggal: {stats['tanggal_absen']}\n\n"
         f"{report_section('RINGKASAN', ringkasan)}\n\n"
         f"{report_section('NAMA TEKNISI YANG BELUM ABSEN', belum_preview)}"
@@ -11253,14 +11399,19 @@ def build_pretty_belum_absen_message(target_date: datetime | None = None) -> str
 def build_pretty_rekap_absen_message(target_date: datetime | None = None) -> str:
     safe_sync_absent_to_rekap(target_date, "rekap absen")
     stats = build_absen_stats(target_date)
-    title = f"📋 REKAP ABSEN TANGGAL {stats['tanggal_absen']}"
+    title = f"📋 REKAP KEHADIRAN SA PALANGKARAYA · {stats['tanggal_absen']}"
     laporan_grup = build_group_status_report(target_date)
     ringkasan = (
-        f"🟢 Absen di bawah jam 7 pagi: {stats['tepat_waktu_count']}\n"
-        f"🟡 Telat absen: {stats['telat_count']}\n"
-        f"🔴 Belum absen: {stats['belum_count']} ({stats['persen_belum']}%)\n"
+        f"👥 Wajib absen (DB aktif): {stats['total_count']}\n"
+        f"🔗 NIK terbaca di TACC: {stats.get('tacc_matched_count', 0)}\n"
         f"✅ Sudah absen: {stats['hadir_count']} ({stats['persen_hadir']}%)\n"
-        f"👥 Total teknisi: {stats['total_count']}"
+        f"🔴 Belum absen: {stats['belum_count']} ({stats['persen_belum']}%)\n"
+        f"🟢 MASUK: {stats.get('masuk_count', 0)}\n"
+        f"🏖 LIBUR: {stats.get('libur_count', 0)}\n"
+        f"📝 CUTI: {stats.get('cuti_count', 0)} · IZIN: {stats.get('izin_count', 0)} · SAKIT: {stats.get('sakit_count', 0)}\n"
+        f"📌 Status lainnya: {stats.get('status_lainnya_count', 0)}\n"
+        f"⏱ Tepat waktu: {stats['tepat_waktu_count']} · Telat: {stats['telat_count']} · "
+        f"Tanpa waktu input: {stats.get('waktu_tidak_tersedia_count', 0)}"
     )
     return (
         f"{report_title(title)}\n\n"
@@ -11906,6 +12057,7 @@ def build_menu_message() -> str:
             "/tacticalsummaryall - capture Provisioning + Assurance Tactical (owner)",
             "/tacticalstatus - cek session Tactical (owner)",
             "/tacticalabsensync [YYYY-MM-DD] - sync Tactical ke database + Google Sheets (owner)",
+            "/tacticalmonthsync YYYY-MM - sync rekap presensi historis bulanan Tactical (owner)",
             "/tacticalmastersync - download master Manajemen Teknisi Tactical (owner)",
             "/tacticalsyncall - sync master + absensi Tactical manual (owner)",
             "/kprologin - petunjuk login KPRO worker VPN lokal (owner)",
@@ -12579,14 +12731,16 @@ def build_personal_belum_absen_message(
     tanggal_absen = target.strftime("%d/%m/%Y")
     profile = get_teknisi_profile(nama_teknisi)
     return (
-        f"{report_title('🔔 PENGINGAT ABSEN LENSA PERSONAL')}\n"
+        f"{report_title('🔔 PENGINGAT KEHADIRAN PERSONAL')}\n"
         f"👤 {escape(nama_teknisi)}\n"
         f"📅 Tanggal absen: {tanggal_absen}\n"
         f"🧰 JOB ID REAL: {escape(profile.get('real_job', '-') or '-')}\n"
         f"🏢 STO: {escape(profile.get('sto', '-') or '-')}\n"
         f"⏳ {escape(format_remaining_time(target))}\n\n"
         f"{REPORT_SEPARATOR}\n"
-        f"Absensi lensa Anda belum tercatat. Mohon segera lakukan absen sebelum jam {LATE_CUTOFF_HOUR:02d}:00 WIB."
+        f"NIK Anda belum memiliki status absen di Tactical hari ini. "
+        f"Mohon segera melakukan absen sebelum jam {LATE_CUTOFF_HOUR:02d}:00 WIB. "
+        "Reminder berhenti otomatis setelah status MASUK/LIBUR/CUTI/IZIN/SAKIT terbaca."
     )
 
 
@@ -12594,9 +12748,23 @@ async def send_personal_belum_absen_reminders(
     bot: Any,
     target_date: datetime | None = None,
 ) -> None:
+    # Personal reminders are fail-closed: never fall back to stale/static contacts
+    # when the active SA Palangkaraya + latest TACC roster cannot be verified.
+    target = target_date or get_target_absen_date()
+    eligible = await asyncio.to_thread(fetch_valid_db_tacc_technicians, target)
+    if not eligible:
+        logger.warning("Reminder personal dilewati: master DB aktif SA Palangkaraya kosong/tidak tersedia")
+        return
+    eligible_names = {
+        normalize_name_key(str(row.get("full_name") or ""))
+        for row in eligible
+        if normalize_name_key(str(row.get("full_name") or ""))
+    }
     stats = await asyncio.to_thread(build_absen_stats, target_date)
     contact_map = await build_teknisi_telegram_contact_map_async()
     for nama in stats["belum_absen_list"]:
+        if normalize_name_key(nama) not in eligible_names:
+            continue
         contact = contact_map.get(nama, {"username": "", "chat_id": ""})
         chat_id = str(contact.get("chat_id", "")).strip()
         username = str(contact.get("username", "")).strip().lstrip("@")
@@ -12640,27 +12808,117 @@ async def send_personal_belum_absen_reminders(
             )
 
 
+def build_briefing_recap_message(target_date: datetime | None = None) -> str:
+    target = target_date or datetime.now(LOCAL_TIMEZONE)
+    technicians = fetch_valid_db_tacc_technicians(target)
+    briefing_rows = postgres_store.fetch_briefing_attendance_for_date(target) if postgres_store is not None else []
+    attendance_stats = build_absen_stats(target)
+    present_names = {
+        normalize_text(str(name)).upper()
+        for name in attendance_stats.get("masuk_set", set())
+        if normalize_text(str(name))
+    }
+    by_technician = {int(row["technician_id"]): row for row in briefing_rows}
+    grouped: dict[tuple[str, str], dict[str, int]] = {}
+    for technician in technicians:
+        service_area = normalize_text(str(technician.get("service_area") or "BELUM MAPPING")).upper()
+        real_job = normalize_real_job_label(str(technician.get("job_id_real") or "")) or "TIDAK DIKETAHUI"
+        status = str(by_technician.get(int(technician.get("id") or 0), {}).get("validation_status") or "NOT_SUBMITTED").upper()
+        bucket = grouped.setdefault(
+            (service_area, real_job),
+            {"total": 0, "present": 0, "absent": 0, "valid": 0, "rejected": 0, "missing": 0},
+        )
+        bucket["total"] += 1
+        technician_name = normalize_text(str(technician.get("full_name") or "")).upper()
+        bucket["present" if technician_name and technician_name in present_names else "absent"] += 1
+        if status == "VALID":
+            bucket["valid"] += 1
+        elif status == "REJECTED":
+            bucket["rejected"] += 1
+        else:
+            bucket["missing"] += 1
+    lines = [
+        report_title("📋 REKAP BRIEFING · SA PALANGKARAYA"),
+        f"📅 {target.strftime('%d/%m/%Y')} · deadline 08:30 WIB",
+        f"👥 Wajib briefing (DB aktif): {len(technicians)}",
+        "",
+    ]
+    for (service_area, real_job), values in sorted(grouped.items()):
+        lines.extend([
+            f"🏢 <b>{escape(service_area)}</b> · {escape(real_job)}",
+            f"Tactical MASUK: ✅ {values['present']} | Non-MASUK/belum: ❌ {values['absent']}",
+            f"Briefing: ✅ Valid {values['valid']} | ⚠️ Belum {values['missing']} | ❌ Ditolak {values['rejected']}",
+        ])
+    return "\n".join(lines)
+
+
+async def send_briefing_personal_reminders(
+    context: ContextTypes.DEFAULT_TYPE,
+    pending_only: bool = False,
+    present_only: bool = False,
+) -> None:
+    if postgres_store is None:
+        return
+    target = datetime.now(LOCAL_TIMEZONE)
+    briefing_rows = await asyncio.to_thread(postgres_store.fetch_briefing_attendance_for_date, target)
+    status_by_id = {int(row["technician_id"]): str(row.get("validation_status") or "").upper() for row in briefing_rows}
+    technicians = await asyncio.to_thread(fetch_valid_db_tacc_technicians, target)
+    attendance_stats = await asyncio.to_thread(build_absen_stats, target)
+    present_names = {
+        normalize_name_key(name)
+        for name in attendance_stats.get("masuk_set", set())
+        if normalize_name_key(name)
+    }
+    for technician in technicians:
+        technician_id = int(technician.get("id") or 0)
+        if pending_only and status_by_id.get(technician_id) == "VALID":
+            continue
+        if present_only and normalize_name_key(str(technician.get("full_name") or "")) not in present_names:
+            continue
+        chat_id = str(technician.get("telegram_chat_id") or technician.get("chat_id") or technician.get("telegram_user_id") or "").strip()
+        if not chat_id:
+            continue
+        reminder_label = "REMINDER AWAL" if present_only else ("REMINDER TERAKHIR" if pending_only else "REMINDER AWAL")
+        message = (
+            f"{report_title('📸 ABSEN BRIEFING · ' + reminder_label)}\n"
+            f"👤 {escape(str(technician.get('full_name') or '-'))}\n"
+            f"🏢 {escape(str(technician.get('service_area') or '-'))} · STO {escape(str(technician.get('sto') or '-'))}\n"
+            f"🧰 Real Job: {escape(normalize_real_job_label(str(technician.get('job_id_real') or '')) or '-')}\n\n"
+            "Upload evidence briefing melalui /briefing sebagai FILE asli. Batas waktu 08:30 WIB."
+        )
+        try:
+            await context.bot.send_message(chat_id=chat_id, text=message, parse_mode="HTML")
+            await asyncio.sleep(0.05)
+        except Exception as exc:
+            logger.warning("Reminder briefing gagal dikirim ke %s: %s", technician.get("full_name"), exc)
+
+
+async def send_briefing_initial_reminder(context: ContextTypes.DEFAULT_TYPE) -> None:
+    # At 06:00 attendance reminders go to absent technicians; briefing reminders
+    # only go to technicians already present, preventing two simultaneous messages.
+    await send_briefing_personal_reminders(context, pending_only=True, present_only=True)
+
+
+async def send_briefing_final_reminder(context: ContextTypes.DEFAULT_TYPE) -> None:
+    await send_briefing_personal_reminders(context, pending_only=True)
+
+
+async def send_briefing_group_recap(context: ContextTypes.DEFAULT_TYPE) -> None:
+    if not GROUP_CHAT_ID:
+        return
+    message = await asyncio.to_thread(build_briefing_recap_message, datetime.now(LOCAL_TIMEZONE))
+    await context.bot.send_message(chat_id=GROUP_CHAT_ID, text=message, parse_mode="HTML")
+
+
 async def send_final_report_to_group(
     bot: Any,
     chat_id: str,
     target_date: datetime | None = None,
 ) -> None:
-    headers: list[str] = list(FORM_ABSEN_DEFAULT_HEADERS)
-    if not db_read_available() and GSHEET_READ_FALLBACK_ENABLED and FORM_ABSEN_LIVE_READ_ENABLED:
-        try:
-            headers = await async_sheet_call("row_values", 1)
-        except Exception as exc:
-            logger.warning("Gagal membaca header FORM untuk laporan akhir; pakai PostgreSQL ArenHost/default header", exc_info=exc)
-    intro_message = await asyncio.to_thread(build_pretty_final_report_intro, target_date)
-    belum_absen_message = await asyncio.to_thread(build_pretty_belum_absen_message, target_date)
     rekap_absen_message = await asyncio.to_thread(build_pretty_rekap_absen_message, target_date)
-    rekap_telat_message = await asyncio.to_thread(build_pretty_rekap_telat_message, headers)
-    messages = [
-        intro_message,
-        belum_absen_message,
-        rekap_absen_message,
-        rekap_telat_message,
-    ]
+    belum_absen_message = await asyncio.to_thread(build_pretty_belum_absen_message, target_date)
+    # Two concise messages: validated summary, then only actionable names/tags.
+    messages = [rekap_absen_message, belum_absen_message]
     for message in messages:
         await bot.send_message(
             chat_id=chat_id,
@@ -12708,9 +12966,96 @@ async def start(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     await update.message.reply_text(
         "🤖 Absen Lensa sebelum jam 07:00 pagi.\n"
         "Gunakan /isi untuk input absen.\n"
+        "Gunakan /briefing untuk upload evidence briefing sebelum 08:30 WIB.\n"
         "Gunakan /menu untuk melihat fitur lengkap bot.",
         reply_markup=ReplyKeyboardRemove(),
     )
+
+
+async def briefing_start(update: Update, context: ContextTypes.DEFAULT_TYPE) -> int:
+    if update.message is None or update.effective_user is None:
+        return ConversationHandler.END
+    matches = await asyncio.to_thread(
+        postgres_store.get_technician_by_telegram_identity,
+        str(update.effective_user.id),
+        update.effective_user.username or "",
+    ) if postgres_store is not None else []
+    active_matches = [row for row in matches if row.get("active")]
+    if len(active_matches) != 1:
+        await update.message.reply_text(
+            "❌ Akun Telegram belum terikat tepat ke satu master teknisi aktif. Hubungi admin untuk memperbarui Chat ID."
+        )
+        return ConversationHandler.END
+    technician = active_matches[0]
+    context.user_data["briefing_technician"] = technician
+    await update.message.reply_text(
+        "📎 Kirim foto briefing sebagai FILE/DOCUMENT asli, bukan sebagai foto terkompresi atau screenshot.\n"
+        "Sistem akan memeriksa metadata tanggal, duplikasi file, dan batas waktu 08:30 WIB.",
+        reply_markup=ReplyKeyboardRemove(),
+    )
+    return STATE_BRIEFING_EVIDENCE
+
+
+async def briefing_evidence_submit(update: Update, context: ContextTypes.DEFAULT_TYPE) -> int:
+    if update.message is None or update.message.document is None:
+        await update.message.reply_text("⚠️ Evidence wajib dikirim sebagai FILE/DOCUMENT asli.")
+        return STATE_BRIEFING_EVIDENCE
+    technician = context.user_data.get("briefing_technician") or {}
+    if not technician.get("id"):
+        context.user_data.clear()
+        await update.message.reply_text("Sesi briefing tidak valid. Jalankan /briefing kembali.")
+        return ConversationHandler.END
+    now = datetime.now(LOCAL_TIMEZONE)
+    form_data = {"nama_teknisi": str(technician.get("full_name") or "TEKNISI"), "keterangan": "BRIEFING"}
+    file_name, file_path, file_unique_id = await save_telegram_file(update, form_data)
+    file_sha256 = await asyncio.to_thread(lambda: hashlib.sha256(Path(file_path).read_bytes()).hexdigest())
+    duplicate = await asyncio.to_thread(postgres_store.briefing_evidence_exists, file_sha256, file_unique_id)
+    metadata = await asyncio.to_thread(extract_ops_image_metadata, file_path)
+    await asyncio.to_thread(build_ops_metadata_summary, metadata, now.strftime("%d/%m/%Y"))
+    deadline = now.replace(hour=BRIEFING_DEADLINE_HOUR, minute=BRIEFING_DEADLINE_MINUTE, second=0, microsecond=0)
+    reasons: list[str] = []
+    if duplicate:
+        reasons.append("file sudah pernah digunakan")
+        metadata["duplicate_evidence_sha256"] = file_sha256
+        metadata["duplicate_evidence_unique_id"] = file_unique_id
+    if not metadata.get("available"):
+        reasons.append("metadata foto asli tidak tersedia")
+    if metadata.get("capture_same_day") is not True:
+        reasons.append("tanggal pengambilan bukan hari H")
+    if metadata.get("editor_detected") or metadata.get("ai_marker_detected"):
+        reasons.append("indikasi editor/AI terdeteksi")
+    if now > deadline:
+        reasons.append("upload melewati batas 08:30 WIB")
+    status = "REJECTED" if reasons else "VALID"
+    try:
+        await asyncio.to_thread(
+            postgres_store.upsert_briefing_attendance,
+            {
+                "briefing_date": now,
+                "technician_id": int(technician["id"]),
+                "submitted_at": now,
+                "evidence_file_name": file_name,
+                "evidence_file_path": file_path,
+                "evidence_unique_id": "" if duplicate else file_unique_id,
+                "evidence_sha256": "" if duplicate else file_sha256,
+                "mime_type": update.message.document.mime_type or "",
+                "metadata": metadata,
+                "validation_status": status,
+                "validation_reason": "; ".join(reasons),
+                "source": "BOT",
+            },
+        )
+    except Exception as exc:
+        context.user_data.clear()
+        logger.exception("Gagal menyimpan evidence briefing", exc_info=exc)
+        await update.message.reply_text("❌ Evidence briefing gagal disimpan. Silakan ulangi /briefing.")
+        return ConversationHandler.END
+    context.user_data.clear()
+    if status == "VALID":
+        await update.message.reply_text("✅ Evidence briefing valid dan berhasil dicatat.")
+    else:
+        await update.message.reply_text("❌ Evidence briefing ditolak:\n- " + "\n- ".join(reasons))
+    return ConversationHandler.END
 
 
 async def isi(update: Update, context: ContextTypes.DEFAULT_TYPE) -> int:
@@ -13592,6 +13937,42 @@ async def cleanup_tactical_session(session_key: str | None) -> None:
             logger.warning("Timeout saat menutup browser Tactical session=%s", session_key)
 
 
+async def send_tactical_captcha_photo(message, captcha_path: Path, caption: str) -> bool:
+    """Send a Tactical captcha with one bounded retry on Telegram network errors."""
+    for attempt in range(2):
+        try:
+            with captcha_path.open("rb") as photo:
+                await message.reply_photo(photo=photo, caption=caption)
+            return True
+        except TelegramError as exc:
+            logger.warning(
+                "Gagal mengirim captcha Tactical ke Telegram attempt=%s/2: %s",
+                attempt + 1,
+                exc,
+            )
+            if attempt == 0:
+                await asyncio.sleep(2)
+    return False
+
+
+async def abort_tactical_session_after_delivery_failure(
+    update: Update,
+    context: ContextTypes.DEFAULT_TYPE,
+    session_key: str,
+) -> int:
+    await cleanup_tactical_session(session_key)
+    context.user_data.pop("tactical_session_id", None)
+    if update.message is not None:
+        try:
+            await update.message.reply_text(
+                "❌ Captcha Tactical gagal dikirim karena koneksi Telegram. "
+                "Browser sudah ditutup; silakan ulangi /tacticallogin."
+            )
+        except TelegramError:
+            logger.warning("Pesan kegagalan captcha Tactical juga tidak dapat dikirim")
+    return ConversationHandler.END
+
+
 def is_tactical_env_ready() -> bool:
     return bool(TACTICAL_USERNAME and TACTICAL_PASSWORD)
 
@@ -13665,14 +14046,14 @@ async def tactical_login_command(update: Update, context: ContextTypes.DEFAULT_T
         return ConversationHandler.END
 
     if result.captcha_path and result.captcha_path.exists():
-        with result.captcha_path.open("rb") as photo:
-            await update.message.reply_photo(
-                photo=photo,
-                caption=(
-                    "🔐 Captcha Tactical\n"
-                    "Balas dengan kode captcha saja.\n\n"
-                    "Contoh: ABC"
-                ),
+        delivered = await send_tactical_captcha_photo(
+            update.message,
+            result.captcha_path,
+            "🔐 Captcha Tactical\nBalas dengan kode captcha saja.\n\nContoh: ABC",
+        )
+        if not delivered:
+            return await abort_tactical_session_after_delivery_failure(
+                update, context, session_key
             )
     else:
         await update.message.reply_text("🔐 Balas dengan kode captcha Tactical.")
@@ -13727,10 +14108,14 @@ async def tactical_captcha_input(update: Update, context: ContextTypes.DEFAULT_T
 
     if result.status == "captcha_required":
         if result.captcha_path and result.captcha_path.exists():
-            with result.captcha_path.open("rb") as photo:
-                await update.message.reply_photo(
-                    photo=photo,
-                    caption="⚠️ Captcha belum berhasil. Balas dengan captcha baru.",
+            delivered = await send_tactical_captcha_photo(
+                update.message,
+                result.captcha_path,
+                "⚠️ Captcha belum berhasil. Balas dengan captcha baru.",
+            )
+            if not delivered:
+                return await abort_tactical_session_after_delivery_failure(
+                    update, context, str(session_key)
                 )
         else:
             await update.message.reply_text("⚠️ Captcha belum berhasil. Kirim captcha baru.")
@@ -13788,10 +14173,14 @@ async def tactical_otp_input(update: Update, context: ContextTypes.DEFAULT_TYPE)
 
     if result.status == "captcha_required":
         if result.captcha_path and result.captcha_path.exists():
-            with result.captcha_path.open("rb") as photo:
-                await update.message.reply_photo(
-                    photo=photo,
-                    caption="⚠️ Tactical kembali ke login. Balas captcha baru.",
+            delivered = await send_tactical_captcha_photo(
+                update.message,
+                result.captcha_path,
+                "⚠️ Tactical kembali ke login. Balas captcha baru.",
+            )
+            if not delivered:
+                return await abort_tactical_session_after_delivery_failure(
+                    update, context, str(session_key)
                 )
         else:
             await update.message.reply_text("⚠️ Tactical kembali ke login. Kirim captcha baru.")
@@ -13904,6 +14293,62 @@ async def tactical_absen_sync_command(update: Update, context: ContextTypes.DEFA
         f"Data tersimpan/terupdate: {imported}\n"
         f"Detail: {message}"
     )
+
+
+async def tactical_month_sync_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    if update.message is None:
+        return
+    if not is_owner_user(update):
+        await update.message.reply_text("⛔ Menu ini khusus owner.")
+        return
+    if len(context.args) != 1:
+        await update.message.reply_text(
+            "Gunakan /tacticalmonthsync YYYY-MM.\n"
+            "Contoh: /tacticalmonthsync 2026-08"
+        )
+        return
+    try:
+        period_start = datetime.strptime(context.args[0].strip(), "%Y-%m").date().replace(day=1)
+    except ValueError:
+        await update.message.reply_text("Periode tidak valid. Gunakan format YYYY-MM.")
+        return
+
+    await log_bot_usage(
+        update,
+        "/tacticalmonthsync",
+        detail=period_start.strftime("%Y-%m"),
+        bot=context.bot,
+    )
+    await update.message.reply_text(
+        f"⏳ Mengunduh dan memvalidasi rekap bulanan Tactical {period_start:%Y-%m}..."
+    )
+    if BROWSER_AUTOMATION_LOCK.locked():
+        await update.message.reply_text("⏳ Browser sedang dipakai proses lain. Coba lagi setelah proses selesai.")
+        return
+    try:
+        async with BROWSER_AUTOMATION_LOCK:
+            imported, message = await sync_tactical_monthly_presence(period_start, imported_by="TELEGRAM_OWNER")
+    except Exception as exc:
+        logger.exception("Gagal sync rekap bulanan Tactical", exc_info=exc)
+        await log_bot_usage(
+            update,
+            "/tacticalmonthsync",
+            status="ERROR",
+            detail=str(exc)[:250],
+            bot=context.bot,
+        )
+        await update.message.reply_text(f"❌ Sync bulanan Tactical gagal.\n{str(exc)[:700]}")
+        return
+
+    await log_bot_usage(
+        update,
+        "/tacticalmonthsync",
+        status="SUCCESS" if imported > 0 else "WARNING",
+        detail=message[:250],
+        bot=context.bot,
+    )
+    icon = "✅" if imported > 0 else "⚠️"
+    await update.message.reply_text(f"{icon} {message}")
 
 
 def parse_tactical_master_table(values: list[list[Any]] | None) -> list[dict[str, Any]]:
@@ -14853,7 +15298,7 @@ def parse_tactical_technician_table(values: list[list[Any]] | None) -> list[dict
                 "nik": clean_nik,
                 "presence_at": presence_at,
                 "last_sync_at": last_sync_at,
-                "status_date": (presence_at or last_sync_at or datetime.now(LOCAL_TIMEZONE)).date(),
+                "status_date": (presence_at or last_sync_at).date() if (presence_at or last_sync_at) else None,
                 "source": "TACTICAL_WEB",
                 "raw": dict(zip(headers, row)),
             }
@@ -14867,11 +15312,16 @@ def _sync_tactical_attendance_gsheet(
     target_date: date,
     synced_at: datetime,
 ) -> dict[str, Any]:
+    tactical_rows = [
+        row
+        for row in postgres_store.fetch_tactical_status_for_date(target_date)
+        if postgres_store.tactical_row_is_submitted(row, target_date)
+    ]
     return sync_tactical_attendance_workbook(
         google_client=get_google_client(),
         spreadsheet_id=TACTICAL_ATTENDANCE_GSHEET_ID,
         technicians=postgres_store.fetch_technicians(active_only=False),
-        tactical_rows=postgres_store.fetch_tactical_status_for_date(target_date),
+        tactical_rows=tactical_rows,
         target_date=target_date,
         synced_at=synced_at,
     )
@@ -14879,7 +15329,6 @@ def _sync_tactical_attendance_gsheet(
 
 async def sync_tactical_attendance_rows(target_date: date | None = None) -> tuple[int, str]:
     requested_date = target_date or datetime.now(LOCAL_TIMEZONE).date()
-    requested_at = datetime.now(LOCAL_TIMEZONE)
     client = TacticalSummaryClient(
         login_url=TACTICAL_LOGIN_URL,
         otp_url=TACTICAL_OTP_URL,
@@ -14912,52 +15361,39 @@ async def sync_tactical_attendance_rows(target_date: date | None = None) -> tupl
     if not rows:
         return 0, "Header/detail teknisi Tactical tidak ditemukan"
 
-    source_timestamps = [
-        timestamp
-        for row in rows
-        for timestamp in (row.get("last_sync_at"), row.get("presence_at"))
-        if isinstance(timestamp, datetime)
-    ]
-    latest_source_at = max(source_timestamps) if source_timestamps else None
-    if latest_source_at is not None and latest_source_at.tzinfo is None:
-        latest_source_at = latest_source_at.replace(tzinfo=LOCAL_TIMEZONE)
-    source_is_fresh = bool(
-        latest_source_at
-        and timedelta(0) <= requested_at - latest_source_at <= timedelta(hours=24)
-    )
-    effective_date = (
-        requested_date
-        if source_is_fresh
-        else latest_source_at.date() if latest_source_at else requested_date
-    )
+    valid_rows: list[dict[str, Any]] = []
     for row in rows:
         row["source"] = source
-        row["status_date"] = effective_date
-    imported = await asyncio.to_thread(postgres_store.upsert_tactical_daily_status_rows, rows)
+        row["status_date"] = requested_date
+        if postgres_store.tactical_row_is_submitted(row, requested_date):
+            valid_rows.append(row)
+    skipped = len(rows) - len(valid_rows)
+    imported = await asyncio.to_thread(postgres_store.upsert_tactical_daily_status_rows, valid_rows)
     message = (
-        f"{imported} status teknisi Tactical tanggal sumber {effective_date:%d/%m/%Y} "
+        f"{imported} status teknisi Tactical valid tanggal {requested_date:%d/%m/%Y} "
         f"tersimpan dari {source}"
     )
-    if not source_is_fresh:
-        source_label = (
-            latest_source_at.strftime("%d/%m/%Y %H:%M:%S WIB")
-            if latest_source_at
-            else "tidak tersedia"
-        )
-        message += (
-            f"; WARNING sumber Tactical tidak segar (update terakhir {source_label}). "
-            f"Data tidak dilabeli sebagai {requested_date:%d/%m/%Y}"
-        )
+    if skipped:
+        message += f"; {skipped} baris tanpa sinkron per baris/tanggal diabaikan"
     if (
         imported > 0
         and TACTICAL_ATTENDANCE_GSHEET_SYNC_ENABLED
         and TACTICAL_ATTENDANCE_GSHEET_ID
     ):
         try:
+            synced_at = max(
+                (
+                    timestamp
+                    for row in valid_rows
+                    for timestamp in (row.get("last_sync_at"), row.get("presence_at"))
+                    if isinstance(timestamp, datetime)
+                ),
+                default=datetime.now(LOCAL_TIMEZONE),
+            )
             sheet_result = await asyncio.to_thread(
                 _sync_tactical_attendance_gsheet,
-                target_date=effective_date,
-                synced_at=latest_source_at or requested_at,
+                target_date=requested_date,
+                synced_at=synced_at,
             )
             message += (
                 f"; Google Sheets diperbarui: {sheet_result['tactical_rows']} Tactical, "
@@ -14970,6 +15406,78 @@ async def sync_tactical_attendance_rows(target_date: date | None = None) -> tupl
                 exc_info=exc,
             )
             message += f"; WARNING Google Sheets gagal diperbarui: {str(exc)[:250]}"
+    return imported, message
+
+
+async def sync_tactical_monthly_presence(
+    period_start: date,
+    *,
+    imported_by: str = "BOT",
+) -> tuple[int, str]:
+    period = period_start.replace(day=1)
+    client = TacticalSummaryClient(
+        login_url=TACTICAL_LOGIN_URL,
+        otp_url=TACTICAL_OTP_URL,
+        summary_url=TACTICAL_SUMMARY_URL,
+        storage_state_path=TACTICAL_STORAGE_STATE_PATH,
+        screenshot_dir=TACTICAL_SCREENSHOT_DIR,
+        browser_name=TACTICAL_BROWSER,
+        headless=TACTICAL_HEADLESS,
+        timeout_ms=TACTICAL_PAGE_TIMEOUT_SECONDS * 1000,
+    )
+    result = await client.fetch_monthly_presence(
+        TACTICAL_MONTHLY_URL,
+        period.strftime("%Y-%m"),
+        area=TACTICAL_MONTHLY_AREA,
+        regional=TACTICAL_MONTHLY_REGIONAL,
+        witel=TACTICAL_MONTHLY_WITEL,
+    )
+    if result.status != "success" or not result.download_path:
+        return 0, result.message or "File rekap bulanan Tactical tidak tersedia"
+
+    values = await asyncio.to_thread(load_wfm_xlsx_values, result.download_path)
+    parsed = parse_tactical_monthly_presence(values, period)
+    source_sha256 = await asyncio.to_thread(
+        lambda: hashlib.sha256(result.download_path.read_bytes()).hexdigest()
+    )
+    import_status = "VALID_WITH_UNKNOWN_CODES" if parsed.unknown_codes else "VALID"
+    store_result = await asyncio.to_thread(
+        postgres_store.upsert_tactical_monthly_presence_rows,
+        parsed.rows,
+        batch={
+            "period_start": period,
+            "source_file": result.download_path.name,
+            "source_sha256": source_sha256,
+            "source_url": TACTICAL_MONTHLY_URL,
+            "filters": {
+                "area": TACTICAL_MONTHLY_AREA,
+                "regional": TACTICAL_MONTHLY_REGIONAL,
+                "witel": TACTICAL_MONTHLY_WITEL,
+                "unit": "ALL",
+                "craft": "ALL",
+            },
+            "technician_count": parsed.technician_count,
+            "status_cell_count": parsed.status_cell_count,
+            "known_status_count": parsed.known_status_count,
+            "unknown_status_count": parsed.unknown_status_count,
+            "unknown_codes": parsed.unknown_codes,
+            "import_status": import_status,
+            "message": result.message,
+            "imported_by": imported_by,
+        },
+    )
+    imported = int(store_result.get("imported") or 0)
+    day_count = len(parsed.available_dates)
+    message = (
+        f"{imported} sel status dari {parsed.technician_count} teknisi periode {period:%Y-%m} "
+        f"tersimpan; {day_count} tanggal memiliki status terverifikasi"
+    )
+    if parsed.unknown_codes:
+        message += (
+            "; kode belum dipetakan "
+            + ", ".join(parsed.unknown_codes)
+            + " disimpan sebagai data mentah, bukan dianggap hadir/tidak hadir"
+        )
     return imported, message
 
 
@@ -18453,6 +18961,30 @@ async def tactical_master_sync_job(context: ContextTypes.DEFAULT_TYPE) -> None:
         logger.exception("Tactical master sync gagal")
 
 
+async def tactical_monthly_sync_job(context: ContextTypes.DEFAULT_TYPE) -> None:
+    if BROWSER_AUTOMATION_LOCK.locked() or BIMA_LOGIN_SESSIONS:
+        logger.info("Tactical monthly sync dilewati karena browser sedang dipakai")
+        return
+    now = datetime.now(LOCAL_TIMEZONE)
+    periods = [now.date().replace(day=1)]
+    if now.day == 1:
+        previous_day = now.date().replace(day=1) - timedelta(days=1)
+        periods.append(previous_day.replace(day=1))
+    try:
+        async with BROWSER_AUTOMATION_LOCK:
+            for period in periods:
+                imported, message = await sync_tactical_monthly_presence(
+                    period,
+                    imported_by="SCHEDULER",
+                )
+                if imported:
+                    logger.info("Tactical monthly sync: %s", message)
+                else:
+                    logger.warning("Tactical monthly sync dilewati/gagal: %s", message)
+    except Exception:
+        logger.exception("Tactical monthly sync gagal")
+
+
 async def sync_rekap_periodic(context: ContextTypes.DEFAULT_TYPE) -> None:
     try:
         await asyncio.to_thread(sync_absent_to_rekap)
@@ -18820,6 +19352,13 @@ def register_reminder_jobs(app: Application) -> None:
                 name=f"tactical_attendance_sync_{hour:02d}25",
             )
 
+    if TACTICAL_MONTHLY_SYNC_ENABLED and TACTICAL_MONTHLY_URL:
+        app.job_queue.run_daily(
+            tactical_monthly_sync_job,
+            time=dt_time(hour=23, minute=30, second=0, tzinfo=LOCAL_TIMEZONE),
+            name="tactical_monthly_sync_2330",
+        )
+
     if KPRO_REPORT_CAPTURE_ENABLED and KPRO_REPORT_CAPTURE_SCHEDULED_ENABLED:
         for hour in KPRO_REPORT_CAPTURE_HOURS:
             app.job_queue.run_daily(
@@ -18845,18 +19384,33 @@ def register_reminder_jobs(app: Application) -> None:
         logger.warning("TELEGRAM_GROUP_CHAT_ID belum diisi, reminder grup tidak aktif")
         return
 
-    for hour in REMINDER_HOURS:
-        app.job_queue.run_daily(
-            send_group_reminder,
-            time=dt_time(hour=hour, minute=0, second=0, tzinfo=LOCAL_TIMEZONE),
-            name=f"reminder_{hour:02d}00",
-        )
+    app.job_queue.run_daily(
+        send_briefing_initial_reminder,
+        time=dt_time(hour=6, minute=0, second=0, tzinfo=LOCAL_TIMEZONE),
+        name="briefing_initial_reminder_0600",
+    )
+    app.job_queue.run_daily(
+        send_briefing_final_reminder,
+        time=dt_time(hour=8, minute=15, second=0, tzinfo=LOCAL_TIMEZONE),
+        name="briefing_final_reminder_0815",
+    )
+    app.job_queue.run_daily(
+        send_briefing_group_recap,
+        time=dt_time(hour=8, minute=31, second=0, tzinfo=LOCAL_TIMEZONE),
+        name="briefing_group_recap_0831",
+    )
 
-    for hour in PERSONAL_REMINDER_HOURS:
+    app.job_queue.run_daily(
+        send_group_reminder,
+        time=dt_time(hour=7, minute=5, second=0, tzinfo=LOCAL_TIMEZONE),
+        name="attendance_group_reminder_0705",
+    )
+
+    for hour, minute in ((6, 0), (6, 45)):
         app.job_queue.run_daily(
             send_personal_reminder_job,
-            time=dt_time(hour=hour, minute=30, second=0, tzinfo=LOCAL_TIMEZONE),
-            name=f"personal_reminder_{hour:02d}30",
+            time=dt_time(hour=hour, minute=minute, second=0, tzinfo=LOCAL_TIMEZONE),
+            name=f"personal_reminder_{hour:02d}{minute:02d}",
         )
 
     app.job_queue.run_daily(
@@ -18911,6 +19465,20 @@ def main() -> None:
         fallbacks=[CommandHandler("batal", batal)],
         allow_reentry=True,
         name="absen_form",
+        persistent=False,
+    )
+
+    briefing_handler = ConversationHandler(
+        entry_points=[CommandHandler("briefing", briefing_start)],
+        states={
+            STATE_BRIEFING_EVIDENCE: [
+                MessageHandler(filters.Document.ALL & ~filters.COMMAND, briefing_evidence_submit),
+                MessageHandler((filters.PHOTO | filters.TEXT) & ~filters.COMMAND, briefing_evidence_submit),
+            ],
+        },
+        fallbacks=[CommandHandler("batal", batal)],
+        allow_reentry=True,
+        name="briefing_form",
         persistent=False,
     )
 
@@ -19174,6 +19742,7 @@ def main() -> None:
     app.add_handler(CommandHandler("tacticalstatus", tactical_status_command))
     app.add_handler(CommandHandler("tacticalabsensync", tactical_absen_sync_command))
     app.add_handler(CommandHandler("synctacticalabsen", tactical_absen_sync_command))
+    app.add_handler(CommandHandler("tacticalmonthsync", tactical_month_sync_command))
     app.add_handler(CommandHandler("tacticalmastersync", tactical_master_sync_command))
     app.add_handler(CommandHandler("tacticalsyncall", tactical_sync_all_command))
     app.add_handler(CommandHandler("tacticalsummary", tactical_summary_command))
@@ -19202,6 +19771,7 @@ def main() -> None:
     app.add_handler(CommandHandler("belumabsen", belum_absen))
     app.add_handler(CommandHandler("rekapabsen", rekap_absen))
     app.add_handler(CommandHandler("rekaptelat", rekap_telat))
+    app.add_handler(briefing_handler)
     app.add_handler(form_handler)
     app.add_handler(surat_tugas_handler)
     app.add_handler(sbb_handler)

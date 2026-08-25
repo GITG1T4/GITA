@@ -1033,12 +1033,21 @@ def resolve_pending_account_approval(
             return cur.rowcount > 0
 
 
-def fetch_technicians(active_only: bool = True) -> list[dict[str, Any]]:
+def fetch_technicians(
+    active_only: bool = True,
+    *,
+    include_archived: bool = False,
+) -> list[dict[str, Any]]:
     if not is_read_enabled():
         return []
 
     schema = _schema_name()
-    where_clause = "where active is true" if active_only else ""
+    predicates: list[str] = []
+    if active_only:
+        predicates.append("active is true")
+    if not include_archived:
+        predicates.append("archived_at is null")
+    where_clause = f"where {' and '.join(predicates)}" if predicates else ""
     with _connect() as conn:
         with conn.cursor() as cur:
             cur.execute(
@@ -1048,7 +1057,8 @@ def fetch_technicians(active_only: bool = True) -> list[dict[str, Any]]:
                            telegram_user_id, telegram_chat_id, chat_id, job_id_real,
                            job_tactical, stream, sto, service_area, sub_area, sektor, mitra,
                            unit, craft, vehicle_plate, source_row, source_key, notes,
-                           active, raw, extra_fields
+                           active, archived_at, archived_by, archive_reason,
+                           raw, extra_fields
                     from {}.technicians
                     {where_clause}
                     order by full_name
@@ -1223,6 +1233,293 @@ def fetch_recent_attendance_for_technician(
 
 def fetch_active_technicians() -> list[dict[str, Any]]:
     return fetch_technicians(active_only=True)
+
+
+def fetch_briefing_attendance_for_date(target_date: Any) -> list[dict[str, Any]]:
+    if not is_read_enabled():
+        return []
+    target = _parse_local_date(target_date)
+    if target is None:
+        return []
+    schema = _schema_name()
+    with _connect() as conn:
+        with conn.cursor() as cur:
+            cur.execute(
+                sql.SQL(
+                    """
+                    select b.*, t.nik, t.full_name, t.job_id_real, t.sto, t.service_area,
+                           t.telegram_username, t.telegram_chat_id
+                    from {}.briefing_attendance b
+                    join {}.technicians t on t.id = b.technician_id
+                    where b.briefing_date = %s
+                    order by t.service_area, t.sto, t.job_id_real, t.full_name
+                    """
+                ).format(sql.Identifier(schema), sql.Identifier(schema)),
+                (target,),
+            )
+            columns = [desc.name for desc in cur.description]
+            return [dict(zip(columns, row)) for row in cur.fetchall()]
+
+
+TECHNICIAN_DEPENDENCY_QUERIES = {
+    "absensi": "select count(*) from {schema}.attendance where technician_id = %s",
+    "status_tactical": "select count(*) from {schema}.tactical_daily_status where technician_id = %s",
+    "alker": "select count(*) from {schema}.technician_assets where technician_id = %s",
+    "briefing": "select count(*) from {schema}.briefing_attendance where technician_id = %s",
+    "penugasan": (
+        "select count(*) from {schema}.work_order_assignments "
+        "where main_technician_id = %s or partner_technician_id = %s"
+    ),
+    "progres_pekerjaan": "select count(*) from {schema}.work_order_updates where technician_id = %s",
+    "alias_identitas": (
+        "select count(*) from {schema}.technician_identity_aliases "
+        "where active_technician_id = %s or legacy_technician_id = %s"
+    ),
+}
+
+
+def fetch_technician_dependency_counts(technician_id: int) -> dict[str, int]:
+    """Return operational rows that make permanent deletion unsafe."""
+    if not is_read_enabled():
+        return {}
+    schema = _schema_name()
+    result: dict[str, int] = {}
+    with _connect() as conn:
+        with conn.cursor() as cur:
+            for label, query in TECHNICIAN_DEPENDENCY_QUERIES.items():
+                placeholders = query.count("%s")
+                try:
+                    cur.execute(
+                        sql.SQL(query).format(schema=sql.Identifier(schema)),
+                        tuple(int(technician_id) for _ in range(placeholders)),
+                    )
+                    result[label] = int((cur.fetchone() or [0])[0] or 0)
+                except psycopg.errors.UndefinedTable:
+                    conn.rollback()
+                    result[label] = 0
+    return result
+
+
+def archive_technician(
+    technician_id: int,
+    *,
+    reason: str,
+    changed_by: str,
+) -> dict[str, Any] | None:
+    if not is_write_enabled():
+        return None
+    clean_reason = str(reason or "").strip()
+    if not clean_reason:
+        raise ValueError("Alasan arsip wajib diisi")
+    before = get_technician_by_id(technician_id)
+    if not before:
+        return None
+    schema = _schema_name()
+    with _connect() as conn:
+        with conn.cursor() as cur:
+            cur.execute(
+                sql.SQL(
+                    """
+                    update {}.technicians
+                    set active = false,
+                        archived_at = now(),
+                        archived_by = nullif(%s, ''),
+                        archive_reason = %s,
+                        updated_at = now()
+                    where id = %s
+                    returning *
+                    """
+                ).format(sql.Identifier(schema)),
+                (str(changed_by or ""), clean_reason, int(technician_id)),
+            )
+            row = cur.fetchone()
+            after = dict(zip([desc.name for desc in cur.description], row)) if row else None
+            if after:
+                cur.execute(
+                    sql.SQL(
+                        """
+                        insert into {}.technician_profile_audit (
+                            technician_id, changed_by, change_source, before_data, after_data
+                        ) values (%s, nullif(%s, ''), 'WEB_ARCHIVE', %s::jsonb, %s::jsonb)
+                        """
+                    ).format(sql.Identifier(schema)),
+                    (int(technician_id), str(changed_by or ""), _json_dump(before), _json_dump(after)),
+                )
+            return after
+
+
+def restore_archived_technician(technician_id: int, *, changed_by: str) -> dict[str, Any] | None:
+    if not is_write_enabled():
+        return None
+    before = get_technician_by_id(technician_id)
+    if not before:
+        return None
+    schema = _schema_name()
+    with _connect() as conn:
+        with conn.cursor() as cur:
+            cur.execute(
+                sql.SQL(
+                    """
+                    update {}.technicians
+                    set archived_at = null, archived_by = null, archive_reason = null,
+                        updated_at = now()
+                    where id = %s
+                    returning *
+                    """
+                ).format(sql.Identifier(schema)),
+                (int(technician_id),),
+            )
+            row = cur.fetchone()
+            after = dict(zip([desc.name for desc in cur.description], row)) if row else None
+            if after:
+                cur.execute(
+                    sql.SQL(
+                        """
+                        insert into {}.technician_profile_audit (
+                            technician_id, changed_by, change_source, before_data, after_data
+                        ) values (%s, nullif(%s, ''), 'WEB_RESTORE', %s::jsonb, %s::jsonb)
+                        """
+                    ).format(sql.Identifier(schema)),
+                    (int(technician_id), str(changed_by or ""), _json_dump(before), _json_dump(after)),
+                )
+            return after
+
+
+def permanently_delete_technician(
+    technician_id: int,
+    *,
+    confirmation: str,
+    reason: str,
+    changed_by: str,
+) -> dict[str, Any]:
+    """Delete only an archived technician with no operational dependencies."""
+    if not is_write_enabled():
+        raise ValueError("Penulisan database tidak aktif")
+    technician = get_technician_by_id(technician_id)
+    if not technician:
+        raise ValueError("Data teknisi tidak ditemukan")
+    if not technician.get("archived_at"):
+        raise ValueError("Teknisi harus diarsipkan sebelum dapat dihapus permanen")
+    expected = normalize_nik(technician.get("nik")) or normalize_name(technician.get("full_name"))
+    supplied = normalize_nik(confirmation) if normalize_nik(technician.get("nik")) else normalize_name(confirmation)
+    if not expected or supplied != expected:
+        raise ValueError("Konfirmasi harus sama dengan NIK atau nama teknisi")
+    clean_reason = str(reason or "").strip()
+    if not clean_reason:
+        raise ValueError("Alasan hapus permanen wajib diisi")
+    dependencies = fetch_technician_dependency_counts(technician_id)
+    blockers = {key: value for key, value in dependencies.items() if value > 0}
+    if blockers:
+        detail = ", ".join(f"{key.replace('_', ' ')} {value}" for key, value in blockers.items())
+        raise ValueError(f"Hapus permanen ditolak karena masih ada relasi: {detail}")
+    schema = _schema_name()
+    with _connect() as conn:
+        with conn.cursor() as cur:
+            cur.execute(
+                sql.SQL(
+                    """
+                    insert into {}.technician_deletion_audit (
+                        deleted_technician_id, nik, full_name, deleted_by, delete_reason, deleted_data
+                    ) values (%s, nullif(%s, ''), %s, %s, %s, %s::jsonb)
+                    """
+                ).format(sql.Identifier(schema)),
+                (
+                    int(technician_id), str(technician.get("nik") or ""),
+                    str(technician.get("full_name") or ""), str(changed_by or "OWNER"),
+                    clean_reason, _json_dump(technician),
+                ),
+            )
+            cur.execute(
+                sql.SQL("delete from {}.technicians where id = %s").format(sql.Identifier(schema)),
+                (int(technician_id),),
+            )
+    return {"technician": technician, "dependencies": dependencies}
+
+
+def upsert_briefing_attendance(payload: dict[str, Any]) -> dict[str, Any]:
+    if not is_write_enabled():
+        raise RuntimeError("DB_WRITE_ENABLED belum aktif")
+    target = _parse_local_date(payload.get("briefing_date"))
+    technician_id = int(payload.get("technician_id") or 0)
+    if target is None or technician_id <= 0:
+        raise ValueError("Tanggal briefing dan teknisi wajib diisi")
+    schema = _schema_name()
+    with _connect() as conn:
+        with conn.cursor() as cur:
+            cur.execute(
+                sql.SQL(
+                    """
+                    insert into {}.briefing_attendance (
+                        briefing_date, technician_id, submitted_at, evidence_file_name,
+                        evidence_file_path, evidence_unique_id, evidence_sha256, mime_type,
+                        metadata, validation_status, validation_reason, absence_reason,
+                        absence_note, source
+                    ) values (
+                        %s, %s, %s, nullif(%s, ''), nullif(%s, ''), nullif(%s, ''),
+                        nullif(%s, ''), nullif(%s, ''), %s::jsonb, %s, nullif(%s, ''),
+                        nullif(%s, ''), nullif(%s, ''), %s
+                    )
+                    on conflict (briefing_date, technician_id) do update set
+                        submitted_at = coalesce(excluded.submitted_at, briefing_attendance.submitted_at),
+                        evidence_file_name = coalesce(excluded.evidence_file_name, briefing_attendance.evidence_file_name),
+                        evidence_file_path = coalesce(excluded.evidence_file_path, briefing_attendance.evidence_file_path),
+                        evidence_unique_id = coalesce(excluded.evidence_unique_id, briefing_attendance.evidence_unique_id),
+                        evidence_sha256 = coalesce(excluded.evidence_sha256, briefing_attendance.evidence_sha256),
+                        mime_type = coalesce(excluded.mime_type, briefing_attendance.mime_type),
+                        metadata = case when excluded.metadata = '{{}}'::jsonb then briefing_attendance.metadata else excluded.metadata end,
+                        validation_status = excluded.validation_status,
+                        validation_reason = excluded.validation_reason,
+                        absence_reason = excluded.absence_reason,
+                        absence_note = excluded.absence_note,
+                        source = excluded.source,
+                        updated_at = now()
+                    returning *
+                    """
+                ).format(sql.Identifier(schema)),
+                (
+                    target,
+                    technician_id,
+                    payload.get("submitted_at"),
+                    str(payload.get("evidence_file_name") or ""),
+                    str(payload.get("evidence_file_path") or ""),
+                    str(payload.get("evidence_unique_id") or ""),
+                    str(payload.get("evidence_sha256") or ""),
+                    str(payload.get("mime_type") or ""),
+                    _json_dump(payload.get("metadata") if isinstance(payload.get("metadata"), dict) else {}),
+                    str(payload.get("validation_status") or "NOT_SUBMITTED").strip().upper(),
+                    str(payload.get("validation_reason") or ""),
+                    str(payload.get("absence_reason") or ""),
+                    str(payload.get("absence_note") or ""),
+                    str(payload.get("source") or "BOT"),
+                ),
+            )
+            row = cur.fetchone()
+            return dict(zip([desc.name for desc in cur.description], row))
+
+
+def briefing_evidence_exists(evidence_sha256: str = "", evidence_unique_id: str = "") -> bool:
+    if not is_read_enabled():
+        return False
+    sha_value = str(evidence_sha256 or "").strip()
+    unique_value = str(evidence_unique_id or "").strip()
+    if not sha_value and not unique_value:
+        return False
+    schema = _schema_name()
+    with _connect() as conn:
+        with conn.cursor() as cur:
+            cur.execute(
+                sql.SQL(
+                    """
+                    select exists (
+                        select 1 from {}.briefing_attendance
+                        where (%s <> '' and evidence_sha256 = %s)
+                           or (%s <> '' and evidence_unique_id = %s)
+                    )
+                    """
+                ).format(sql.Identifier(schema)),
+                (sha_value, sha_value, unique_value, unique_value),
+            )
+            return bool(cur.fetchone()[0])
 
 
 def get_technician_by_name(full_name: str) -> dict[str, Any] | None:
@@ -1543,6 +1840,296 @@ def fetch_technician_assets(technician_id: int) -> list[dict[str, Any]]:
             return [dict(zip(columns, row)) for row in cur.fetchall()]
 
 
+TECHNICIAN_IDENTITY_MERGE_FIELDS = (
+    "telegram_username",
+    "telegram_user_id",
+    "telegram_chat_id",
+    "chat_id",
+    "job_id_real",
+    "job_tactical",
+    "stream",
+    "sto",
+    "service_area",
+    "sub_area",
+    "sektor",
+    "mitra",
+    "unit",
+    "craft",
+    "vehicle_plate",
+    "notes",
+)
+
+TECHNICIAN_IDENTITY_PROTECTED_RAW_KEYS = {
+    "no", "nama", "nama teknisi", "nik", "username", "telegram username",
+    "chat id", "telegram user id", "job id real", "real job", "job tactical",
+    "job id tactical", "stream", "sto", "sub area", "service area", "sektor",
+    "mitra", "unit", "craft", "plat kbm", "catatan",
+}
+
+
+def _normalized_raw_key(value: Any) -> str:
+    return re.sub(r"\s+", " ", str(value or "").replace("_", " ").strip().lower())
+
+
+def _has_profile_value(value: Any) -> bool:
+    return bool(str(value or "").strip())
+
+
+def build_technician_identity_merge_preview(
+    active: dict[str, Any],
+    legacy: dict[str, Any],
+    active_assets: list[dict[str, Any]],
+    legacy_assets: list[dict[str, Any]],
+) -> dict[str, Any]:
+    fields: list[dict[str, Any]] = []
+    for field in TECHNICIAN_IDENTITY_MERGE_FIELDS:
+        active_value = active.get(field)
+        legacy_value = legacy.get(field)
+        if not _has_profile_value(active_value) and _has_profile_value(legacy_value):
+            action = "COPY"
+        elif _has_profile_value(active_value) and _has_profile_value(legacy_value) and str(active_value).strip() != str(legacy_value).strip():
+            action = "KEEP_ACTIVE_CONFLICT"
+        else:
+            action = "KEEP_ACTIVE"
+        fields.append({"field": field, "active": active_value, "legacy": legacy_value, "action": action})
+
+    active_asset_by_key = {str(row.get("asset_key") or ""): row for row in active_assets}
+    assets: list[dict[str, Any]] = []
+    for legacy_asset in legacy_assets:
+        key = str(legacy_asset.get("asset_key") or "")
+        active_asset = active_asset_by_key.get(key, {})
+        active_value = active_asset.get("asset_value")
+        legacy_value = legacy_asset.get("asset_value")
+        if not active_asset or (not _has_profile_value(active_value) and _has_profile_value(legacy_value)):
+            action = "COPY"
+        elif _has_profile_value(active_value) and _has_profile_value(legacy_value) and str(active_value).strip() != str(legacy_value).strip():
+            action = "KEEP_ACTIVE_CONFLICT"
+        else:
+            action = "KEEP_ACTIVE"
+        assets.append({
+            "asset_key": key,
+            "asset_name": legacy_asset.get("asset_name"),
+            "active": active_value,
+            "legacy": legacy_value,
+            "action": action,
+        })
+
+    active_raw = active.get("raw") if isinstance(active.get("raw"), dict) else {}
+    legacy_raw = legacy.get("raw") if isinstance(legacy.get("raw"), dict) else {}
+    data_fields: list[dict[str, Any]] = []
+    for key, legacy_value in legacy_raw.items():
+        if (
+            str(key).startswith("_")
+            or _normalized_raw_key(key) in TECHNICIAN_IDENTITY_PROTECTED_RAW_KEYS
+            or _normalized_raw_key(key) in {"last attendance", "telegram contact"}
+            or not _has_profile_value(legacy_value)
+        ):
+            continue
+        active_value = active_raw.get(key)
+        if key not in active_raw or (not _has_profile_value(active_value) and _has_profile_value(legacy_value)):
+            action = "COPY"
+        elif _has_profile_value(active_value) and _has_profile_value(legacy_value) and active_value != legacy_value:
+            action = "KEEP_ACTIVE_CONFLICT"
+        else:
+            action = "KEEP_ACTIVE"
+        data_fields.append({"field": key, "active": active_value, "legacy": legacy_value, "action": action})
+    return {
+        "active_technician_id": active.get("id"),
+        "legacy_technician_id": legacy.get("id"),
+        "active_nik": active.get("nik"),
+        "legacy_nik": legacy.get("nik"),
+        "fields": fields,
+        "assets": assets,
+        "data_fields": data_fields,
+    }
+
+
+def fetch_technician_identity_merge_candidates(active_technician_id: int) -> list[dict[str, Any]]:
+    active = get_technician_by_id(active_technician_id)
+    if not active or not active.get("normalized_name"):
+        return []
+    schema = _schema_name()
+    with _connect() as conn:
+        with conn.cursor() as cur:
+            cur.execute(
+                sql.SQL(
+                    """
+                    select * from {}.technicians
+                    where id <> %s and normalized_name = %s
+                      and coalesce(nik, '') <> coalesce(%s, '')
+                    order by active desc, updated_at desc, id desc
+                    """
+                ).format(sql.Identifier(schema)),
+                (int(active_technician_id), active.get("normalized_name"), active.get("nik")),
+            )
+            columns = [desc.name for desc in cur.description]
+            return [dict(zip(columns, row)) for row in cur.fetchall()]
+
+
+def preview_technician_identity_merge(active_technician_id: int, legacy_technician_id: int) -> dict[str, Any]:
+    active = get_technician_by_id(active_technician_id)
+    legacy = get_technician_by_id(legacy_technician_id)
+    if not active or not legacy:
+        raise ValueError("Master teknisi aktif atau NIK lama tidak ditemukan")
+    if int(active_technician_id) == int(legacy_technician_id):
+        raise ValueError("Master aktif dan NIK lama harus berbeda")
+    if active.get("normalized_name") != legacy.get("normalized_name"):
+        raise ValueError("Nama teknisi berbeda; tautan identitas dibatalkan")
+    return build_technician_identity_merge_preview(
+        active,
+        legacy,
+        fetch_technician_assets(active_technician_id),
+        fetch_technician_assets(legacy_technician_id),
+    )
+
+
+def merge_technician_identity(
+    active_technician_id: int,
+    legacy_technician_id: int,
+    *,
+    changed_by: str = "",
+) -> dict[str, Any]:
+    if not is_write_enabled():
+        raise RuntimeError("DB_WRITE_ENABLED belum aktif")
+    preview = preview_technician_identity_merge(active_technician_id, legacy_technician_id)
+    copied_fields = [row["field"] for row in preview["fields"] if row["action"] == "COPY"]
+    copied_assets = [row["asset_key"] for row in preview["assets"] if row["action"] == "COPY"]
+    copied_data_fields = [row["field"] for row in preview["data_fields"] if row["action"] == "COPY"]
+    conflicts = [
+        row for row in preview["fields"] + preview["assets"] + preview["data_fields"]
+        if row["action"] == "KEEP_ACTIVE_CONFLICT"
+    ]
+    schema = _schema_name()
+    with _connect() as conn:
+        with conn.cursor() as cur:
+            cur.execute(
+                sql.SQL("select * from {}.technicians where id in (%s, %s) for update").format(sql.Identifier(schema)),
+                (int(active_technician_id), int(legacy_technician_id)),
+            )
+            locked_rows = cur.fetchall()
+            columns = [desc.name for desc in cur.description]
+            locked = {int(row[0]): dict(zip(columns, row)) for row in locked_rows}
+            active = locked.get(int(active_technician_id))
+            legacy = locked.get(int(legacy_technician_id))
+            if not active or not legacy or active.get("normalized_name") != legacy.get("normalized_name"):
+                raise ValueError("Identitas teknisi berubah saat diproses; silakan periksa ulang")
+
+            if copied_fields:
+                assignments = [
+                    sql.SQL("{} = coalesce(nullif(btrim(coalesce({}, '')), ''), nullif(%s, ''))").format(
+                        sql.Identifier(field), sql.Identifier(field)
+                    )
+                    for field in copied_fields
+                ]
+                params = [str(legacy.get(field) or "").strip() for field in copied_fields]
+                params.append(int(active_technician_id))
+                cur.execute(
+                    sql.SQL("update {}.technicians set ").format(sql.Identifier(schema))
+                    + sql.SQL(", ").join(assignments)
+                    + sql.SQL(", updated_at = now() where id = %s"),
+                    params,
+                )
+
+            for asset_key in copied_assets:
+                cur.execute(
+                    sql.SQL(
+                        """
+                        insert into {}.technician_assets (
+                            technician_id, asset_key, asset_name, asset_value, asset_status, source, raw
+                        )
+                        select %s, asset_key, asset_name, asset_value, asset_status,
+                               'IDENTITY_MERGE', raw || %s::jsonb
+                        from {}.technician_assets
+                        where technician_id = %s and asset_key = %s
+                        on conflict (technician_id, asset_key) do update set
+                            asset_name = excluded.asset_name,
+                            asset_value = excluded.asset_value,
+                            asset_status = excluded.asset_status,
+                            source = excluded.source,
+                            raw = excluded.raw,
+                            updated_at = now()
+                        where nullif(btrim(coalesce(technician_assets.asset_value, '')), '') is null
+                        """
+                    ).format(sql.Identifier(schema), sql.Identifier(schema)),
+                    (
+                        int(active_technician_id),
+                        _json_dump({"legacy_technician_id": int(legacy_technician_id), "legacy_nik": legacy.get("nik")}),
+                        int(legacy_technician_id),
+                        asset_key,
+                    ),
+                )
+
+            if copied_data_fields:
+                raw_patch = {
+                    key: (legacy.get("raw") if isinstance(legacy.get("raw"), dict) else {}).get(key)
+                    for key in copied_data_fields
+                }
+                active_columns = active.get("raw", {}).get("_source_columns", []) if isinstance(active.get("raw"), dict) else []
+                legacy_columns = legacy.get("raw", {}).get("_source_columns", []) if isinstance(legacy.get("raw"), dict) else []
+                if isinstance(active_columns, list) or isinstance(legacy_columns, list):
+                    raw_patch["_source_columns"] = list(dict.fromkeys(
+                        [str(item) for item in (active_columns if isinstance(active_columns, list) else [])]
+                        + [str(item) for item in (legacy_columns if isinstance(legacy_columns, list) else []) if _normalized_raw_key(item) not in TECHNICIAN_IDENTITY_PROTECTED_RAW_KEYS]
+                    ))
+                cur.execute(
+                    sql.SQL(
+                        "update {}.technicians set raw = %s::jsonb || coalesce(raw, '{{}}'::jsonb), updated_at = now() where id = %s"
+                    ).format(sql.Identifier(schema)),
+                    (_json_dump(raw_patch), int(active_technician_id)),
+                )
+
+            result = {
+                "rule": "FILL_EMPTY_PRESERVE_ACTIVE",
+                "active_technician_id": int(active_technician_id),
+                "legacy_technician_id": int(legacy_technician_id),
+                "active_nik": active.get("nik"),
+                "legacy_nik": legacy.get("nik"),
+                "copied_fields": copied_fields,
+                "copied_assets": copied_assets,
+                "copied_data_fields": copied_data_fields,
+                "conflicts_preserved": conflicts,
+            }
+            cur.execute(
+                sql.SQL(
+                    """
+                    insert into {}.technician_identity_aliases (
+                        active_technician_id, legacy_technician_id, legacy_nik, merged_by, merge_result
+                    ) values (%s, %s, nullif(%s, ''), nullif(%s, ''), %s::jsonb)
+                    on conflict (legacy_technician_id) do update set
+                        active_technician_id = excluded.active_technician_id,
+                        legacy_nik = excluded.legacy_nik,
+                        merged_by = excluded.merged_by,
+                        merge_result = excluded.merge_result,
+                        created_at = now()
+                    """
+                ).format(sql.Identifier(schema)),
+                (int(active_technician_id), int(legacy_technician_id), legacy.get("nik"), changed_by, _json_dump(result)),
+            )
+            cur.execute(
+                sql.SQL(
+                    """
+                    update {}.technicians
+                    set active = false,
+                        extra_fields = coalesce(extra_fields, '{{}}'::jsonb) || %s::jsonb,
+                        updated_at = now()
+                    where id = %s
+                    """
+                ).format(sql.Identifier(schema)),
+                (_json_dump({"identity_status": "LEGACY_NIK", "active_technician_id": int(active_technician_id)}), int(legacy_technician_id)),
+            )
+            cur.execute(
+                sql.SQL(
+                    """
+                    insert into {}.technician_profile_audit (
+                        technician_id, changed_by, change_source, before_data, after_data
+                    ) values (%s, nullif(%s, ''), 'IDENTITY_MERGE', %s::jsonb, %s::jsonb)
+                    """
+                ).format(sql.Identifier(schema)),
+                (int(active_technician_id), changed_by, _json_dump(active), _json_dump(result)),
+            )
+            return result
+
+
 def update_technician_profile(
     technician_id: int,
     payload: dict[str, Any],
@@ -1624,6 +2211,79 @@ def update_technician_profile(
             return after
 
 
+TACTICAL_UNSUBMITTED_CODES = {
+    "",
+    "-",
+    "X",
+    "❌",
+    "BELUM",
+    "BELUM ABSEN",
+    "BELUM ADA STATUS",
+    "TIDAK ABSEN",
+    "ABSENT",
+}
+TACTICAL_WORKING_CODES = {"MASUK", "HADIR"}
+TACTICAL_KNOWN_STATUS_CODES = {"MASUK", "LIBUR", "CUTI", "IZIN", "SAKIT"}
+
+
+def normalize_tactical_attendance_code(value: Any) -> str:
+    return " ".join(str(value or "").strip().upper().split())
+
+
+def tactical_status_is_submitted(value: Any) -> bool:
+    return normalize_tactical_attendance_code(value) not in TACTICAL_UNSUBMITTED_CODES
+
+
+def tactical_status_is_present(value: Any) -> bool:
+    return normalize_tactical_attendance_code(value) in TACTICAL_WORKING_CODES
+
+
+def tactical_status_category(value: Any) -> str:
+    code = normalize_tactical_attendance_code(value)
+    if code in TACTICAL_UNSUBMITTED_CODES:
+        return "BELUM ADA STATUS"
+    if code in TACTICAL_KNOWN_STATUS_CODES:
+        return code
+    return "STATUS LAINNYA"
+
+
+def tactical_row_is_submitted(row: dict[str, Any] | None, target_date: Any = None) -> bool:
+    """Return True only when a Tactical status has row-level evidence for the date.
+
+    Tactical exports can contain a default ``LIBUR`` value even though the row
+    has never been synchronized.  Working statuses may be proven by either the
+    presence timestamp or the row sync timestamp.  Non-working statuses must
+    have their own sync timestamp; a fresh timestamp from another row is never
+    accepted.
+    """
+    if not row:
+        return False
+    code = normalize_tactical_attendance_code(row.get("attendance_code") or row.get("absen"))
+    if code in TACTICAL_UNSUBMITTED_CODES:
+        return False
+
+    try:
+        expected_date = _date_only(target_date or row.get("status_date"))
+    except (TypeError, ValueError):
+        return False
+
+    presence_at = row.get("presence_at") or row.get("presence at")
+    last_sync_at = row.get("last_sync_at") or row.get("last sync at")
+    if not isinstance(presence_at, (date, datetime)):
+        presence_at = _parse_local_datetime(presence_at)
+    if not isinstance(last_sync_at, (date, datetime)):
+        last_sync_at = _parse_local_datetime(last_sync_at)
+
+    evidence_at = presence_at or last_sync_at if code in TACTICAL_WORKING_CODES else last_sync_at
+    return bool(evidence_at and _date_only(evidence_at) == expected_date)
+
+
+def tactical_row_status_category(row: dict[str, Any] | None, target_date: Any = None) -> str:
+    if not tactical_row_is_submitted(row, target_date):
+        return "BELUM ADA STATUS"
+    return tactical_status_category((row or {}).get("attendance_code") or (row or {}).get("absen"))
+
+
 def upsert_tactical_daily_status(payload: dict[str, Any]) -> int | None:
     if not is_write_enabled():
         return None
@@ -1637,20 +2297,12 @@ def upsert_tactical_daily_status(payload: dict[str, Any]) -> int | None:
         or payload.get("last_sync_at")
         or datetime.now()
     )
-    attendance_code = str(payload.get("attendance_code") or payload.get("absen") or "").strip()
-    is_present = bool(payload.get("is_present"))
-    if "is_present" not in payload:
-        normalized_status = attendance_code.upper()
-        is_present = normalized_status not in {
-            "",
-            "-",
-            "X",
-            "❌",
-            "BELUM",
-            "BELUM ABSEN",
-            "TIDAK ABSEN",
-            "ABSENT",
-        }
+    attendance_code = normalize_tactical_attendance_code(
+        payload.get("attendance_code") or payload.get("absen")
+    )
+    # `is_present` means physically working. LIBUR/CUTI/IZIN/SAKIT are valid
+    # attendance submissions, but must never be stored as physical presence.
+    is_present = tactical_status_is_present(attendance_code)
     technician = get_technician_by_nik(clean_nik)
     technician_id = technician.get("id") if technician else None
     schema = _schema_name()
@@ -1725,11 +2377,10 @@ def upsert_tactical_daily_status_rows(payloads: list[dict[str, Any]]) -> int:
         clean_nik = normalize_nik(payload.get("nik") or payload.get("NIK"))
         if not clean_nik:
             continue
-        attendance_code = str(payload.get("attendance_code") or payload.get("absen") or "").strip()
-        normalized_status = attendance_code.upper()
-        is_present = bool(payload.get("is_present")) if "is_present" in payload else normalized_status not in {
-            "", "-", "X", "❌", "BELUM", "BELUM ABSEN", "TIDAK ABSEN", "ABSENT"
-        }
+        attendance_code = normalize_tactical_attendance_code(
+            payload.get("attendance_code") or payload.get("absen")
+        )
+        is_present = tactical_status_is_present(attendance_code)
         prepared.append(
             {
                 **payload,
@@ -1844,6 +2495,27 @@ def fetch_tactical_status_for_date(target_date: Any) -> list[dict[str, Any]]:
             return [dict(zip(columns, row)) for row in cur.fetchall()]
 
 
+def fetch_tactical_status_between_dates(start_date: Any, end_date: Any) -> list[dict[str, Any]]:
+    if not is_read_enabled():
+        return []
+    schema = _schema_name()
+    with _connect() as conn:
+        with conn.cursor() as cur:
+            cur.execute(
+                sql.SQL(
+                    """
+                    select *
+                    from {}.tactical_daily_status
+                    where status_date between %s and %s
+                    order by status_date, full_name, nik
+                    """
+                ).format(sql.Identifier(schema)),
+                (_date_only(start_date), _date_only(end_date)),
+            )
+            columns = [desc.name for desc in cur.description]
+            return [dict(zip(columns, row)) for row in cur.fetchall()]
+
+
 def fetch_latest_tactical_status() -> tuple[Any, list[dict[str, Any]]]:
     """Return the newest Tactical snapshot date and all rows in that snapshot."""
     if not is_read_enabled():
@@ -1873,6 +2545,197 @@ def fetch_latest_tactical_status() -> tuple[Any, list[dict[str, Any]]]:
             )
             columns = [desc.name for desc in cur.description]
             return latest_date, [dict(zip(columns, item)) for item in cur.fetchall()]
+
+
+def upsert_tactical_monthly_presence_rows(
+    payloads: list[dict[str, Any]],
+    *,
+    batch: dict[str, Any],
+) -> dict[str, Any]:
+    if not is_write_enabled() or not payloads:
+        return {"batch_id": None, "imported": 0, "status": "DISABLED"}
+    schema = _schema_name()
+    nik_values = sorted(
+        {
+            normalize_nik(item.get("nik"))
+            for item in payloads
+            if normalize_nik(item.get("nik"))
+        }
+    )
+    with _connect() as conn:
+        with conn.cursor() as cur:
+            cur.execute(
+                sql.SQL(
+                    """
+                    select id, regexp_replace(coalesce(nik, ''), '\\D+', '', 'g') as clean_nik,
+                           service_area, sto, job_id_real, mitra, active
+                    from {}.technicians
+                    where regexp_replace(coalesce(nik, ''), '\\D+', '', 'g') = any(%s)
+                    """
+                ).format(sql.Identifier(schema)),
+                (nik_values,),
+            )
+            technician_profiles = {
+                row[1]: {
+                    "id": row[0],
+                    "service_area_db": row[2],
+                    "sto_db": row[3],
+                    "real_job_db": row[4],
+                    "mitra_db": row[5],
+                    "master_active": row[6],
+                }
+                for row in cur.fetchall()
+            }
+            import_status = str(batch.get("import_status") or "VALID")
+            cur.execute(
+                sql.SQL(
+                    """
+                    insert into {}.tactical_monthly_import_batches (
+                        period_start, source_file, source_sha256, source_url, filters,
+                        technician_count, status_cell_count, known_status_count,
+                        unknown_status_count, unknown_codes, import_status, message,
+                        imported_by, finished_at
+                    ) values (
+                        %s, nullif(%s, ''), nullif(%s, ''), nullif(%s, ''), %s::jsonb,
+                        %s, %s, %s, %s, %s, %s, nullif(%s, ''), nullif(%s, ''), now()
+                    ) returning id
+                    """
+                ).format(sql.Identifier(schema)),
+                (
+                    _date_only(batch.get("period_start")),
+                    str(batch.get("source_file") or ""),
+                    str(batch.get("source_sha256") or ""),
+                    str(batch.get("source_url") or ""),
+                    _json_dump(batch.get("filters") or {}),
+                    int(batch.get("technician_count") or 0),
+                    int(batch.get("status_cell_count") or len(payloads)),
+                    int(batch.get("known_status_count") or 0),
+                    int(batch.get("unknown_status_count") or 0),
+                    list(batch.get("unknown_codes") or []),
+                    import_status,
+                    str(batch.get("message") or ""),
+                    str(batch.get("imported_by") or ""),
+                ),
+            )
+            batch_id = int(cur.fetchone()[0])
+            statement = sql.SQL(
+                """
+                insert into {}.tactical_monthly_presence (
+                    batch_id, period_start, status_date, technician_id, nik, full_name,
+                    service_area_db, sto_db, real_job_db, mitra_db, master_active,
+                    reg, witel, sektor, sto, unit, craft, raw_code, normalized_status,
+                    source, raw, source_synced_at
+                ) values (
+                    %s, %s, %s, %s, %s, nullif(%s, ''), nullif(%s, ''),
+                    nullif(%s, ''), nullif(%s, ''), nullif(%s, ''), %s,
+                    nullif(%s, ''), nullif(%s, ''), nullif(%s, ''), nullif(%s, ''),
+                    nullif(%s, ''), nullif(%s, ''), %s, nullif(%s, ''), %s, %s::jsonb, now()
+                )
+                on conflict (status_date, nik) do update set
+                    batch_id = excluded.batch_id,
+                    period_start = excluded.period_start,
+                    technician_id = coalesce(excluded.technician_id, tactical_monthly_presence.technician_id),
+                    full_name = coalesce(excluded.full_name, tactical_monthly_presence.full_name),
+                    service_area_db = coalesce(excluded.service_area_db, tactical_monthly_presence.service_area_db),
+                    sto_db = coalesce(excluded.sto_db, tactical_monthly_presence.sto_db),
+                    real_job_db = coalesce(excluded.real_job_db, tactical_monthly_presence.real_job_db),
+                    mitra_db = coalesce(excluded.mitra_db, tactical_monthly_presence.mitra_db),
+                    master_active = excluded.master_active,
+                    reg = coalesce(excluded.reg, tactical_monthly_presence.reg),
+                    witel = coalesce(excluded.witel, tactical_monthly_presence.witel),
+                    sektor = coalesce(excluded.sektor, tactical_monthly_presence.sektor),
+                    sto = coalesce(excluded.sto, tactical_monthly_presence.sto),
+                    unit = coalesce(excluded.unit, tactical_monthly_presence.unit),
+                    craft = coalesce(excluded.craft, tactical_monthly_presence.craft),
+                    raw_code = excluded.raw_code,
+                    normalized_status = excluded.normalized_status,
+                    source = excluded.source,
+                    raw = excluded.raw,
+                    source_synced_at = now(),
+                    updated_at = now()
+                """
+            ).format(sql.Identifier(schema))
+            rows = []
+            for item in payloads:
+                clean_nik = normalize_nik(item.get("nik"))
+                if not clean_nik:
+                    continue
+                profile = technician_profiles.get(clean_nik) or {}
+                rows.append(
+                    (
+                        batch_id,
+                        _date_only(item.get("period_start")),
+                        _date_only(item.get("status_date")),
+                        profile.get("id"),
+                        clean_nik,
+                        str(item.get("full_name") or ""),
+                        str(profile.get("service_area_db") or ""),
+                        str(profile.get("sto_db") or ""),
+                        str(profile.get("real_job_db") or ""),
+                        str(profile.get("mitra_db") or ""),
+                        profile.get("master_active"),
+                        str(item.get("reg") or ""),
+                        str(item.get("witel") or ""),
+                        str(item.get("sektor") or ""),
+                        str(item.get("sto") or ""),
+                        str(item.get("unit") or ""),
+                        str(item.get("craft") or ""),
+                        str(item.get("raw_code") or ""),
+                        str(item.get("normalized_status") or ""),
+                        str(item.get("source") or "TACTICAL_MONTHLY_XLS"),
+                        _json_dump(item.get("raw") or item),
+                    )
+                )
+            cur.executemany(statement, rows)
+    return {"batch_id": batch_id, "imported": len(rows), "status": import_status}
+
+
+def fetch_tactical_monthly_presence(period_start: Any) -> list[dict[str, Any]]:
+    if not is_read_enabled():
+        return []
+    period = _date_only(period_start).replace(day=1)
+    schema = _schema_name()
+    with _connect() as conn:
+        with conn.cursor() as cur:
+            cur.execute(
+                sql.SQL(
+                    """
+                    select *
+                    from {}.tactical_monthly_presence
+                    where period_start = %s
+                    order by status_date, full_name, nik
+                    """
+                ).format(sql.Identifier(schema)),
+                (period,),
+            )
+            columns = [desc.name for desc in cur.description]
+            return [dict(zip(columns, row)) for row in cur.fetchall()]
+
+
+def fetch_latest_tactical_monthly_batch(period_start: Any) -> dict[str, Any] | None:
+    if not is_read_enabled():
+        return None
+    period = _date_only(period_start).replace(day=1)
+    schema = _schema_name()
+    with _connect() as conn:
+        with conn.cursor() as cur:
+            cur.execute(
+                sql.SQL(
+                    """
+                    select *
+                    from {}.tactical_monthly_import_batches
+                    where period_start = %s
+                    order by created_at desc, id desc
+                    limit 1
+                    """
+                ).format(sql.Identifier(schema)),
+                (period,),
+            )
+            row = cur.fetchone()
+            if row is None:
+                return None
+            columns = [desc.name for desc in cur.description]
+            return dict(zip(columns, row))
 
 
 def upsert_tactical_master_rows(payloads: list[dict[str, Any]]) -> int:
@@ -5396,6 +6259,29 @@ def _format_work_order_datetime(value: Any) -> str:
         return text
 
 
+def _valid_work_order_text(value: Any, *invalid_values: str) -> str:
+    text = str(value or "").strip()
+    invalid = {"", "-", "NONE", "NULL", "NAN", *(str(item).strip().upper() for item in invalid_values)}
+    return "" if text.upper() in invalid else text
+
+
+def _work_order_coordinates(kpro_raw: Any) -> tuple[str, str]:
+    latitude = _valid_work_order_text(
+        _work_order_raw_value(kpro_raw, "LATITUDE_INS", "LAT_INST_UT", "LAT_RETAG_UT")
+    )
+    longitude = _valid_work_order_text(
+        _work_order_raw_value(kpro_raw, "LONGITUDE_INS", "LONG_INST_UT", "LONG_RETAG_UT")
+    )
+    try:
+        latitude_value = float(latitude)
+        longitude_value = float(longitude)
+    except (TypeError, ValueError):
+        return "", ""
+    if not (-90 <= latitude_value <= 90 and -180 <= longitude_value <= 180):
+        return "", ""
+    return f"{latitude_value:.9f}", f"{longitude_value:.9f}"
+
+
 def _enrich_work_order_presentation(order: dict[str, Any]) -> dict[str, Any]:
     bima_raw = order.get("bima_raw") or {}
     kpro_raw = order.get("kpro_raw") or {}
@@ -5421,6 +6307,21 @@ def _enrich_work_order_presentation(order: dict[str, Any]) -> dict[str, Any]:
         or order.get("package_name")
         or "-"
     )
+    order["oss_order_id"] = _valid_work_order_text(
+        _work_order_raw_value(bima_raw, "OSS Order ID", "OSS_ORDER_ID", "OSSORDERID")
+    ) or "-"
+    order["homepass_id"] = _valid_work_order_text(
+        _work_order_raw_value(kpro_raw, "HOMEPASSID", "HOMEPASS ID", "HOME PASS ID"),
+        "HOMEPASSID",
+    ) or "-"
+    order["activity"] = _valid_work_order_text(
+        _work_order_raw_value(kpro_raw, "DESC_TASK", "DESCRIPTION", "ACTIVITY")
+    ) or "-"
+    latitude, longitude = _work_order_coordinates(kpro_raw)
+    order["latitude"] = latitude
+    order["longitude"] = longitude
+    order["coordinates"] = f"{latitude}, {longitude}" if latitude and longitude else "-"
+    order["maps_url"] = f"https://maps.google.com/?q={latitude},{longitude}" if latitude and longitude else ""
     order["identity_source"] = (
         "BIMA"
         if any(
@@ -5462,9 +6363,20 @@ def sync_work_orders_from_sources(limit: int | None = None) -> dict[str, int]:
                             nullif(substring(coalesce(sc_order, '') from '-([^_]+)_'), '') as order_code,
                             nullif(raw_object->>'SERVICENUM', '') as service_no,
                             nullif(branch, '') as branch,
-                            nullif(service_area, '') as service_area,
+                            nullif(case
+                                when upper(replace(coalesce(service_area, ''), ' ', '')) in ('SAMUARATEWEH', 'SAMUARATAWEH') then 'SA MUARA TEWEH'
+                                else service_area
+                            end, '') as service_area,
                             nullif(sto2, '') as sto2,
-                            coalesce(nullif(odc_map.area, ''), nullif(source_rows.area, '')) as area,
+                            coalesce(
+                                nullif(odc_map.area, ''),
+                                nullif(case
+                                    when upper(trim(coalesce(source_rows.area, ''))) = 'PAMASUKA'
+                                      or upper(trim(coalesce(source_rows.area, ''))) ~ '^AREA[[:space:]]*[0-9]+$' then ''
+                                    else source_rows.area
+                                end, ''),
+                                nullif(sto2, '')
+                            ) as area,
                             nullif(sto2, '') as workzone,
                             nullif(raw_object->>'OWNERGROUP', '') as sector,
                             nullif(product, '') as product,
@@ -5495,7 +6407,7 @@ def sync_work_orders_from_sources(limit: int | None = None) -> dict[str, int]:
                                   else replace(
                                       split_part(split_part(source_rows.odp, ' ', 1), '/', 1),
                                       'ODP-',
-                                      'ODC-'
+                                      ''
                                   )
                               end
                           ) = odc_map.odc
@@ -5711,6 +6623,18 @@ def sync_work_orders_from_sources(limit: int | None = None) -> dict[str, int]:
             )
             wfm_enriched = int(cur.rowcount or 0)
 
+            cur.execute(
+                sql.SQL(
+                    """
+                    update {schema}.work_orders
+                    set service_area = 'SA MUARA TEWEH', updated_at = now()
+                    where upper(replace(coalesce(service_area, ''), ' ', ''))
+                          in ('SAMUARATEWEH', 'SAMUARATAWEH')
+                      and service_area is distinct from 'SA MUARA TEWEH'
+                    """
+                ).format(schema=sql.Identifier(schema))
+            )
+
             # PACKAGE_NAME hanya tersedia pada feed KPRO worker/API tertentu.
             # Pertahankan nilai tersebut walau snapshot GSheet yang lebih baru
             # tidak membawa kolom paket.
@@ -5757,7 +6681,7 @@ def fetch_work_order_filter_options() -> dict[str, list[str]]:
     schema = _schema_name()
     queries = {
         "branches": "select distinct 'BRANCH PALANGKARAYA' order by 1",
-        "service_areas": "select distinct service_area from {schema}.reporting_canonical_orders where service_area is not null order by 1",
+        "service_areas": "select distinct case when upper(replace(service_area, ' ', '')) in ('SAMUARATEWEH','SAMUARATAWEH') then 'SA MUARA TEWEH' else service_area end from {schema}.reporting_canonical_orders where service_area is not null order by 1",
         "sto2": "select distinct sto from {schema}.reporting_canonical_orders where sto is not null order by 1",
         "statuses": "select distinct coalesce(status, 'UNASSIGNED') from {schema}.work_order_assignments union select 'UNASSIGNED' order by 1",
         "final_statuses": "select distinct final_status from {schema}.reporting_canonical_orders where final_status is not null order by 1",
@@ -5823,7 +6747,7 @@ def fetch_work_orders(
         where_parts.append(sql.SQL("coalesce(co.re_at::date, wo.tgl_re, wo.order_date::date, wo.tgl_update) <= %s"))
         params.append(end)
     for column, values in (
-        ("co.service_area", _filter_values(service_area)),
+        ("case when upper(replace(co.service_area, ' ', '')) in ('SAMUARATEWEH','SAMUARATAWEH') then 'SA MUARA TEWEH' else co.service_area end", _filter_values(service_area)),
         ("co.sto", _filter_values(sto2)),
     ):
         if values:
@@ -5863,7 +6787,7 @@ def fetch_work_orders(
             [
                 sql.SQL("co.final_status = 'STARTWORK'"),
                 sql.SQL("co.order_prefix in ('AO','MO','PDA','SC')"),
-                sql.SQL("co.service_area in ('SA PALANGKARAYA','SA MUARA TEWEH')"),
+                sql.SQL("(co.service_area = 'SA PALANGKARAYA' or upper(replace(co.service_area, ' ', '')) in ('SAMUARATEWEH','SAMUARATAWEH'))"),
             ]
         )
     if technician_id:
@@ -5894,14 +6818,17 @@ def fetch_work_orders(
                         wo.id, wo.order_key, wo.wonum, wo.sc_order, wo.order_code, wo.service_no,
                         'BRANCH PALANGKARAYA' as branch, co.service_area, co.sto as sto2,
                         coalesce(
-                            nullif(
-                                case
-                                    when upper(trim(coalesce(wo.area, ''))) ~ '^AREA[[:space:]]*[0-9]+$' then null
-                                    else upper(trim(wo.area))
-                                end,
-                                ''
-                            ),
-                            nullif(nullif(upper(trim(co.area)), 'BELUM TERMAPPING'), '-'),
+                            nullif(case
+                                when upper(trim(coalesce(co.area, ''))) in ('', '-', 'UNKNOWN', 'BELUM TERMAPPING', 'PAMASUKA')
+                                  or upper(trim(coalesce(co.area, ''))) ~ '^AREA[[:space:]]*[0-9]+$' then null
+                                else upper(trim(co.area))
+                            end, ''),
+                            nullif(case
+                                when upper(trim(coalesce(wo.area, ''))) in ('', '-', 'UNKNOWN', 'BELUM TERMAPPING', 'PAMASUKA')
+                                  or upper(trim(coalesce(wo.area, ''))) ~ '^AREA[[:space:]]*[0-9]+$' then null
+                                else upper(trim(wo.area))
+                            end, ''),
+                            nullif(upper(trim(co.sto)), ''),
                             'BELUM TERMAPPING'
                         ) as area,
                         wo.workzone, wo.sector,
@@ -6182,7 +7109,7 @@ def get_work_order_detail(work_order_id: int) -> dict[str, Any] | None:
                         replace(
                             split_part(split_part(%s, ' ', 1), '/', 1),
                             'ODP-',
-                            'ODC-'
+                            ''
                         )
                     )
                     limit 1
@@ -6193,6 +7120,8 @@ def get_work_order_detail(work_order_id: int) -> dict[str, Any] | None:
             mapped_area = cur.fetchone()
             if mapped_area and mapped_area[0]:
                 order["area"] = mapped_area[0]
+            elif not _valid_work_order_text(order.get("area"), "PAMASUKA") or re.fullmatch(r"AREA\s*[0-9]+", str(order.get("area") or "").strip(), re.I):
+                order["area"] = _valid_work_order_text(order.get("sto2")) or "-"
             cur.execute(
                 sql.SQL("select * from {}.work_order_assignments where work_order_id = %s order by created_at desc, id desc").format(
                     sql.Identifier(schema)
@@ -6231,12 +7160,35 @@ def get_work_order_assignment(assignment_id: int) -> dict[str, Any] | None:
                 sql.SQL(
                     """
                     select a.*, wo.wonum, wo.order_code, wo.sc_order, wo.service_no, wo.branch,
-                           wo.service_area, wo.sto2, wo.area, wo.sector, wo.product, wo.crm_type, wo.order_date,
+                           wo.service_area, wo.sto2,
+                           coalesce(
+                               nullif(upper(trim(odc_map.area)), ''),
+                               nullif(case
+                                   when upper(trim(coalesce(wo.area, ''))) = 'PAMASUKA'
+                                     or upper(trim(coalesce(wo.area, ''))) ~ '^AREA[[:space:]]*[0-9]+$' then ''
+                                   else upper(trim(wo.area))
+                               end, ''),
+                               nullif(upper(trim(wo.sto2)), ''),
+                               '-'
+                           ) as area,
+                           wo.sector, wo.product, wo.crm_type, wo.order_date,
                            wo.booking_date, wo.customer_name, wo.contact_phone, wo.customer_address, wo.odp,
-                           wo.kpro_status, wo.kpro_raw, wo.bima_raw
-                    from {schema}.work_order_assignments a
-                    join {schema}.work_orders wo on wo.id = a.work_order_id
-                    where a.id = %s
+                           wo.kpro_status, wo.kpro_raw, wo.bima_raw,
+                           main_tech.telegram_username as main_technician_username,
+                           partner_tech.telegram_username as partner_technician_username
+                     from {schema}.work_order_assignments a
+                     join {schema}.work_orders wo on wo.id = a.work_order_id
+                     left join {schema}.technicians main_tech on main_tech.id = a.main_technician_id
+                     left join {schema}.technicians partner_tech on partner_tech.id = a.partner_technician_id
+                     left join {schema}.kpro_odc_area_mapping odc_map
+                       on odc_map.odc = upper(
+                           replace(
+                               split_part(split_part(coalesce(wo.odp, ''), ' ', 1), '/', 1),
+                               'ODP-',
+                               ''
+                           )
+                       )
+                     where a.id = %s
                     limit 1
                     """
                 ).format(schema=sql.Identifier(schema)),
@@ -6889,16 +7841,75 @@ def refresh_bima_kpro_reporting_canonical() -> dict[str, int]:
             cur.execute(
                 sql.SQL(
                     """
+                    with resolved_area as (
+                        select distinct on (co.canonical_order_id)
+                            co.canonical_order_id,
+                            coalesce(
+                                nullif(upper(trim(odc_map.area)), ''),
+                                nullif(upper(trim(wo.area)), '')
+                            ) as area
+                        from {schema}.reporting_canonical_orders co
+                        join {schema}.work_orders wo
+                          on wo.order_key in (co.work_order_no, co.sc_order, co.canonical_order_id)
+                          or wo.wonum = co.work_order_no
+                          or wo.sc_order = co.sc_order
+                        left join {schema}.kpro_odc_area_mapping odc_map
+                          on odc_map.odc = upper(
+                              replace(
+                                  split_part(split_part(coalesce(wo.odp, ''), ' ', 1), '/', 1),
+                                  'ODP-',
+                                  'ODC-'
+                              )
+                          )
+                        where (
+                            coalesce(nullif(upper(trim(co.area)), ''), 'BELUM TERMAPPING')
+                                in ('BELUM TERMAPPING', '-', 'UNKNOWN', 'PAMASUKA')
+                            or upper(trim(co.area)) ~ '^AREA[[:space:]]*[0-9]+$'
+                            or upper(trim(co.area)) = upper(trim(co.sto))
+                        )
+                          and coalesce(
+                              nullif(upper(trim(odc_map.area)), ''),
+                              nullif(upper(trim(wo.area)), '')
+                          ) not in ('BELUM TERMAPPING', '-', 'UNKNOWN', 'PAMASUKA')
+                          and coalesce(
+                              nullif(upper(trim(odc_map.area)), ''),
+                              nullif(upper(trim(wo.area)), '')
+                          ) !~ '^AREA[[:space:]]*[0-9]+$'
+                          and coalesce(
+                              nullif(upper(trim(odc_map.area)), ''),
+                              nullif(upper(trim(wo.area)), '')
+                          ) <> upper(trim(co.sto))
+                        order by co.canonical_order_id,
+                                 (nullif(upper(trim(odc_map.area)), '') is not null) desc,
+                                 wo.updated_at desc
+                    )
                     update {schema}.reporting_canonical_orders co
-                    set
-                        area = upper(trim(wo.area)),
-                        refreshed_at = now()
-                    from {schema}.work_orders wo
-                    where wo.order_key = co.work_order_no
-                      and coalesce(nullif(upper(trim(co.area)), ''), 'BELUM TERMAPPING')
-                          in ('BELUM TERMAPPING', '-')
-                      and coalesce(nullif(upper(trim(wo.area)), ''), 'BELUM TERMAPPING')
-                          not in ('BELUM TERMAPPING', '-')
+                    set area = resolved.area, refreshed_at = now()
+                    from resolved_area resolved
+                    where resolved.canonical_order_id = co.canonical_order_id
+                    """
+                ).format(schema=sql.Identifier(schema))
+            )
+            cur.execute(
+                sql.SQL(
+                    """
+                    update {schema}.reporting_canonical_orders
+                    set area = upper(trim(sto)), refreshed_at = now()
+                    where (
+                        upper(trim(coalesce(area, ''))) in ('', '-', 'UNKNOWN', 'BELUM TERMAPPING', 'PAMASUKA')
+                        or upper(trim(coalesce(area, ''))) ~ '^AREA[[:space:]]*[0-9]+$'
+                    )
+                      and upper(trim(coalesce(sto, ''))) not in ('', '-', 'UNKNOWN', 'BELUM TERMAPPING')
+                    """
+                ).format(schema=sql.Identifier(schema))
+            )
+            cur.execute(
+                sql.SQL(
+                    """
+                    update {schema}.reporting_canonical_orders
+                    set service_area = 'SA MUARA TEWEH', refreshed_at = now()
+                    where upper(replace(coalesce(service_area, ''), ' ', ''))
+                          in ('SAMUARATEWEH', 'SAMUARATAWEH')
                     """
                 ).format(schema=sql.Identifier(schema))
             )
@@ -7042,6 +8053,7 @@ def fetch_bima_kpro_reporting_details(
     """Query a detail page without rebuilding the complete report in Python."""
     if not is_read_enabled():
         return None
+    report_date = _parse_optional_date(report_date) or date.today()
     schema = _schema_name()
     metric_key = str(metric or "RE_HI").strip().upper().replace(" ", "_")
     conditions: list[sql.Composable] = []

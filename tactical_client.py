@@ -572,6 +572,121 @@ class TacticalSummaryClient:
         finally:
             await self.close()
 
+    async def fetch_monthly_presence(
+        self,
+        monthly_url: str,
+        period: str,
+        *,
+        area: str = "AREA PAMASUKA",
+        regional: str = "KALBAGBAR",
+        witel: str = "PALANGKARAYA",
+        unit: str = "ALL",
+        craft: str = "",
+    ) -> TacticalCaptureResult:
+        if not re.fullmatch(r"\d{4}-\d{2}", str(period or "")):
+            return TacticalCaptureResult("error", "Periode Tactical wajib berformat YYYY-MM.")
+        if not self.storage_state_path.exists():
+            return TacticalCaptureResult(
+                "needs_login",
+                "Session Tactical belum tersimpan. Jalankan /tacticallogin dulu.",
+            )
+        target_url = str(monthly_url or "").strip()
+        if not target_url:
+            return TacticalCaptureResult("error", "URL rekap bulanan Tactical belum dikonfigurasi.")
+
+        await self._open()
+        try:
+            await self.page.goto(target_url, wait_until="domcontentloaded", timeout=self.timeout_ms)
+            await self._wait_soft(1800)
+            await self._wait_network_soft()
+            if await self._is_login_or_otp_page():
+                return TacticalCaptureResult(
+                    "needs_login",
+                    "Session Tactical expired saat membuka rekap bulanan.",
+                    current_url=self.page.url,
+                )
+
+            period_input = self.page.locator("#filter, input[type='month']").first
+            if not await period_input.count():
+                return TacticalCaptureResult(
+                    "error",
+                    "Field bulan pada rekap Tactical tidak ditemukan.",
+                    current_url=self.page.url,
+                )
+            await period_input.fill(period)
+            await self._select_monthly_filter("#filter_area", area)
+            await self._select_monthly_filter("#filter_regional", regional)
+            await self._select_monthly_filter("#filter_witel, select[name='id_witel']", witel)
+            if unit and unit.upper() != "ALL":
+                await self._select_monthly_filter("#filter_unit, select[name='unit']", unit)
+            if craft:
+                await self._select_monthly_filter("#filter_craft, select[name='craft']", craft)
+
+            submit = self.page.get_by_role("button", name="Submit", exact=True).first
+            if not await submit.count():
+                return TacticalCaptureResult(
+                    "error",
+                    "Tombol Submit rekap bulanan Tactical tidak ditemukan.",
+                    current_url=self.page.url,
+                )
+            await submit.click(timeout=10_000)
+            await self._wait_soft(1800)
+            await self._wait_network_soft()
+            download_path = await self._download_monthly_presence_excel(period)
+            if not download_path:
+                return TacticalCaptureResult(
+                    "error",
+                    "Download rekap bulanan Tactical gagal atau melewati batas waktu.",
+                    current_url=self.page.url,
+                )
+            return TacticalCaptureResult(
+                "success",
+                f"Rekap bulanan Tactical {period} berhasil diunduh: {download_path.name}.",
+                current_url=self.page.url,
+                download_path=download_path,
+            )
+        finally:
+            await self.close()
+
+    async def _select_monthly_filter(self, selector: str, label: str) -> None:
+        locator = self.page.locator(selector).first
+        if not await locator.count():
+            raise RuntimeError(f"Filter rekap bulanan Tactical tidak ditemukan: {label}")
+        try:
+            await locator.select_option(label=label, timeout=8000)
+        except Exception:
+            options = await locator.locator("option").all()
+            matched_value = None
+            wanted = str(label or "").strip().upper()
+            for option in options:
+                text = str(await option.text_content() or "").strip().upper()
+                if text == wanted or wanted in text or text in wanted:
+                    matched_value = await option.get_attribute("value")
+                    break
+            if matched_value is None:
+                raise RuntimeError(f"Pilihan filter rekap Tactical tidak ditemukan: {label}")
+            await locator.select_option(value=matched_value, timeout=8000)
+        await self._wait_soft(500)
+
+    async def _download_monthly_presence_excel(self, period: str) -> Path | None:
+        if self.page is None:
+            return None
+        locator = self.page.locator("#download, button:has-text('Download XLSX')").first
+        if not await locator.count() or not await locator.is_visible(timeout=3000):
+            return None
+        try:
+            async with self.page.expect_download(timeout=180_000) as download_info:
+                await locator.click(timeout=10_000)
+            download = await download_info.value
+            self.screenshot_dir.mkdir(parents=True, exist_ok=True)
+            suggested = Path(download.suggested_filename or f"tactical_monthly_{period}.xls")
+            suffix = suggested.suffix if suggested.suffix.lower() in {".xlsx", ".xls", ".csv"} else ".xls"
+            target = self.screenshot_dir / f"tactical_monthly_{period}_{datetime.now():%Y%m%d_%H%M%S}{suffix}"
+            await download.save_as(str(target))
+            return target
+        except Exception:
+            return None
+
     async def fetch_technician_attendance(
         self,
         technician_url: str,
@@ -854,6 +969,7 @@ class TacticalSummaryClient:
             launch_kwargs["channel"] = "chrome"
         self.browser = await self.playwright.chromium.launch(**launch_kwargs)
         self.context = await self.browser.new_context(
+            accept_downloads=True,
             viewport={"width": 1920, "height": 1080},
             storage_state=str(self.storage_state_path),
         )

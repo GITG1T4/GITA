@@ -66,7 +66,7 @@ ALIASES = {
     "crm_order_type": ["CRM ORDER TYPE", "CRMORDERTYPE", "CRM_ORDER_TYPE"],
     "status": ["FINAL_STATUS", "FINAL STATUS", "STATUS", "STATUS_BIMA", "NEW STATUS", "ORDER STATUS", "STATUS ORDER"],
     "sto": ["STO", "STO2", "WORKZONE", "WORKZONEID", "WORKZONE ID"],
-    "area": ["AREA", "AREA NAME", "WORKZONE_NAME", "LOKASI"],
+    "area": ["AREA", "AREA TIF", "AREA_TIF", "AREA NAME", "WORKZONE_NAME", "LOKASI"],
     "re_date": ["ORDER DATE", "TGL RE", "TGL_RE", "DATECREATED", "DATE CREATED", "CREATED DATE", "CREATED_AT", "START DATE"],
     "status_date": ["STATUS DATE", "STATUSDATE", "TGL STATUS", "TGL_STATUS", "TGL PS", "TGL_PS"],
     "ps_date": ["DATE MODIFIED", "LAST UPDATE", "UPDATED AT", "TGL UPDATE", "TGL_UPDATE", "LAST SYNC AT"],
@@ -951,22 +951,25 @@ def build_bima_kpro_report(
             rec["sto"] = _norm_text(mapped.get("sto2")) or rec.get("sto")
             mapped_area = _norm_text(mapped.get("area"))
             raw_area = _norm_text(rec.get("area"))
-            invalid_areas = {"", "UNKNOWN", "-", "BELUM TERMAPPING"}
+            invalid_areas = {"", "UNKNOWN", "-", "BELUM TERMAPPING", "PAMASUKA"}
+            mapped_area_valid = mapped_area not in invalid_areas and not re.fullmatch(r"AREA\s*\d+", mapped_area)
+            raw_area_valid = raw_area not in invalid_areas and not re.fullmatch(r"AREA\s*\d+", raw_area)
             rec["area"] = (
-                mapped_area if mapped_area not in invalid_areas
-                else raw_area if raw_area not in invalid_areas
+                mapped_area if mapped_area_valid
+                else raw_area if raw_area_valid
                 else rec.get("sto") or "BELUM TERMAPPING"
             )
             rec["service_area"] = _norm_text(mapped.get("service_area")) or _service_area_for_sto(rec.get("sto"))
             rec["mapping_status"] = (
-                "TERMAPPING" if mapped_area not in invalid_areas else "TERMAPPING_FALLBACK_STO"
+                "TERMAPPING" if mapped_area_valid else "TERMAPPING_FALLBACK_STO"
             )
             rec["mapping_source"] = "ODC_MASTER"
         else:
             rec["sto"] = _sto_from_odp(odp) or rec.get("sto") or "UNKNOWN"
             rec["service_area"] = rec.get("service_area") or _service_area_for_sto(rec["sto"]) or "BELUM TERMAPPING"
             raw_area = _norm_text(rec.get("area"))
-            rec["area"] = raw_area if raw_area not in {"", "UNKNOWN", "-", "BELUM TERMAPPING"} else (
+            raw_area_valid = raw_area not in {"", "UNKNOWN", "-", "BELUM TERMAPPING", "PAMASUKA"} and not re.fullmatch(r"AREA\s*\d+", raw_area)
+            rec["area"] = raw_area if raw_area_valid else (
                 rec["sto"] if rec["sto"] != "UNKNOWN" else "BELUM TERMAPPING"
             )
             rec["mapping_status"] = "TERMAPPING_FALLBACK_STO" if rec["area"] != "BELUM TERMAPPING" else "BELUM TERMAPPING"

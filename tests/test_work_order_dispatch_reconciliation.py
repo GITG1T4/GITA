@@ -16,7 +16,17 @@ class WorkOrderDispatchReconciliationTests(unittest.TestCase):
         self.assertIn("co.order_prefix in ('AO','MO','PDA','SC')", source)
         self.assertIn("co.order_category", source)
         self.assertIn("upper(trim(wo.area))", source)
+        self.assertIn("upper(trim(co.area))", source)
+        self.assertIn("'PAMASUKA'", source)
+        self.assertLess(source.index("coalesce(co.area"), source.index("coalesce(wo.area"))
         self.assertIn("'BELUM TERMAPPING'", source)
+        self.assertIn("SAMUARATEWEH','SAMUARATAWEH", source)
+
+    def test_service_area_filter_options_normalize_muara_teweh_typo(self):
+        source = inspect.getsource(postgres_store.fetch_work_order_filter_options)
+
+        self.assertIn("SAMUARATEWEH','SAMUARATAWEH", source)
+        self.assertIn("then 'SA MUARA TEWEH'", source)
 
     def test_dispatch_template_exposes_hierarchical_progress_monitoring(self):
         template = (Path(__file__).parents[1] / "templates" / "work_orders.html").read_text(encoding="utf-8")
@@ -114,8 +124,27 @@ class WorkOrderDispatchReconciliationTests(unittest.TestCase):
         source = inspect.getsource(postgres_store.refresh_bima_kpro_reporting_canonical)
 
         self.assertIn("update {schema}.reporting_canonical_orders co", source)
-        self.assertIn("area = upper(trim(wo.area))", source)
-        self.assertIn("wo.order_key = co.work_order_no", source)
+        self.assertIn("kpro_odc_area_mapping odc_map", source)
+        self.assertIn("upper(trim(co.area)) = upper(trim(co.sto))", source)
+        self.assertIn("wo.order_key in (co.work_order_no, co.sc_order, co.canonical_order_id)", source)
+        self.assertIn("set area = resolved.area", source)
+        self.assertIn("'PAMASUKA'", source)
+        self.assertIn("set area = upper(trim(sto))", source)
+        self.assertIn("set service_area = 'SA MUARA TEWEH'", source)
+
+    def test_report_detail_column_picker_uses_stable_column_keys(self):
+        template = (Path(__file__).parents[1] / "templates" / "bima_kpro_report.html").read_text(encoding="utf-8")
+
+        self.assertIn('data-column-key="{{ key }}"', template)
+        self.assertIn('data-column="area" data-sort="area"', template)
+        self.assertIn('data-column="area">${esc(row.area || \'-\')}</td>', template)
+        self.assertIn("visibleColumnKeys", template)
+        self.assertNotIn("data-column-index", template)
+
+    def test_canonical_detail_query_normalizes_datetime_to_date(self):
+        source = inspect.getsource(postgres_store.fetch_bima_kpro_reporting_details)
+
+        self.assertIn("report_date = _parse_optional_date(report_date) or date.today()", source)
 
     def test_assignment_notification_can_be_disabled(self):
         source = inspect.getsource(web_app.work_order_assign)
@@ -164,20 +193,28 @@ class WorkOrderDispatchReconciliationTests(unittest.TestCase):
                 "service_no_display": "162000000000",
                 "order_date_display": "29/07/2026 19:31 WIB",
                 "package_name": "JITU 1P 30 Mbps",
+                "main_technician_name": "TEKNISI A",
+                "main_technician_nik": "123",
+                "main_technician_username": "teknisi_a",
             }
         )
 
-        self.assertIn("SC Order       : AO1", message)
+        self.assertIn("SC Order     : AO1", message)
         self.assertNotIn("Order          :", message)
-        self.assertIn("Service No     : 162000000000", message)
-        self.assertIn("Paket          : JITU 1P 30 Mbps", message)
+        self.assertIn("Service No   : 162000000000", message)
+        self.assertIn("Paket        : JITU 1P 30 Mbps", message)
+        self.assertIn("Telegram : @teknisi_a", message)
+        self.assertIn("<pre>", message)
+        self.assertIn("📍 LOKASI PEKERJAAN", message)
 
     def test_detail_template_removes_duplicate_order_code(self):
         detail_template = (Path(__file__).parents[1] / "templates" / "work_order_detail.html").read_text(encoding="utf-8")
 
         self.assertNotIn("<dt>Order Code</dt>", detail_template)
-        self.assertIn("Canonical AO", detail_template)
-        self.assertIn("Paket (KPRO)", detail_template)
+        self.assertNotIn("Canonical AO", detail_template)
+        self.assertIn("OSS Order ID", detail_template)
+        self.assertIn("Homepass ID", detail_template)
+        self.assertIn("LOKASI PEKERJAAN", detail_template)
         self.assertIn("service_no_display", detail_template)
 
     def test_sync_reconciles_bima_identity_package_and_odp_area(self):
@@ -190,8 +227,10 @@ class WorkOrderDispatchReconciliationTests(unittest.TestCase):
         self.assertIn("latest_package", source)
         self.assertIn("PACKAGE_NAME", source)
         self.assertIn("length(coalesce", source)
+        self.assertIn("source_rows.area, ''))) = 'PAMASUKA'", source)
+        self.assertIn("set service_area = 'SA MUARA TEWEH'", source)
 
-    def test_assignment_message_adds_canonical_order_only_when_distinct(self):
+    def test_assignment_message_uses_canonical_order_as_short_sc_order(self):
         message = web_app.build_work_order_assignment_message(
             {"wonum": "WO1", "sc_order": "PREFIX-AOk123_SUFFIX", "order_code": "AOk123"}
         )
@@ -199,8 +238,45 @@ class WorkOrderDispatchReconciliationTests(unittest.TestCase):
             {"wonum": "WO1", "sc_order": "AOk123", "order_code": "AOk123"}
         )
 
-        self.assertIn("Canonical AO   : AOk123", message)
-        self.assertNotIn("Canonical AO   :", duplicate)
+        self.assertIn("SC Order     : AOk123", message)
+        self.assertIn("SC Order     : AOk123", duplicate)
+        self.assertNotIn("PREFIX-AOk123_SUFFIX", message)
+        self.assertNotIn("Canonical AO", message)
+
+    def test_work_order_enrichment_rejects_homepass_header_and_formats_coordinates(self):
+        enriched = postgres_store._enrich_work_order_presentation(
+            {
+                "kpro_raw": {
+                    "HOMEPASSID": "HOMEPASSID",
+                    "LATITUDE_INS": "-2.2602224349975586",
+                    "LONGITUDE_INS": "113.92061614990234",
+                    "DESC_TASK": "Pull Drop Core",
+                },
+                "bima_raw": {"OSS Order ID": "121096936_602"},
+            }
+        )
+
+        self.assertEqual(enriched["homepass_id"], "-")
+        self.assertEqual(enriched["oss_order_id"], "121096936_602")
+        self.assertEqual(enriched["coordinates"], "-2.260222435, 113.920616150")
+        self.assertEqual(enriched["activity"], "Pull Drop Core")
+        self.assertTrue(enriched["maps_url"].endswith("-2.260222435,113.920616150"))
+
+    def test_assignment_query_prioritizes_odc_area_mapping_and_telegram_username(self):
+        source = inspect.getsource(postgres_store.get_work_order_assignment)
+
+        self.assertIn("kpro_odc_area_mapping odc_map", source)
+        self.assertIn("odc_map.area", source)
+        self.assertIn("main_technician_username", source)
+
+    def test_detail_and_assignment_use_same_odp_mapping_key(self):
+        detail_source = inspect.getsource(postgres_store.get_work_order_detail)
+        assignment_source = inspect.getsource(postgres_store.get_work_order_assignment)
+
+        self.assertIn("'ODP-',\n                            ''", detail_source)
+        self.assertIn("'ODP-',\n                               ''", assignment_source)
+        self.assertIn('"PAMASUKA"', detail_source)
+        self.assertIn("= 'PAMASUKA'", assignment_source)
 
     def test_dispatch_hierarchy_does_not_overwrite_service_area_filter(self):
         source = inspect.getsource(web_app.work_orders_page)

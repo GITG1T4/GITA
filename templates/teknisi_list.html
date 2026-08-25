@@ -3,6 +3,11 @@
 {% block page_title %}Daftar Teknisi{% endblock %}
 
 {% block content %}
+<section class="attendance-subnav" aria-label="Pilihan tampilan kehadiran">
+    <a href="{{ url_for('teknisi_list', date=selected_date_value) }}" class="active">Status Harian</a>
+    <a href="{{ url_for('tactical_monthly_attendance_page', month=selected_month_value) }}">Rekap Bulanan Tactical</a>
+    <a href="{{ url_for('jadwal_kehadiran_page', month=selected_month_value) }}">Jadwal Kehadiran</a>
+</section>
 <section class="surface-card filter-panel">
     <form class="filter-grid" method="get">
         <label>
@@ -25,11 +30,11 @@
             </select>
         </label>
         <label>
-            <span>Grup</span>
-            <select name="group">
+            <span>Real Job</span>
+            <select name="real_job">
                 <option value="all">Semua</option>
-                {% for group in groups %}
-                <option value="{{ group }}" {% if group_filter == group %}selected{% endif %}>{{ group }}</option>
+                {% for real_job in real_jobs %}
+                <option value="{{ real_job }}" {% if real_job_filter == real_job %}selected{% endif %}>{{ real_job }}</option>
                 {% endfor %}
             </select>
         </label>
@@ -83,7 +88,7 @@
                 <tr>
                     <th>Nama</th>
                     <th>NIK</th>
-                    <th>Grup</th>
+                    <th>Real Job</th>
                     <th>STO</th>
                     <th>Status Tactical</th>
                     <th>Sumber</th>
@@ -99,12 +104,12 @@
                         {% if row.username %}<div class="subtle-meta">@{{ row.username }}</div>{% endif %}
                     </td>
                     <td>{{ row.nik or "Belum ada data" }}{% if not row.nik_valid %}<div class="subtle-meta">Perlu validasi NIK</div>{% endif %}</td>
-                    <td>{{ row.group_name }}</td>
+                    <td>{{ row.real_job or "TIDAK DIKETAHUI" }}</td>
                     <td>{{ row.sto or "Belum ada data" }}</td>
                     <td><span class="status-chip {{ row.status_chip_class }}">{{ row.status_today }}</span></td>
                     <td>{{ row.attendance_source }}</td>
                     <td>{{ row.latest_keterangan or "Belum ada histori" }}</td>
-                    <td>{{ row.tactical_last_sync or row.latest_timestamp or "Belum ada sinkronisasi" }}</td>
+                    <td>{{ row.tactical_last_sync or "Belum ada sinkronisasi" }}</td>
                 </tr>
                 {% else %}
                 <tr><td colspan="8">Tidak ada teknisi yang cocok dengan filter.</td></tr>

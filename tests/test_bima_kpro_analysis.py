@@ -17,6 +17,16 @@ def _row(**raw):
 
 
 class DailyReportTests(unittest.TestCase):
+    def test_bima_area_tif_is_used_instead_of_sto_fallback(self):
+        record = _order_record(
+            _row(WONUM="WO-AREA-TIF", STO="PLK", **{"Area TIF": "PAMASUKA"}),
+            source="BIMA",
+            fallback_index=0,
+        )
+
+        self.assertEqual(record["sto"], "PLK")
+        self.assertEqual(record["area"], "PAMASUKA")
+
     def test_bima_owns_status_when_both_sources_are_usable(self):
         bima = _order_record(_row(WONUM="WO-B", SCORDERNO="X-AO-SAME_1", FINAL_STATUS="STARTWORK"), source="BIMA", fallback_index=0)
         kpro = _order_record(_row(WONUM="WO-K", SCORDERNO="X-AO-SAME_2", FINAL_STATUS="COMPWORK"), source="KPRO", fallback_index=0)
@@ -835,6 +845,31 @@ class DailyReportTests(unittest.TestCase):
         self.assertEqual(re_hi[0]["area"], "KSO")
         self.assertEqual(saldo[0]["mapping_status"], "TERMAPPING_FALLBACK_STO")
         self.assertEqual(report["saldo_mapping_audit"]["unmapped"], 0)
+
+    def test_pamasuka_area_tif_falls_back_to_sto(self):
+        bima = [_row(
+            WONUM="LIVE-PAMASUKA",
+            STO="PLK",
+            FINAL_STATUS="STARTWORK",
+            PRODUCT="INDIHOME",
+            CRMORDERTYPE="CREATE",
+            SCORDERNO="X-AO-PAMASUKA_1",
+            **{"Area TIF": "PAMASUKA"},
+        )]
+
+        report = build_bima_kpro_report(bima, [], kpro_mapping_rows=[], report_date="15/07/2026")
+        saldo = select_bima_kpro_detail_rows(report, metric="SALDO_WO")
+
+        self.assertEqual(saldo[0]["area"], "PLK")
+        self.assertEqual(saldo[0]["mapping_status"], "TERMAPPING_FALLBACK_STO")
+
+    def test_numbered_territory_area_falls_back_to_sto(self):
+        bima = [_row(WONUM="LIVE-AREA4", STO="PLK", FINAL_STATUS="STARTWORK", PRODUCT="INDIHOME", CRMORDERTYPE="CREATE", SCORDERNO="X-AO-AREA4_1", AREA="AREA 4")]
+
+        report = build_bima_kpro_report(bima, [], kpro_mapping_rows=[], report_date="15/07/2026")
+        saldo = select_bima_kpro_detail_rows(report, metric="SALDO_WO")
+
+        self.assertEqual(saldo[0]["area"], "PLK")
 
     def test_saldo_wo_breakdown_counts_manja_and_filters_detail(self):
         kpro = [

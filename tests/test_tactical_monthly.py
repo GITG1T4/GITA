@@ -1,0 +1,90 @@
+import unittest
+from datetime import date, datetime
+from pathlib import Path
+from unittest.mock import patch
+
+import tactical_monthly
+import web_app
+
+
+class TacticalMonthlyParserTests(unittest.TestCase):
+    def test_parser_preserves_unknown_codes_without_inventing_status(self):
+        values = [
+            ["REG", "WITEL", "SEKTOR", "STO", "NIK", "NAMA", "UNIT", "CRAFT", "AGUSTUS 2026", "", "", ""],
+            ["", "", "", "", "", "", "", "", 1, 2, 3, 4],
+            ["REG 11", "PALANGKARAYA", "SEKTOR 1", "PLK", "22020116", "ADITYA", "B2C", "TEKNISI_B2C", "M", "L", "S", "A"],
+            ["REG 11", "PALANGKARAYA", "SEKTOR 1", "KKN", 25940147.0, "ABDA", "B2C", "TEKNISI_B2C", "M", "", "", ""],
+        ]
+        parsed = tactical_monthly.parse_tactical_monthly_presence(values, date(2026, 8, 1))
+
+        self.assertEqual(parsed.technician_count, 2)
+        self.assertEqual(parsed.status_cell_count, 5)
+        self.assertEqual(parsed.known_status_count, 4)
+        self.assertEqual(parsed.unknown_status_count, 1)
+        self.assertEqual(parsed.unknown_codes, ("A",))
+        self.assertEqual(parsed.available_dates, (date(2026, 8, 1), date(2026, 8, 2), date(2026, 8, 3)))
+        unknown = next(row for row in parsed.rows if row["raw_code"] == "A")
+        self.assertIsNone(unknown["normalized_status"])
+
+    def test_parser_rejects_file_without_required_headers(self):
+        with self.assertRaisesRegex(ValueError, "Header rekap bulanan"):
+            tactical_monthly.parse_tactical_monthly_presence([["NAMA", "TANGGAL"]], date(2026, 8, 1))
+
+
+class TacticalMonthlyWebTests(unittest.TestCase):
+    def test_monthly_overview_uses_db_snapshot_and_separates_unknown(self):
+        monthly_rows = [
+            {
+                "status_date": date(2026, 8, 1),
+                "nik": "22020116",
+                "full_name": "ADITYA",
+                "service_area_db": "PALANGKARAYA",
+                "sto_db": "PLK, PYM",
+                "real_job_db": "TEKNISI_B2C",
+                "mitra_db": "TELKOM AKSES",
+                "master_active": True,
+                "raw_code": "M",
+                "normalized_status": "MASUK",
+            },
+            {
+                "status_date": date(2026, 8, 2),
+                "nik": "22020116",
+                "full_name": "ADITYA",
+                "service_area_db": "PALANGKARAYA",
+                "sto_db": "PLK, PYM",
+                "real_job_db": "TEKNISI_B2C",
+                "mitra_db": "TELKOM AKSES",
+                "master_active": True,
+                "raw_code": "A",
+                "normalized_status": None,
+            },
+        ]
+        with (
+            patch("web_app.web_db_read_enabled", return_value=True),
+            patch("web_app.postgres_store.fetch_tactical_monthly_presence", return_value=monthly_rows),
+            patch("web_app.postgres_store.fetch_latest_tactical_monthly_batch", return_value={"id": 9}),
+        ):
+            overview = web_app.build_tactical_monthly_overview(
+                datetime(2026, 8, 1, tzinfo=web_app.bot.LOCAL_TIMEZONE),
+                service_area="SA PALANGKARAYA",
+                sto="PYM",
+                real_job="TEKNISI_B2C",
+            )
+
+        self.assertEqual(overview["technician_count"], 1)
+        self.assertEqual(overview["masuk_count"], 1)
+        self.assertEqual(overview["non_masuk_count"], 0)
+        self.assertEqual(overview["unknown_status_count"], 1)
+        self.assertEqual(overview["available_days"], [1])
+        self.assertEqual(overview["rows"][0]["service_area"], "SA PALANGKARAYA")
+        self.assertEqual(overview["rows"][0]["cells"][1]["state"], "unknown")
+
+    def test_monthly_template_explains_person_day_and_unknown_codes(self):
+        template = Path("templates/kehadiran_bulanan.html").read_text(encoding="utf-8")
+        self.assertIn("Jumlah person-day", template)
+        self.assertIn("Tidak dihitung sebagai hadir atau tidak hadir", template)
+        self.assertIn("snapshot Master DB", template)
+
+
+if __name__ == "__main__":
+    unittest.main()

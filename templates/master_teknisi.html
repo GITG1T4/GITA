@@ -5,7 +5,7 @@
 {% block content %}
 <section class="card-grid master-metrics">
     {% for status, label, value, warning in [
-        ('MASTER DATABASE', 'Master Database', summary.master, false),
+        ('MASTER DATABASE', 'Master Aktif', summary.master_active, false),
         ('TACTICAL TERBARU', 'Tactical Terbaru', summary.tactical, false),
         ('NIK COCOK', 'NIK Cocok', summary.nik_cocok, false),
         ('COCOK', 'Cocok Semua Kolom', summary.cocok, false),
@@ -13,11 +13,15 @@
         ('MASTER SAJA', 'Master Saja', summary.master_saja, false),
         ('TACTICAL SAJA', 'Tactical Saja', summary.tactical_saja, false)
     ] %}
-    <a class="metric-card master-metric-link {% if warning %}warn{% endif %}" href="{{ url_for('master_teknisi_page', status=status, q=query) }}">
+    <a class="metric-card master-metric-link {% if warning %}warn{% endif %}" href="{{ url_for('master_teknisi_page', status=status, q=query, visibility=visibility) }}">
         <span class="metric-label">{{ label }}</span><strong>{{ value }}</strong>
         <small>Klik untuk tampilkan detail</small>
     </a>
     {% endfor %}
+    <a class="metric-card master-metric-link warn" href="{{ url_for('master_teknisi_page', visibility='archived') }}">
+        <span class="metric-label">Arsip</span><strong>{{ summary.archived }}</strong>
+        <small>Disembunyikan, dapat dipulihkan</small>
+    </a>
 </section>
 
 <section class="surface-card filter-panel">
@@ -28,7 +32,13 @@
         </div>
         <button type="button" class="primary-btn" onclick="document.getElementById('newTechnician').toggleAttribute('hidden')">Tambah Teknisi</button>
     </div>
+    <nav class="master-visibility-tabs" aria-label="Tampilan data master">
+        {% for value, label, count in [('active','Aktif',summary.master_active), ('review','Perlu diperiksa',summary.berbeda + summary.nik_kosong + summary.master_saja + summary.tactical_saja), ('archived','Arsip',summary.archived), ('all','Semua',summary.master + summary.tactical_saja)] %}
+        <a class="{{ 'active' if visibility == value }}" href="{{ url_for('master_teknisi_page', visibility=value, q=query, status=status_filter) }}">{{ label }} <b>{{ count }}</b></a>
+        {% endfor %}
+    </nav>
     <form class="filter-grid master-filter-grid" method="get">
+        <input type="hidden" name="visibility" value="{{ visibility }}">
         <label>
             <span>Cari</span>
             <input name="q" value="{{ query }}" placeholder="Nama, NIK, SA, STO">
@@ -55,6 +65,15 @@
     </form>
 </section>
 
+{% if visibility in ['active', 'review', 'all'] %}
+<form id="archiveSelectedForm" method="post" action="{{ url_for('master_teknisi_archive') }}" class="surface-card master-bulk-bar">
+    <input type="hidden" name="return_to" value="{{ request.full_path }}">
+    <div><strong>Arsipkan data terpilih</strong><small>Riwayat tetap tersimpan dan data dapat dipulihkan.</small></div>
+    <input name="reason" required placeholder="Alasan arsip, mis. NIK lama / duplikat">
+    <button class="ghost-btn danger-btn slim-btn" type="submit">Arsipkan Terpilih</button>
+</form>
+{% endif %}
+
 <section class="surface-card">
     <div class="section-heading">
         <div>
@@ -71,6 +90,7 @@
         <table class="master-compare-table" id="masterCompareTable">
             <thead>
                 <tr>
+                    <th data-column-key="pilih"><input id="selectAllMaster" type="checkbox" aria-label="Pilih semua Master DB"></th>
                     <th data-column-key="status">Status</th>
                     <th data-column-key="db_nik">DB · NIK</th>
                     <th data-column-key="db_nama">DB · Nama</th>
@@ -87,13 +107,16 @@
             </thead>
             <tbody>
                 {% for row in rows %}
-                <tr>
+                <tr class="{{ 'archived-row' if row.archived }}">
+                    <td data-column-key="pilih">
+                        {% if row.id and not row.archived %}<input class="master-row-check" form="archiveSelectedForm" type="checkbox" name="technician_id" value="{{ row.id }}" aria-label="Pilih {{ row.nama }}">{% endif %}
+                    </td>
                     <td data-column-key="status">
                         <span class="status-chip {% if row.status == 'COCOK' %}success{% elif row.status == 'BERBEDA' or row.status == 'NIK KOSONG' %}error{% else %}warn{% endif %}">{{ row.status }}</span>
                         {% if row.differences %}<div class="subtle-meta">{{ row.differences|join(', ') }}</div>{% endif %}
                     </td>
                     <td data-column-key="db_nik">{{ row.nik or '-' }}</td>
-                    <td data-column-key="db_nama"><strong>{{ row.nama or '-' }}</strong><div class="subtle-meta">{{ 'Aktif' if row.active else 'Nonaktif / belum master' }}</div></td>
+                    <td data-column-key="db_nama"><strong>{{ row.nama or '-' }}</strong><div class="subtle-meta">{{ 'Diarsipkan' if row.archived else ('Aktif' if row.active else 'Nonaktif') }}</div>{% if row.archived %}<div class="archive-meta">{{ row.archive_reason }}{% if row.archived_by %} · {{ row.archived_by }}{% endif %}</div>{% endif %}</td>
                     <td data-column-key="db_sa" class="{{ 'compare-diff' if 'service_area' in row.differences }}">{{ row.service_area_db or '-' }}</td>
                     <td data-column-key="db_sto">{{ row.sto_db or '-' }}</td>
                     <td data-column-key="db_job" class="{{ 'compare-diff' if 'job_tactical' in row.differences }}">{{ row.job_tactical_db or '-' }}</td>
@@ -104,7 +127,31 @@
                     {% endfor %}
                     <td data-column-key="aksi">
                         {% if row.id %}
-                        <a class="ghost-btn slim-btn" href="{{ url_for('teknisi_edit', technician_id=row.id) }}">Edit</a>
+                            {% if row.archived %}
+                            <div class="master-action-stack">
+                                <form method="post" action="{{ url_for('master_teknisi_restore', technician_id=row.id) }}">
+                                    <input type="hidden" name="return_to" value="{{ request.full_path }}">
+                                    <button class="primary-btn slim-btn" type="submit">Pulihkan</button>
+                                </form>
+                                <div class="dependency-summary">
+                                    <strong>{{ row.dependency_total }} relasi operasional</strong>
+                                    {% if row.dependency_total %}<small>{% for key, value in row.dependency_counts.items() if value %}{{ key|replace('_',' ') }} {{ value }}{% if not loop.last %} · {% endif %}{% endfor %}</small>{% else %}<small>Aman untuk pemeriksaan hapus permanen</small>{% endif %}
+                                </div>
+                                {% if owner_delete_allowed %}
+                                <details class="permanent-delete-box">
+                                    <summary>Hapus permanen</summary>
+                                    <form method="post" action="{{ url_for('master_teknisi_delete', technician_id=row.id) }}">
+                                        <input type="hidden" name="return_to" value="{{ request.full_path }}">
+                                        <input name="reason" required placeholder="Alasan penghapusan">
+                                        <input name="confirmation" required placeholder="Ketik {{ row.nik or row.nama }}">
+                                        <button class="ghost-btn danger-btn slim-btn" type="submit" {% if row.dependency_total %}disabled title="Masih memiliki relasi data"{% endif %}>Hapus Permanen</button>
+                                    </form>
+                                </details>
+                                {% endif %}
+                            </div>
+                            {% else %}
+                            <a class="ghost-btn slim-btn" href="{{ url_for('teknisi_edit', technician_id=row.id) }}">Edit</a>
+                            {% endif %}
                         {% else %}
                         <form method="post" action="{{ url_for('master_teknisi_create') }}">
                             <input type="hidden" name="nik" value="{{ row.nik }}">
@@ -120,7 +167,7 @@
                     </td>
                 </tr>
                 {% else %}
-                <tr><td colspan="{{ 9 + tacc_columns|length }}">Tidak ada data yang cocok dengan filter.</td></tr>
+                <tr><td colspan="{{ 10 + tacc_columns|length }}">Tidak ada data yang cocok dengan filter.</td></tr>
                 {% endfor %}
             </tbody>
         </table>
@@ -160,6 +207,9 @@
         picker.appendChild(item);
     });
     apply();
+    const selectAll = document.getElementById("selectAllMaster");
+    const rowChecks = [...document.querySelectorAll(".master-row-check")];
+    selectAll?.addEventListener("change", () => rowChecks.forEach((input) => { input.checked = selectAll.checked; }));
 })();
 </script>
 {% endblock %}

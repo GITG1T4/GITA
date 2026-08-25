@@ -1,0 +1,181 @@
+{% extends "base.html" %}
+
+{% block page_title %}Rekap Kehadiran Bulanan{% endblock %}
+
+{% block content %}
+<section class="attendance-subnav" aria-label="Pilihan tampilan kehadiran">
+    <a href="{{ url_for('teknisi_list', date=selected_date_value) }}">Status Harian</a>
+    <a href="{{ url_for('tactical_monthly_attendance_page', month=monthly_overview.period_value) }}" class="active">Rekap Bulanan Tactical</a>
+    <a href="{{ url_for('jadwal_kehadiran_page', month=monthly_overview.period_value) }}">Jadwal Kehadiran</a>
+</section>
+
+<section class="surface-card monthly-hero">
+    <div>
+        <div class="eyebrow">Sumber historis · Tactical Rekap Presensi Teknisi</div>
+        <h3>{{ monthly_overview.period_label }}</h3>
+        <p>
+            Status Tactical ditampilkan read-only. Real Job, Service Area, STO, dan mitra adalah
+            snapshot Master DB ketika data diimpor.
+        </p>
+    </div>
+    <div class="monthly-source-state {{ 'ready' if monthly_overview.data_available else 'empty' }}">
+        <span>{{ "DATA TERSEDIA" if monthly_overview.data_available else "BELUM DISINKRON" }}</span>
+        {% if monthly_overview.batch %}
+            <strong>Batch #{{ monthly_overview.batch.id }}</strong>
+            <small>{{ monthly_overview.batch.import_status }}</small>
+        {% else %}
+            <strong>/tacticalmonthsync {{ monthly_overview.period_value }}</strong>
+            <small>Jalankan melalui Telegram owner</small>
+        {% endif %}
+    </div>
+</section>
+
+<form method="get" class="surface-card monthly-filter-grid">
+    <label>
+        <span>Periode</span>
+        <input type="month" name="month" value="{{ monthly_overview.period_value }}">
+    </label>
+    <label>
+        <span>Service Area DB</span>
+        <select name="service_area">
+            <option value="ALL">Semua</option>
+            {% for item in monthly_overview.service_areas %}
+                <option value="{{ item }}" {% if monthly_overview.selected_service_area == item %}selected{% endif %}>{{ item }}</option>
+            {% endfor %}
+        </select>
+    </label>
+    <label>
+        <span>STO Master DB</span>
+        <select name="sto">
+            <option value="ALL">Semua</option>
+            {% for item in monthly_overview.stos %}
+                <option value="{{ item }}" {% if monthly_overview.selected_sto == item %}selected{% endif %}>{{ item }}</option>
+            {% endfor %}
+        </select>
+    </label>
+    <label>
+        <span>Real Job DB</span>
+        <select name="real_job">
+            <option value="ALL">Semua</option>
+            {% for item in monthly_overview.real_jobs %}
+                <option value="{{ item }}" {% if monthly_overview.selected_real_job == item %}selected{% endif %}>{{ item }}</option>
+            {% endfor %}
+        </select>
+    </label>
+    <button class="primary-btn" type="submit">Terapkan</button>
+</form>
+
+<section class="monthly-kpis">
+    <article class="metric-card">
+        <span>Teknisi dalam hasil</span>
+        <strong>{{ monthly_overview.technician_count }}</strong>
+        <small>NIK unik sesuai filter</small>
+    </article>
+    <article class="metric-card">
+        <span>Status terverifikasi</span>
+        <strong>{{ monthly_overview.known_status_count }}</strong>
+        <small>{{ monthly_overview.available_day_count }} hari memiliki status dikenal</small>
+    </article>
+    <article class="metric-card success">
+        <span>MASUK</span>
+        <strong>{{ monthly_overview.masuk_count }}</strong>
+        <small>Jumlah person-day, bukan jumlah teknisi unik</small>
+    </article>
+    <article class="metric-card warn">
+        <span>Non-MASUK sah</span>
+        <strong>{{ monthly_overview.non_masuk_count }}</strong>
+        <small>LIBUR / CUTI / IZIN / SAKIT yang dikenali</small>
+    </article>
+    <article class="metric-card danger">
+        <span>Kode belum dipetakan</span>
+        <strong>{{ monthly_overview.unknown_status_count }}</strong>
+        <small>Tidak dihitung sebagai hadir atau tidak hadir</small>
+    </article>
+</section>
+
+{% if monthly_overview.batch and monthly_overview.batch.unknown_codes %}
+<div class="alert warn">
+    Kode Tactical yang masih menunggu definisi resmi:
+    <strong>{{ monthly_overview.batch.unknown_codes | join(', ') }}</strong>.
+    Nilainya tetap disimpan mentah untuk audit.
+</div>
+{% endif %}
+
+<section class="surface-card">
+    <div class="section-heading">
+        <div>
+            <div class="eyebrow">Ringkasan Real Job DB</div>
+            <h3>Person-day per status</h3>
+        </div>
+        <span class="soft-badge">Tidak memakai persentase Tactical</span>
+    </div>
+    <div class="table-wrap">
+        <table class="data-table monthly-summary-table">
+            <thead>
+                <tr>
+                    <th>Real Job DB</th>
+                    <th>Teknisi</th>
+                    <th>MASUK</th>
+                    <th>Non-MASUK</th>
+                    <th>Belum dipetakan</th>
+                </tr>
+            </thead>
+            <tbody>
+                {% for row in monthly_overview.real_job_rows %}
+                <tr>
+                    <td><strong>{{ row.real_job }}</strong></td>
+                    <td>{{ row.technician_count }}</td>
+                    <td class="text-success">{{ row.masuk }}</td>
+                    <td>{{ row.non_masuk }}</td>
+                    <td class="text-warn">{{ row.unknown }}</td>
+                </tr>
+                {% else %}
+                <tr><td colspan="5" class="empty-state">Belum ada data rekap bulanan untuk periode ini.</td></tr>
+                {% endfor %}
+            </tbody>
+        </table>
+    </div>
+</section>
+
+<section class="surface-card monthly-matrix-card">
+    <div class="section-heading">
+        <div>
+            <div class="eyebrow">Matrix per NIK</div>
+            <h3>Status harian {{ monthly_overview.period_label }}</h3>
+        </div>
+        <div class="monthly-legend">
+            <span class="masuk">M MASUK</span>
+            <span class="libur">L LIBUR</span>
+            <span class="sakit">S SAKIT</span>
+            <span class="unknown">? Belum dipetakan</span>
+            <span class="empty">· Tidak tersedia</span>
+        </div>
+    </div>
+    <div class="monthly-matrix-wrap">
+        <table class="monthly-matrix">
+            <thead>
+                <tr>
+                    <th class="sticky-col person">Teknisi / Master DB</th>
+                    {% for day in monthly_overview.days %}<th>{{ day }}</th>{% endfor %}
+                </tr>
+            </thead>
+            <tbody>
+                {% for row in monthly_overview.rows %}
+                <tr>
+                    <td class="sticky-col person">
+                        <strong>{{ row.full_name }}</strong>
+                        <small>{{ row.nik }} · {{ row.real_job }}</small>
+                        <small>{{ row.service_area }} · {{ row.sto_label }} · {{ row.mitra }}</small>
+                    </td>
+                    {% for cell in row.cells %}
+                    <td class="presence-cell {{ cell.state }}" title="{{ cell.title }}">{{ cell.label }}</td>
+                    {% endfor %}
+                </tr>
+                {% else %}
+                <tr><td class="empty-state">Belum ada matrix. Jalankan sinkron bulanan terlebih dahulu.</td></tr>
+                {% endfor %}
+            </tbody>
+        </table>
+    </div>
+</section>
+{% endblock %}

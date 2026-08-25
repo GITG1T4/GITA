@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import asyncio
+import html
 import calendar
 import concurrent.futures
 import io
@@ -402,87 +403,14 @@ def build_db_absen_stats(target_date: datetime | None = None) -> dict[str, Any]:
         raise RuntimeError("DB read belum aktif")
 
     target = target_date or bot.get_target_absen_date()
-    target_label = target.strftime("%d/%m/%Y")
-    technicians = postgres_store.fetch_technicians()
-    attendance_rows = postgres_store.fetch_attendance_for_date(target)
-    tactical_rows = postgres_store.fetch_tactical_status_for_date(target)
+    technicians = bot.fetch_valid_db_tacc_technicians(
+        target,
+        service_areas=bot.BRANCH_ATTENDANCE_SERVICE_AREAS,
+    )
     profiles = build_db_technician_profiles(technicians)
-    semua_teknisi = list(dict.fromkeys([str(item.get("full_name") or "").strip() for item in technicians if item.get("full_name")]))
-
-    present_by_name: dict[str, dict[str, Any]] = {}
-    for row in attendance_rows:
-        name = str(row.get("full_name") or "").strip()
-        if not name:
-            continue
-        present_by_name.setdefault(name, row)
-        if name not in semua_teknisi:
-            semua_teknisi.append(name)
-            profiles.setdefault(
-                name,
-                {
-                    "nik": str(row.get("nik") or ""),
-                    "real_job": bot.normalize_real_job_label(str(row.get("job_id_real") or "")),
-                    "job_tactical": "",
-                    "sto": "",
-                    "service_area": "",
-                    "mitra": "",
-                    "stream_default": str(row.get("stream") or ""),
-                    "telegram_username": str(row.get("telegram_username") or ""),
-                    "telegram_chat_id": str(row.get("chat_id") or row.get("telegram_user_id") or ""),
-                },
-            )
-
-    technician_by_nik = {
-        postgres_store.normalize_nik(item.get("nik")): str(item.get("full_name") or "").strip()
-        for item in technicians
-        if postgres_store.normalize_nik(item.get("nik"))
-    }
-    for row in tactical_rows:
-        if not row.get("is_present"):
-            continue
-        name = technician_by_nik.get(
-            postgres_store.normalize_nik(row.get("nik")),
-            str(row.get("full_name") or "").strip(),
-        )
-        if not name:
-            continue
-        present_by_name.setdefault(
-            name,
-            {
-                "full_name": name,
-                "nik": row.get("nik"),
-                "status_absen": row.get("attendance_code") or "HADIR TACTICAL",
-                "status_waktu": "TACTICAL",
-                "is_late": False,
-                "source": "TACTICAL",
-            },
-        )
-        if name not in semua_teknisi:
-            semua_teknisi.append(name)
-
-    hadir_set = set(present_by_name)
-    total_count = len(semua_teknisi)
-    hadir_count = len(hadir_set)
-    belum_count = max(total_count - hadir_count, 0)
-    telat_count = sum(1 for row in present_by_name.values() if is_late_attendance_row(row))
-    tepat_waktu_count = max(hadir_count - telat_count, 0)
-    belum_absen_list = [name for name in semua_teknisi if name not in hadir_set]
-
-    return {
-        "tanggal_absen": target_label,
-        "semua_teknisi": semua_teknisi,
-        "hadir_set": hadir_set,
-        "belum_absen_list": belum_absen_list,
-        "hadir_count": hadir_count,
-        "belum_count": belum_count,
-        "tepat_waktu_count": tepat_waktu_count,
-        "telat_count": telat_count,
-        "total_count": total_count,
-        "persen_hadir": round((hadir_count / total_count) * 100, 1) if total_count else 0.0,
-        "persen_belum": round((belum_count / total_count) * 100, 1) if total_count else 0.0,
-        "job_real_stats": build_db_job_real_attendance_stats(technicians, hadir_set),
-        "technician_profiles": profiles,
-    }
+    stats = bot.build_absen_stats(target, technicians_override=technicians)
+    stats["technician_profiles"] = profiles
+    return stats
 
 
 def build_web_absen_stats(target_date: datetime | None = None) -> dict[str, Any]:
@@ -491,9 +419,477 @@ def build_web_absen_stats(target_date: datetime | None = None) -> dict[str, Any]
     return bot.build_absen_stats(target_date)
 
 
+BRIEFING_ABSENCE_REASONS = (
+    "MENANGANI GANGGUAN",
+    "PERJALANAN MENUJU LOKASI",
+    "IZIN ATASAN / KORLAP",
+    "SAKIT / KONDISI DARURAT",
+    "LIBUR / CUTI",
+    "LAINNYA",
+)
+
+
+def normalize_branch_service_area(value: Any) -> str:
+    raw = " ".join(str(value or "").strip().upper().replace("_", " ").split())
+    compact = raw.replace(" ", "")
+    if compact in {"PALANGKARAYA", "SAPALANGKARAYA"}:
+        return "SA PALANGKARAYA"
+    if compact in {"MUARATEWEH", "SAMUARATEWEH"}:
+        return "SA MUARA TEWEH"
+    return raw or "BELUM MAPPING"
+
+
+def _hierarchy_sto_labels(value: Any) -> list[str]:
+    labels = [
+        " ".join(item.strip().upper().split())
+        for item in re.split(r"[,;|/]+", str(value or ""))
+        if item.strip()
+    ]
+    return list(dict.fromkeys(labels)) or ["BELUM MAPPING"]
+
+
+def _tactical_raw_value(row: dict[str, Any] | None, wanted_key: str) -> str:
+    raw = (row or {}).get("raw")
+    if not isinstance(raw, dict):
+        return ""
+    normalized_wanted = " ".join(str(wanted_key or "").replace("_", " ").upper().split())
+    for key, value in raw.items():
+        normalized_key = " ".join(str(key or "").replace("_", " ").upper().split())
+        if normalized_key == normalized_wanted:
+            return " ".join(str(value or "").strip().upper().split())
+    return ""
+
+
+def build_tactical_readonly_profile(tactical: dict[str, Any]) -> tuple[dict[str, str], set[str]]:
+    """Return latest TACC-owned profile values and fields protected from web edits."""
+    if not tactical:
+        return {}, set()
+    raw = tactical.get("raw") if isinstance(tactical.get("raw"), dict) else {}
+    normalized_raw_keys = {
+        " ".join(str(key or "").strip().upper().replace("_", " ").split())
+        for key in raw
+    }
+    values = {
+        "full_name": str(tactical.get("full_name") or "").strip(),
+        "nik": postgres_store.normalize_nik(tactical.get("nik")),
+        "job_tactical": str(tactical.get("craft") or "").strip(),
+        "service_area": str(tactical.get("service_area") or "").strip(),
+        "mitra": str(tactical.get("mitra") or "").strip(),
+        "unit": str(tactical.get("unit") or "").strip(),
+        "craft": str(tactical.get("craft") or "").strip(),
+    }
+    optional_raw_fields = {
+        "sektor": "SEKTOR",
+        "stream": "STREAM",
+        "sub_area": "SUB AREA",
+        "vehicle_plate": "PLAT KBM",
+    }
+    for profile_key, raw_key in optional_raw_fields.items():
+        if raw_key in normalized_raw_keys:
+            values[profile_key] = _tactical_raw_value(tactical, raw_key)
+    return values, set(values)
+
+
+def build_partner_personnel_hierarchy(
+    technicians: list[dict[str, Any]],
+    tactical_master_rows: list[dict[str, Any]],
+) -> dict[str, Any]:
+    """Build unique-NIK hierarchy: Branch > SA > STO > Real Job > Mitra > TACC type."""
+    tactical_by_nik = {
+        postgres_store.normalize_nik(row.get("nik")): row
+        for row in tactical_master_rows
+        if postgres_store.normalize_nik(row.get("nik"))
+    }
+
+    def new_node(label: str, kind: str) -> dict[str, Any]:
+        return {"label": label, "kind": kind, "members": {}, "children": {}}
+
+    branch = new_node("BRANCH PALANGKARAYA", "branch")
+    fixed_service_areas = ("SA PALANGKARAYA", "SA MUARA TEWEH")
+    for service_area in fixed_service_areas:
+        branch["children"][service_area] = new_node(service_area, "service_area")
+
+    for technician in technicians:
+        nik = postgres_store.normalize_nik(technician.get("nik"))
+        technician_id = int(technician.get("id") or 0)
+        unique_key = nik or f"ID:{technician_id}"
+        if not unique_key:
+            continue
+        tactical = tactical_by_nik.get(nik, {})
+        db_mitra = " ".join(str(technician.get("mitra") or "").strip().upper().split())
+        tacc_mitra = " ".join(str(tactical.get("mitra") or "").strip().upper().split())
+        mitra = db_mitra or tacc_mitra or "BELUM TERMAPPING"
+        technician_type = _tactical_raw_value(tactical, "JENIS TEKNISI") or "BELUM TERMAPPING"
+        service_area = normalize_branch_service_area(technician.get("service_area"))
+        real_job = bot.normalize_real_job_label(str(technician.get("job_id_real") or "")) or "TIDAK DIKETAHUI"
+        member = {
+            "technician_id": technician_id,
+            "name": str(technician.get("full_name") or "").strip() or "TANPA NAMA",
+            "nik": nik,
+            "service_area": service_area,
+            "sto": str(technician.get("sto") or ""),
+            "real_job": real_job,
+            "mitra": mitra,
+            "technician_type": technician_type,
+            "mitra_source": "DB" if db_mitra else ("TACC" if tacc_mitra else "BELUM TERMAPPING"),
+            "mitra_conflict": bool(db_mitra and tacc_mitra and db_mitra != tacc_mitra),
+        }
+        branch["members"][unique_key] = member
+        area_node = branch["children"].setdefault(service_area, new_node(service_area, "service_area"))
+        area_node["members"][unique_key] = member
+        for sto in _hierarchy_sto_labels(technician.get("sto")):
+            sto_node = area_node["children"].setdefault(sto, new_node(sto, "sto"))
+            sto_node["members"][unique_key] = member
+            job_node = sto_node["children"].setdefault(real_job, new_node(real_job, "real_job"))
+            job_node["members"][unique_key] = member
+            mitra_node = job_node["children"].setdefault(mitra, new_node(mitra, "mitra"))
+            mitra_node["members"][unique_key] = member
+            type_node = mitra_node["children"].setdefault(
+                technician_type, new_node(technician_type, "technician_type")
+            )
+            type_node["members"][unique_key] = member
+
+    flat_rows: list[dict[str, Any]] = []
+    sequence = 0
+
+    def flatten(node: dict[str, Any], parent_id: str, depth: int, service_area_scope: str = "") -> None:
+        nonlocal sequence
+        sequence += 1
+        node_id = f"personnel-node-{sequence}"
+        if node["kind"] == "service_area":
+            service_area_scope = node["label"]
+        member_rows = sorted(node["members"].values(), key=lambda item: (item["name"], item["nik"]))
+        children = list(node["children"].values())
+        if node["kind"] == "branch":
+            area_order = {name: index for index, name in enumerate(fixed_service_areas)}
+            children.sort(key=lambda item: (area_order.get(item["label"], 99), item["label"]))
+        elif node["kind"] == "service_area":
+            children.sort(key=lambda item: (item["label"] == "BELUM MAPPING", item["label"]))
+        else:
+            children.sort(key=lambda item: (item["label"] == "BELUM TERMAPPING", item["label"]))
+        flat_rows.append(
+            {
+                "id": node_id,
+                "parent_id": parent_id,
+                "depth": depth,
+                "kind": node["kind"],
+                "label": node["label"],
+                "total": len(member_rows) if member_rows else None,
+                "has_data": bool(member_rows),
+                "has_children": bool(children),
+                "default_expanded": depth < 2,
+                "service_area_scope": service_area_scope,
+                "technicians": member_rows,
+            }
+        )
+        for child in children:
+            flatten(child, node_id, depth + 1, service_area_scope)
+
+    flatten(branch, "", 0)
+
+    matrix_rows: list[dict[str, Any]] = []
+    matrix_sequence = 0
+    matrix_columns = (
+        ("telkom_ta", "TELKOM AKSES · TEKNISI_TA"),
+        ("wahana_freelance", "WAHANA · TEKNISI_FREELANCE"),
+        ("wahana_mitra", "WAHANA · TEKNISI_MITRA"),
+        ("other", "MITRA / JENIS LAIN"),
+    )
+
+    def matrix_bucket(member: dict[str, Any]) -> str:
+        mitra = str(member.get("mitra") or "").strip().upper()
+        technician_type = str(member.get("technician_type") or "").strip().upper()
+        if mitra == "TELKOM AKSES" and technician_type == "TEKNISI_TA":
+            return "telkom_ta"
+        if mitra == "WAHANA SOLUSI MANDIRI" and technician_type == "TEKNISI_FREELANCE":
+            return "wahana_freelance"
+        if mitra == "WAHANA SOLUSI MANDIRI" and technician_type == "TEKNISI_MITRA":
+            return "wahana_mitra"
+        return "other"
+
+    def matrix_row(
+        *,
+        label: str,
+        kind: str,
+        members: dict[str, dict[str, Any]],
+        parent_id: str,
+        depth: int,
+        service_area_scope: str,
+        has_children: bool,
+        default_expanded: bool,
+    ) -> str:
+        nonlocal matrix_sequence
+        matrix_sequence += 1
+        row_id = f"personnel-matrix-{matrix_sequence}"
+        sorted_members = sorted(members.values(), key=lambda item: (item["name"], item["nik"]))
+        grouped: dict[str, list[dict[str, Any]]] = {key: [] for key, _ in matrix_columns}
+        for member in sorted_members:
+            grouped[matrix_bucket(member)].append(member)
+        cells = [
+            {
+                "key": key,
+                "label": label_text,
+                "total": len(grouped[key]),
+                "technicians": grouped[key],
+            }
+            for key, label_text in matrix_columns
+        ]
+        matrix_rows.append(
+            {
+                "id": row_id,
+                "parent_id": parent_id,
+                "depth": depth,
+                "kind": kind,
+                "label": label,
+                "total": len(sorted_members) if sorted_members else None,
+                "technicians": sorted_members,
+                "cells": cells,
+                "has_data": bool(sorted_members),
+                "has_children": has_children,
+                "default_expanded": default_expanded,
+                "service_area_scope": service_area_scope,
+            }
+        )
+        return row_id
+
+    def grouped_real_jobs(members: dict[str, dict[str, Any]]) -> list[tuple[str, dict[str, dict[str, Any]]]]:
+        grouped: dict[str, dict[str, dict[str, Any]]] = {}
+        for unique_key, member in members.items():
+            grouped.setdefault(member["real_job"], {})[unique_key] = member
+        return sorted(grouped.items(), key=lambda item: (item[0] == "TIDAK DIKETAHUI", item[0]))
+
+    branch_jobs = grouped_real_jobs(branch["members"])
+    branch_id = matrix_row(
+        label=branch["label"],
+        kind="branch",
+        members=branch["members"],
+        parent_id="",
+        depth=0,
+        service_area_scope="",
+        has_children=bool(branch_jobs or branch["children"]),
+        default_expanded=True,
+    )
+    for job_label, job_members in branch_jobs:
+        matrix_row(
+            label=job_label,
+            kind="real_job",
+            members=job_members,
+            parent_id=branch_id,
+            depth=1,
+            service_area_scope="",
+            has_children=False,
+            default_expanded=False,
+        )
+    area_order = {name: index for index, name in enumerate(fixed_service_areas)}
+    area_nodes = sorted(
+        branch["children"].values(),
+        key=lambda item: (area_order.get(item["label"], 99), item["label"]),
+    )
+    for area_node in area_nodes:
+        area_scope = area_node["label"]
+        area_jobs = grouped_real_jobs(area_node["members"])
+        sto_nodes = sorted(
+            area_node["children"].values(),
+            key=lambda item: (item["label"] == "BELUM MAPPING", item["label"]),
+        )
+        area_id = matrix_row(
+            label=area_scope,
+            kind="service_area",
+            members=area_node["members"],
+            # Service Areas are top-level peers in the visual matrix. The
+            # Branch toggle controls only its Real Job summary, never hides SA.
+            parent_id="",
+            depth=1,
+            service_area_scope=area_scope,
+            has_children=bool(area_jobs or sto_nodes),
+            default_expanded=bool(area_node["members"]),
+        )
+        for job_label, job_members in area_jobs:
+            matrix_row(
+                label=job_label,
+                kind="real_job",
+                members=job_members,
+                parent_id=area_id,
+                depth=2,
+                service_area_scope=area_scope,
+                has_children=False,
+                default_expanded=False,
+            )
+        for sto_node in sto_nodes:
+            sto_jobs = grouped_real_jobs(sto_node["members"])
+            sto_id = matrix_row(
+                label=sto_node["label"],
+                kind="sto",
+                members=sto_node["members"],
+                # STO remains visible when its SA summary is collapsed. The
+                # SA toggle controls only SA-level Real Job rows.
+                parent_id="",
+                depth=2,
+                service_area_scope=area_scope,
+                has_children=bool(sto_jobs),
+                default_expanded=False,
+            )
+            for job_label, job_members in sto_jobs:
+                matrix_row(
+                    label=job_label,
+                    kind="real_job",
+                    members=job_members,
+                    parent_id=sto_id,
+                    depth=3,
+                    service_area_scope=area_scope,
+                    has_children=False,
+                    default_expanded=False,
+                )
+
+    return {
+        "rows": flat_rows,
+        "matrix_rows": matrix_rows,
+        "unique_total": len(branch["members"]),
+        "placement_total": sum(
+            len(node["members"])
+            for area in branch["children"].values()
+            for node in area["children"].values()
+        ),
+    }
+
+
+def build_briefing_real_job_overview(target_date: datetime) -> dict[str, Any]:
+    technicians = bot.fetch_valid_db_tacc_technicians(
+        target_date,
+        service_areas=bot.BRANCH_ATTENDANCE_SERVICE_AREAS,
+    )
+    tactical_snapshot_date, tactical_master_rows = postgres_store.fetch_latest_tactical_master_rows()
+    personnel_hierarchy = build_partner_personnel_hierarchy(technicians, tactical_master_rows)
+    stats = build_web_absen_stats(target_date)
+    submitted_names = {str(name).strip() for name in stats.get("status_terisi_set", set())}
+    masuk_names = {str(name).strip() for name in stats.get("masuk_set", set())}
+    status_by_name = stats.get("status_by_name", {})
+    briefing_rows = postgres_store.fetch_briefing_attendance_for_date(target_date)
+    briefing_by_technician = {int(row["technician_id"]): row for row in briefing_rows}
+    groups: dict[tuple[str, str, str], dict[str, Any]] = {}
+    detail_rows: list[dict[str, Any]] = []
+    for technician in technicians:
+        technician_id = int(technician.get("id") or 0)
+        name = str(technician.get("full_name") or "").strip()
+        service_area = normalize_branch_service_area(technician.get("service_area"))
+        sto = str(technician.get("sto") or "BELUM MAPPING").strip().upper()
+        real_job = bot.normalize_real_job_label(str(technician.get("job_id_real") or "")) or "TIDAK DIKETAHUI"
+        briefing = briefing_by_technician.get(technician_id, {})
+        validation_status = str(briefing.get("validation_status") or "NOT_SUBMITTED").upper()
+        is_submitted = name in submitted_names
+        is_masuk = name in masuk_names
+        attendance_status = str(status_by_name.get(name) or "BELUM ADA STATUS")
+        is_briefing_valid = validation_status == "VALID"
+        key = (service_area, sto, real_job)
+        group = groups.setdefault(
+            key,
+            {
+                "service_area": service_area,
+                "sto": sto,
+                "real_job": real_job,
+                "scheduled": 0,
+                "submitted": 0,
+                "masuk": 0,
+                "non_masuk": 0,
+                "missing": 0,
+                "briefing_valid": 0,
+                "no_briefing": 0,
+                "evidence_rejected": 0,
+            },
+        )
+        group["scheduled"] += 1
+        group["submitted" if is_submitted else "missing"] += 1
+        if is_masuk:
+            group["masuk"] += 1
+        elif is_submitted:
+            group["non_masuk"] += 1
+        if is_briefing_valid:
+            group["briefing_valid"] += 1
+        else:
+            group["no_briefing"] += 1
+        if validation_status == "REJECTED":
+            group["evidence_rejected"] += 1
+        detail_rows.append(
+            {
+                "technician_id": technician_id,
+                "name": name,
+                "nik": str(technician.get("nik") or ""),
+                "service_area": service_area,
+                "sto": sto,
+                "real_job": real_job,
+                "attendance_status": attendance_status,
+                "briefing_status": validation_status,
+                "briefing_reason": str(briefing.get("absence_reason") or ""),
+                "briefing_note": str(briefing.get("absence_note") or briefing.get("validation_reason") or ""),
+            }
+        )
+    group_rows = sorted(groups.values(), key=lambda row: (row["service_area"], row["sto"], row["real_job"]))
+    fixed_service_areas = ("SA PALANGKARAYA", "SA MUARA TEWEH")
+    area_rows: list[dict[str, Any]] = []
+    for service_area in fixed_service_areas:
+        matching = [row for row in group_rows if row["service_area"] == service_area]
+        has_data = bool(matching)
+        area_rows.append(
+            {
+                "service_area": service_area,
+                "has_data": has_data,
+                "source_label": (
+                    "DB + TACC"
+                    if has_data
+                    else ("INPUT MANUAL" if service_area == "SA MUARA TEWEH" else "BELUM TERSEDIA")
+                ),
+                "scheduled": sum(int(row["scheduled"]) for row in matching) if has_data else None,
+                "submitted": sum(int(row["submitted"]) for row in matching) if has_data else None,
+                "missing": sum(int(row["missing"]) for row in matching) if has_data else None,
+                "briefing_valid": sum(int(row["briefing_valid"]) for row in matching) if has_data else None,
+            }
+        )
+    extra_service_areas = sorted(
+        {row["service_area"] for row in group_rows if row["service_area"] not in fixed_service_areas}
+    )
+    for service_area in extra_service_areas:
+        matching = [row for row in group_rows if row["service_area"] == service_area]
+        area_rows.append(
+            {
+                "service_area": service_area,
+                "has_data": True,
+                "source_label": "DB + TACC",
+                "scheduled": sum(int(row["scheduled"]) for row in matching),
+                "submitted": sum(int(row["submitted"]) for row in matching),
+                "missing": sum(int(row["missing"]) for row in matching),
+                "briefing_valid": sum(int(row["briefing_valid"]) for row in matching),
+            }
+        )
+    return {
+        "data_available": True,
+        "groups": group_rows,
+        "details": detail_rows,
+        "areas": area_rows,
+        "service_areas": list(fixed_service_areas) + extra_service_areas,
+        "stos": sorted({row["sto"] for row in group_rows}),
+        "personnel_hierarchy": personnel_hierarchy,
+        "tactical_snapshot_date": tactical_snapshot_date,
+        "totals": {
+            "scheduled": len(detail_rows),
+            "submitted": sum(1 for row in detail_rows if row["attendance_status"] != "BELUM ADA STATUS"),
+            "masuk": sum(1 for row in detail_rows if row["attendance_status"] == "MASUK"),
+            "non_masuk": sum(
+                1
+                for row in detail_rows
+                if row["attendance_status"] not in {"MASUK", "BELUM ADA STATUS"}
+            ),
+            "missing": sum(1 for row in detail_rows if row["attendance_status"] == "BELUM ADA STATUS"),
+            "briefing_valid": sum(1 for row in detail_rows if row["briefing_status"] == "VALID"),
+            "no_briefing": sum(1 for row in detail_rows if row["briefing_status"] != "VALID"),
+            "evidence_rejected": sum(1 for row in detail_rows if row["briefing_status"] == "REJECTED"),
+        },
+    }
+
+
 def build_empty_ops_overview(target_date: datetime | None = None) -> dict[str, Any]:
     selected_date = (target_date or bot.get_target_absen_date()).strftime("%d/%m/%Y")
     return {
+        "data_available": False,
         "date": selected_date,
         "total_requests": 0,
         "total_nominal": "Rp 0",
@@ -515,6 +911,7 @@ def build_empty_ops_overview(target_date: datetime | None = None) -> dict[str, A
 def build_empty_surat_tugas_overview(target_date: datetime | None = None) -> dict[str, Any]:
     selected_date = (target_date or bot.get_target_absen_date()).strftime("%d/%m/%Y")
     return {
+        "data_available": False,
         "date": selected_date,
         "total_requests": 0,
         "total_personnel": 0,
@@ -527,6 +924,7 @@ def build_empty_surat_tugas_overview(target_date: datetime | None = None) -> dic
 
 def build_empty_approval_overview() -> dict[str, Any]:
     return {
+        "data_available": False,
         "pending_accounts": [],
         "pending_ops": [],
         "pending_account_count": 0,
@@ -548,6 +946,173 @@ def build_empty_jadwal_kehadiran_overview(target_month: datetime) -> dict[str, A
         "entry_count": 0,
         "skipped_rows": 0,
         "sheet_name": bot.JADWAL_KEHADIRAN_WORKSHEET_NAME,
+    }
+
+
+def build_empty_tactical_monthly_overview(target_month: datetime) -> dict[str, Any]:
+    period = target_month.date().replace(day=1)
+    day_count = calendar.monthrange(period.year, period.month)[1]
+    return {
+        "period_value": period.strftime("%Y-%m"),
+        "period_label": target_month.strftime("%B %Y"),
+        "days": list(range(1, day_count + 1)),
+        "rows": [],
+        "real_job_rows": [],
+        "service_areas": ["SA PALANGKARAYA", "SA MUARA TEWEH"],
+        "stos": [],
+        "real_jobs": [],
+        "selected_service_area": "ALL",
+        "selected_sto": "ALL",
+        "selected_real_job": "ALL",
+        "technician_count": 0,
+        "known_status_count": 0,
+        "masuk_count": 0,
+        "non_masuk_count": 0,
+        "unknown_status_count": 0,
+        "available_day_count": 0,
+        "available_days": [],
+        "batch": None,
+        "data_available": False,
+    }
+
+
+def build_tactical_monthly_overview(
+    target_month: datetime,
+    *,
+    service_area: str = "ALL",
+    sto: str = "ALL",
+    real_job: str = "ALL",
+) -> dict[str, Any]:
+    if postgres_store is None or not web_db_read_enabled():
+        raise RuntimeError("Pembacaan PostgreSQL belum aktif")
+
+    period = target_month.date().replace(day=1)
+    day_count = calendar.monthrange(period.year, period.month)[1]
+    source_rows = postgres_store.fetch_tactical_monthly_presence(period)
+    batch = postgres_store.fetch_latest_tactical_monthly_batch(period)
+    profiles: dict[str, dict[str, Any]] = {}
+    status_by_nik_day: dict[tuple[str, int], dict[str, Any]] = {}
+
+    for source_row in source_rows:
+        nik = postgres_store.normalize_nik(source_row.get("nik"))
+        status_date = source_row.get("status_date")
+        if not nik or not isinstance(status_date, date):
+            continue
+        service_area_db = normalize_branch_service_area(source_row.get("service_area_db"))
+        if service_area_db not in {"SA PALANGKARAYA", "SA MUARA TEWEH"}:
+            service_area_db = "BELUM MAPPING"
+        sto_labels = _hierarchy_sto_labels(source_row.get("sto_db"))
+        real_job_db = (
+            bot.normalize_real_job_label(str(source_row.get("real_job_db") or ""))
+            or "TIDAK DIKETAHUI"
+        )
+        profiles[nik] = {
+            "nik": nik,
+            "full_name": str(source_row.get("full_name") or "-").strip() or "-",
+            "service_area": service_area_db,
+            "sto_labels": sto_labels,
+            "sto_label": ", ".join(sto_labels),
+            "real_job": real_job_db,
+            "mitra": str(source_row.get("mitra_db") or "-").strip() or "-",
+            "master_active": source_row.get("master_active"),
+        }
+        status_by_nik_day[(nik, status_date.day)] = source_row
+
+    service_areas = ["SA PALANGKARAYA", "SA MUARA TEWEH"]
+    service_areas.extend(
+        sorted({item["service_area"] for item in profiles.values()} - set(service_areas))
+    )
+    stos = sorted(
+        {
+            sto_label
+            for item in profiles.values()
+            for sto_label in item["sto_labels"]
+            if sto_label != "BELUM MAPPING"
+        }
+    )
+    real_jobs = sorted({item["real_job"] for item in profiles.values()})
+    selected_service_area = str(service_area or "ALL").strip().upper()
+    selected_sto = str(sto or "ALL").strip().upper()
+    selected_real_job = str(real_job or "ALL").strip().upper()
+
+    filtered_profiles = []
+    for profile in profiles.values():
+        if selected_service_area != "ALL" and profile["service_area"] != selected_service_area:
+            continue
+        if selected_sto != "ALL" and selected_sto not in profile["sto_labels"]:
+            continue
+        if selected_real_job != "ALL" and profile["real_job"] != selected_real_job:
+            continue
+        filtered_profiles.append(profile)
+
+    matrix_rows: list[dict[str, Any]] = []
+    known_status_count = masuk_count = non_masuk_count = unknown_status_count = 0
+    available_days: set[int] = set()
+    real_job_totals: dict[str, dict[str, Any]] = {}
+    for profile in sorted(filtered_profiles, key=lambda item: (item["real_job"], item["full_name"], item["nik"])):
+        cells: list[dict[str, Any]] = []
+        group = real_job_totals.setdefault(
+            profile["real_job"],
+            {
+                "real_job": profile["real_job"],
+                "technician_count": 0,
+                "masuk": 0,
+                "non_masuk": 0,
+                "unknown": 0,
+            },
+        )
+        group["technician_count"] += 1
+        for day in range(1, day_count + 1):
+            presence = status_by_nik_day.get((profile["nik"], day))
+            normalized = str((presence or {}).get("normalized_status") or "").strip().upper()
+            raw_code = str((presence or {}).get("raw_code") or "").strip().upper()
+            if normalized:
+                known_status_count += 1
+                available_days.add(day)
+                if normalized == "MASUK":
+                    masuk_count += 1
+                    group["masuk"] += 1
+                else:
+                    non_masuk_count += 1
+                    group["non_masuk"] += 1
+                label = raw_code or normalized[:1]
+                state = normalized.lower()
+                title = normalized
+            elif raw_code:
+                unknown_status_count += 1
+                group["unknown"] += 1
+                label = raw_code
+                state = "unknown"
+                title = f"Kode Tactical {raw_code} belum dipetakan"
+            else:
+                label = "·"
+                state = "empty"
+                title = "Data tidak tersedia"
+            cells.append({"day": day, "label": label, "state": state, "title": title})
+        matrix_rows.append({**profile, "cells": cells})
+
+    real_job_rows = sorted(real_job_totals.values(), key=lambda item: item["real_job"])
+    return {
+        "period_value": period.strftime("%Y-%m"),
+        "period_label": target_month.strftime("%B %Y"),
+        "days": list(range(1, day_count + 1)),
+        "rows": matrix_rows,
+        "real_job_rows": real_job_rows,
+        "service_areas": service_areas,
+        "stos": stos,
+        "real_jobs": real_jobs,
+        "selected_service_area": selected_service_area,
+        "selected_sto": selected_sto,
+        "selected_real_job": selected_real_job,
+        "technician_count": len(matrix_rows),
+        "known_status_count": known_status_count,
+        "masuk_count": masuk_count,
+        "non_masuk_count": non_masuk_count,
+        "unknown_status_count": unknown_status_count,
+        "available_day_count": len(available_days),
+        "available_days": sorted(available_days),
+        "batch": batch,
+        "data_available": bool(source_rows),
     }
 
 
@@ -618,38 +1183,81 @@ def run_telegram_task(task_factory: Any) -> None:
 
 
 def build_work_order_assignment_message(assignment: dict[str, Any]) -> str:
-    sc_order = str(assignment.get("sc_order") or "").strip()
+    def detail_block(rows: list[tuple[str, Any]]) -> str:
+        width = max(len(label) for label, _value in rows)
+        return "<pre>" + "\n".join(
+            f"{html.escape(label):<{width}} : {html.escape(str(value or '-'))}"
+            for label, value in rows
+        ) + "</pre>"
+
     canonical_order = str(assignment.get("order_code") or "").strip()
+    sc_order = canonical_order or str(assignment.get("sc_order") or "").strip()
+    main_username = str(assignment.get("main_technician_username") or "").strip().lstrip("@")
+    partner_username = str(assignment.get("partner_technician_username") or "").strip().lstrip("@")
+    technician_rows = [
+        ("Nama", assignment.get("main_technician_name") or "-"),
+        ("NIK", assignment.get("main_technician_nik") or "-"),
+        ("Telegram", f"@{main_username}" if main_username else "-"),
+    ]
+    if assignment.get("partner_technician_name"):
+        technician_rows.extend([
+            ("Partner", assignment.get("partner_technician_name")),
+            ("NIK Partner", assignment.get("partner_technician_nik") or "-"),
+            ("Telegram Partner", f"@{partner_username}" if partner_username else "-"),
+        ])
     lines = [
         "🆕 WO BARU DITUGASKAN",
         "",
-        f"WONUM          : {assignment.get('wonum') or '-'}",
-        f"SC Order       : {sc_order or canonical_order or '-'}",
+        "👷 TEKNISI",
+        detail_block(technician_rows),
     ]
-    if canonical_order and canonical_order.casefold() != sc_order.casefold():
-        lines.append(f"Canonical AO   : {canonical_order}")
     lines.extend([
-        f"Service No     : {assignment.get('service_no_display') or assignment.get('service_no') or '-'}",
-        f"Service Area   : {assignment.get('service_area') or '-'}",
-        f"Sector         : {assignment.get('sector') or '-'}",
-        f"Workzone       : {assignment.get('sto2') or '-'}",
-        f"Area           : {assignment.get('area') or '-'}",
-        f"Order Date     : {assignment.get('order_date_display') or assignment.get('order_date') or '-'}",
-        f"Booking Date   : {assignment.get('booking_date_display') or assignment.get('booking_date') or '-'}",
-        f"Segment        : {assignment.get('crm_type') or '-'}",
-        f"Product        : {assignment.get('product') or '-'}",
-        f"Paket          : {assignment.get('package_name') or '-'}",
-        f"Pelanggan      : {assignment.get('customer_name') or '-'}",
-        f"Contact        : {assignment.get('contact_phone') or '-'}",
-        f"Address        : {assignment.get('customer_address') or '-'}",
-        f"ODP            : {assignment.get('odp') or '-'}",
-        f"Status Sistem  : {assignment.get('kpro_status') or '-'}",
-        f"Teknisi        : {assignment.get('main_technician_name') or '-'}"
-        + (f" / {assignment.get('partner_technician_name')}" if assignment.get("partner_technician_name") else ""),
+        "",
+        "📋 IDENTITAS ORDER",
+        detail_block([
+            ("WONUM", assignment.get("wonum") or "-"),
+            ("SC Order", sc_order or "-"),
+            ("OSS Order ID", assignment.get("oss_order_id") or "-"),
+            ("Service No", assignment.get("service_no_display") or assignment.get("service_no") or "-"),
+            ("Homepass ID", assignment.get("homepass_id") or "-"),
+        ]),
+        "",
+        "📍 LOKASI PEKERJAAN",
+        detail_block([
+            ("Service Area", assignment.get("service_area") or "-"),
+            ("Workzone", assignment.get("sto2") or "-"),
+            ("Area", assignment.get("area") or "-"),
+            ("Sector", assignment.get("sector") or "-"),
+            ("ODP", assignment.get("odp") or "-"),
+            ("Koordinat", assignment.get("coordinates") or "-"),
+        ]),
+    ])
+    if assignment.get("maps_url"):
+        safe_maps_url = html.escape(str(assignment["maps_url"]), quote=True)
+        lines.append(f'🗺 <a href="{safe_maps_url}">Buka lokasi di Google Maps</a>')
+    lines.extend([
+        "",
+        "👤 DATA PELANGGAN",
+        detail_block([
+            ("Nama", assignment.get("customer_name") or "-"),
+            ("Kontak", assignment.get("contact_phone") or "-"),
+            ("Alamat", assignment.get("customer_address") or "-"),
+        ]),
+        "",
+        "📦 DETAIL PEKERJAAN",
+        detail_block([
+            ("Order Date", assignment.get("order_date_display") or assignment.get("order_date") or "-"),
+            ("Booking Date", assignment.get("booking_date_display") or assignment.get("booking_date") or "-"),
+            ("Status", assignment.get("kpro_status") or "-"),
+            ("CRM Type", assignment.get("crm_type") or "-"),
+            ("Product", assignment.get("product") or "-"),
+            ("Paket", assignment.get("package_name") or "-"),
+            ("Aktivitas", assignment.get("activity") or "-"),
+        ]),
     ])
     note = str(assignment.get("note") or "").strip()
     if note:
-        lines.extend(["", f"Catatan Assign : {note}"])
+        lines.extend(["", detail_block([("Catatan Assign", note)])])
     lines.extend(["", "Silakan terima pekerjaan dan perbarui progres melalui tombol di bawah."])
     return "\n".join(lines)
 
@@ -700,7 +1308,7 @@ def send_work_order_assignment_notification(assignment_id: int) -> dict[str, Any
             if not chat_id:
                 skipped += 1
                 continue
-            await telegram_bot.send_message(chat_id=chat_id, text=message, reply_markup=keyboard)
+            await telegram_bot.send_message(chat_id=chat_id, text=message, parse_mode="HTML", reply_markup=keyboard)
             sent += 1
 
     run_telegram_task(notify)
@@ -1043,6 +1651,7 @@ def build_approval_overview() -> dict[str, Any]:
     pending_accounts = bot.get_pending_approval_entries()
     pending_ops = bot.get_pending_ops_approval_entries()
     return {
+        "data_available": True,
         "pending_accounts": pending_accounts,
         "pending_ops": pending_ops,
         "pending_account_count": len(pending_accounts),
@@ -1360,30 +1969,20 @@ async def notify_pending_account_rejected_web(
 
 
 def build_group_overview(stats: dict[str, Any]) -> list[dict[str, Any]]:
-    overview: dict[str, dict[str, Any]] = {
-        group_name: {"name": group_name, "total": 0, "present": 0, "absent": 0, "percent": 0.0}
-        for group_name in bot.REPORT_GROUP_ORDER
-    }
-    profile_map = stats.get("technician_profiles") or {}
-
-    for nama in stats["semua_teknisi"]:
-        profile = profile_map.get(nama) or bot.get_teknisi_profile(nama)
-        group_name = bot.map_real_job_to_report_group(profile.get("real_job", ""))
-        if not group_name:
-            continue
-        bucket = overview[group_name]
-        bucket["total"] += 1
-        if nama in stats["hadir_set"]:
-            bucket["present"] += 1
-        else:
-            bucket["absent"] += 1
-
     rows: list[dict[str, Any]] = []
-    for group_name in bot.REPORT_GROUP_ORDER:
-        bucket = overview[group_name]
-        total = bucket["total"]
-        bucket["percent"] = round((bucket["present"] / total) * 100, 1) if total else 0.0
-        rows.append(bucket)
+    for item in stats.get("job_real_stats") or []:
+        total = int(item.get("total") or 0)
+        submitted = int(item.get("hadir") or 0)
+        missing = int(item.get("belum") or max(total - submitted, 0))
+        rows.append(
+            {
+                "name": str(item.get("job_id_real") or "TIDAK DIKETAHUI"),
+                "total": total,
+                "present": submitted,
+                "absent": missing,
+                "percent": float(item.get("persen_hadir") or 0.0),
+            }
+        )
     return rows
 
 
@@ -1442,39 +2041,54 @@ def build_attendance_trend(target_date: datetime | None = None, days: int = 14) 
 
 
 def build_db_attendance_trend(target_date: datetime | None = None, days: int = 14) -> list[dict[str, Any]]:
-    end_date = (target_date or bot.get_target_absen_date()).date()
+    target = target_date or bot.get_target_absen_date()
+    end_date = target.date()
     start_date = end_date - timedelta(days=days - 1)
-    technicians = postgres_store.fetch_technicians()
-    total_teknisi = len(technicians)
-    all_rows = postgres_store.fetch_attendance_between_dates(start_date, end_date)
+    technicians = bot.fetch_valid_db_tacc_technicians(
+        target,
+        service_areas=bot.BRANCH_ATTENDANCE_SERVICE_AREAS,
+    )
+    valid_niks = {
+        postgres_store.normalize_nik(row.get("nik"))
+        for row in technicians
+        if postgres_store.normalize_nik(row.get("nik"))
+    }
+    all_rows = postgres_store.fetch_tactical_status_between_dates(start_date, end_date)
 
     attendance_by_day: dict[str, dict[str, dict[str, Any]]] = {}
     for row in all_rows:
-        attendance_date = row.get("attendance_date")
-        full_name = str(row.get("full_name") or "").strip()
-        if not attendance_date or not full_name:
+        attendance_date = row.get("status_date")
+        clean_nik = postgres_store.normalize_nik(row.get("nik"))
+        if not attendance_date or not clean_nik or clean_nik not in valid_niks:
             continue
         tanggal_label = attendance_date.strftime("%d/%m/%Y")
-        normalized_name = str(row.get("normalized_name") or postgres_store.normalize_name(full_name))
-        day_entries = attendance_by_day.setdefault(tanggal_label, {})
-        previous = day_entries.get(normalized_name)
-        current_time = row.get("input_time")
-        previous_time = previous.get("input_time") if previous else None
-        if previous is None:
-            day_entries[normalized_name] = row
-        elif current_time and previous_time and current_time < previous_time:
-            day_entries[normalized_name] = row
-        elif current_time and previous_time is None:
-            day_entries[normalized_name] = row
+        attendance_by_day.setdefault(tanggal_label, {})[clean_nik] = row
 
     series: list[dict[str, Any]] = []
     for offset in range(days):
         current_date = start_date + timedelta(days=offset)
         tanggal_label = current_date.strftime("%d/%m/%Y")
         entries = attendance_by_day.get(tanggal_label, {})
-        hadir = len(entries)
-        telat = sum(1 for row in entries.values() if is_late_attendance_row(row))
-        tepat = max(hadir - telat, 0)
+        total_teknisi = len(valid_niks)
+        hadir = sum(
+            1
+            for row in entries.values()
+            if postgres_store.tactical_row_is_submitted(row, current_date)
+        )
+        telat = sum(
+            1
+            for row in entries.values()
+            if postgres_store.tactical_row_is_submitted(row, current_date)
+            and isinstance(row.get("presence_at"), datetime)
+            and bot.is_late_submission(row["presence_at"])
+        )
+        tepat = sum(
+            1
+            for row in entries.values()
+            if postgres_store.tactical_row_is_submitted(row, current_date)
+            and isinstance(row.get("presence_at"), datetime)
+            and not bot.is_late_submission(row["presence_at"])
+        )
         belum = max(total_teknisi - hadir, 0)
         percent = round((hadir / total_teknisi) * 100, 1) if total_teknisi else 0.0
         series.append(
@@ -1568,6 +2182,7 @@ def summarize_ops_entries(selected_date: str, filtered_rows: list[dict[str, Any]
     top_methods = sorted(method_counts.items(), key=lambda pair: (-pair[1], pair[0]))[:5]
     top_purposes = sorted(purpose_counts.items(), key=lambda pair: (-pair[1], pair[0]))[:5]
     return {
+        "data_available": True,
         "date": selected_date,
         "total_requests": len(filtered_rows),
         "total_nominal": bot.format_rupiah(total_nominal),
@@ -1627,6 +2242,7 @@ def summarize_surat_tugas_entries(selected_date: str, filtered_rows: list[dict[s
     top_destinations = sorted(destination_counts.items(), key=lambda pair: (-pair[1], pair[0]))[:5]
     top_transport = sorted(transport_counts.items(), key=lambda pair: (-pair[1], pair[0]))[:5]
     return {
+        "data_available": True,
         "date": selected_date,
         "total_requests": len(filtered_rows),
         "total_personnel": total_personnel,
@@ -2090,8 +2706,10 @@ def get_web_latest_absen_for_teknisi(nama: str) -> dict[str, str]:
 
 def build_db_teknisi_rows(target_date: datetime | None = None) -> list[dict[str, Any]]:
     target = target_date or bot.get_target_absen_date()
-    stats = build_db_absen_stats(target)
-    technicians = postgres_store.fetch_technicians()
+    technicians = bot.fetch_valid_db_tacc_technicians(
+        target,
+        service_areas=bot.BRANCH_ATTENDANCE_SERVICE_AREAS,
+    )
     today_rows = postgres_store.fetch_attendance_for_date(target)
     tactical_rows = postgres_store.fetch_tactical_status_for_date(target)
     latest_rows = postgres_store.fetch_latest_attendance()
@@ -2118,7 +2736,7 @@ def build_db_teknisi_rows(target_date: datetime | None = None) -> list[dict[str,
     tactical_by_nik = {
         postgres_store.normalize_nik(row.get("nik")): row
         for row in tactical_rows
-        if row.get("is_present") and postgres_store.normalize_nik(row.get("nik"))
+        if postgres_store.normalize_nik(row.get("nik"))
     }
     rows: list[dict[str, Any]] = []
 
@@ -2136,16 +2754,15 @@ def build_db_teknisi_rows(target_date: datetime | None = None) -> list[dict[str,
         latest_entry = db_attendance_to_web_entry(latest)
         real_job = profile.get("real_job") or bot.normalize_real_job_label(str(latest.get("job_id_real") or ""))
         group_name = bot.map_real_job_to_report_group(real_job) or real_job or "-"
-        is_present_today = bool(today_attendance or tactical_today)
-        tactical_code = str((tactical_today or {}).get("attendance_code") or "").strip().upper()
-        if tactical_code:
+        tactical_code = postgres_store.normalize_tactical_attendance_code(
+            (tactical_today or {}).get("attendance_code")
+        )
+        tactical_category = postgres_store.tactical_row_status_category(tactical_today, target)
+        is_present_today = tactical_category != "BELUM ADA STATUS"
+        if is_present_today:
             status_today = tactical_code
-            status_category = tactical_code.lower() if tactical_code in {"MASUK", "LIBUR", "CUTI"} else "status lainnya"
+            status_category = tactical_category.lower()
             status_chip_class = "success" if tactical_code == "MASUK" else "warn"
-        elif today_attendance:
-            status_today = str(today_attendance.get("status_absen") or "ABSEN BOT").strip().upper()
-            status_category = "status lainnya"
-            status_chip_class = "success"
         else:
             status_today = "BELUM ADA STATUS"
             status_category = "belum ada status"
@@ -2176,10 +2793,10 @@ def build_db_teknisi_rows(target_date: datetime | None = None) -> list[dict[str,
                 "nik_valid": bool(postgres_store.normalize_nik(display_nik)),
                 "attendance_source": (
                     "TACTICAL + BOT"
-                    if tactical_today and today_attendance
+                    if is_present_today and today_attendance
                     else "TACTICAL"
-                    if tactical_today
-                    else "BOT"
+                    if is_present_today
+                    else "BOT/LENSA (BUKAN STATUS TACTICAL)"
                     if today_attendance
                     else "-"
                 ),
@@ -2628,6 +3245,30 @@ def dashboard() -> str:
     selected_date = parse_selected_date(request.args.get("date"))
     page = build_page_context(selected_date)
     data_warnings: list[str] = []
+    briefing_fallback = {
+        "data_available": False,
+        "groups": [],
+        "details": [],
+        "areas": [
+            {"service_area": "SA PALANGKARAYA", "has_data": False, "source_label": "BELUM TERSEDIA", "scheduled": None, "submitted": None, "missing": None, "briefing_valid": None},
+            {"service_area": "SA MUARA TEWEH", "has_data": False, "source_label": "INPUT MANUAL", "scheduled": None, "submitted": None, "missing": None, "briefing_valid": None},
+        ],
+        "service_areas": ["SA PALANGKARAYA", "SA MUARA TEWEH"],
+        "stos": [],
+        "totals": {},
+        "personnel_hierarchy": {"rows": [], "unique_total": 0, "placement_total": 0},
+        "tactical_snapshot_date": None,
+    }
+    if web_db_read_enabled():
+        briefing_overview = safe_web_data(
+            "Rekap briefing",
+            lambda: build_briefing_real_job_overview(page["target_date"]),
+            briefing_fallback,
+            data_warnings,
+        )
+    else:
+        briefing_overview = briefing_fallback
+        data_warnings.append("Rekap Valid DB TACC belum tersedia karena pembacaan PostgreSQL nonaktif")
     if web_db_read_enabled():
         try:
             stats = build_web_absen_stats(page["target_date"])
@@ -2700,8 +3341,36 @@ def dashboard() -> str:
         ops_overview=ops_overview,
         surat_tugas_overview=surat_tugas_overview,
         approval_overview=approval_overview,
+        briefing_overview=briefing_overview,
+        briefing_absence_reasons=BRIEFING_ABSENCE_REASONS,
         data_warnings=data_warnings,
     )
+
+
+@app.route("/briefing/reason", methods=["POST"])
+def briefing_reason_update():
+    technician_id = request.form.get("technician_id", "").strip()
+    target_date = parse_selected_date(request.form.get("date"))
+    reason = request.form.get("reason", "").strip().upper()
+    note = request.form.get("note", "").strip()
+    if not technician_id.isdigit() or reason not in BRIEFING_ABSENCE_REASONS:
+        flash("Teknisi atau alasan briefing tidak valid.", "error")
+        return redirect(url_for("dashboard", date=target_date.strftime("%Y-%m-%d")))
+    if reason == "LAINNYA" and not note:
+        flash("Catatan wajib diisi untuk alasan Lainnya.", "error")
+        return redirect(url_for("dashboard", date=target_date.strftime("%Y-%m-%d")))
+    postgres_store.upsert_briefing_attendance(
+        {
+            "briefing_date": target_date,
+            "technician_id": int(technician_id),
+            "validation_status": "NOT_SUBMITTED",
+            "absence_reason": reason,
+            "absence_note": note,
+            "source": "WEB",
+        }
+    )
+    flash("Alasan tidak mengikuti briefing berhasil disimpan.", "success")
+    return redirect(url_for("dashboard", date=target_date.strftime("%Y-%m-%d")))
 
 
 @app.route("/teknisi")
@@ -2725,7 +3394,9 @@ def teknisi_list() -> str:
         )
     query = request.args.get("q", "").strip().lower()
     status_filter = request.args.get("status", "all").strip().lower()
-    group_filter = request.args.get("group", "all").strip().upper()
+    real_job_filter = request.args.get(
+        "real_job", request.args.get("group", "all")
+    ).strip().upper()
     sto_filter = request.args.get("sto", "all").strip().upper()
 
     filtered = rows
@@ -2741,12 +3412,20 @@ def teknisi_list() -> str:
         ]
     if status_filter in {"masuk", "libur", "cuti", "status lainnya", "belum ada status"}:
         filtered = [row for row in filtered if row.get("status_category") == status_filter]
-    if group_filter != "ALL":
-        filtered = [row for row in filtered if row["group_name"].upper() == group_filter]
+    if real_job_filter != "ALL":
+        filtered = [
+            row for row in filtered if str(row.get("real_job") or "").upper() == real_job_filter
+        ]
     if sto_filter != "ALL":
         filtered = [row for row in filtered if row["sto"].upper() == sto_filter]
 
-    groups = sorted({row["group_name"] for row in rows if row["group_name"] and row["group_name"] != "-"})
+    real_jobs = sorted(
+        {
+            str(row.get("real_job") or "").strip()
+            for row in rows
+            if str(row.get("real_job") or "").strip() not in {"", "-"}
+        }
+    )
     stos = sorted({row["sto"] for row in rows if row["sto"]})
     status_summary = {
         "total": len(rows),
@@ -2763,11 +3442,11 @@ def teknisi_list() -> str:
         "teknisi_list.html",
         **page,
         rows=filtered,
-        groups=groups,
+        real_jobs=real_jobs,
         stos=stos,
         query=query,
         status_filter=status_filter,
-        group_filter=group_filter,
+        real_job_filter=real_job_filter,
         sto_filter=sto_filter,
         total_rows=len(filtered),
         status_summary=status_summary,
@@ -2777,7 +3456,7 @@ def teknisi_list() -> str:
 
 
 def _master_tactical_comparison() -> tuple[list[dict[str, Any]], dict[str, int], Any, list[str]]:
-    technicians = postgres_store.fetch_technicians(active_only=False)
+    technicians = postgres_store.fetch_technicians(active_only=False, include_archived=True)
     attendance_date, attendance_rows = postgres_store.fetch_latest_tactical_status()
     master_date, master_rows = postgres_store.fetch_latest_tactical_master_rows()
     attendance_by_nik = {
@@ -2862,6 +3541,10 @@ def _master_tactical_comparison() -> tuple[list[dict[str, Any]], dict[str, int],
                 "nik": str(technician.get("nik") or ""),
                 "nama": str(technician.get("full_name") or ""),
                 "active": bool(technician.get("active")),
+                "archived": bool(technician.get("archived_at")),
+                "archived_at": technician.get("archived_at"),
+                "archived_by": str(technician.get("archived_by") or ""),
+                "archive_reason": str(technician.get("archive_reason") or ""),
                 "service_area_db": str(technician.get("service_area") or ""),
                 "sto_db": str(technician.get("sto") or ""),
                 "job_tactical_db": str(technician.get("job_tactical") or ""),
@@ -2890,6 +3573,10 @@ def _master_tactical_comparison() -> tuple[list[dict[str, Any]], dict[str, int],
                 "nik": str(tactical.get("nik") or ""),
                 "nama": str(tactical.get("full_name") or ""),
                 "active": False,
+                "archived": False,
+                "archived_at": None,
+                "archived_by": "",
+                "archive_reason": "",
                 "service_area_db": "",
                 "sto_db": "",
                 "job_tactical_db": "",
@@ -2909,6 +3596,9 @@ def _master_tactical_comparison() -> tuple[list[dict[str, Any]], dict[str, int],
     rows.sort(key=lambda item: (status_order.get(item["status"], 9), item["nama"]))
     summary = {
         "master": len(technicians),
+        "master_active": sum(1 for item in technicians if item.get("active") and not item.get("archived_at")),
+        "master_unarchived": sum(1 for item in technicians if not item.get("archived_at")),
+        "archived": sum(1 for item in technicians if item.get("archived_at")),
         "tactical": len(tactical_rows),
         "nik_cocok": sum(1 for item in rows if item["status"] in {"COCOK", "BERBEDA"}),
         "cocok": sum(1 for item in rows if item["status"] == "COCOK"),
@@ -2927,6 +3617,18 @@ def master_teknisi_page() -> str:
     rows, summary, tactical_date, tacc_columns = _master_tactical_comparison()
     query = request.args.get("q", "").strip().lower()
     status_filter = request.args.get("status", "all").strip().upper()
+    visibility = request.args.get("visibility", "active").strip().lower()
+    if visibility not in {"active", "review", "archived", "all"}:
+        visibility = "active"
+    if visibility == "active":
+        rows = [row for row in rows if (not row["id"] or row["active"]) and not row["archived"]]
+    elif visibility == "review":
+        rows = [
+            row for row in rows
+            if not row["archived"] and row["status"] in {"BERBEDA", "NIK KOSONG", "MASTER SAJA", "TACTICAL SAJA"}
+        ]
+    elif visibility == "archived":
+        rows = [row for row in rows if row["archived"]]
     if query:
         rows = [
             row for row in rows
@@ -2947,6 +3649,10 @@ def master_teknisi_page() -> str:
         rows = [row for row in rows if row["status"] in {"BERBEDA", "NIK KOSONG"}]
     elif status_filter != "ALL":
         rows = [row for row in rows if row["status"] == status_filter]
+    if visibility == "archived":
+        for row in rows:
+            row["dependency_counts"] = postgres_store.fetch_technician_dependency_counts(row["id"])
+            row["dependency_total"] = sum(row["dependency_counts"].values())
     return render_template(
         "master_teknisi.html",
         **build_page_context(parse_selected_date(request.args.get("date"))),
@@ -2956,6 +3662,8 @@ def master_teknisi_page() -> str:
         tacc_columns=tacc_columns,
         query=query,
         status_filter=status_filter,
+        visibility=visibility,
+        owner_delete_allowed=_owner_delete_allowed(),
     )
 
 
@@ -2983,6 +3691,74 @@ def master_teknisi_create():
     if technician_id:
         return redirect(url_for("teknisi_edit", technician_id=technician_id))
     return redirect(url_for("master_teknisi_page"))
+
+
+def _master_cleanup_redirect():
+    target = request.form.get("return_to", "")
+    return redirect(target if is_safe_login_target(target) else url_for("master_teknisi_page"))
+
+
+@app.route("/master-teknisi/archive", methods=["POST"])
+def master_teknisi_archive():
+    if not web_db_read_enabled():
+        abort(503)
+    raw_ids = request.form.getlist("technician_id")
+    technician_ids = sorted({int(value) for value in raw_ids if str(value).isdigit()})
+    if not technician_ids:
+        flash("Pilih minimal satu data Master DB yang akan diarsipkan.", "error")
+        return _master_cleanup_redirect()
+    reason = request.form.get("reason", "")
+    actor = str(session.get("web_username") or "WEB")
+    archived = 0
+    try:
+        for technician_id in technician_ids:
+            if postgres_store.archive_technician(technician_id, reason=reason, changed_by=actor):
+                archived += 1
+    except ValueError as exc:
+        flash(str(exc), "error")
+        return _master_cleanup_redirect()
+    flash(f"{archived} data teknisi diarsipkan dan disembunyikan dari tampilan aktif.", "success")
+    return _master_cleanup_redirect()
+
+
+@app.route("/master-teknisi/<int:technician_id>/restore", methods=["POST"])
+def master_teknisi_restore(technician_id: int):
+    if not web_db_read_enabled():
+        abort(503)
+    restored = postgres_store.restore_archived_technician(
+        technician_id,
+        changed_by=str(session.get("web_username") or "WEB"),
+    )
+    flash("Data teknisi dipulihkan dari arsip." if restored else "Data teknisi tidak ditemukan.", "success" if restored else "error")
+    return _master_cleanup_redirect()
+
+
+def _owner_delete_allowed() -> bool:
+    return bool(
+        WEB_AUTH_ENABLED
+        and WEB_LOGIN_USERNAME
+        and session.get("web_authenticated") is True
+        and secrets.compare_digest(str(session.get("web_username") or ""), WEB_LOGIN_USERNAME)
+    )
+
+
+@app.route("/master-teknisi/<int:technician_id>/delete", methods=["POST"])
+def master_teknisi_delete(technician_id: int):
+    if not _owner_delete_allowed():
+        abort(403)
+    try:
+        result = postgres_store.permanently_delete_technician(
+            technician_id,
+            confirmation=request.form.get("confirmation", ""),
+            reason=request.form.get("reason", ""),
+            changed_by=str(session.get("web_username") or "OWNER"),
+        )
+    except ValueError as exc:
+        flash(str(exc), "error")
+        return _master_cleanup_redirect()
+    technician = result["technician"]
+    flash(f"Data {technician.get('full_name') or technician_id} dihapus permanen.", "success")
+    return redirect(url_for("master_teknisi_page", visibility="archived"))
 
 
 @app.route("/teknisi/<path:nama>")
@@ -3096,12 +3872,9 @@ def teknisi_edit(technician_id: int):
         if isinstance(tactical_latest.get("raw"), dict)
         else {}
     )
-    if request.method == "GET" and tactical_latest.get("craft"):
-        technician = dict(technician)
-        technician["job_tactical"] = (
-            technician.get("job_tactical") or tactical_latest.get("craft")
-        )
-        technician["craft"] = technician.get("craft") or tactical_latest.get("craft")
+    tactical_field_values, tactical_readonly_fields = build_tactical_readonly_profile(tactical_latest)
+    display_technician = dict(technician)
+    display_technician.update(tactical_field_values)
     if request.method == "POST":
         payload = {
             "nik": request.form.get("nik", ""),
@@ -3122,6 +3895,8 @@ def teknisi_edit(technician_id: int):
             "notes": request.form.get("notes", ""),
             "active": request.form.get("active") == "on",
         }
+        for protected_field in tactical_readonly_fields:
+            payload.pop(protected_field, None)
         postgres_store.update_technician_profile(
             technician_id,
             payload,
@@ -3134,17 +3909,54 @@ def teknisi_edit(technician_id: int):
         }
         if asset_payload:
             postgres_store.replace_technician_assets(technician_id, asset_payload, source="WEB")
-        flash("Data teknisi berhasil diperbarui.", "success")
+        flash("Data Master DB berhasil diperbarui. Field Tactical tetap mengikuti snapshot terbaru.", "success")
         return redirect(url_for("teknisi_detail_by_id", technician_id=technician_id))
+    merge_candidates = postgres_store.fetch_technician_identity_merge_candidates(technician_id)
+    selected_legacy_id = request.args.get("legacy_id", "").strip()
+    merge_preview = None
+    if selected_legacy_id.isdigit():
+        try:
+            merge_preview = postgres_store.preview_technician_identity_merge(technician_id, int(selected_legacy_id))
+        except ValueError as exc:
+            flash(str(exc), "error")
     return render_template(
         "teknisi_edit.html",
         **build_page_context(parse_selected_date(request.args.get("date"))),
-        technician=technician,
+        technician=display_technician,
+        tactical_readonly_fields=tactical_readonly_fields,
+        tactical_field_values=tactical_field_values,
         assets=postgres_store.fetch_technician_assets(technician_id),
         tactical_latest=tactical_latest,
         tactical_raw=tactical_raw,
         latest_tactical_date=latest_tactical_date,
+        merge_candidates=merge_candidates,
+        merge_preview=merge_preview,
     )
+
+
+@app.route("/teknisi/id/<int:technician_id>/merge-legacy", methods=["POST"])
+def teknisi_merge_legacy(technician_id: int):
+    legacy_id = request.form.get("legacy_technician_id", "").strip()
+    if not legacy_id.isdigit():
+        flash("Pilih NIK lama yang akan ditautkan.", "error")
+        return redirect(url_for("teknisi_edit", technician_id=technician_id))
+    try:
+        result = postgres_store.merge_technician_identity(
+            technician_id,
+            int(legacy_id),
+            changed_by=str(session.get("web_username") or ""),
+        )
+    except (ValueError, RuntimeError) as exc:
+        flash(str(exc), "error")
+        return redirect(url_for("teknisi_edit", technician_id=technician_id, legacy_id=legacy_id))
+    flash(
+        f"NIK lama {result.get('legacy_nik') or '-'} berhasil ditautkan. "
+        f"{len(result.get('copied_fields') or [])} profil, {len(result.get('copied_assets') or [])} alker terstruktur, dan "
+        f"{len(result.get('copied_data_fields') or [])} field DATA yang kosong dilengkapi; "
+        f"{len(result.get('conflicts_preserved') or [])} konflik mempertahankan data NIK aktif.",
+        "success",
+    )
+    return redirect(url_for("teknisi_detail_by_id", technician_id=technician_id))
 
 
 @app.route("/ops")
@@ -3345,6 +4157,41 @@ def jadwal_kehadiran_page() -> str:
         "jadwal_kehadiran.html",
         **page,
         jadwal_overview=jadwal_overview,
+        data_warnings=data_warnings,
+    )
+
+
+@app.route("/kehadiran/bulanan")
+def tactical_monthly_attendance_page() -> str:
+    selected_month = parse_selected_month(request.args.get("month"))
+    page = build_page_context(selected_month)
+    data_warnings: list[str] = []
+    selected_service_area = request.args.get("service_area", "ALL").strip().upper()
+    selected_sto = request.args.get("sto", "ALL").strip().upper()
+    selected_real_job = request.args.get("real_job", "ALL").strip().upper()
+    fallback = build_empty_tactical_monthly_overview(selected_month)
+    fallback.update(
+        {
+            "selected_service_area": selected_service_area,
+            "selected_sto": selected_sto,
+            "selected_real_job": selected_real_job,
+        }
+    )
+    monthly_overview = safe_web_data(
+        "Rekap bulanan Tactical",
+        lambda: build_tactical_monthly_overview(
+            selected_month,
+            service_area=selected_service_area,
+            sto=selected_sto,
+            real_job=selected_real_job,
+        ),
+        fallback,
+        data_warnings,
+    )
+    return render_template(
+        "kehadiran_bulanan.html",
+        **page,
+        monthly_overview=monthly_overview,
         data_warnings=data_warnings,
     )
 

@@ -4,7 +4,8 @@
     <meta charset="utf-8">
     <meta name="viewport" content="width=device-width, initial-scale=1">
     <title>{{ app_title }}</title>
-    <link rel="stylesheet" href="{{ url_for('static', filename='web.css', v='20260726-master-teknisi') }}">
+    <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect width='64' height='64' rx='16' fill='%2322d3ee'/%3E%3Ctext x='32' y='41' text-anchor='middle' font-family='Arial' font-size='24' font-weight='700' fill='%2307111b'%3EBR%3C/text%3E%3C/svg%3E">
+    <link rel="stylesheet" href="{{ url_for('static', filename='web.css', v='20260825-monthly-attendance') }}">
 </head>
 <body>
     <div class="ambient ambient-one"></div>
@@ -14,29 +15,49 @@
     <div class="page-shell">
         <aside class="sidebar">
             <div class="brand">
-                <div class="brand-mark">SA</div>
+                <div class="brand-mark">BR</div>
                 <div>
-                    <div class="eyebrow">Field Ops Command</div>
-                    <h1>Absen Lensa</h1>
+                    <div class="eyebrow">Branch Palangkaraya</div>
+                    <h1>Operasi Terpadu</h1>
                 </div>
             </div>
 
-            <nav class="nav">
-                <a href="{{ url_for('dashboard', date=selected_date_value) }}" class="nav-link {% if request.endpoint == 'dashboard' %}active{% endif %}">Dashboard</a>
-                <a href="{{ url_for('master_teknisi_page', date=selected_date_value) }}" class="nav-link {% if request.endpoint in ['master_teknisi_page', 'teknisi_edit'] %}active{% endif %}">Master Data</a>
-                <a href="{{ url_for('teknisi_list', date=selected_date_value) }}" class="nav-link {% if request.endpoint == 'teknisi_list' %}active{% endif %}">Teknisi</a>
-                <a href="{{ url_for('jadwal_kehadiran_page', month=selected_month_value) }}" class="nav-link {% if request.endpoint == 'jadwal_kehadiran_page' %}active{% endif %}">Jadwal Kehadiran</a>
-                <a href="{{ url_for('ops_page', date=selected_date_value) }}" class="nav-link {% if request.endpoint == 'ops_page' %}active{% endif %}">OPS Panel</a>
-                <a href="{{ url_for('approval_page', date=selected_date_value) }}" class="nav-link {% if request.endpoint == 'approval_page' %}active{% endif %}">Approval Center</a>
-                <a href="{{ url_for('surat_tugas_page', date=selected_date_value) }}" class="nav-link {% if request.endpoint == 'surat_tugas_page' %}active{% endif %}">Surat Tugas</a>
-                <a href="{{ url_for('kpro_analysis_page', date=selected_date_value) }}" class="nav-link {% if request.endpoint == 'kpro_analysis_page' %}active{% endif %}">KPRO Analysis</a>
-                <a href="{{ url_for('bima_kpro_report_page', date=selected_date_value) }}" class="nav-link {% if request.endpoint == 'bima_kpro_report_page' %}active{% endif %}">BIMA+KPRO Report</a>
-                <a href="{{ url_for('performance_dashboard_page', date=selected_date_value) }}" class="nav-link {% if request.endpoint == 'performance_dashboard_page' %}active{% endif %}">Dashboard Performansi</a>
-                <a href="{{ url_for('ffg_warranty_page', date=selected_date_value) }}" class="nav-link {% if request.endpoint == 'ffg_warranty_page' %}active{% endif %}">FFG Garansi</a>
-                <a href="{{ url_for('work_orders_page', date=selected_date_value) }}" class="nav-link {% if request.endpoint in ['work_orders_page', 'work_order_detail_page'] %}active{% endif %}">WO Dispatch</a>
-                <a href="{{ url_for('command_center_page', date=selected_date_value) }}" class="nav-link {% if request.endpoint == 'command_center_page' %}active{% endif %}">Command Center</a>
-                <a href="{{ url_for('log_monitor_page', date=selected_date_value) }}" class="nav-link {% if request.endpoint in ['log_monitor_page', 'integration_detail_page'] %}active{% endif %}">Log Monitor</a>
-                <a href="{{ url_for('ai_page', date=selected_date_value) }}" class="nav-link {% if request.endpoint == 'ai_page' %}active{% endif %}">AI Center</a>
+            <nav class="nav unified-sidebar-nav">
+                <div class="nav-section-label">Workspace Utama</div>
+                <a href="{{ url_for('dashboard', date=selected_date_value) }}" class="nav-link unified-entry {% if request.endpoint in ['dashboard', 'master_teknisi_page', 'teknisi_edit', 'teknisi_detail_by_id', 'teknisi_list', 'jadwal_kehadiran_page', 'tactical_monthly_attendance_page', 'work_orders_page', 'work_order_detail_page', 'ops_page', 'ops_detail_page', 'ops_capture_page', 'surat_tugas_page', 'surat_tugas_detail_page'] %}active{% endif %}"><span class="nav-icon">⌁</span><span>Operasi Terpadu<small>Ringkasan · Personel · Kehadiran · Pekerjaan · Dokumen</small></span></a>
+
+                <div class="branch-tree" aria-label="Hirarki wilayah operasional">
+                    <div class="branch-node"><span>▼</span><div><strong>BRANCH PALANGKARAYA</strong><small>Wilayah operasional</small></div></div>
+                    <a class="sa-node active" href="{{ url_for('dashboard', date=selected_date_value, sa='SA PALANGKARAYA') }}"><span class="scope-dot live"></span><div><strong>SA Palangkaraya</strong><small>Sumber utama</small></div></a>
+                    <a class="sa-node" href="{{ url_for('dashboard', date=selected_date_value, sa='SA MUARA TEWEH') }}"><span class="scope-dot manual"></span><div><strong>SA Muara Teweh</strong><small>Belum ada data · input manual</small></div></a>
+                </div>
+
+                <details class="legacy-menu">
+                    <summary>Menu lama · pembanding</summary>
+                    <div class="legacy-menu-links">
+                        <a href="{{ url_for('dashboard', date=selected_date_value) }}">Dashboard lama</a>
+                        <a href="{{ url_for('master_teknisi_page', date=selected_date_value) }}">Master Data</a>
+                        <a href="{{ url_for('teknisi_list', date=selected_date_value) }}">Teknisi</a>
+                        <a href="{{ url_for('jadwal_kehadiran_page', month=selected_month_value) }}">Jadwal Kehadiran</a>
+                        <a href="{{ url_for('tactical_monthly_attendance_page', month=selected_month_value) }}">Rekap Bulanan Tactical</a>
+                        <a href="{{ url_for('ops_page', date=selected_date_value) }}">OPS Panel</a>
+                        <a href="{{ url_for('surat_tugas_page', date=selected_date_value) }}">Surat Tugas</a>
+                    </div>
+                </details>
+
+                <details class="secondary-menu" {% if request.endpoint in ['approval_page', 'kpro_analysis_page', 'bima_kpro_report_page', 'performance_dashboard_page', 'ffg_warranty_page', 'command_center_page', 'log_monitor_page', 'integration_detail_page', 'ai_page'] %}open{% endif %}>
+                    <summary>Analitik & sistem</summary>
+                    <div class="secondary-menu-links">
+                        <a href="{{ url_for('approval_page', date=selected_date_value) }}" class="{% if request.endpoint == 'approval_page' %}active{% endif %}">Approval Center</a>
+                        <a href="{{ url_for('kpro_analysis_page', date=selected_date_value) }}" class="{% if request.endpoint == 'kpro_analysis_page' %}active{% endif %}">KPRO Analysis</a>
+                        <a href="{{ url_for('bima_kpro_report_page', date=selected_date_value) }}" class="{% if request.endpoint == 'bima_kpro_report_page' %}active{% endif %}">BIMA+KPRO Report</a>
+                        <a href="{{ url_for('performance_dashboard_page', date=selected_date_value) }}" class="{% if request.endpoint == 'performance_dashboard_page' %}active{% endif %}">Dashboard Performansi</a>
+                        <a href="{{ url_for('ffg_warranty_page', date=selected_date_value) }}" class="{% if request.endpoint == 'ffg_warranty_page' %}active{% endif %}">FFG Garansi</a>
+                        <a href="{{ url_for('command_center_page', date=selected_date_value) }}" class="{% if request.endpoint == 'command_center_page' %}active{% endif %}">Command Center</a>
+                        <a href="{{ url_for('log_monitor_page', date=selected_date_value) }}" class="{% if request.endpoint in ['log_monitor_page', 'integration_detail_page'] %}active{% endif %}">Log Monitor</a>
+                        <a href="{{ url_for('ai_page', date=selected_date_value) }}" class="{% if request.endpoint == 'ai_page' %}active{% endif %}">AI Center</a>
+                    </div>
+                </details>
             </nav>
 
             <div class="sidebar-card">
@@ -95,6 +116,15 @@
                     </div>
                 </div>
             </header>
+
+            <nav class="workspace-tabs" aria-label="Navigasi Operasi Terpadu">
+                <a href="{{ url_for('dashboard', date=selected_date_value) }}" class="{% if request.endpoint == 'dashboard' %}active{% endif %}">Ringkasan</a>
+                <a href="{{ url_for('master_teknisi_page', date=selected_date_value) }}" class="{% if request.endpoint in ['master_teknisi_page', 'teknisi_edit', 'teknisi_detail_by_id'] %}active{% endif %}">Personel</a>
+                <a href="{{ url_for('teknisi_list', date=selected_date_value) }}" class="{% if request.endpoint in ['teknisi_list', 'jadwal_kehadiran_page', 'tactical_monthly_attendance_page'] %}active{% endif %}">Kehadiran</a>
+                <a href="{{ url_for('work_orders_page', date=selected_date_value) }}" class="{% if request.endpoint in ['work_orders_page', 'work_order_detail_page'] %}active{% endif %}">Pekerjaan</a>
+                <a href="{{ url_for('ops_page', date=selected_date_value) }}" class="{% if request.endpoint in ['ops_page', 'ops_detail_page', 'ops_capture_page'] %}active{% endif %}">OPS & BBM</a>
+                <a href="{{ url_for('surat_tugas_page', date=selected_date_value) }}" class="{% if request.endpoint in ['surat_tugas_page', 'surat_tugas_detail_page'] %}active{% endif %}">Surat Tugas</a>
+            </nav>
 
             {% with messages = get_flashed_messages(with_categories=true) %}
                 {% if messages %}

@@ -1,364 +1,200 @@
 {% extends "base.html" %}
 
-{% block page_title %}Dashboard{% endblock %}
+{% block page_title %}Ringkasan Operasi{% endblock %}
 
 {% block content %}
-<section class="hero-panel">
-    <div class="hero-copy">
-        <div class="hero-tags">
-            <span class="tag-chip">LIVE SNAPSHOT</span>
-            <span class="tag-chip muted">ABSENSI TEAM SA PALANGKARAYA</span>
-        </div>
-        <div class="eyebrow">Ringkasan Harian</div>
-        <h3>Command center absensi teknisi yang lebih cepat, lebih rapi, dan siap pantau lapangan.</h3>
-        <p>Semua metrik utama, progres per grup, heatmap kehadiran, OPS, dan surat tugas harian dibaca dari sumber data yang sama dengan bot Telegram, jadi operasional tetap satu napas.</p>
-        <form class="date-toolbar" method="get">
-            <label>
-                <span>Tanggal data</span>
-                <input type="date" name="date" value="{{ selected_date_value }}">
-            </label>
-            <button type="submit" class="primary-btn">Cek Data</button>
-            <a href="{{ url_for('dashboard') }}" class="ghost-btn">Reset</a>
-        </form>
+<section class="unified-hero">
+    <div class="unified-hero-copy">
+        <div class="hero-tags"><span class="tag-chip">OPERASI TERPADU</span><span class="tag-chip muted">POSTGRESQL + TACC</span></div>
+        <div class="eyebrow">Branch Palangkaraya · {{ stats.tanggal_absen }}</div>
+        <h3>Satu layar untuk melihat kondisi, menemukan selisih, dan membuka tindakan.</h3>
+        <p>Angka kehadiran mengikuti teknisi aktif Valid DB TACC. STO dan Real Job memakai master DB; status harian memakai Tactical.</p>
     </div>
-    <div class="hero-visual">
-        <div class="hero-screen">
-            <div class="screen-row">
-                <span class="screen-label">Target Date</span>
-                <strong>{{ stats.tanggal_absen }}</strong>
-            </div>
-            <div class="screen-row">
-                <span class="screen-label">Coverage</span>
-                <strong>{{ stats.persen_hadir }}%</strong>
-            </div>
-            <div class="screen-row">
-                <span class="screen-label">OPS Hari Ini</span>
-                <strong>{{ ops_overview.total_requests }} Request</strong>
-            </div>
-            <div class="screen-row">
-                <span class="screen-label">Surat Tugas</span>
-                <strong>{{ surat_tugas_overview.total_requests }} Draft</strong>
-            </div>
-            <div class="screen-grid">
-                <div class="metric-card">
-                    <span class="metric-label">Sudah Absen</span>
-                    <strong>{{ stats.hadir_count }}</strong>
-                    <small>{{ stats.persen_hadir }}%</small>
-                </div>
-                <div class="metric-card warn">
-                    <span class="metric-label">Belum Absen</span>
-                    <strong>{{ stats.belum_count }}</strong>
-                    <small>{{ stats.persen_belum }}%</small>
-                </div>
-            </div>
-        </div>
+    <form class="unified-date-control" method="get">
+        <label><span>Tanggal operasional</span><input type="date" name="date" value="{{ selected_date_value }}"></label>
+        <button type="submit" class="primary-btn">Tampilkan</button>
+    </form>
+</section>
+
+<section class="branch-overview" aria-label="Hirarki Branch dan Service Area">
+    <div class="branch-overview-head">
+        <div><span class="eyebrow">Hirarki Wilayah</span><h3>Branch Palangkaraya</h3></div>
+        <span class="source-truth"><i></i> Nilai mengikuti sumber aktif</span>
+    </div>
+    <div class="area-scope-strip" role="group" aria-label="Pilih cakupan Service Area">
+        <button type="button" class="area-scope-button active" data-personnel-scope="">
+            <span>Branch</span><strong>Semua Service Area</strong>
+        </button>
+        {% for area in briefing_overview.areas %}
+        <button type="button" class="area-scope-button {{ 'is-live' if area.has_data else 'is-manual' }}" data-personnel-scope="{{ area.service_area }}">
+            <span>{{ area.source_label }}</span><strong>{{ area.service_area }}</strong><small>{{ 'Data tersedia' if area.has_data else 'Belum ada data · tanpa angka sementara' }}</small>
+        </button>
+        {% endfor %}
     </div>
 </section>
 
-<section class="card-grid four">
-    <article class="surface-card kpi-card">
-        <span class="eyebrow">Total Teknisi</span>
-        <div class="big-number">{{ stats.total_count }}</div>
-        <p>Master teknisi aktif untuk tanggal yang sedang dipantau.</p>
-    </article>
-    <article class="surface-card kpi-card">
-        <span class="eyebrow">Tepat Waktu</span>
-        <div class="big-number">{{ stats.tepat_waktu_count }}</div>
-        <p>Absen tercatat sebelum batas disiplin jam 07.00 WIB.</p>
-    </article>
-    <article class="surface-card kpi-card alert-card">
-        <span class="eyebrow">Telat</span>
-        <div class="big-number">{{ stats.telat_count }}</div>
-        <p>Perlu perhatian untuk pembinaan ritme kehadiran.</p>
-    </article>
-    <article class="surface-card kpi-card">
-        <span class="eyebrow">OPS Hari Ini</span>
-        <div class="big-number small">{{ ops_overview.total_nominal }}</div>
-        <p>Total nilai request operasional untuk tanggal aktif.</p>
-    </article>
+<section class="truth-kpi-grid {{ 'data-unavailable' if not briefing_overview.data_available else '' }}">
+    <article class="truth-kpi"><span>Valid DB TACC</span><strong>{{ briefing_overview.totals.scheduled if briefing_overview.data_available else '—' }}</strong><small>{{ 'Teknisi aktif dalam cakupan' if briefing_overview.data_available else 'Sumber belum tersedia' }}</small></article>
+    <article class="truth-kpi"><span>Status Tactical terisi</span><strong>{{ briefing_overview.totals.submitted if briefing_overview.data_available else '—' }}</strong><small>{{ 'MASUK dan status sah lainnya' if briefing_overview.data_available else 'Tidak diubah menjadi nol' }}</small></article>
+    <article class="truth-kpi success"><span>MASUK</span><strong>{{ briefing_overview.totals.masuk if briefing_overview.data_available else '—' }}</strong><small>{{ 'Status dipilih teknisi di TACC' if briefing_overview.data_available else 'Menunggu sumber Tactical' }}</small></article>
+    <article class="truth-kpi warn"><span>Belum ada status</span><strong>{{ briefing_overview.totals.missing if briefing_overview.data_available else '—' }}</strong><small>{{ 'Masih perlu tindak lanjut' if briefing_overview.data_available else 'Belum dapat dihitung' }}</small></article>
+    <article class="truth-kpi"><span>Briefing valid</span><strong>{{ briefing_overview.totals.briefing_valid if briefing_overview.data_available else '—' }}</strong><small>{{ 'Evidence lolos validasi' if briefing_overview.data_available else 'Sumber belum tersedia' }}</small></article>
 </section>
 
-<section class="panel-row">
-    <article class="surface-card wide chart-panel">
-        <div class="section-heading">
-            <h3>Tren Kehadiran 14 Hari</h3>
-            <span class="pill">Hadir &bull; Belum &bull; Telat</span>
-        </div>
-        <div class="chart-legend">
-            <span><i class="legend-dot hadir"></i> Hadir</span>
-            <span><i class="legend-dot belum"></i> Belum</span>
-            <span><i class="legend-dot telat"></i> Telat</span>
-        </div>
-        <div class="trend-chart-shell">
-            <svg id="attendanceTrendChart" class="trend-chart" viewBox="0 0 860 320" preserveAspectRatio="none"></svg>
-        </div>
-    </article>
-
-    <article class="surface-card spotlight-card">
-        <div class="section-heading">
-            <h3>Radar Keterlambatan</h3>
-            <a href="{{ url_for('ai_page', date=selected_date_value, q='/ai siapa yang paling sering telat') }}" class="text-link">Buka AI</a>
-        </div>
-        <p class="support-copy">Teknisi yang paling sering tercatat telat akan muncul di panel ini untuk memudahkan follow up cepat.</p>
-        <ol class="compact-list">
-            {% for nama, jumlah in top_late %}
-            <li>
-                <span>{{ nama }}</span>
-                <strong>{{ jumlah }}x</strong>
-            </li>
+<section class="surface-card personnel-hierarchy-card" aria-labelledby="personnelHierarchyTitle">
+    <div class="section-heading hierarchy-heading">
+        <div><span class="eyebrow">Struktur Personel</span><h3 id="personnelHierarchyTitle">Real Job per Mitra & Wilayah</h3><p>Real Job ditampilkan pada setiap turunan Branch, SA, dan STO. Total setiap baris menggunakan NIK aktif unik.</p></div>
+        <div class="hierarchy-actions"><span class="pill">{{ briefing_overview.personnel_hierarchy.unique_total }} NIK unik · {{ briefing_overview.personnel_hierarchy.placement_total }} penempatan STO</span><button class="ghost-btn slim-btn" type="button" id="expandPersonnelHierarchy">Buka semua</button><button class="ghost-btn slim-btn" type="button" id="collapsePersonnelHierarchy">Tutup semua</button></div>
+    </div>
+    <div class="table-wrap hierarchy-table-wrap">
+        <table class="personnel-hierarchy-table personnel-matrix-table" id="personnelHierarchyTable">
+            <thead>
+                <tr><th rowspan="2">Wilayah / Real Job</th><th>Telkom Akses</th><th colspan="2">Wahana Solusi Mandiri</th><th>Mitra Lain</th><th rowspan="2">Total</th></tr>
+                <tr class="matrix-subhead"><th>TEKNISI_TA</th><th>FREELANCE</th><th>MITRA</th><th>Jenis aktual</th></tr>
+            </thead>
+            <tbody>
+            {% for row in briefing_overview.personnel_hierarchy.matrix_rows %}
+                <tr data-node-id="{{ row.id }}" data-parent-id="{{ row.parent_id }}" data-depth="{{ row.depth }}" data-kind="{{ row.kind }}" data-scope="{{ row.service_area_scope }}" data-default-expanded="{{ '1' if row.default_expanded else '0' }}" class="hierarchy-row hierarchy-level-{{ row.depth }} {{ 'is-empty' if not row.has_data else '' }}">
+                    <td>
+                        <div class="hierarchy-label" style="--tree-depth: {{ row.depth }}">
+                            {% if row.has_children %}<button type="button" class="tree-toggle" aria-label="Buka atau tutup {{ row.label }}" aria-expanded="{{ 'true' if row.default_expanded else 'false' }}">{{ '▾' if row.default_expanded else '▸' }}</button>{% else %}<span class="tree-spacer"></span>{% endif %}
+                            <strong>{{ row.label }}</strong>
+                            <span class="hierarchy-kind">{{ 'STO DB' if row.kind == 'sto' else ('REAL JOB' if row.kind == 'real_job' else row.kind|replace('_', ' ')) }}</span>
+                        </div>
+                    </td>
+                    {% for cell in row.cells %}
+                    <td class="matrix-number-cell matrix-cell-{{ cell.key }}">
+                        {% if cell.total %}<button type="button" class="hierarchy-total matrix-total" data-detail-title="{{ row.label }} · {{ cell.label }}" data-technicians="{{ cell.technicians|tojson|forceescape }}">{{ cell.total }}</button>{% else %}<span class="matrix-zero">0</span>{% endif %}
+                    </td>
+                    {% endfor %}
+                    <td>
+                        {% if row.has_data %}<button type="button" class="hierarchy-total matrix-grand-total" data-detail-title="{{ row.label }} · TOTAL" data-technicians="{{ row.technicians|tojson|forceescape }}">{{ row.total }}</button>{% else %}<span class="empty-value">—</span>{% endif %}
+                    </td>
+                </tr>
             {% else %}
-            <li>Tidak ada data telat.</li>
+                <tr><td colspan="6">Data personel belum tersedia. Tidak ada angka sementara yang dibuat.</td></tr>
             {% endfor %}
-        </ol>
-    </article>
-</section>
-
-<section class="panel-row">
-    <article class="surface-card wide">
-        <div class="section-heading">
-            <h3>Progress Per Grup</h3>
-            <a href="{{ url_for('teknisi_list', date=selected_date_value) }}" class="text-link">Lihat semua teknisi</a>
-        </div>
-        <div class="group-grid">
-            {% for item in group_overview %}
-            <div class="group-card">
-                <div class="group-title">{{ item.name }}</div>
-                <div class="group-progress">
-                    <div class="bar">
-                        <span style="width: {{ item.percent }}%"></span>
-                    </div>
-                    <div class="group-stat">{{ item.present }}/{{ item.total }} hadir</div>
-                </div>
-                <div class="group-foot">
-                    <span>{{ item.percent }}%</span>
-                    <span>{{ item.absent }} belum absen</span>
-                </div>
-            </div>
-            {% endfor %}
-        </div>
-    </article>
-
-    <article class="surface-card">
-        <div class="section-heading">
-            <h3>Heatmap Kehadiran</h3>
-            <span class="pill">35 Hari</span>
-        </div>
-        <div class="heatmap-grid">
-            {% for item in attendance_heatmap %}
-            <div class="heatmap-cell level-{{ item.level }}" title="{{ item.date }} | {{ item.hadir }}/{{ item.total }} hadir | {{ item.percent }}%">
-                <span>{{ item.short_label }}</span>
-            </div>
-            {% endfor %}
-        </div>
-        <div class="heatmap-scale">
-            <span>Rendah</span>
-            <div class="heatmap-scale-bar">
-                <i class="level-0"></i><i class="level-1"></i><i class="level-2"></i><i class="level-3"></i><i class="level-4"></i>
-            </div>
-            <span>Tinggi</span>
-        </div>
-    </article>
-</section>
-
-<section class="surface-card ops-highlight">
-    <div class="section-heading">
-        <h3>Approval Snapshot</h3>
-        <a href="{{ url_for('approval_page', date=selected_date_value) }}" class="text-link">Buka approval center</a>
-    </div>
-    <div class="ops-kpi-grid">
-        <div class="ops-kpi">
-            <span>Total Pending</span>
-            <strong>{{ approval_overview.total_pending }}</strong>
-        </div>
-        <div class="ops-kpi">
-            <span>Akun Pending</span>
-            <strong>{{ approval_overview.pending_account_count }}</strong>
-        </div>
-        <div class="ops-kpi">
-            <span>OPS Pending</span>
-            <strong>{{ approval_overview.pending_ops_count }}</strong>
-        </div>
-        <div class="ops-kpi">
-            <span>Reminder Owner</span>
-            <strong>4 Jam</strong>
-        </div>
-    </div>
-</section>
-
-<section class="surface-card ops-highlight">
-    <div class="section-heading">
-        <h3>OPS Harian</h3>
-        <a href="{{ url_for('ops_page', date=selected_date_value) }}" class="text-link">Buka panel OPS</a>
-    </div>
-    <div class="ops-kpi-grid">
-        <div class="ops-kpi">
-            <span>Total Request</span>
-            <strong>{{ ops_overview.total_requests }}</strong>
-        </div>
-        <div class="ops-kpi">
-            <span>Total Nominal</span>
-            <strong>{{ ops_overview.total_nominal }}</strong>
-        </div>
-        <div class="ops-kpi">
-            <span>Total Approved</span>
-            <strong>{{ ops_overview.total_approved }}</strong>
-        </div>
-        <div class="ops-kpi">
-            <span>Completed</span>
-            <strong>{{ ops_overview.status_counts["COMPLETED"] }}</strong>
-        </div>
-    </div>
-    <div class="ops-mini-table">
-        <table>
-            <thead>
-                <tr>
-                    <th>Request</th>
-                    <th>Nama</th>
-                    <th>Keperluan</th>
-                    <th>Status</th>
-                    <th>Nominal</th>
-                </tr>
-            </thead>
-            <tbody>
-                {% for row in ops_overview.latest_requests %}
-                <tr>
-                    <td>{{ row.request_id or "Belum ada data" }}</td>
-                    <td>{{ row.nama_teknisi or "Belum ada data" }}</td>
-                    <td>{{ row.keperluan or "Belum ada data" }}</td>
-                    <td><span class="status-chip {{ row.status|lower }}">{{ row.status }}</span></td>
-                    <td>{{ "Rp {:,}".format(row.nominal).replace(",", ".") if row.nominal else "Rp 0" }}</td>
-                </tr>
-                {% else %}
-                <tr><td colspan="5">Belum ada request OPS pada tanggal ini.</td></tr>
-                {% endfor %}
             </tbody>
         </table>
     </div>
+    <div class="hierarchy-source-note">TELKOM AKSES hanya masuk kolom TEKNISI_TA. WAHANA dipisahkan menjadi FREELANCE dan MITRA; kombinasi lain masuk Mitra Lain agar anomali tidak tersembunyi. Mitra memakai Master DB dengan fallback TACC, sedangkan Jenis Teknisi memakai snapshot TACC{% if briefing_overview.tactical_snapshot_date %} {{ briefing_overview.tactical_snapshot_date.strftime('%d/%m/%Y') }}{% endif %}. Total antarlevel tidak dijumlahkan karena teknisi yang sama ditampilkan kembali pada Branch, SA, dan STO.</div>
 </section>
 
-<section class="surface-card ops-highlight">
-    <div class="section-heading">
-        <h3>Surat Tugas Harian</h3>
-        <a href="{{ url_for('surat_tugas_page', date=selected_date_value) }}" class="text-link">Buka panel surat tugas</a>
-    </div>
-    <div class="ops-kpi-grid">
-        <div class="ops-kpi">
-            <span>Total Request</span>
-            <strong>{{ surat_tugas_overview.total_requests }}</strong>
+<section class="command-grid">
+    <article class="surface-card command-panel command-panel-wide">
+        <div class="section-heading"><div><span class="eyebrow">Fokus Hari Ini</span><h3>Perlu tindak lanjut</h3></div><span class="pill">{% if briefing_overview.data_available %}{{ briefing_overview.totals.missing }} belum status · {{ briefing_overview.totals.no_briefing }} belum briefing{% else %}Data belum tersedia{% endif %}</span></div>
+        <div class="action-lanes">
+            <a href="{{ url_for('teknisi_list', date=selected_date_value, status='belum ada status') }}" class="action-lane"><span class="lane-icon danger">!</span><div><strong>Belum mengisi status Tactical</strong><small>{{ briefing_overview.totals.missing ~ ' teknisi sesuai Valid DB TACC' if briefing_overview.data_available else 'Belum dapat dihitung' }}</small></div><b>→</b></a>
+            <a href="#briefing-followup" class="action-lane"><span class="lane-icon warn">⌁</span><div><strong>Briefing belum valid</strong><small>{% if briefing_overview.data_available %}{{ briefing_overview.totals.no_briefing }} belum valid · {{ briefing_overview.totals.evidence_rejected }} ditolak{% else %}Belum dapat dihitung{% endif %}</small></div><b>→</b></a>
+            <a href="{{ url_for('approval_page', date=selected_date_value) }}" class="action-lane"><span class="lane-icon">✓</span><div><strong>Approval menunggu</strong><small>{{ approval_overview.total_pending ~ ' request dari sumber approval' if approval_overview.data_available else 'Sumber belum tersedia' }}</small></div><b>→</b></a>
         </div>
-        <div class="ops-kpi">
-            <span>Total Personel</span>
-            <strong>{{ surat_tugas_overview.total_personnel }}</strong>
+    </article>
+    <article class="surface-card command-panel">
+        <div class="section-heading"><div><span class="eyebrow">Akses Cepat</span><h3>Buka modul</h3></div></div>
+        <div class="quick-module-grid">
+            <a href="{{ url_for('master_teknisi_page', date=selected_date_value) }}"><span>01</span><b>Personel</b><small>Master & rekonsiliasi</small></a><a href="{{ url_for('teknisi_list', date=selected_date_value) }}"><span>02</span><b>Kehadiran</b><small>Status Tactical</small></a><a href="{{ url_for('work_orders_page', date=selected_date_value) }}"><span>03</span><b>Pekerjaan</b><small>WO Dispatch</small></a><a href="{{ url_for('ops_page', date=selected_date_value) }}"><span>04</span><b>OPS & BBM</b><small>{{ ops_overview.total_requests ~ ' request' if ops_overview.data_available else 'Belum tersedia' }}</small></a><a href="{{ url_for('surat_tugas_page', date=selected_date_value) }}"><span>05</span><b>Surat Tugas</b><small>{{ surat_tugas_overview.total_requests ~ ' request' if surat_tugas_overview.data_available else 'Belum tersedia' }}</small></a><a href="{{ url_for('jadwal_kehadiran_page', month=selected_month_value) }}"><span>06</span><b>Jadwal</b><small>Roster operasional</small></a>
         </div>
-        <div class="ops-kpi">
-            <span>Tujuan Teratas</span>
-            <strong>{{ surat_tugas_overview.top_destinations[0][0] if surat_tugas_overview.top_destinations else "-" }}</strong>
-        </div>
-        <div class="ops-kpi">
-            <span>Transport Umum</span>
-            <strong>{{ surat_tugas_overview.top_transport[0][0] if surat_tugas_overview.top_transport else "-" }}</strong>
-        </div>
-    </div>
-    <div class="ops-mini-table">
-        <table>
-            <thead>
-                <tr>
-                    <th>Request</th>
-                    <th>Teknisi</th>
-                    <th>Perihal</th>
-                    <th>Tujuan</th>
-                    <th>Rentang Tugas</th>
-                </tr>
-            </thead>
-            <tbody>
-                {% for row in surat_tugas_overview.latest_requests %}
-                <tr>
-                    <td>{{ row.request_id or "Belum ada data" }}</td>
-                    <td>{{ row.nama_teknisi or "Belum ada data" }}</td>
-                    <td>{{ row.perihal or "Belum ada data" }}</td>
-                    <td>{{ row.kota_tujuan or "Belum ada data" }}</td>
-                    <td>{{ row.tanggal_mulai or "-" }} s/d {{ row.tanggal_selesai or "-" }}</td>
-                </tr>
-                {% else %}
-                <tr><td colspan="5">Belum ada surat tugas pada tanggal ini.</td></tr>
-                {% endfor %}
-            </tbody>
-        </table>
-    </div>
+    </article>
 </section>
+
+<details class="surface-card detail-drawer">
+    <summary><span><span class="eyebrow">Detail Validasi</span><strong>Kehadiran & briefing per SA, STO, dan Real Job</strong></span><span class="drawer-meta">Buka / tutup</span></summary>
+    <div class="drawer-content">
+        <div class="filter-grid briefing-filter-grid">
+            <label><span>Service Area</span><select id="briefingSaFilter"><option value="">Semua</option>{% for value in briefing_overview.service_areas %}<option value="{{ value }}">{{ value }}</option>{% endfor %}</select></label><label><span>STO Master DB</span><select id="briefingStoFilter"><option value="">Semua</option>{% for value in briefing_overview.stos %}<option value="{{ value }}">{{ value }}</option>{% endfor %}</select></label><label><span>Real Job</span><select id="briefingJobFilter"><option value="">Semua</option>{% for value in briefing_overview.groups|map(attribute='real_job')|unique|sort %}<option value="{{ value }}">{{ value }}</option>{% endfor %}</select></label>
+        </div>
+        <div class="table-wrap dense-table"><table id="briefingRealJobTable"><thead><tr><th>Service Area</th><th>STO DB</th><th>Real Job DB</th><th>Valid DB TACC</th><th>Status terisi</th><th>MASUK</th><th>Non-MASUK</th><th>Belum status</th><th>Briefing valid</th><th>Belum briefing</th><th>Ditolak</th></tr></thead><tbody>
+            {% for row in briefing_overview.groups %}<tr data-sa="{{ row.service_area }}" data-sto="{{ row.sto }}" data-job="{{ row.real_job }}"><td><strong>{{ row.service_area }}</strong></td><td>{{ row.sto }}</td><td>{{ row.real_job }}</td><td>{{ row.scheduled }}</td><td>{{ row.submitted }}</td><td>{{ row.masuk }}</td><td>{{ row.non_masuk }}</td><td><span class="status-chip {{ 'error' if row.missing else 'success' }}">{{ row.missing }}</span></td><td>{{ row.briefing_valid }}</td><td>{{ row.no_briefing }}</td><td>{{ row.evidence_rejected }}</td></tr>{% else %}<tr><td colspan="11">Belum ada data Valid DB TACC untuk tanggal ini.</td></tr>{% endfor %}
+        </tbody></table></div>
+    </div>
+</details>
+
+<details class="surface-card detail-drawer" id="briefing-followup">
+    <summary><span><span class="eyebrow">Tindak Lanjut Briefing</span><strong>Alasan dan evidence yang belum valid</strong></span><span class="drawer-meta">{{ briefing_overview.totals.no_briefing ~ ' teknisi' if briefing_overview.data_available else 'Belum tersedia' }}</span></summary>
+    <div class="drawer-content table-wrap dense-table"><table><thead><tr><th>Teknisi</th><th>SA / STO</th><th>Real Job</th><th>Kehadiran</th><th>Briefing</th><th>Alasan</th></tr></thead><tbody>
+        {% for row in briefing_overview.details if row.briefing_status != 'VALID' %}<tr><td><strong>{{ row.name }}</strong><div class="subtle-meta">{{ row.nik or '-' }}</div></td><td>{{ row.service_area }}<br>{{ row.sto }}</td><td>{{ row.real_job }}</td><td><span class="status-chip {{ 'success' if row.attendance_status == 'MASUK' else ('error' if row.attendance_status == 'BELUM ADA STATUS' else 'warn') }}">{{ row.attendance_status }}</span></td><td><span class="status-chip {{ 'error' if row.briefing_status == 'REJECTED' else 'warn' }}">{{ row.briefing_status }}</span></td><td><form method="post" action="{{ url_for('briefing_reason_update') }}" class="briefing-reason-form"><input type="hidden" name="technician_id" value="{{ row.technician_id }}"><input type="hidden" name="date" value="{{ selected_date_value }}"><select name="reason" required><option value="">Pilih alasan</option>{% for reason in briefing_absence_reasons %}<option value="{{ reason }}" {% if row.briefing_reason == reason %}selected{% endif %}>{{ reason }}</option>{% endfor %}</select><input name="note" value="{{ row.briefing_note or '' }}" placeholder="Catatan"><button class="ghost-btn slim-btn" type="submit">Simpan</button></form></td></tr>{% else %}<tr><td colspan="6">Tidak ada teknisi yang memerlukan tindak lanjut briefing.</td></tr>{% endfor %}
+    </tbody></table></div>
+</details>
+
+<section class="operational-snapshots">
+    <article class="surface-card snapshot-card"><div class="section-heading"><h3>OPS & BBM</h3><a href="{{ url_for('ops_page', date=selected_date_value) }}" class="text-link">Buka</a></div><div class="snapshot-number">{{ ops_overview.total_requests if ops_overview.data_available else '—' }}</div><p>{% if ops_overview.data_available %}Request pada {{ stats.tanggal_absen }} · {{ ops_overview.status_counts['PENDING'] }} pending · {{ ops_overview.status_counts['COMPLETED'] }} selesai.{% else %}Sumber OPS belum tersedia; nilai tidak diubah menjadi nol.{% endif %}</p></article>
+    <article class="surface-card snapshot-card"><div class="section-heading"><h3>Surat Tugas</h3><a href="{{ url_for('surat_tugas_page', date=selected_date_value) }}" class="text-link">Buka</a></div><div class="snapshot-number">{{ surat_tugas_overview.total_requests if surat_tugas_overview.data_available else '—' }}</div><p>{% if surat_tugas_overview.data_available %}Total request pada tanggal aktif. Tidak diasumsikan sebagai draft.{% else %}Sumber surat tugas belum tersedia; nilai tidak diubah menjadi nol.{% endif %}</p></article>
+    <article class="surface-card snapshot-card"><div class="section-heading"><h3>Approval</h3><a href="{{ url_for('approval_page', date=selected_date_value) }}" class="text-link">Buka</a></div><div class="snapshot-number">{{ approval_overview.total_pending if approval_overview.data_available else '—' }}</div><p>{% if approval_overview.data_available %}{{ approval_overview.pending_account_count }} akun · {{ approval_overview.pending_ops_count }} OPS menunggu.{% else %}Sumber approval belum tersedia; nilai tidak diubah menjadi nol.{% endif %}</p></article>
+</section>
+
+<dialog class="personnel-detail-dialog" id="personnelDetailDialog">
+    <div class="personnel-dialog-head"><div><span class="eyebrow">Detail Teknisi</span><h3 id="personnelDetailTitle">Personel</h3><p id="personnelDetailMeta"></p></div><button type="button" class="ghost-btn" id="personnelDetailClose">Tutup</button></div>
+    <div class="personnel-dialog-body table-wrap"><table><thead><tr><th>Nama / NIK</th><th>SA / STO</th><th>Real Job</th><th>Mitra</th><th>Jenis TACC</th></tr></thead><tbody id="personnelDetailBody"></tbody></table></div>
+</dialog>
 
 <script>
     (function () {
-        const chartNode = document.getElementById("attendanceTrendChart");
-        if (!chartNode) return;
-
-        const data = {{ attendance_trend|tojson }};
-        if (!Array.isArray(data) || !data.length) return;
-
-        const width = 860;
-        const height = 320;
-        const padding = { top: 18, right: 20, bottom: 42, left: 42 };
-        const chartWidth = width - padding.left - padding.right;
-        const chartHeight = height - padding.top - padding.bottom;
-        const maxValue = Math.max(...data.map(item => Math.max(item.hadir, item.belum, item.telat, 1)));
-
-        function x(index) {
-            return padding.left + (chartWidth / Math.max(data.length - 1, 1)) * index;
-        }
-
-        function y(value) {
-            const ratio = value / maxValue;
-            return padding.top + chartHeight - (ratio * chartHeight);
-        }
-
-        function pathFor(key) {
-            return data.map((item, index) => `${index === 0 ? "M" : "L"} ${x(index)} ${y(item[key])}`).join(" ");
-        }
-
-        const ns = "http://www.w3.org/2000/svg";
-        chartNode.innerHTML = "";
-
-        for (let step = 0; step <= 4; step++) {
-            const line = document.createElementNS(ns, "line");
-            const yy = padding.top + (chartHeight / 4) * step;
-            line.setAttribute("x1", String(padding.left));
-            line.setAttribute("x2", String(width - padding.right));
-            line.setAttribute("y1", String(yy));
-            line.setAttribute("y2", String(yy));
-            line.setAttribute("class", "chart-grid-line");
-            chartNode.appendChild(line);
-        }
-
-        data.forEach((item, index) => {
-            const label = document.createElementNS(ns, "text");
-            label.setAttribute("x", String(x(index)));
-            label.setAttribute("y", String(height - 12));
-            label.setAttribute("text-anchor", "middle");
-            label.setAttribute("class", "chart-axis-label");
-            label.textContent = item.short_label;
-            chartNode.appendChild(label);
+        const table = document.getElementById("briefingRealJobTable");
+        const sa = document.getElementById("briefingSaFilter");
+        const sto = document.getElementById("briefingStoFilter");
+        const job = document.getElementById("briefingJobFilter");
+        if (!table || !sa || !sto || !job) return;
+        const apply = () => table.querySelectorAll("tbody tr[data-sa]").forEach((row) => { row.hidden = Boolean((sa.value && row.dataset.sa !== sa.value) || (sto.value && row.dataset.sto !== sto.value) || (job.value && row.dataset.job !== job.value)); });
+        [sa, sto, job].forEach((input) => input.addEventListener("change", apply));
+    })();
+    (function () {
+        const table = document.getElementById("personnelHierarchyTable");
+        if (!table) return;
+        const rows = [...table.querySelectorAll("tbody tr[data-node-id]")];
+        const rowById = new Map(rows.map((row) => [row.dataset.nodeId, row]));
+        const expanded = new Set(rows.filter((row) => row.dataset.defaultExpanded === "1").map((row) => row.dataset.nodeId));
+        let activeScope = "";
+        const ancestorsExpanded = (row) => {
+            let parentId = row.dataset.parentId;
+            while (parentId) {
+                if (!expanded.has(parentId)) return false;
+                parentId = rowById.get(parentId)?.dataset.parentId || "";
+            }
+            return true;
+        };
+        const refresh = () => rows.forEach((row) => {
+            const scopeMatches = !activeScope || !row.dataset.scope || row.dataset.scope === activeScope;
+            row.hidden = !(scopeMatches && ancestorsExpanded(row));
+            const toggle = row.querySelector(".tree-toggle");
+            if (toggle) {
+                const isOpen = expanded.has(row.dataset.nodeId);
+                toggle.textContent = isOpen ? "▾" : "▸";
+                toggle.setAttribute("aria-expanded", String(isOpen));
+            }
         });
+        rows.forEach((row) => row.querySelector(".tree-toggle")?.addEventListener("click", () => {
+            if (expanded.has(row.dataset.nodeId)) expanded.delete(row.dataset.nodeId); else expanded.add(row.dataset.nodeId);
+            refresh();
+        }));
+        document.getElementById("expandPersonnelHierarchy")?.addEventListener("click", () => { rows.forEach((row) => { if (row.querySelector(".tree-toggle")) expanded.add(row.dataset.nodeId); }); refresh(); });
+        document.getElementById("collapsePersonnelHierarchy")?.addEventListener("click", () => { expanded.clear(); refresh(); });
+        document.querySelectorAll("[data-personnel-scope]").forEach((button) => button.addEventListener("click", () => {
+            activeScope = button.dataset.personnelScope || "";
+            document.querySelectorAll("[data-personnel-scope]").forEach((item) => item.classList.toggle("active", item === button));
+            refresh();
+        }));
 
-        ["hadir", "belum", "telat"].forEach((key) => {
-            const path = document.createElementNS(ns, "path");
-            path.setAttribute("d", pathFor(key));
-            path.setAttribute("class", `chart-line ${key}`);
-            chartNode.appendChild(path);
-        });
-
-        data.forEach((item, index) => {
-            ["hadir", "belum", "telat"].forEach((key) => {
-                const point = document.createElementNS(ns, "circle");
-                point.setAttribute("cx", String(x(index)));
-                point.setAttribute("cy", String(y(item[key])));
-                point.setAttribute("r", "4.5");
-                point.setAttribute("class", `chart-point ${key}`);
-                const title = document.createElementNS(ns, "title");
-                title.textContent = `${item.date} | ${key.toUpperCase()}: ${item[key]}`;
-                point.appendChild(title);
-                chartNode.appendChild(point);
-            });
-        });
+        const dialog = document.getElementById("personnelDetailDialog");
+        const body = document.getElementById("personnelDetailBody");
+        const title = document.getElementById("personnelDetailTitle");
+        const meta = document.getElementById("personnelDetailMeta");
+        const escapeHtml = (value) => String(value ?? "").replace(/[&<>'"]/g, (char) => ({"&":"&amp;","<":"&lt;",">":"&gt;","'":"&#39;",'"':"&quot;"}[char]));
+        document.querySelectorAll(".hierarchy-total").forEach((button) => button.addEventListener("click", () => {
+            const technicians = JSON.parse(button.dataset.technicians || "[]");
+            title.textContent = button.dataset.detailTitle || "Personel";
+            meta.textContent = `${technicians.length} NIK aktif unik`;
+            body.innerHTML = technicians.map((item) => {
+                const editUrl = item.technician_id ? `/teknisi/id/${encodeURIComponent(item.technician_id)}/edit` : "";
+                const technicianName = editUrl
+                    ? `<a class="personnel-edit-link" href="${editUrl}" title="Edit ${escapeHtml(item.name)}"><strong>${escapeHtml(item.name)}</strong><span aria-hidden="true">↗</span></a>`
+                    : `<strong>${escapeHtml(item.name)}</strong>`;
+                return `<tr><td>${technicianName}<div class="subtle-meta">${escapeHtml(item.nik || "-")}</div></td><td>${escapeHtml(item.service_area)}<br>${escapeHtml(item.sto || "-")}</td><td>${escapeHtml(item.real_job)}</td><td>${escapeHtml(item.mitra)}${item.mitra_conflict ? '<div class="mapping-warning">DB ≠ TACC</div>' : `<div class="subtle-meta">Sumber ${escapeHtml(item.mitra_source)}</div>`}</td><td>${escapeHtml(item.technician_type)}</td></tr>`;
+            }).join("") || '<tr><td colspan="5">Tidak ada teknisi.</td></tr>';
+            dialog.showModal();
+        }));
+        document.getElementById("personnelDetailClose")?.addEventListener("click", () => dialog.close());
+        dialog?.addEventListener("click", (event) => { if (event.target === dialog) dialog.close(); });
+        refresh();
     })();
 </script>
 {% endblock %}

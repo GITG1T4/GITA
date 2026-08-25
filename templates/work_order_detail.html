@@ -13,6 +13,7 @@
     .progress-actions input{position:absolute;opacity:0;pointer-events:none}.progress-actions span{display:block;padding:11px;border:1px solid var(--line);border-radius:11px;text-align:center;font-size:.75rem;font-weight:900}
     .progress-actions input:checked+span{border-color:var(--accent);background:rgba(34,211,238,.12);color:var(--accent)}
     .notify-choice{display:flex!important;align-items:center;justify-content:space-between;gap:14px;padding:12px 14px;border:1px solid var(--line);border-radius:13px;background:rgba(9,24,38,.82);cursor:pointer}.notify-copy strong,.notify-copy small{display:block}.notify-copy small{margin-top:3px;color:var(--muted)}.notify-switch{position:relative;width:48px;height:26px;flex:0 0 48px}.notify-switch input{position:absolute;opacity:0}.notify-slider{position:absolute;inset:0;border-radius:999px;background:#334155;transition:.2s}.notify-slider::after{content:"";position:absolute;width:20px;height:20px;left:3px;top:3px;border-radius:50%;background:white;transition:.2s}.notify-switch input:checked+.notify-slider{background:#06b6d4}.notify-switch input:checked+.notify-slider::after{transform:translateX(22px)}
+    .wo-detail-sections{display:grid;gap:22px}.wo-detail-section h4{margin:0 0 12px;color:var(--accent);font-size:.78rem;letter-spacing:.07em}.wo-detail-section .detail-grid{margin:0}.wo-map-link{color:var(--accent);font-weight:800}
     @media(max-width:760px){.wo-status-pair,.progress-actions{grid-template-columns:1fr}}
 </style>
 <section class="hero-panel work-order-hero">
@@ -47,27 +48,37 @@
 <section class="panel-row work-order-detail-grid">
     <article class="surface-card wide">
         <div class="section-heading"><h3>Detail Gabungan KPRO + BIMA</h3><span class="pill">PostgreSQL ArenHost</span></div>
-        <dl class="detail-grid">
+        <div class="wo-detail-sections">
+        <section class="wo-detail-section"><h4>📋 IDENTITAS ORDER</h4><dl class="detail-grid">
             <dt>Wonum</dt><dd>{{ work_order.wonum or "-" }}</dd>
-            <dt>SC Order</dt><dd>{{ work_order.sc_order or "-" }}</dd>
-            {% if work_order.order_code and work_order.order_code|lower != (work_order.sc_order or "")|lower %}
-            <dt>Canonical AO</dt><dd>{{ work_order.order_code }}</dd>
-            {% endif %}
+            <dt>SC Order</dt><dd>{{ work_order.order_code or work_order.sc_order or "-" }}</dd>
+            <dt>OSS Order ID</dt><dd>{{ work_order.oss_order_id or "-" }}</dd>
             <dt>Service No</dt><dd>{{ work_order.service_no_display or "-" }}</dd>
+            <dt>Homepass ID</dt><dd>{{ work_order.homepass_id or "-" }}</dd>
+        </dl></section>
+        <section class="wo-detail-section"><h4>📍 LOKASI PEKERJAAN</h4><dl class="detail-grid">
             <dt>Service Area</dt><dd>{{ work_order.service_area or "-" }}</dd>
-            <dt>Sector</dt><dd>{{ work_order.sector or "-" }}</dd>
             <dt>Workzone</dt><dd>{{ work_order.workzone or work_order.sto2 or "-" }}</dd>
             <dt>Area</dt><dd>{{ work_order.area or "-" }}</dd>
+            <dt>Sector</dt><dd>{{ work_order.sector or "-" }}</dd>
+            <dt>ODP</dt><dd>{{ work_order.odp or "-" }}</dd>
+            <dt>Koordinat</dt><dd>{{ work_order.coordinates or "-" }}{% if work_order.maps_url %}<br><a class="wo-map-link" href="{{ work_order.maps_url }}" target="_blank" rel="noopener">Buka Google Maps</a>{% endif %}</dd>
+        </dl></section>
+        <section class="wo-detail-section"><h4>👤 DATA PELANGGAN</h4><dl class="detail-grid">
+            <dt>Nama</dt><dd>{{ work_order.customer_name or "-" }}</dd>
+            <dt>Kontak</dt><dd>{{ work_order.contact_phone or "-" }}</dd>
+            <dt>Alamat</dt><dd>{{ work_order.customer_address or "-" }}</dd>
+        </dl></section>
+        <section class="wo-detail-section"><h4>📦 DETAIL PEKERJAAN</h4><dl class="detail-grid">
             <dt>Order Date</dt><dd>{{ work_order.order_date_display or "-" }}</dd>
             <dt>Booking Date</dt><dd>{{ work_order.booking_date_display or "-" }}</dd>
-            <dt>Segment</dt><dd>{{ work_order.crm_type or work_order.segment or "-" }}</dd>
+            <dt>Status</dt><dd>{{ work_order.kpro_status or "-" }}</dd>
+            <dt>CRM Type</dt><dd>{{ work_order.crm_type or work_order.segment or "-" }}</dd>
             <dt>Product</dt><dd>{{ work_order.product or "-" }}</dd>
-            <dt>Paket (KPRO)</dt><dd>{{ work_order.package_name or "-" }}</dd>
-            <dt>Customer</dt><dd>{{ work_order.customer_name or "-" }}</dd>
-            <dt>Contact</dt><dd>{{ work_order.contact_phone or "-" }}</dd>
-            <dt>Address</dt><dd>{{ work_order.customer_address or "-" }}</dd>
-            <dt>ODP</dt><dd>{{ work_order.odp or "-" }}</dd>
-        </dl>
+            <dt>Paket</dt><dd>{{ work_order.package_name or "-" }}</dd>
+            <dt>Aktivitas</dt><dd>{{ work_order.activity or "-" }}</dd>
+        </dl></section>
+        </div>
     </article>
 
     <article class="surface-card assignment-panel">
