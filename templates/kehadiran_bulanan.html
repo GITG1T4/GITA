@@ -147,7 +147,9 @@
             <span class="masuk">M MASUK</span>
             <span class="libur">L LIBUR</span>
             <span class="sakit">S SAKIT</span>
-            <span class="unknown">? Belum dipetakan</span>
+            <span class="cuti">C CUTI</span>
+            <span class="izin">I IZIN</span>
+            <span class="unknown">A Kode mentah</span>
             <span class="empty">· Tidak tersedia</span>
         </div>
     </div>
@@ -157,6 +159,12 @@
                 <tr>
                     <th class="sticky-col person">Teknisi / Master DB</th>
                     {% for day in monthly_overview.days %}<th>{{ day }}</th>{% endfor %}
+                    <th class="status-total status-total-start" title="Total MASUK">ΣM</th>
+                    <th class="status-total" title="Total LIBUR">ΣL</th>
+                    <th class="status-total" title="Total SAKIT">ΣS</th>
+                    <th class="status-total" title="Total CUTI">ΣC</th>
+                    <th class="status-total" title="Total IZIN">ΣI</th>
+                    <th class="status-total unknown" title="Total kode mentah A; belum dipetakan">ΣA</th>
                 </tr>
             </thead>
             <tbody>
@@ -170,6 +178,12 @@
                     {% for cell in row.cells %}
                     <td class="presence-cell {{ cell.state }}" title="{{ cell.title }}">{{ cell.label }}</td>
                     {% endfor %}
+                    <td class="status-total status-total-start masuk">{{ row.status_totals.M }}</td>
+                    <td class="status-total libur">{{ row.status_totals.L }}</td>
+                    <td class="status-total sakit">{{ row.status_totals.S }}</td>
+                    <td class="status-total cuti">{{ row.status_totals.C }}</td>
+                    <td class="status-total izin">{{ row.status_totals.I }}</td>
+                    <td class="status-total unknown" title="Kode A belum dipetakan">{{ row.status_totals.A }}</td>
                 </tr>
                 {% else %}
                 <tr><td class="empty-state">Belum ada matrix. Jalankan sinkron bulanan terlebih dahulu.</td></tr>

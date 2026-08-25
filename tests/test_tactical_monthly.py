@@ -99,12 +99,17 @@ class TacticalMonthlyWebTests(unittest.TestCase):
         self.assertEqual(overview["available_days"], [1])
         self.assertEqual(overview["rows"][0]["service_area"], "SA PALANGKARAYA")
         self.assertEqual(overview["rows"][0]["cells"][1]["state"], "unknown")
+        self.assertEqual(
+            overview["rows"][0]["status_totals"],
+            {"M": 1, "L": 0, "S": 0, "C": 0, "I": 0, "A": 1},
+        )
 
     def test_monthly_template_explains_person_day_and_unknown_codes(self):
         template = Path("templates/kehadiran_bulanan.html").read_text(encoding="utf-8")
         self.assertIn("Jumlah person-day", template)
         self.assertIn("Tidak dihitung sebagai hadir atau tidak hadir", template)
         self.assertIn("snapshot Master DB", template)
+        self.assertIn("Total kode mentah A", template)
 
 
 if __name__ == "__main__":

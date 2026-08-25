@@ -1051,6 +1051,7 @@ def build_tactical_monthly_overview(
     real_job_totals: dict[str, dict[str, Any]] = {}
     for profile in sorted(filtered_profiles, key=lambda item: (item["real_job"], item["full_name"], item["nik"])):
         cells: list[dict[str, Any]] = []
+        status_totals = {code: 0 for code in ("M", "L", "S", "C", "I", "A")}
         group = real_job_totals.setdefault(
             profile["real_job"],
             {
@@ -1069,6 +1070,15 @@ def build_tactical_monthly_overview(
             if normalized:
                 known_status_count += 1
                 available_days.add(day)
+                normalized_code = {
+                    "MASUK": "M",
+                    "LIBUR": "L",
+                    "SAKIT": "S",
+                    "CUTI": "C",
+                    "IZIN": "I",
+                }.get(normalized)
+                if normalized_code:
+                    status_totals[normalized_code] += 1
                 if normalized == "MASUK":
                     masuk_count += 1
                     group["masuk"] += 1
@@ -1081,6 +1091,8 @@ def build_tactical_monthly_overview(
             elif raw_code:
                 unknown_status_count += 1
                 group["unknown"] += 1
+                if raw_code == "A":
+                    status_totals["A"] += 1
                 label = raw_code
                 state = "unknown"
                 title = f"Kode Tactical {raw_code} belum dipetakan"
@@ -1089,7 +1101,7 @@ def build_tactical_monthly_overview(
                 state = "empty"
                 title = "Data tidak tersedia"
             cells.append({"day": day, "label": label, "state": state, "title": title})
-        matrix_rows.append({**profile, "cells": cells})
+        matrix_rows.append({**profile, "cells": cells, "status_totals": status_totals})
 
     real_job_rows = sorted(real_job_totals.values(), key=lambda item: item["real_job"])
     return {

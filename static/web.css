@@ -2799,6 +2799,14 @@ table thead th {
 .presence-cell.sakit { color: #fb7185; background: rgba(251, 113, 133, .08); }
 .presence-cell.unknown { color: #c084fc; background: rgba(192, 132, 252, .1); }
 .presence-cell.empty { color: rgba(142, 166, 191, .3); }
+.monthly-matrix .status-total { min-width: 42px; font-weight: 800; background: #0c1d2a; }
+.monthly-matrix .status-total-start { border-left: 2px solid rgba(34, 211, 238, .55); }
+.monthly-matrix td.status-total.masuk { color: #4ade80; }
+.monthly-matrix td.status-total.libur,
+.monthly-matrix td.status-total.cuti,
+.monthly-matrix td.status-total.izin { color: #fbbf24; }
+.monthly-matrix td.status-total.sakit { color: #fb7185; }
+.monthly-matrix td.status-total.unknown { color: #c084fc; }
 
 @media (max-width: 1280px) {
     .truth-kpi-grid { grid-template-columns: repeat(3, 1fr); }
