@@ -19446,6 +19446,33 @@ def route_work_order_topic(order: dict[str, Any]) -> tuple[int | None, str]:
     return None, "BELUM ADA ROUTING TOPIK"
 
 
+MUARA_TEWEH_STO_CODES = {"AMP", "BNT", "MTW", "KKP", "PPS", "TML", "PRC"}
+WORK_ORDER_TECHNICIAN_PAGE_SIZE = 8
+
+
+def is_muara_teweh_order(order: dict[str, Any]) -> bool:
+    service_area = normalize_text(str(order.get("service_area") or "")).upper().replace(" ", "")
+    sto_values = {
+        value
+        for value in re.split(
+            r"[,;/|\s]+",
+            normalize_text(str(order.get("sto2") or order.get("workzone") or order.get("sto") or "")).upper(),
+        )
+        if value
+    }
+    return service_area in {"SAMUARATEWEH", "SAMUARATAWEH", "MUARATEWEH"} or bool(
+        sto_values & MUARA_TEWEH_STO_CODES
+    )
+
+
+def build_work_order_personal_destinations(order: dict[str, Any]) -> tuple[tuple[str, str], ...]:
+    destinations = build_work_order_admin_destinations()
+    if not is_muara_teweh_order(order):
+        return destinations
+    owner_chat_id = normalize_text(str(OWNER_CHAT_ID or ""))
+    return tuple((chat_id, label) for chat_id, label in destinations if chat_id == owner_chat_id)
+
+
 def build_new_order_admin_keyboard(notification_id: int, work_order_id: int) -> InlineKeyboardMarkup:
     rows = [[InlineKeyboardButton("👷 Assign Teknisi", callback_data=f"wo:newassign:{notification_id}")]]
     base_url = os.getenv("WEB_PUBLIC_BASE_URL", "").strip().rstrip("/")
@@ -19454,25 +19481,57 @@ def build_new_order_admin_keyboard(notification_id: int, work_order_id: int) -> 
     return InlineKeyboardMarkup(rows)
 
 
+def _work_order_value(order: dict[str, Any], key: str, fallback: str = "-") -> str:
+    value = str(order.get(key) or "").strip()
+    return value if value else fallback
+
+
+def build_full_work_order_lines(order: dict[str, Any], canonical_ao: str = "") -> list[str]:
+    ao = canonical_ao or _work_order_value(order, "order_code", _work_order_value(order, "sc_order"))
+    lines = [
+        "📋 <b>IDENTITAS ORDER</b>",
+        f"<b>WONUM</b>          : <code>{escape(_work_order_value(order, 'wonum'))}</code>",
+        f"<b>SC / AO</b>        : <code>{escape(ao)}</code>",
+        f"<b>OSS Order ID</b>    : <code>{escape(_work_order_value(order, 'oss_order_id'))}</code>",
+        f"<b>Service No</b>      : <code>{escape(_work_order_value(order, 'service_no_display'))}</code>",
+        f"<b>Homepass ID</b>     : <code>{escape(_work_order_value(order, 'homepass_id'))}</code>",
+        "",
+        "📍 <b>LOKASI PEKERJAAN</b>",
+        f"<b>Service Area</b>    : {escape(_work_order_value(order, 'service_area'))}",
+        f"<b>Workzone / STO</b>  : {escape(_work_order_value(order, 'workzone', _work_order_value(order, 'sto2')))}",
+        f"<b>Area</b>            : {escape(_work_order_value(order, 'area'))}",
+        f"<b>Sector</b>          : {escape(_work_order_value(order, 'sector'))}",
+        f"<b>ODP</b>             : {escape(_work_order_value(order, 'odp'))}",
+        f"<b>Koordinat</b>       : <code>{escape(_work_order_value(order, 'coordinates'))}</code>",
+    ]
+    if order.get("maps_url"):
+        lines.append(f'<b>Google Maps</b>      : <a href="{escape(str(order["maps_url"]))}">Buka lokasi</a>')
+    lines.extend(
+        [
+            "",
+            "👤 <b>DATA PELANGGAN</b>",
+            f"<b>Nama</b>            : {escape(_work_order_value(order, 'customer_name'))}",
+            f"<b>Kontak</b>          : <code>{escape(_work_order_value(order, 'contact_phone'))}</code>",
+            f"<b>Alamat</b>          : {escape(_work_order_value(order, 'customer_address'))}",
+            "",
+            "📦 <b>DETAIL PEKERJAAN</b>",
+            f"<b>Order Date</b>      : {escape(_work_order_value(order, 'order_date_display'))}",
+            f"<b>Booking Date</b>    : {escape(_work_order_value(order, 'booking_date_display'))}",
+            f"<b>Status</b>          : {escape(_work_order_value(order, 'kpro_status', 'STARTWORK'))}",
+            f"<b>CRM Type</b>        : {escape(_work_order_value(order, 'crm_type'))}",
+            f"<b>Product</b>         : {escape(_work_order_value(order, 'product'))}",
+            f"<b>Paket</b>           : {escape(_work_order_value(order, 'package_name'))}",
+            f"<b>Aktivitas</b>       : {escape(_work_order_value(order, 'activity'))}",
+        ]
+    )
+    return lines
+
+
 def build_new_order_admin_message(
     notification: dict[str, Any], order: dict[str, Any]
 ) -> str:
     canonical_ao = str(notification.get("canonical_order_id") or order.get("order_code") or "-").strip()
-    lines = [
-        "🆕 <b>ORDER BARU · STARTWORK</b>",
-        "",
-        f"<b>AO</b>             : <code>{escape(canonical_ao)}</code>",
-        f"<b>WONUM</b>          : <code>{escape(str(order.get('wonum') or '-'))}</code>",
-        f"<b>OSS Order ID</b>    : <code>{escape(str(order.get('oss_order_id') or '-'))}</code>",
-        f"<b>Service Number</b>  : <code>{escape(str(order.get('service_no_display') or '-'))}</code>",
-        f"<b>Service Area</b>    : {escape(str(order.get('service_area') or '-'))}",
-        f"<b>STO / Area</b>      : {escape(str(order.get('sto2') or '-'))} / {escape(str(order.get('area') or '-'))}",
-        f"<b>Booking</b>         : {escape(str(order.get('booking_date_display') or '-'))}",
-        f"<b>Pelanggan</b>       : {escape(str(order.get('customer_name') or '-'))}",
-        f"<b>Alamat</b>          : {escape(str(order.get('customer_address') or '-'))}",
-    ]
-    if order.get("maps_url"):
-        lines.append(f'<b>Lokasi</b>          : <a href="{escape(str(order["maps_url"]))}">Buka Google Maps</a>')
+    lines = ["🆕 <b>ORDER BARU · STARTWORK</b>", "", *build_full_work_order_lines(order, canonical_ao)]
     if notification.get("assignment_id"):
         lines.extend(
             [
@@ -19497,17 +19556,8 @@ def build_bot_assignment_message(assignment: dict[str, Any]) -> str:
         f"<b>NIK</b>       : <code>{escape(str(assignment.get('main_technician_nik') or '-'))}</code>",
         f"<b>Telegram</b>  : @{escape(username)}" if username else "<b>Telegram</b>  : -",
         "",
-        f"<b>WONUM</b>     : <code>{escape(str(assignment.get('wonum') or '-'))}</code>",
-        f"<b>SC Order</b>  : <code>{escape(str(assignment.get('order_code') or assignment.get('sc_order') or '-'))}</code>",
-        f"<b>OSS Order</b> : <code>{escape(str(assignment.get('oss_order_id') or '-'))}</code>",
-        f"<b>Service No</b>: <code>{escape(str(assignment.get('service_no_display') or '-'))}</code>",
-        f"<b>STO / Area</b>: {escape(str(assignment.get('sto2') or '-'))} / {escape(str(assignment.get('area') or '-'))}",
-        f"<b>Booking</b>   : {escape(str(assignment.get('booking_date_display') or '-'))}",
-        f"<b>Pelanggan</b> : {escape(str(assignment.get('customer_name') or '-'))}",
-        f"<b>Alamat</b>    : {escape(str(assignment.get('customer_address') or '-'))}",
+        *build_full_work_order_lines(assignment),
     ]
-    if assignment.get("maps_url"):
-        lines.append(f'<b>Lokasi</b>    : <a href="{escape(str(assignment["maps_url"]))}">Buka Google Maps</a>')
     lines.extend(["", "Silakan terima pekerjaan dan perbarui progres melalui tombol di bawah."])
     return "\n".join(lines)
 
@@ -19585,7 +19635,7 @@ async def send_new_work_order_notifications(context: ContextTypes.DEFAULT_TYPE) 
         }
         destinations: list[tuple[str, str, str, int | None]] = []
         if personal_enabled:
-            destinations.extend(("PERSONAL", label, chat_id, None) for chat_id, label in build_work_order_admin_destinations())
+            destinations.extend(("PERSONAL", label, chat_id, None) for chat_id, label in build_work_order_personal_destinations(order))
         if group_enabled and WORK_ORDER_NEW_GROUP_CHAT_ID:
             thread_id, topic_label = route_work_order_topic(order)
             if thread_id is not None:
@@ -19639,7 +19689,8 @@ def build_work_order_notification_settings_message(settings: dict[str, Any]) -> 
     group = bool(settings.get("group_enabled"))
     text = (
         "⚙️ <b>NOTIFIKASI ORDER BARU</b>\n\n"
-        f"Personal Owner/Fachry/Alrasyid : {'✅ AKTIF' if personal else '⛔ NONAKTIF'}\n"
+        f"Personal Palangkaraya (Owner/Fachry/Alrasyid) : {'✅ AKTIF' if personal else '⛔ NONAKTIF'}\n"
+        "Personal Muara Teweh: Owner saja\n"
         f"Grup berdasarkan topik STO/Area : {'✅ AKTIF' if group else '⛔ NONAKTIF'}\n\n"
         "AO yang masuk ketika kedua tujuan nonaktif tetap ditandai sudah diproses dan tidak dikirim ulang."
     )
@@ -19703,10 +19754,119 @@ async def work_order_admin_assign_start(update: Update, context: ContextTypes.DE
             f"✅ Order sudah di-assign ke {escape(str(notification.get('main_technician_name') or '-'))}."
         )
         return ConversationHandler.END
+    order = await asyncio.to_thread(postgres_store.get_work_order_detail, int(notification["work_order_id"]))
+    if not order:
+        await query.message.reply_text("❌ Detail work order tidak ditemukan.")
+        return ConversationHandler.END
+    technicians = await asyncio.to_thread(postgres_store.fetch_active_technicians)
+    candidates = filter_work_order_assignment_technicians(order, technicians)
+    if not candidates:
+        await query.message.reply_text(
+            "❌ Tidak ada teknisi aktif yang sesuai STO/Service Area order. Periksa Master Data Teknisi."
+        )
+        return ConversationHandler.END
     context.user_data["pending_new_order_assignment"] = {
-        "notification_id": int(notification_id_text), "work_order_id": int(notification["work_order_id"])
+        "notification_id": int(notification_id_text),
+        "work_order_id": int(notification["work_order_id"]),
+        "candidate_ids": [int(item["id"]) for item in candidates],
     }
-    await query.message.reply_text("🔎 Ketik NIK atau nama teknisi yang akan menerima order.")
+    await query.message.reply_text(
+        f"👷 <b>PILIH TEKNISI</b>\n"
+        f"WO: <code>{escape(str(order.get('wonum') or '-'))}</code>\n"
+        f"STO: <b>{escape(str(order.get('sto2') or '-'))}</b> · {len(candidates)} teknisi aktif sesuai cakupan",
+        parse_mode="HTML",
+        reply_markup=build_work_order_technician_picker(int(notification_id_text), candidates, 0),
+    )
+    return STATE_WO_ADMIN_ASSIGN_SEARCH
+
+
+def _technician_sto_values(technician: dict[str, Any]) -> set[str]:
+    return {
+        value
+        for value in re.split(r"[,;/|\s]+", normalize_text(str(technician.get("sto") or "")).upper())
+        if value
+    }
+
+
+def filter_work_order_assignment_technicians(
+    order: dict[str, Any], technicians: list[dict[str, Any]]
+) -> list[dict[str, Any]]:
+    active = [item for item in technicians if item.get("active") is True and not item.get("archived_at")]
+    order_sto = normalize_text(str(order.get("sto2") or order.get("workzone") or "")).upper()
+    sto_matches = [item for item in active if order_sto and order_sto in _technician_sto_values(item)]
+    if sto_matches:
+        candidates = sto_matches
+    else:
+        order_is_mtw = is_muara_teweh_order(order)
+        candidates = [
+            item for item in active
+            if is_muara_teweh_order(item) == order_is_mtw
+        ]
+    return sorted(
+        candidates,
+        key=lambda item: (normalize_text(str(item.get("full_name") or "")).upper(), str(item.get("nik") or "")),
+    )
+
+
+def build_work_order_technician_picker(
+    notification_id: int, technicians: list[dict[str, Any]], page: int
+) -> InlineKeyboardMarkup:
+    page_count = max(1, (len(technicians) + WORK_ORDER_TECHNICIAN_PAGE_SIZE - 1) // WORK_ORDER_TECHNICIAN_PAGE_SIZE)
+    safe_page = max(0, min(int(page), page_count - 1))
+    start = safe_page * WORK_ORDER_TECHNICIAN_PAGE_SIZE
+    current = technicians[start:start + WORK_ORDER_TECHNICIAN_PAGE_SIZE]
+    rows = [
+        [InlineKeyboardButton(
+            f"{str(item.get('full_name') or '-')[:30]} · {item.get('nik') or '-'}",
+            callback_data=f"wo:newtech:{int(notification_id)}:{int(item['id'])}",
+        )]
+        for item in current
+    ]
+    navigation: list[InlineKeyboardButton] = []
+    if safe_page > 0:
+        navigation.append(InlineKeyboardButton("◀️", callback_data=f"wo:newpage:{notification_id}:{safe_page - 1}"))
+    navigation.append(InlineKeyboardButton(f"{safe_page + 1}/{page_count}", callback_data="wo:newnoop"))
+    if safe_page + 1 < page_count:
+        navigation.append(InlineKeyboardButton("▶️", callback_data=f"wo:newpage:{notification_id}:{safe_page + 1}"))
+    rows.append(navigation)
+    rows.append([InlineKeyboardButton("🔎 Cari nama / NIK", callback_data=f"wo:newsearch:{notification_id}")])
+    return InlineKeyboardMarkup(rows)
+
+
+async def work_order_admin_assign_page(update: Update, context: ContextTypes.DEFAULT_TYPE) -> int:
+    query = update.callback_query
+    if query is None or not is_work_order_admin_user(update):
+        return ConversationHandler.END
+    parts = str(query.data or "").split(":")
+    if len(parts) != 4 or not parts[2].isdigit() or not parts[3].isdigit():
+        await query.answer()
+        return STATE_WO_ADMIN_ASSIGN_SEARCH
+    pending = context.user_data.get("pending_new_order_assignment") or {}
+    if int(parts[2]) != int(pending.get("notification_id") or 0):
+        await query.answer("Sesi pemilihan sudah berakhir", show_alert=True)
+        return ConversationHandler.END
+    technicians = await asyncio.to_thread(postgres_store.fetch_active_technicians)
+    candidate_ids = {int(value) for value in pending.get("candidate_ids") or []}
+    candidates = [item for item in technicians if int(item.get("id") or 0) in candidate_ids]
+    await query.answer()
+    await query.edit_message_reply_markup(
+        reply_markup=build_work_order_technician_picker(int(parts[2]), candidates, int(parts[3]))
+    )
+    return STATE_WO_ADMIN_ASSIGN_SEARCH
+
+
+async def work_order_admin_assign_search_prompt(update: Update, context: ContextTypes.DEFAULT_TYPE) -> int:
+    query = update.callback_query
+    if query is None or not is_work_order_admin_user(update):
+        return ConversationHandler.END
+    await query.answer()
+    await query.message.reply_text("🔎 Ketik NIK, nama, atau username Telegram teknisi.")
+    return STATE_WO_ADMIN_ASSIGN_SEARCH
+
+
+async def work_order_admin_assign_noop(update: Update, context: ContextTypes.DEFAULT_TYPE) -> int:
+    if update.callback_query:
+        await update.callback_query.answer()
     return STATE_WO_ADMIN_ASSIGN_SEARCH
 
 
@@ -19723,11 +19883,15 @@ async def work_order_admin_assign_search(update: Update, context: ContextTypes.D
         return ConversationHandler.END
     search = normalize_text(str(update.message.text or "")).upper()
     technicians = await asyncio.to_thread(postgres_store.fetch_active_technicians)
+    candidate_ids = {int(value) for value in pending.get("candidate_ids") or []}
     matches = [
         item for item in technicians
-        if search in normalize_text(str(item.get("full_name") or "")).upper()
-        or search in normalize_text(str(item.get("nik") or "")).upper()
-        or search in normalize_text(str(item.get("telegram_username") or "")).upper()
+        if int(item.get("id") or 0) in candidate_ids
+        and (
+            search in normalize_text(str(item.get("full_name") or "")).upper()
+            or search in normalize_text(str(item.get("nik") or "")).upper()
+            or search in normalize_text(str(item.get("telegram_username") or "")).upper()
+        )
     ][:10]
     if not matches:
         await update.message.reply_text("Tidak ditemukan. Ketik nama/NIK lain atau /batal.")
@@ -19754,6 +19918,11 @@ async def work_order_admin_assign_select(update: Update, context: ContextTypes.D
     if len(parts) != 4 or not parts[2].isdigit() or not parts[3].isdigit():
         return ConversationHandler.END
     notification_id, technician_id = int(parts[2]), int(parts[3])
+    pending = context.user_data.get("pending_new_order_assignment") or {}
+    candidate_ids = {int(value) for value in pending.get("candidate_ids") or []}
+    if notification_id != int(pending.get("notification_id") or 0) or technician_id not in candidate_ids:
+        await query.message.reply_text("❌ Pilihan teknisi tidak sesuai sesi assignment aktif.")
+        return ConversationHandler.END
     actor_name = update.effective_user.full_name if update.effective_user else "BOT ADMIN"
     try:
         result = await asyncio.to_thread(
@@ -20422,6 +20591,9 @@ def main() -> None:
         states={
             STATE_WO_ADMIN_ASSIGN_SEARCH: [
                 CallbackQueryHandler(work_order_admin_assign_select, pattern=r"^wo:newtech:\d+:\d+$"),
+                CallbackQueryHandler(work_order_admin_assign_page, pattern=r"^wo:newpage:\d+:\d+$"),
+                CallbackQueryHandler(work_order_admin_assign_search_prompt, pattern=r"^wo:newsearch:\d+$"),
+                CallbackQueryHandler(work_order_admin_assign_noop, pattern=r"^wo:newnoop$"),
                 MessageHandler(filters.TEXT & ~filters.COMMAND, work_order_admin_assign_search),
             ],
         },

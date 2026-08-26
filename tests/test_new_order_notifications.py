@@ -1,5 +1,6 @@
 import inspect
 import unittest
+import unittest.mock
 from pathlib import Path
 
 import bot
@@ -68,6 +69,40 @@ class NewOrderNotificationTests(unittest.TestCase):
         self.assertIn("ORDER BARU · STARTWORK", message)
         self.assertIn("WO-STARTWORK", message)
         self.assertIn("AO-1", message)
+        self.assertIn("IDENTITAS ORDER", message)
+        self.assertIn("LOKASI PEKERJAAN", message)
+        self.assertIn("DATA PELANGGAN", message)
+        self.assertIn("DETAIL PEKERJAAN", message)
+
+    def test_muara_teweh_personal_destination_is_owner_only(self):
+        with unittest.mock.patch.object(bot, "OWNER_CHAT_ID", "OWNER"), unittest.mock.patch.object(
+            bot, "WORK_ORDER_NEW_ADMIN_CHAT_IDS", ("FACHRY", "ALRASYID")
+        ), unittest.mock.patch.object(bot, "WORK_ORDER_NEW_ADMIN_LABELS", ("Owner", "Fachry", "Alrasyid")):
+            self.assertEqual(
+                bot.build_work_order_personal_destinations(
+                    {"service_area": "SA MUARA TEWEH", "sto2": "MTW"}
+                ),
+                (("OWNER", "Owner"),),
+            )
+            self.assertEqual(
+                len(bot.build_work_order_personal_destinations(
+                    {"service_area": "SA PALANGKARAYA", "sto2": "PLK"}
+                )),
+                3,
+            )
+
+    def test_assignment_picker_shows_direct_scoped_technician_names(self):
+        technicians = [
+            {"id": 1, "full_name": "TEKNISI PLK", "nik": "111", "sto": "PLK, PYM", "active": True, "archived_at": None},
+            {"id": 2, "full_name": "TEKNISI KKN", "nik": "222", "sto": "KKN", "active": True, "archived_at": None},
+        ]
+        scoped = bot.filter_work_order_assignment_technicians(
+            {"service_area": "SA PALANGKARAYA", "sto2": "PLK"}, technicians
+        )
+        self.assertEqual([item["id"] for item in scoped], [1])
+        keyboard = bot.build_work_order_technician_picker(7, scoped, 0)
+        self.assertEqual(keyboard.inline_keyboard[0][0].text, "TEKNISI PLK · 111")
+        self.assertEqual(keyboard.inline_keyboard[0][0].callback_data, "wo:newtech:7:1")
 
     def test_bot_assignment_is_locked_and_never_reassigns_existing_order(self):
         source = inspect.getsource(postgres_store.assign_work_order_notification)
