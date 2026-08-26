@@ -13,7 +13,9 @@ class NewOrderNotificationTests(unittest.TestCase):
         self.assertIn("upper(trim(co.canonical_order_id))", source)
         self.assertIn("upper(trim(co.final_status)) = 'STARTWORK'", source)
         self.assertIn("upper(trim(coalesce(w.kpro_status, ''))) = 'STARTWORK'", source)
-        self.assertIn("first_seen.first_seen_at >= settings.activated_at", source)
+        self.assertIn("w.first_seen_at >= settings.activated_at", source)
+        self.assertIn("older.first_seen_at < settings.activated_at", source)
+        self.assertIn("from new_aos fresh", source)
         self.assertIn("order by status_at desc", source)
         self.assertIn("on conflict (canonical_order_id) do nothing", source)
 

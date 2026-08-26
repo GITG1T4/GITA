@@ -6731,6 +6731,19 @@ def discover_new_startwork_notifications() -> int:
                     """
                     with settings as (
                         select activated_at from {schema}.work_order_notification_settings where id = 1
+                    ), new_aos as (
+                        select upper(trim(w.order_code)) as canonical_order_id
+                        from {schema}.work_orders w
+                        cross join settings
+                        where w.first_seen_at >= settings.activated_at
+                          and nullif(trim(coalesce(w.order_code, '')), '') is not null
+                          and not exists (
+                              select 1
+                              from {schema}.work_orders older
+                              where upper(trim(coalesce(older.order_code, ''))) = upper(trim(w.order_code))
+                                and older.first_seen_at < settings.activated_at
+                          )
+                        group by upper(trim(w.order_code))
                     ), eligible as (
                         select upper(trim(co.canonical_order_id)) as canonical_order_id,
                                candidate.id as work_order_id, candidate.wonum,
@@ -6742,8 +6755,9 @@ def discover_new_startwork_notifications() -> int:
                                    'service_area', co.service_area, 'sto', co.sto,
                                    'area', co.area, 'canonical_refreshed_at', co.refreshed_at
                                ) as payload_snapshot
-                        from {schema}.reporting_canonical_orders co
-                        cross join settings
+                        from new_aos fresh
+                        join {schema}.reporting_canonical_orders co
+                          on upper(trim(co.canonical_order_id)) = fresh.canonical_order_id
                         join lateral (
                             select w.id, w.wonum, w.last_seen_at,
                                    coalesce(
@@ -6762,13 +6776,7 @@ def discover_new_startwork_notifications() -> int:
                             order by status_at desc nulls last, w.last_seen_at desc, w.id desc
                             limit 1
                         ) candidate on true
-                        join lateral (
-                            select min(first_seen_at) as first_seen_at
-                            from {schema}.work_orders known
-                            where upper(trim(coalesce(known.order_code, ''))) = upper(trim(co.canonical_order_id))
-                        ) first_seen on true
                         where upper(trim(co.final_status)) = 'STARTWORK'
-                          and first_seen.first_seen_at >= settings.activated_at
                     )
                     insert into {schema}.work_order_new_notifications (
                         canonical_order_id, work_order_id, wonum, eligibility_status,
