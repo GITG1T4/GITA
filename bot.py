@@ -19766,19 +19766,35 @@ async def work_order_admin_assign_start(update: Update, context: ContextTypes.DE
     technicians = await asyncio.to_thread(postgres_store.fetch_active_technicians)
     candidates = filter_work_order_assignment_technicians(order, technicians)
     if not candidates:
-        await query.message.reply_text(
-            "❌ Tidak ada teknisi aktif yang sesuai STO/Service Area order. Periksa Master Data Teknisi."
-        )
+        candidates = [item for item in technicians if item.get("active") is True and not item.get("archived_at")]
+    if not candidates:
+        await query.message.reply_text("❌ Master Data tidak memiliki teknisi aktif yang dapat dipilih.")
         return ConversationHandler.END
+    exact_sto_count = sum(
+        1
+        for item in candidates
+        if normalize_text(str(order.get("sto2") or order.get("workzone") or "")).upper()
+        in _technician_sto_values(item)
+    )
+    scope_note = (
+        f"{len(candidates)} teknisi sesuai cakupan"
+        if exact_sto_count
+        else f"{len(candidates)} teknisi aktif · belum ada kecocokan STO"
+    )
     context.user_data["pending_new_order_assignment"] = {
         "notification_id": int(notification_id_text),
         "work_order_id": int(notification["work_order_id"]),
-        "candidate_ids": [int(item["id"]) for item in candidates],
+        "candidate_ids": [
+            int(item["id"])
+            for item in technicians
+            if item.get("active") is True and not item.get("archived_at")
+        ],
+        "picker_candidate_ids": [int(item["id"]) for item in candidates],
     }
     await query.message.reply_text(
         f"👷 <b>PILIH TEKNISI</b>\n"
         f"WO: <code>{escape(str(order.get('wonum') or '-'))}</code>\n"
-        f"STO: <b>{escape(str(order.get('sto2') or '-'))}</b> · {len(candidates)} teknisi aktif sesuai cakupan",
+        f"STO: <b>{escape(str(order.get('sto2') or '-'))}</b> · {scope_note}",
         parse_mode="HTML",
         reply_markup=build_work_order_technician_picker(int(notification_id_text), candidates, 0),
     )
@@ -19851,7 +19867,7 @@ async def work_order_admin_assign_page(update: Update, context: ContextTypes.DEF
         await query.answer("Sesi pemilihan sudah berakhir", show_alert=True)
         return ConversationHandler.END
     technicians = await asyncio.to_thread(postgres_store.fetch_active_technicians)
-    candidate_ids = {int(value) for value in pending.get("candidate_ids") or []}
+    candidate_ids = {int(value) for value in pending.get("picker_candidate_ids") or []}
     candidates = [item for item in technicians if int(item.get("id") or 0) in candidate_ids]
     await query.answer()
     await query.edit_message_reply_markup(
@@ -19865,7 +19881,11 @@ async def work_order_admin_assign_search_prompt(update: Update, context: Context
     if query is None or not is_work_order_admin_user(update):
         return ConversationHandler.END
     await query.answer()
-    await query.message.reply_text("🔎 Ketik NIK, nama, atau username Telegram teknisi.")
+    await query.message.reply_text(
+        "🔎 Ketik NIK, nama, atau username Telegram teknisi.\n"
+        "Pencarian mencakup <b>seluruh teknisi aktif Branch</b>, termasuk teknisi dari STO/SA lain.",
+        parse_mode="HTML",
+    )
     return STATE_WO_ADMIN_ASSIGN_SEARCH
 
 
@@ -19899,7 +19919,7 @@ async def work_order_admin_assign_search(update: Update, context: ContextTypes.D
         )
     ][:10]
     if not matches:
-        await update.message.reply_text("Tidak ditemukan. Ketik nama/NIK lain atau /batal.")
+        await update.message.reply_text("Tidak ditemukan di seluruh master teknisi aktif. Ketik nama/NIK lain atau /batal.")
         return STATE_WO_ADMIN_ASSIGN_SEARCH
     keyboard = InlineKeyboardMarkup(
         [[InlineKeyboardButton(

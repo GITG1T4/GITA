@@ -110,6 +110,16 @@ class NewOrderNotificationTests(unittest.TestCase):
         self.assertIn("build_new_order_admin_keyboard", source)
         self.assertIn("reply_markup=keyboard", source)
 
+    def test_assignment_search_is_not_limited_to_picker_sto(self):
+        source = inspect.getsource(bot.work_order_admin_assign_start)
+        page_source = inspect.getsource(bot.work_order_admin_assign_page)
+        search_source = inspect.getsource(bot.work_order_admin_assign_search)
+        self.assertIn('"candidate_ids": [', source)
+        self.assertIn("for item in technicians", source)
+        self.assertIn('"picker_candidate_ids"', source)
+        self.assertIn('pending.get("picker_candidate_ids")', page_source)
+        self.assertIn('pending.get("candidate_ids")', search_source)
+
     def test_bot_assignment_is_locked_and_never_reassigns_existing_order(self):
         source = inspect.getsource(postgres_store.assign_work_order_notification)
 
