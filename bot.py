@@ -251,6 +251,23 @@ DATA_MASTER_MEMORY_TTL_SECONDS = max(30, parse_env_int("DATA_MASTER_MEMORY_TTL_S
 LATE_CUTOFF_HOUR = 7
 GROUP_CHAT_ID = os.getenv("TELEGRAM_GROUP_CHAT_ID")
 OWNER_CHAT_ID = os.getenv("TELEGRAM_OWNER_CHAT_ID")
+WORK_ORDER_NEW_NOTIFICATION_ENABLED = parse_env_bool("WORK_ORDER_NEW_NOTIFICATION_ENABLED", False)
+WORK_ORDER_NEW_ADMIN_CHAT_IDS = tuple(
+    chat_id.strip()
+    for chat_id in os.getenv("WORK_ORDER_NEW_ADMIN_CHAT_IDS", "").split(",")
+    if chat_id.strip()
+)
+WORK_ORDER_NEW_ADMIN_LABELS = tuple(
+    label.strip()
+    for label in os.getenv("WORK_ORDER_NEW_ADMIN_LABELS", "Owner,Fachry,Alrasyid").split(",")
+    if label.strip()
+)
+WORK_ORDER_NEW_GROUP_CHAT_ID = os.getenv("WORK_ORDER_NEW_GROUP_CHAT_ID", "").strip()
+WORK_ORDER_TOPIC_PLK_PYM = parse_env_int("WORK_ORDER_TOPIC_PLK_PYM", 2)
+WORK_ORDER_TOPIC_KKN = parse_env_int("WORK_ORDER_TOPIC_KKN", 3)
+WORK_ORDER_TOPIC_KRI_KSO = parse_env_int("WORK_ORDER_TOPIC_KRI_KSO", 4)
+WORK_ORDER_TOPIC_SAMBA_MANGGU = parse_env_int("WORK_ORDER_TOPIC_SAMBA_MANGGU", 5)
+WORK_ORDER_NEW_POLL_SECONDS = max(30, parse_env_int("WORK_ORDER_NEW_POLL_SECONDS", 60))
 OPS_FULL_REPORT_CHAT_IDS = tuple(
     chat_id.strip()
     for chat_id in os.getenv("OPS_FULL_REPORT_CHAT_IDS", "-4801195617").split(",")
@@ -801,6 +818,7 @@ STATE_BIMA_OTP = 72
 STATE_KPRO_CAPTCHA = 73
 STATE_KPRO_OTP = 74
 STATE_WO_UPDATE_NOTE = 80
+STATE_WO_ADMIN_ASSIGN_SEARCH = 81
 STATE_BRIEFING_EVIDENCE = 90
 
 TEKNISI_OPTIONS = [
@@ -4377,6 +4395,30 @@ def build_owner_chat_ids() -> tuple[str, ...]:
 def get_primary_owner_chat_id() -> str:
     owner_ids = build_owner_chat_ids()
     return owner_ids[0] if owner_ids else ""
+
+
+def build_work_order_admin_chat_ids() -> tuple[str, ...]:
+    chat_ids: list[str] = []
+    for raw_chat_id in (OWNER_CHAT_ID, *WORK_ORDER_NEW_ADMIN_CHAT_IDS):
+        chat_id = normalize_text(str(raw_chat_id or ""))
+        if chat_id and chat_id not in chat_ids:
+            chat_ids.append(chat_id)
+    return tuple(chat_ids)
+
+
+def build_work_order_admin_destinations() -> tuple[tuple[str, str], ...]:
+    chat_ids = build_work_order_admin_chat_ids()
+    labels = WORK_ORDER_NEW_ADMIN_LABELS
+    return tuple(
+        (chat_id, labels[index] if index < len(labels) else f"Admin {index + 1}")
+        for index, chat_id in enumerate(chat_ids)
+    )
+
+
+def is_work_order_admin_user(update: Update) -> bool:
+    if update.effective_user is None:
+        return False
+    return normalize_text(str(update.effective_user.id)) in set(build_work_order_admin_chat_ids())
 
 
 def build_kpro_target_chat_ids() -> tuple[str, ...]:
@@ -19390,6 +19432,381 @@ async def test_laporan_akhir(update: Update, context: ContextTypes.DEFAULT_TYPE)
         )
 
 
+def route_work_order_topic(order: dict[str, Any]) -> tuple[int | None, str]:
+    sto = normalize_text(str(order.get("sto2") or order.get("workzone") or "")).upper()
+    area = normalize_text(str(order.get("area") or "")).upper()
+    if sto == "KRI" and ("SAMBA" in area or "MANGGU" in area):
+        return WORK_ORDER_TOPIC_SAMBA_MANGGU, "WO SAMBA MANGGU"
+    if sto == "KKN":
+        return WORK_ORDER_TOPIC_KKN, "WO KURUN"
+    if sto in {"KRI", "KSO"}:
+        return WORK_ORDER_TOPIC_KRI_KSO, "WO KRI & KSO"
+    if sto in {"PLK", "PYM"}:
+        return WORK_ORDER_TOPIC_PLK_PYM, "WO PLK & PYM"
+    return None, "BELUM ADA ROUTING TOPIK"
+
+
+def build_new_order_admin_keyboard(notification_id: int, work_order_id: int) -> InlineKeyboardMarkup:
+    rows = [[InlineKeyboardButton("👷 Assign Teknisi", callback_data=f"wo:newassign:{notification_id}")]]
+    base_url = os.getenv("WEB_PUBLIC_BASE_URL", "").strip().rstrip("/")
+    if base_url:
+        rows[0].append(InlineKeyboardButton("🌐 Buka Detail", url=f"{base_url}/work-orders/{work_order_id}"))
+    return InlineKeyboardMarkup(rows)
+
+
+def build_new_order_admin_message(
+    notification: dict[str, Any], order: dict[str, Any]
+) -> str:
+    canonical_ao = str(notification.get("canonical_order_id") or order.get("order_code") or "-").strip()
+    lines = [
+        "🆕 <b>ORDER BARU · STARTWORK</b>",
+        "",
+        f"<b>AO</b>             : <code>{escape(canonical_ao)}</code>",
+        f"<b>WONUM</b>          : <code>{escape(str(order.get('wonum') or '-'))}</code>",
+        f"<b>OSS Order ID</b>    : <code>{escape(str(order.get('oss_order_id') or '-'))}</code>",
+        f"<b>Service Number</b>  : <code>{escape(str(order.get('service_no_display') or '-'))}</code>",
+        f"<b>Service Area</b>    : {escape(str(order.get('service_area') or '-'))}",
+        f"<b>STO / Area</b>      : {escape(str(order.get('sto2') or '-'))} / {escape(str(order.get('area') or '-'))}",
+        f"<b>Booking</b>         : {escape(str(order.get('booking_date_display') or '-'))}",
+        f"<b>Pelanggan</b>       : {escape(str(order.get('customer_name') or '-'))}",
+        f"<b>Alamat</b>          : {escape(str(order.get('customer_address') or '-'))}",
+    ]
+    if order.get("maps_url"):
+        lines.append(f'<b>Lokasi</b>          : <a href="{escape(str(order["maps_url"]))}">Buka Google Maps</a>')
+    if notification.get("assignment_id"):
+        lines.extend(
+            [
+                "",
+                "✅ <b>SUDAH DI-ASSIGN</b>",
+                f"Teknisi : {escape(str(notification.get('main_technician_name') or '-'))}",
+                f"NIK     : {escape(str(notification.get('main_technician_nik') or '-'))}",
+                f"Oleh    : {escape(str(notification.get('assigned_by_name') or notification.get('assigned_by') or '-'))}",
+            ]
+        )
+    else:
+        lines.extend(["", "Klik <b>Assign Teknisi</b> untuk meneruskan order."])
+    return "\n".join(lines)
+
+
+def build_bot_assignment_message(assignment: dict[str, Any]) -> str:
+    username = str(assignment.get("main_technician_username") or "").strip().lstrip("@")
+    lines = [
+        "🆕 <b>WO BARU DITUGASKAN</b>",
+        "",
+        f"<b>Teknisi</b>   : {escape(str(assignment.get('main_technician_name') or '-'))}",
+        f"<b>NIK</b>       : <code>{escape(str(assignment.get('main_technician_nik') or '-'))}</code>",
+        f"<b>Telegram</b>  : @{escape(username)}" if username else "<b>Telegram</b>  : -",
+        "",
+        f"<b>WONUM</b>     : <code>{escape(str(assignment.get('wonum') or '-'))}</code>",
+        f"<b>SC Order</b>  : <code>{escape(str(assignment.get('order_code') or assignment.get('sc_order') or '-'))}</code>",
+        f"<b>OSS Order</b> : <code>{escape(str(assignment.get('oss_order_id') or '-'))}</code>",
+        f"<b>Service No</b>: <code>{escape(str(assignment.get('service_no_display') or '-'))}</code>",
+        f"<b>STO / Area</b>: {escape(str(assignment.get('sto2') or '-'))} / {escape(str(assignment.get('area') or '-'))}",
+        f"<b>Booking</b>   : {escape(str(assignment.get('booking_date_display') or '-'))}",
+        f"<b>Pelanggan</b> : {escape(str(assignment.get('customer_name') or '-'))}",
+        f"<b>Alamat</b>    : {escape(str(assignment.get('customer_address') or '-'))}",
+    ]
+    if assignment.get("maps_url"):
+        lines.append(f'<b>Lokasi</b>    : <a href="{escape(str(assignment["maps_url"]))}">Buka Google Maps</a>')
+    lines.extend(["", "Silakan terima pekerjaan dan perbarui progres melalui tombol di bawah."])
+    return "\n".join(lines)
+
+
+def build_bot_assignment_keyboard(assignment_id: int) -> InlineKeyboardMarkup:
+    return InlineKeyboardMarkup(
+        [
+            [InlineKeyboardButton("✅ Terima", callback_data=f"wo:update:{assignment_id}:ACCEPTED"),
+             InlineKeyboardButton("❌ Tolak", callback_data=f"wo:update:{assignment_id}:REJECTED")],
+            [InlineKeyboardButton("🏍️ OTW", callback_data=f"wo:update:{assignment_id}:OTW"),
+             InlineKeyboardButton("📍 Tiba", callback_data=f"wo:update:{assignment_id}:ON_SITE")],
+            [InlineKeyboardButton("✅ DONE AHR", callback_data=f"wo:update:{assignment_id}:AHR_DONE"),
+             InlineKeyboardButton("⚠️ Kendala", callback_data=f"wo:update:{assignment_id}:BLOCKED")],
+            [InlineKeyboardButton("Antrian", callback_data=f"wo:update:{assignment_id}:QUEUE"),
+             InlineKeyboardButton("PS", callback_data=f"wo:update:{assignment_id}:PS")],
+        ]
+    )
+
+
+async def update_new_order_admin_messages(bot: Any, notification_id: int) -> None:
+    notification = await asyncio.to_thread(postgres_store.get_work_order_new_notification, notification_id)
+    if not notification:
+        return
+    order = await asyncio.to_thread(postgres_store.get_work_order_detail, int(notification["work_order_id"]))
+    if not order:
+        return
+    message = build_new_order_admin_message(notification, order)
+    deliveries = await asyncio.to_thread(postgres_store.fetch_work_order_notification_deliveries, notification_id)
+    for delivery in deliveries:
+        if delivery.get("delivery_status") != "SENT" or not delivery.get("telegram_message_id"):
+            continue
+        try:
+            await bot.edit_message_text(
+                chat_id=delivery["chat_id"], message_id=int(delivery["telegram_message_id"]),
+                text=message, parse_mode="HTML", disable_web_page_preview=True,
+            )
+        except TelegramError:
+            logger.warning("Gagal memperbarui pesan admin WO %s", notification_id, exc_info=True)
+
+
+async def send_new_work_order_notifications(context: ContextTypes.DEFAULT_TYPE) -> None:
+    if not WORK_ORDER_NEW_NOTIFICATION_ENABLED or postgres_store is None or not db_write_available():
+        return
+    try:
+        await asyncio.to_thread(postgres_store.discover_new_startwork_notifications)
+        notifications = await asyncio.to_thread(postgres_store.claim_pending_new_order_notifications, 10)
+        settings = await asyncio.to_thread(postgres_store.get_work_order_notification_settings)
+    except Exception as exc:
+        mark_db_write_error(exc, "discovery notifikasi order baru")
+        return
+
+    for notification in notifications:
+        notification_id = int(notification["id"])
+        personal_enabled = bool(settings.get("personal_enabled"))
+        group_enabled = bool(settings.get("group_enabled"))
+        if not personal_enabled and not group_enabled:
+            await asyncio.to_thread(
+                postgres_store.finish_work_order_new_notification,
+                notification_id, suppressed=True,
+            )
+            continue
+        order = await asyncio.to_thread(postgres_store.get_work_order_detail, int(notification["work_order_id"]))
+        if not order:
+            await asyncio.to_thread(
+                postgres_store.finish_work_order_new_notification,
+                notification_id, error_detail="Detail work order tidak ditemukan",
+            )
+            continue
+        message = build_new_order_admin_message(notification, order)
+        keyboard = build_new_order_admin_keyboard(notification_id, int(notification["work_order_id"]))
+        deliveries = await asyncio.to_thread(postgres_store.fetch_work_order_notification_deliveries, notification_id)
+        sent_keys = {
+            (str(item.get("destination_type")), str(item.get("chat_id")), int(item.get("message_thread_id") or 0))
+            for item in deliveries if item.get("delivery_status") == "SENT"
+        }
+        destinations: list[tuple[str, str, str, int | None]] = []
+        if personal_enabled:
+            destinations.extend(("PERSONAL", label, chat_id, None) for chat_id, label in build_work_order_admin_destinations())
+        if group_enabled and WORK_ORDER_NEW_GROUP_CHAT_ID:
+            thread_id, topic_label = route_work_order_topic(order)
+            if thread_id is not None:
+                destinations.append(("GROUP_TOPIC", topic_label, WORK_ORDER_NEW_GROUP_CHAT_ID, thread_id))
+            else:
+                logger.info("WO %s tidak memiliki routing topik; dikirim personal saja", order.get("wonum"))
+        if not destinations:
+            await asyncio.to_thread(
+                postgres_store.finish_work_order_new_notification,
+                notification_id, suppressed=True,
+            )
+            continue
+
+        errors: list[str] = []
+        for destination_type, label, chat_id, thread_id in destinations:
+            key = (destination_type, str(chat_id), int(thread_id or 0))
+            if key in sent_keys:
+                continue
+            try:
+                kwargs: dict[str, Any] = {
+                    "chat_id": chat_id, "text": message, "parse_mode": "HTML",
+                    "reply_markup": keyboard, "disable_web_page_preview": True,
+                }
+                if thread_id is not None:
+                    kwargs["message_thread_id"] = int(thread_id)
+                sent = await context.bot.send_message(**kwargs)
+                await asyncio.to_thread(
+                    postgres_store.record_work_order_notification_delivery,
+                    notification_id, destination_type=destination_type, destination_label=label,
+                    chat_id=str(chat_id), message_thread_id=thread_id,
+                    telegram_message_id=int(sent.message_id), delivery_status="SENT",
+                )
+                sent_keys.add(key)
+            except Exception as exc:
+                error_text = f"{label}: {str(exc)[:180]}"
+                errors.append(error_text)
+                await asyncio.to_thread(
+                    postgres_store.record_work_order_notification_delivery,
+                    notification_id, destination_type=destination_type, destination_label=label,
+                    chat_id=str(chat_id), message_thread_id=thread_id,
+                    delivery_status="ERROR", error_detail=error_text,
+                )
+        await asyncio.to_thread(
+            postgres_store.finish_work_order_new_notification,
+            notification_id, sent_count=len(sent_keys), error_detail=" | ".join(errors),
+        )
+
+
+def build_work_order_notification_settings_message(settings: dict[str, Any]) -> tuple[str, InlineKeyboardMarkup]:
+    personal = bool(settings.get("personal_enabled"))
+    group = bool(settings.get("group_enabled"))
+    text = (
+        "⚙️ <b>NOTIFIKASI ORDER BARU</b>\n\n"
+        f"Personal Owner/Fachry/Alrasyid : {'✅ AKTIF' if personal else '⛔ NONAKTIF'}\n"
+        f"Grup berdasarkan topik STO/Area : {'✅ AKTIF' if group else '⛔ NONAKTIF'}\n\n"
+        "AO yang masuk ketika kedua tujuan nonaktif tetap ditandai sudah diproses dan tidak dikirim ulang."
+    )
+    keyboard = InlineKeyboardMarkup(
+        [[InlineKeyboardButton(f"Personal {'ON' if personal else 'OFF'}", callback_data="wo:notif:toggle:personal"),
+          InlineKeyboardButton(f"Grup {'ON' if group else 'OFF'}", callback_data="wo:notif:toggle:group")]]
+    )
+    return text, keyboard
+
+
+async def work_order_notification_settings_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    if update.message is None:
+        return
+    if not is_owner_user(update):
+        await update.message.reply_text("⛔ Menu ini khusus owner.")
+        return
+    settings = await asyncio.to_thread(postgres_store.get_work_order_notification_settings)
+    text, keyboard = build_work_order_notification_settings_message(settings)
+    await update.message.reply_text(text, parse_mode="HTML", reply_markup=keyboard)
+
+
+async def work_order_notification_settings_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    query = update.callback_query
+    if query is None:
+        return
+    if not is_owner_user(update):
+        await query.answer("Khusus owner", show_alert=True)
+        return
+    await query.answer()
+    field = str(query.data or "").rsplit(":", 1)[-1]
+    settings = await asyncio.to_thread(postgres_store.get_work_order_notification_settings)
+    kwargs: dict[str, Any] = {"updated_by": update.effective_user.full_name if update.effective_user else "OWNER"}
+    if field == "personal":
+        kwargs["personal_enabled"] = not bool(settings.get("personal_enabled"))
+    elif field == "group":
+        kwargs["group_enabled"] = not bool(settings.get("group_enabled"))
+    else:
+        return
+    settings = await asyncio.to_thread(postgres_store.update_work_order_notification_settings, **kwargs)
+    text, keyboard = build_work_order_notification_settings_message(settings)
+    await query.edit_message_text(text, parse_mode="HTML", reply_markup=keyboard)
+
+
+async def work_order_admin_assign_start(update: Update, context: ContextTypes.DEFAULT_TYPE) -> int:
+    query = update.callback_query
+    if query is None:
+        return ConversationHandler.END
+    if not is_work_order_admin_user(update):
+        await query.answer("Anda bukan admin assignment order", show_alert=True)
+        return ConversationHandler.END
+    await query.answer()
+    notification_id_text = str(query.data or "").rsplit(":", 1)[-1]
+    if not notification_id_text.isdigit():
+        return ConversationHandler.END
+    notification = await asyncio.to_thread(postgres_store.get_work_order_new_notification, int(notification_id_text))
+    if not notification:
+        await query.message.reply_text("❌ Notifikasi order tidak ditemukan.")
+        return ConversationHandler.END
+    if notification.get("assignment_id"):
+        await query.message.reply_text(
+            f"✅ Order sudah di-assign ke {escape(str(notification.get('main_technician_name') or '-'))}."
+        )
+        return ConversationHandler.END
+    context.user_data["pending_new_order_assignment"] = {
+        "notification_id": int(notification_id_text), "work_order_id": int(notification["work_order_id"])
+    }
+    await query.message.reply_text("🔎 Ketik NIK atau nama teknisi yang akan menerima order.")
+    return STATE_WO_ADMIN_ASSIGN_SEARCH
+
+
+async def work_order_admin_assign_search(update: Update, context: ContextTypes.DEFAULT_TYPE) -> int:
+    if update.message is None:
+        return ConversationHandler.END
+    if not is_work_order_admin_user(update):
+        await update.message.reply_text("⛔ Anda bukan admin assignment order.")
+        return ConversationHandler.END
+    pending = context.user_data.get("pending_new_order_assignment") or {}
+    notification_id = pending.get("notification_id")
+    if not notification_id:
+        await update.message.reply_text("❌ Sesi assignment sudah berakhir. Klik kembali tombol Assign Teknisi.")
+        return ConversationHandler.END
+    search = normalize_text(str(update.message.text or "")).upper()
+    technicians = await asyncio.to_thread(postgres_store.fetch_active_technicians)
+    matches = [
+        item for item in technicians
+        if search in normalize_text(str(item.get("full_name") or "")).upper()
+        or search in normalize_text(str(item.get("nik") or "")).upper()
+        or search in normalize_text(str(item.get("telegram_username") or "")).upper()
+    ][:10]
+    if not matches:
+        await update.message.reply_text("Tidak ditemukan. Ketik nama/NIK lain atau /batal.")
+        return STATE_WO_ADMIN_ASSIGN_SEARCH
+    keyboard = InlineKeyboardMarkup(
+        [[InlineKeyboardButton(
+            f"{str(item.get('full_name') or '-')[:32]} · {item.get('nik') or '-'}",
+            callback_data=f"wo:newtech:{int(notification_id)}:{int(item['id'])}",
+        )] for item in matches]
+    )
+    await update.message.reply_text("Pilih teknisi:", reply_markup=keyboard)
+    return STATE_WO_ADMIN_ASSIGN_SEARCH
+
+
+async def work_order_admin_assign_select(update: Update, context: ContextTypes.DEFAULT_TYPE) -> int:
+    query = update.callback_query
+    if query is None:
+        return ConversationHandler.END
+    if not is_work_order_admin_user(update):
+        await query.answer("Anda bukan admin assignment order", show_alert=True)
+        return ConversationHandler.END
+    await query.answer("Memproses assignment...")
+    parts = str(query.data or "").split(":")
+    if len(parts) != 4 or not parts[2].isdigit() or not parts[3].isdigit():
+        return ConversationHandler.END
+    notification_id, technician_id = int(parts[2]), int(parts[3])
+    actor_name = update.effective_user.full_name if update.effective_user else "BOT ADMIN"
+    try:
+        result = await asyncio.to_thread(
+            postgres_store.assign_work_order_notification,
+            notification_id, technician_id=technician_id,
+            assigned_by_chat_id=str(update.effective_user.id if update.effective_user else ""),
+            assigned_by_name=actor_name,
+        )
+        assignment = result.get("assignment") or {}
+        tech_sent = False
+        tech_error = ""
+        if not result.get("already_assigned"):
+            tech_chat_id = str(assignment.get("main_technician_chat_id") or "").strip()
+            if tech_chat_id:
+                try:
+                    await context.bot.send_message(
+                        chat_id=tech_chat_id, text=build_bot_assignment_message(assignment),
+                        parse_mode="HTML", reply_markup=build_bot_assignment_keyboard(int(assignment["id"])),
+                        disable_web_page_preview=True,
+                    )
+                    await asyncio.to_thread(postgres_store.mark_work_order_assignment_sent, int(assignment["id"]))
+                    tech_sent = True
+                except Exception as exc:
+                    tech_error = str(exc)[:180]
+            else:
+                tech_error = "Chat ID teknisi belum tersedia"
+        await update_new_order_admin_messages(context.bot, notification_id)
+        context.user_data.pop("pending_new_order_assignment", None)
+        if result.get("already_assigned"):
+            await query.message.reply_text(
+                f"ℹ️ Order sudah lebih dahulu di-assign ke {assignment.get('main_technician_name') or '-'}; tidak ditimpa."
+            )
+        elif tech_sent:
+            await query.message.reply_text(
+                f"✅ Order di-assign dan dikirim ke {assignment.get('main_technician_name') or '-'} ({assignment.get('main_technician_nik') or '-'})."
+            )
+        else:
+            await query.message.reply_text(
+                f"⚠️ Assignment tersimpan ke {assignment.get('main_technician_name') or '-'}, tetapi Telegram teknisi gagal: {tech_error}."
+            )
+    except Exception as exc:
+        logger.exception("Assignment order baru via bot gagal", exc_info=exc)
+        await query.message.reply_text(f"❌ Assignment gagal: {str(exc)[:200]}")
+    return ConversationHandler.END
+
+
+async def work_order_admin_assign_cancel(update: Update, context: ContextTypes.DEFAULT_TYPE) -> int:
+    context.user_data.pop("pending_new_order_assignment", None)
+    if update.effective_message:
+        await update.effective_message.reply_text("Assignment order dibatalkan.")
+    return ConversationHandler.END
+
+
 def build_work_order_update_status_label(status: str) -> str:
     mapping = {
         "ACCEPTED": "Diterima",
@@ -19513,6 +19930,14 @@ def register_reminder_jobs(app: Application) -> None:
     if app.job_queue is None:
         logger.warning("Job queue tidak tersedia, reminder otomatis tidak aktif")
         return
+
+    if WORK_ORDER_NEW_NOTIFICATION_ENABLED:
+        app.job_queue.run_repeating(
+            send_new_work_order_notifications,
+            interval=WORK_ORDER_NEW_POLL_SECONDS,
+            first=45,
+            name="new_startwork_order_notifications",
+        )
 
     for hour in REKAP_SYNC_HOURS:
         app.job_queue.run_daily(
@@ -19990,6 +20415,22 @@ def main() -> None:
         persistent=False,
     )
 
+    work_order_admin_assign_handler = ConversationHandler(
+        entry_points=[
+            CallbackQueryHandler(work_order_admin_assign_start, pattern=r"^wo:newassign:\d+$")
+        ],
+        states={
+            STATE_WO_ADMIN_ASSIGN_SEARCH: [
+                CallbackQueryHandler(work_order_admin_assign_select, pattern=r"^wo:newtech:\d+:\d+$"),
+                MessageHandler(filters.TEXT & ~filters.COMMAND, work_order_admin_assign_search),
+            ],
+        },
+        fallbacks=[CommandHandler("batal", work_order_admin_assign_cancel)],
+        allow_reentry=True,
+        name="work_order_admin_assign",
+        persistent=False,
+    )
+
     app.add_handler(CommandHandler("start", start))
     app.add_handler(CommandHandler("menu", menu_command))
     app.add_handler(CommandHandler("ping", ping))
@@ -20028,6 +20469,8 @@ def main() -> None:
     app.add_handler(CommandHandler("kproendstate", kpro_endstate_command))
     app.add_handler(CommandHandler("testkproreport", test_kpro_report_capture))
     app.add_handler(CommandHandler("cleanupstorage", cleanup_storage_command))
+    app.add_handler(CommandHandler("ordernotif", work_order_notification_settings_command))
+    app.add_handler(CallbackQueryHandler(work_order_notification_settings_callback, pattern=r"^wo:notif:toggle:(personal|group)$"))
     app.add_handler(CommandHandler("restartbot", restart_service_command))
     app.add_handler(CommandHandler("restartweb", restart_service_command))
     app.add_handler(CommandHandler("restartotp", restart_service_command))
@@ -20049,6 +20492,7 @@ def main() -> None:
     app.add_handler(sbb_handler)
     app.add_handler(sbb_approval_handler)
     app.add_handler(sbb_completion_handler)
+    app.add_handler(work_order_admin_assign_handler)
     app.add_handler(work_order_update_handler)
     app.add_handler(bima_login_handler)
     app.add_handler(tactical_login_handler)

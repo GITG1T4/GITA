@@ -6675,6 +6675,278 @@ def sync_work_orders_from_sources(limit: int | None = None) -> dict[str, int]:
     return {"kpro_upserted": kpro_upserted, "wfm_upserted": wfm_upserted, "wfm_enriched": wfm_enriched}
 
 
+def get_work_order_notification_settings() -> dict[str, Any]:
+    if not is_read_enabled():
+        return {"personal_enabled": False, "group_enabled": False, "activated_at": None}
+    schema = _schema_name()
+    with _connect() as conn:
+        with conn.cursor() as cur:
+            cur.execute(
+                sql.SQL(
+                    "select personal_enabled, group_enabled, activated_at, updated_by, updated_at "
+                    "from {}.work_order_notification_settings where id = 1"
+                ).format(sql.Identifier(schema))
+            )
+            row = cur.fetchone()
+            if not row:
+                return {"personal_enabled": False, "group_enabled": False, "activated_at": None}
+            return dict(zip([desc.name for desc in cur.description], row))
+
+
+def update_work_order_notification_settings(
+    *, personal_enabled: bool | None = None, group_enabled: bool | None = None,
+    updated_by: str = "",
+) -> dict[str, Any]:
+    if not is_write_enabled():
+        raise RuntimeError("DB_WRITE_ENABLED belum aktif")
+    schema = _schema_name()
+    with _connect() as conn:
+        with conn.cursor() as cur:
+            cur.execute(
+                sql.SQL(
+                    """
+                    update {}.work_order_notification_settings
+                    set personal_enabled = coalesce(%s, personal_enabled),
+                        group_enabled = coalesce(%s, group_enabled),
+                        updated_by = nullif(%s, ''), updated_at = now()
+                    where id = 1
+                    returning personal_enabled, group_enabled, activated_at, updated_by, updated_at
+                    """
+                ).format(sql.Identifier(schema)),
+                (personal_enabled, group_enabled, str(updated_by or "").strip()),
+            )
+            row = cur.fetchone()
+            return dict(zip([desc.name for desc in cur.description], row))
+
+
+def discover_new_startwork_notifications() -> int:
+    """Register post-activation AOs once, using their latest STARTWORK WONUM."""
+    if not is_write_enabled():
+        return 0
+    schema = _schema_name()
+    with _connect() as conn:
+        with conn.cursor() as cur:
+            cur.execute(
+                sql.SQL(
+                    """
+                    with settings as (
+                        select activated_at from {schema}.work_order_notification_settings where id = 1
+                    ), eligible as (
+                        select upper(trim(co.canonical_order_id)) as canonical_order_id,
+                               candidate.id as work_order_id, candidate.wonum,
+                               coalesce(candidate.status_at, candidate.last_seen_at, now()) as first_eligible_at,
+                               jsonb_build_object(
+                                   'canonical_order_id', upper(trim(co.canonical_order_id)),
+                                   'wonum', candidate.wonum, 'status', 'STARTWORK',
+                                   'status_at', candidate.status_at,
+                                   'service_area', co.service_area, 'sto', co.sto,
+                                   'area', co.area, 'canonical_refreshed_at', co.refreshed_at
+                               ) as payload_snapshot
+                        from {schema}.reporting_canonical_orders co
+                        cross join settings
+                        join lateral (
+                            select w.id, w.wonum, w.last_seen_at,
+                                   coalesce(
+                                       case when coalesce(w.bima_raw->>'Status Date', '') ~ '^20[0-9]{{2}}-[0-9]{{2}}-[0-9]{{2}}'
+                                            then (w.bima_raw->>'Status Date')::timestamp end,
+                                       case when coalesce(w.bima_raw->>'Date Modified', '') ~ '^20[0-9]{{2}}-[0-9]{{2}}-[0-9]{{2}}'
+                                            then (w.bima_raw->>'Date Modified')::timestamp end,
+                                       case when coalesce(w.kpro_raw->>'STATUSDATE', '') ~ '^20[0-9]{{2}}-[0-9]{{2}}-[0-9]{{2}}'
+                                            then (w.kpro_raw->>'STATUSDATE')::timestamp end,
+                                       w.last_seen_at
+                                   ) as status_at
+                            from {schema}.work_orders w
+                            where upper(trim(coalesce(w.order_code, ''))) = upper(trim(co.canonical_order_id))
+                              and upper(trim(coalesce(w.kpro_status, ''))) = 'STARTWORK'
+                              and nullif(trim(coalesce(w.wonum, '')), '') is not null
+                            order by status_at desc nulls last, w.last_seen_at desc, w.id desc
+                            limit 1
+                        ) candidate on true
+                        join lateral (
+                            select min(first_seen_at) as first_seen_at
+                            from {schema}.work_orders known
+                            where upper(trim(coalesce(known.order_code, ''))) = upper(trim(co.canonical_order_id))
+                        ) first_seen on true
+                        where upper(trim(co.final_status)) = 'STARTWORK'
+                          and first_seen.first_seen_at >= settings.activated_at
+                    )
+                    insert into {schema}.work_order_new_notifications (
+                        canonical_order_id, work_order_id, wonum, eligibility_status,
+                        notification_state, first_eligible_at, payload_snapshot
+                    )
+                    select canonical_order_id, work_order_id, wonum, 'STARTWORK',
+                           'PENDING', first_eligible_at, payload_snapshot
+                    from eligible
+                    on conflict (canonical_order_id) do nothing
+                    returning id
+                    """
+                ).format(schema=sql.Identifier(schema))
+            )
+            return len(cur.fetchall())
+
+
+def claim_pending_new_order_notifications(limit: int = 10) -> list[dict[str, Any]]:
+    if not is_write_enabled():
+        return []
+    schema = _schema_name()
+    with _connect() as conn:
+        with conn.cursor() as cur:
+            cur.execute(
+                sql.SQL(
+                    """
+                    with claimed as (
+                        select id from {schema}.work_order_new_notifications
+                        where notification_state = 'PENDING'
+                           or (notification_state = 'PROCESSING' and claimed_at < now() - interval '5 minutes')
+                        order by id for update skip locked limit %s
+                    )
+                    update {schema}.work_order_new_notifications n
+                    set notification_state = 'PROCESSING', claimed_at = now(),
+                        attempt_count = n.attempt_count + 1, updated_at = now()
+                    from claimed where n.id = claimed.id returning n.*
+                    """
+                ).format(schema=sql.Identifier(schema)),
+                (max(1, min(int(limit), 50)),),
+            )
+            columns = [desc.name for desc in cur.description]
+            return [dict(zip(columns, row)) for row in cur.fetchall()]
+
+
+def get_work_order_new_notification(notification_id: int) -> dict[str, Any] | None:
+    if not is_read_enabled():
+        return None
+    schema = _schema_name()
+    with _connect() as conn:
+        with conn.cursor() as cur:
+            cur.execute(
+                sql.SQL(
+                    """
+                    select n.*, a.main_technician_name, a.main_technician_nik,
+                           a.status as assignment_status, a.assigned_by
+                    from {schema}.work_order_new_notifications n
+                    left join {schema}.work_order_assignments a on a.id = n.assignment_id
+                    where n.id = %s limit 1
+                    """
+                ).format(schema=sql.Identifier(schema)),
+                (int(notification_id),),
+            )
+            row = cur.fetchone()
+            return dict(zip([desc.name for desc in cur.description], row)) if row else None
+
+
+def fetch_work_order_notification_deliveries(notification_id: int) -> list[dict[str, Any]]:
+    if not is_read_enabled():
+        return []
+    schema = _schema_name()
+    with _connect() as conn:
+        with conn.cursor() as cur:
+            cur.execute(
+                sql.SQL("select * from {}.work_order_notification_deliveries where notification_id = %s order by id").format(
+                    sql.Identifier(schema)
+                ),
+                (int(notification_id),),
+            )
+            columns = [desc.name for desc in cur.description]
+            return [dict(zip(columns, row)) for row in cur.fetchall()]
+
+
+def record_work_order_notification_delivery(
+    notification_id: int, *, destination_type: str, destination_label: str,
+    chat_id: str, message_thread_id: int | None = None,
+    telegram_message_id: int | None = None, delivery_status: str = "SENT",
+    error_detail: str = "",
+) -> None:
+    if not is_write_enabled():
+        return
+    schema = _schema_name()
+    with _connect() as conn:
+        with conn.cursor() as cur:
+            cur.execute(
+                sql.SQL(
+                    """
+                    select id from {}.work_order_notification_deliveries
+                    where notification_id = %s and destination_type = %s and chat_id = %s
+                      and coalesce(message_thread_id, 0) = coalesce(%s, 0)
+                    for update
+                    """
+                ).format(sql.Identifier(schema)),
+                (int(notification_id), destination_type, str(chat_id), message_thread_id),
+            )
+            existing = cur.fetchone()
+            if existing:
+                cur.execute(
+                    sql.SQL(
+                        """
+                        update {}.work_order_notification_deliveries
+                        set destination_label = nullif(%s, ''),
+                            telegram_message_id = coalesce(%s, telegram_message_id),
+                            delivery_status = %s, error_detail = nullif(%s, ''),
+                            sent_at = case when %s = 'SENT' then now() else sent_at end,
+                            updated_at = now() where id = %s
+                        """
+                    ).format(sql.Identifier(schema)),
+                    (destination_label, telegram_message_id, delivery_status, error_detail, delivery_status, existing[0]),
+                )
+            else:
+                cur.execute(
+                    sql.SQL(
+                        """
+                        insert into {}.work_order_notification_deliveries (
+                            notification_id, destination_type, destination_label, chat_id,
+                            message_thread_id, telegram_message_id, delivery_status, error_detail, sent_at
+                        ) values (%s,%s,nullif(%s,''),%s,%s,%s,%s,nullif(%s,''),
+                                  case when %s = 'SENT' then now() else null end)
+                        """
+                    ).format(sql.Identifier(schema)),
+                    (int(notification_id), destination_type, destination_label, str(chat_id),
+                     message_thread_id, telegram_message_id, delivery_status, error_detail, delivery_status),
+                )
+
+
+def finish_work_order_new_notification(
+    notification_id: int, *, sent_count: int = 0, error_detail: str = "",
+    suppressed: bool = False,
+) -> str:
+    if not is_write_enabled():
+        return "DISABLED"
+    schema = _schema_name()
+    with _connect() as conn:
+        with conn.cursor() as cur:
+            cur.execute(
+                sql.SQL("select attempt_count from {}.work_order_new_notifications where id = %s for update").format(
+                    sql.Identifier(schema)
+                ),
+                (int(notification_id),),
+            )
+            row = cur.fetchone()
+            if not row:
+                return "NOT_FOUND"
+            attempts = int(row[0] or 0)
+            if suppressed:
+                state = "SUPPRESSED"
+            elif error_detail and attempts < 3:
+                state = "PENDING"
+            elif error_detail and sent_count:
+                state = "PARTIAL"
+            elif error_detail:
+                state = "FAILED"
+            else:
+                state = "SENT"
+            cur.execute(
+                sql.SQL(
+                    """
+                    update {}.work_order_new_notifications
+                    set notification_state = %s,
+                        notified_at = case when %s > 0 then coalesce(notified_at, now()) else notified_at end,
+                        last_error = nullif(%s, ''), updated_at = now()
+                    where id = %s
+                    """
+                ).format(sql.Identifier(schema)),
+                (state, int(sent_count), str(error_detail or "")[:1000], int(notification_id)),
+            )
+            return state
+
+
 def fetch_work_order_filter_options() -> dict[str, list[str]]:
     if not is_read_enabled():
         return {}
@@ -7198,6 +7470,125 @@ def get_work_order_assignment(assignment_id: int) -> dict[str, Any] | None:
             if not row:
                 return None
             return _enrich_work_order_presentation(dict(zip([desc.name for desc in cur.description], row)))
+
+
+def assign_work_order_notification(
+    notification_id: int,
+    *,
+    technician_id: int,
+    assigned_by_chat_id: str,
+    assigned_by_name: str,
+) -> dict[str, Any]:
+    """Assign once under a row lock so concurrent admin callbacks cannot overwrite."""
+    if not is_write_enabled():
+        raise RuntimeError("DB_WRITE_ENABLED belum aktif")
+    schema = _schema_name()
+    assignment_id = 0
+    already_assigned = False
+    with _connect() as conn:
+        with conn.cursor() as cur:
+            cur.execute(
+                sql.SQL("select * from {}.work_order_new_notifications where id = %s for update").format(
+                    sql.Identifier(schema)
+                ),
+                (int(notification_id),),
+            )
+            notification_row = cur.fetchone()
+            if not notification_row:
+                raise ValueError("Notifikasi order tidak ditemukan")
+            notification = dict(zip([desc.name for desc in cur.description], notification_row))
+
+            if notification.get("assignment_id"):
+                assignment_id = int(notification["assignment_id"])
+                already_assigned = True
+            else:
+                cur.execute(
+                    sql.SQL(
+                        """
+                        select id from {}.work_order_assignments
+                        where work_order_id = %s and active is true
+                        order by created_at desc, id desc limit 1 for update
+                        """
+                    ).format(sql.Identifier(schema)),
+                    (int(notification["work_order_id"]),),
+                )
+                existing = cur.fetchone()
+                if existing:
+                    assignment_id = int(existing[0])
+                    already_assigned = True
+                else:
+                    cur.execute(
+                        sql.SQL(
+                            """
+                            select id, nik, full_name, telegram_chat_id, chat_id, telegram_user_id
+                            from {}.technicians
+                            where id = %s and active is true and archived_at is null limit 1
+                            """
+                        ).format(sql.Identifier(schema)),
+                        (int(technician_id),),
+                    )
+                    tech_row = cur.fetchone()
+                    if not tech_row:
+                        raise ValueError("Teknisi tidak ditemukan atau tidak aktif")
+                    technician = dict(zip([desc.name for desc in cur.description], tech_row))
+                    actor = str(assigned_by_name or assigned_by_chat_id or "BOT ADMIN").strip()
+                    cur.execute(
+                        sql.SQL(
+                            """
+                            insert into {}.work_order_assignments (
+                                work_order_id, main_technician_id, main_technician_name,
+                                main_technician_nik, main_technician_chat_id, assigned_by,
+                                priority, status, active
+                            ) values (%s,%s,%s,%s,%s,%s,'NORMAL','ASSIGNED',true)
+                            returning id
+                            """
+                        ).format(sql.Identifier(schema)),
+                        (
+                            int(notification["work_order_id"]), int(technician["id"]),
+                            technician.get("full_name"), technician.get("nik"),
+                            technician.get("telegram_chat_id") or technician.get("chat_id") or technician.get("telegram_user_id"),
+                            actor,
+                        ),
+                    )
+                    assignment_id = int(cur.fetchone()[0])
+                    cur.execute(
+                        sql.SQL("update {}.work_orders set latest_assignment_id = %s, updated_at = now() where id = %s").format(
+                            sql.Identifier(schema)
+                        ),
+                        (assignment_id, int(notification["work_order_id"])),
+                    )
+                    cur.execute(
+                        sql.SQL(
+                            """
+                            insert into {}.work_order_events (
+                                work_order_id, assignment_id, event_type, actor, detail, raw_payload
+                            ) values (%s,%s,'ASSIGNED',%s,%s,%s::jsonb)
+                            """
+                        ).format(sql.Identifier(schema)),
+                        (
+                            int(notification["work_order_id"]), assignment_id, actor,
+                            f"Assigned from new-order notification to {technician.get('full_name') or '-'}",
+                            _json_dump({"source": "telegram_new_order", "notification_id": int(notification_id)}),
+                        ),
+                    )
+
+                cur.execute(
+                    sql.SQL(
+                        """
+                        update {}.work_order_new_notifications
+                        set assignment_id = %s, notification_state = 'ASSIGNED',
+                            assigned_by_chat_id = %s, assigned_by_name = %s, updated_at = now()
+                        where id = %s
+                        """
+                    ).format(sql.Identifier(schema)),
+                    (
+                        assignment_id, str(assigned_by_chat_id),
+                        str(assigned_by_name or assigned_by_chat_id or "BOT ADMIN").strip(),
+                        int(notification_id),
+                    ),
+                )
+    assignment = get_work_order_assignment(assignment_id)
+    return {"assignment": assignment, "already_assigned": already_assigned}
 
 
 def create_work_order_assignment(
