@@ -5327,6 +5327,27 @@ def _reconcile_dispatch_technicians(row: dict[str, Any]) -> dict[str, str]:
         "assignment_display_status": "CLOSED_BY_OTHER" if status == "BERBEDA TEKNISI" else str(row.get("assignment_status") or "UNASSIGNED"),
     }
 
+
+DISPATCH_FINAL_STATUS_CLASSES = {
+    "STARTWORK": "status-startwork",
+    "CONTWORK": "status-contwork",
+    "WAPPR": "status-wappr",
+    "VALSTART": "status-valstart",
+    "VALCOMP": "status-valcomp",
+    "ACTCOMP": "status-actcomp",
+    "INSTCOMP": "status-instcomp",
+    "DEINSTCOMP": "status-deinstcomp",
+    "COMPLETE": "status-complete",
+    "COMPWORK": "status-compwork",
+    "CANCLWORK": "status-canclwork",
+    "WORKFAIL": "status-workfail",
+}
+
+
+def dispatch_final_status_class(value: Any) -> str:
+    normalized = str(value or "").strip().upper()
+    return DISPATCH_FINAL_STATUS_CLASSES.get(normalized, "status-unknown")
+
 @app.route("/work-orders")
 @app.route("/dispatch")
 def work_orders_page() -> str:
@@ -5466,7 +5487,9 @@ def work_orders_page() -> str:
             row["update_display"] = "—"
             row["duration_display"] = "—"
         status_code = str(row.get("assignment_status") or "").upper()
-        row["is_ps_order"] = str(row.get("kpro_status") or "").upper() == "COMPWORK"
+        final_status_code = str(row.get("kpro_status") or "").upper()
+        row["final_status_class"] = dispatch_final_status_class(final_status_code)
+        row["is_ps_order"] = final_status_code == "COMPWORK"
         row["technician_reconciliation"] = _reconcile_dispatch_technicians(row)
         row["monitoring_status"] = "PS" if row["is_ps_order"] else status_code
         row["is_kendala"] = status_code in {"BLOCKED", "QUEUE", "REJECTED"}

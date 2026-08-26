@@ -52,6 +52,21 @@ class WorkOrderDispatchReconciliationTests(unittest.TestCase):
         self.assertIn('id="dispatchFilterForm"', template)
         self.assertIn("restoreDispatchFiltersFromUrl", template)
 
+    def test_every_live_final_status_has_a_distinct_dispatch_color_class(self):
+        live_statuses = (
+            "ACTCOMP", "CANCLWORK", "COMPLETE", "COMPWORK", "CONTWORK",
+            "DEINSTCOMP", "INSTCOMP", "STARTWORK", "VALCOMP", "VALSTART",
+            "WAPPR", "WORKFAIL",
+        )
+        classes = [web_app.dispatch_final_status_class(status) for status in live_statuses]
+        self.assertEqual(len(classes), len(set(classes)))
+        self.assertNotIn("status-unknown", classes)
+        self.assertEqual(web_app.dispatch_final_status_class("BARU"), "status-unknown")
+        template = (Path(__file__).parents[1] / "templates" / "work_orders.html").read_text(encoding="utf-8")
+        for css_class in classes:
+            self.assertIn(f".dispatch-status.final.{css_class}", template)
+        self.assertIn("row.final_status_class", template)
+
     def test_dispatch_kpis_are_action_oriented_and_filtered(self):
         page_source = inspect.getsource(web_app.work_orders_page)
         template = (Path(__file__).parents[1] / "templates" / "work_orders.html").read_text(encoding="utf-8")
