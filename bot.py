@@ -19481,9 +19481,94 @@ def build_new_order_admin_keyboard(notification_id: int, work_order_id: int) -> 
     return InlineKeyboardMarkup(rows)
 
 
+def build_incomplete_order_keyboard(notification_id: int, work_order_id: int) -> InlineKeyboardMarkup:
+    rows = [[InlineKeyboardButton("🔄 Cek Ulang", callback_data=f"wo:newrecheck:{notification_id}")]]
+    base_url = os.getenv("WEB_PUBLIC_BASE_URL", "").strip().rstrip("/")
+    if base_url:
+        rows[0].append(InlineKeyboardButton("🌐 Buka Detail", url=f"{base_url}/work-orders/{work_order_id}"))
+    return InlineKeyboardMarkup(rows)
+
+
 def _work_order_value(order: dict[str, Any], key: str, fallback: str = "-") -> str:
     value = str(order.get(key) or "").strip()
     return value if value else fallback
+
+
+def is_ao_indihome_create_order(notification: dict[str, Any], order: dict[str, Any]) -> bool:
+    canonical = normalize_text(
+        str(notification.get("canonical_order_id") or order.get("order_code") or order.get("sc_order") or "")
+    ).upper()
+    product = normalize_text(str(order.get("product") or "")).upper()
+    crm_type = normalize_text(str(order.get("crm_type") or "")).upper()
+    return canonical.startswith("AO") and product == "INDIHOME" and crm_type == "CREATE"
+
+
+def evaluate_ao_indihome_create_completeness(order: dict[str, Any]) -> dict[str, Any]:
+    """Validate fields required before an AO INDIHOME CREATE is distributed."""
+    placeholder_values = {"", "-", "NONE", "NULL", "NAN", "N/A", "TIDAK ADA"}
+
+    def clean(key: str) -> str:
+        return normalize_text(str(order.get(key) or "")).strip()
+
+    def usable_text(key: str, minimum: int = 1) -> bool:
+        value = clean(key)
+        return (
+            len(value) >= minimum
+            and value.upper() not in placeholder_values
+            and "*" not in value
+        )
+
+    odp = clean("odp")
+    package_name = clean("package_name")
+    phone_digits = re.sub(r"\D", "", clean("contact_phone"))
+    latitude = clean("latitude")
+    longitude = clean("longitude")
+    coordinates_valid = False
+    try:
+        lat_value = float(latitude)
+        lon_value = float(longitude)
+        coordinates_valid = (
+            -90 <= lat_value <= 90
+            and -180 <= lon_value <= 180
+            and not (lat_value == 0 and lon_value == 0)
+        )
+    except (TypeError, ValueError):
+        pass
+
+    checks = {
+        "ODP": bool(odp.upper().startswith("ODP-") and odp.upper() not in placeholder_values),
+        "Koordinat": coordinates_valid,
+        "Paket": bool(
+            package_name.upper() not in placeholder_values
+            and not package_name.upper().startswith("FAILED")
+        ),
+        "Nama pelanggan": usable_text("customer_name", 3),
+        "Nomor kontak": bool(9 <= len(phone_digits) <= 15 and "*" not in clean("contact_phone")),
+        "Alamat": usable_text("customer_address", 10),
+    }
+    missing_fields = [label for label, valid in checks.items() if not valid]
+    return {"complete": not missing_fields, "checks": checks, "missing_fields": missing_fields}
+
+
+def build_incomplete_order_message(
+    notification: dict[str, Any], order: dict[str, Any], missing_fields: list[str]
+) -> str:
+    canonical_ao = str(notification.get("canonical_order_id") or order.get("order_code") or "-").strip()
+    lines = [
+        "⚠️ <b>ORDER BARU · DATA BELUM LENGKAP</b>",
+        "<b>Kategori</b> : AO · INDIHOME · CREATE",
+        "",
+        f"<b>AO</b>       : <code>{escape(canonical_ao)}</code>",
+        f"<b>WONUM</b>    : <code>{escape(_work_order_value(order, 'wonum'))}</code>",
+        f"<b>Status</b>   : {escape(_work_order_value(order, 'kpro_status', 'STARTWORK'))}",
+        "",
+        "<b>MENUNGGU DATA</b>",
+        *[f"❌ {escape(field)}" for field in missing_fields],
+        "",
+        "Order belum diteruskan ke Fachry, Alrasyid, atau grup.",
+        "Sistem mengecek ulang otomatis setelah sinkronisasi data berikutnya.",
+    ]
+    return "\n".join(lines)
 
 
 def build_full_work_order_lines(order: dict[str, Any], canonical_ao: str = "") -> list[str]:
@@ -19603,6 +19688,135 @@ async def update_new_order_admin_messages(bot: Any, notification_id: int) -> Non
             logger.warning("Gagal memperbarui pesan admin WO %s", notification_id, exc_info=True)
 
 
+async def send_or_update_incomplete_order_warning(
+    context: ContextTypes.DEFAULT_TYPE,
+    notification: dict[str, Any],
+    order: dict[str, Any],
+    missing_fields: list[str],
+) -> tuple[int, str]:
+    """Keep one Owner message current while KPRO/BIMA fields are incomplete."""
+    notification_id = int(notification["id"])
+    owner_chat_id = normalize_text(str(OWNER_CHAT_ID or ""))
+    if not owner_chat_id:
+        return 0, "OWNER_CHAT_ID belum diatur"
+    message = build_incomplete_order_message(notification, order, missing_fields)
+    keyboard = build_incomplete_order_keyboard(notification_id, int(notification["work_order_id"]))
+    deliveries = await asyncio.to_thread(postgres_store.fetch_work_order_notification_deliveries, notification_id)
+    existing = next(
+        (
+            item for item in deliveries
+            if item.get("destination_type") == "PERSONAL"
+            and str(item.get("chat_id")) == owner_chat_id
+            and item.get("delivery_status") == "SENT"
+            and item.get("telegram_message_id")
+        ),
+        None,
+    )
+    if existing:
+        try:
+            await context.bot.edit_message_text(
+                chat_id=owner_chat_id,
+                message_id=int(existing["telegram_message_id"]),
+                text=message,
+                parse_mode="HTML",
+                reply_markup=keyboard,
+                disable_web_page_preview=True,
+            )
+            return 1, ""
+        except TelegramError as exc:
+            if "message is not modified" in str(exc).casefold():
+                return 1, ""
+            logger.warning("Gagal mengedit peringatan data WO %s; kirim pengganti", notification_id)
+    try:
+        sent = await context.bot.send_message(
+            chat_id=owner_chat_id,
+            text=message,
+            parse_mode="HTML",
+            reply_markup=keyboard,
+            disable_web_page_preview=True,
+        )
+        await asyncio.to_thread(
+            postgres_store.record_work_order_notification_delivery,
+            notification_id,
+            destination_type="PERSONAL",
+            destination_label="Owner · menunggu data",
+            chat_id=owner_chat_id,
+            telegram_message_id=int(sent.message_id),
+            delivery_status="SENT",
+        )
+        return 1, ""
+    except TelegramError as exc:
+        error_text = f"Owner: {str(exc)[:180]}"
+        await asyncio.to_thread(
+            postgres_store.record_work_order_notification_delivery,
+            notification_id,
+            destination_type="PERSONAL",
+            destination_label="Owner · menunggu data",
+            chat_id=owner_chat_id,
+            delivery_status="ERROR",
+            error_detail=error_text,
+        )
+        return 0, error_text
+
+
+async def promote_owner_warning_to_complete_order(
+    context: ContextTypes.DEFAULT_TYPE,
+    notification: dict[str, Any],
+    order: dict[str, Any],
+) -> None:
+    """Replace the Owner warning in place so completion never causes a duplicate Owner message."""
+    owner_chat_id = normalize_text(str(OWNER_CHAT_ID or ""))
+    if not owner_chat_id:
+        return
+    notification_id = int(notification["id"])
+    deliveries = await asyncio.to_thread(postgres_store.fetch_work_order_notification_deliveries, notification_id)
+    existing = next(
+        (
+            item for item in deliveries
+            if item.get("destination_type") == "PERSONAL"
+            and str(item.get("chat_id")) == owner_chat_id
+            and item.get("delivery_status") == "SENT"
+            and item.get("telegram_message_id")
+            and "menunggu data" in str(item.get("destination_label") or "").casefold()
+        ),
+        None,
+    )
+    if not existing:
+        return
+    message = build_new_order_admin_message(notification, order)
+    keyboard = build_new_order_admin_keyboard(notification_id, int(notification["work_order_id"]))
+    try:
+        await context.bot.edit_message_text(
+            chat_id=owner_chat_id,
+            message_id=int(existing["telegram_message_id"]),
+            text=message,
+            parse_mode="HTML",
+            reply_markup=keyboard,
+            disable_web_page_preview=True,
+        )
+    except TelegramError:
+        # Pesan lama mungkin sudah dihapus. Kirim pengganti dan perbarui delivery yang sama.
+        sent = await context.bot.send_message(
+            chat_id=owner_chat_id,
+            text=message,
+            parse_mode="HTML",
+            reply_markup=keyboard,
+            disable_web_page_preview=True,
+        )
+        message_id = int(sent.message_id)
+    else:
+        message_id = int(existing["telegram_message_id"])
+    await asyncio.to_thread(
+        postgres_store.record_work_order_notification_delivery,
+        notification_id,
+        destination_type="PERSONAL",
+        destination_label="Owner",
+        chat_id=owner_chat_id,
+        telegram_message_id=message_id,
+        delivery_status="SENT",
+    )
+
+
 async def send_new_work_order_notifications(context: ContextTypes.DEFAULT_TYPE) -> None:
     if not WORK_ORDER_NEW_NOTIFICATION_ENABLED or postgres_store is None or not db_write_available():
         return
@@ -19631,6 +19845,30 @@ async def send_new_work_order_notifications(context: ContextTypes.DEFAULT_TYPE) 
                 notification_id, error_detail="Detail work order tidak ditemukan",
             )
             continue
+        completeness = evaluate_ao_indihome_create_completeness(order)
+        completeness_gated = is_ao_indihome_create_order(notification, order)
+        if completeness_gated and not completeness["complete"]:
+            warning_error = ""
+            if personal_enabled:
+                _warning_count, warning_error = await send_or_update_incomplete_order_warning(
+                    context, notification, order, completeness["missing_fields"]
+                )
+            snapshot = {
+                "complete": False,
+                "checks": completeness["checks"],
+                "checked_at": datetime.now(LOCAL_TIMEZONE).isoformat(),
+            }
+            await asyncio.to_thread(
+                postgres_store.wait_for_work_order_notification_data,
+                notification_id,
+                missing_fields=completeness["missing_fields"],
+                completeness_snapshot=snapshot,
+            )
+            if warning_error:
+                logger.warning("Peringatan data WO %s gagal: %s", order.get("wonum"), warning_error)
+            continue
+        if completeness_gated:
+            await promote_owner_warning_to_complete_order(context, notification, order)
         message = build_new_order_admin_message(notification, order)
         keyboard = build_new_order_admin_keyboard(notification_id, int(notification["work_order_id"]))
         deliveries = await asyncio.to_thread(postgres_store.fetch_work_order_notification_deliveries, notification_id)
@@ -19737,6 +19975,29 @@ async def work_order_notification_settings_callback(update: Update, context: Con
     settings = await asyncio.to_thread(postgres_store.update_work_order_notification_settings, **kwargs)
     text, keyboard = build_work_order_notification_settings_message(settings)
     await query.edit_message_text(text, parse_mode="HTML", reply_markup=keyboard)
+
+
+async def work_order_incomplete_recheck_callback(
+    update: Update, context: ContextTypes.DEFAULT_TYPE
+) -> None:
+    query = update.callback_query
+    if query is None:
+        return
+    if not is_owner_user(update):
+        await query.answer("Khusus owner", show_alert=True)
+        return
+    notification_id_text = str(query.data or "").rsplit(":", 1)[-1]
+    if not notification_id_text.isdigit():
+        await query.answer("Notifikasi tidak valid", show_alert=True)
+        return
+    requeued = await asyncio.to_thread(
+        postgres_store.requeue_work_order_notification, int(notification_id_text)
+    )
+    if not requeued:
+        await query.answer("Order sudah diproses atau sedang diperiksa", show_alert=True)
+        return
+    await query.answer("Data diperiksa ulang")
+    await send_new_work_order_notifications(context)
 
 
 async def work_order_admin_assign_start(update: Update, context: ContextTypes.DEFAULT_TYPE) -> int:
@@ -20668,6 +20929,7 @@ def main() -> None:
     app.add_handler(CommandHandler("cleanupstorage", cleanup_storage_command))
     app.add_handler(CommandHandler("ordernotif", work_order_notification_settings_command))
     app.add_handler(CallbackQueryHandler(work_order_notification_settings_callback, pattern=r"^wo:notif:toggle:(personal|group)$"))
+    app.add_handler(CallbackQueryHandler(work_order_incomplete_recheck_callback, pattern=r"^wo:newrecheck:\d+$"))
     app.add_handler(CommandHandler("restartbot", restart_service_command))
     app.add_handler(CommandHandler("restartweb", restart_service_command))
     app.add_handler(CommandHandler("restartotp", restart_service_command))

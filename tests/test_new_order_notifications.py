@@ -137,6 +137,76 @@ class NewOrderNotificationTests(unittest.TestCase):
         self.assertIn("wo:notif:toggle:personal", callbacks)
         self.assertIn("wo:notif:toggle:group", callbacks)
 
+    def test_only_ao_indihome_create_uses_completeness_gate(self):
+        notification = {"canonical_order_id": "AOi426082600000001"}
+        self.assertTrue(
+            bot.is_ao_indihome_create_order(
+                notification, {"product": "INDIHOME", "crm_type": "CREATE"}
+            )
+        )
+        self.assertFalse(
+            bot.is_ao_indihome_create_order(
+                notification, {"product": "ORBIT", "crm_type": "CREATE"}
+            )
+        )
+        self.assertFalse(
+            bot.is_ao_indihome_create_order(
+                notification, {"product": "INDIHOME", "crm_type": "MODIFY"}
+            )
+        )
+
+    def test_ao_indihome_create_completeness_rejects_failed_or_placeholder_data(self):
+        result = bot.evaluate_ao_indihome_create_completeness(
+            {
+                "odp": "-",
+                "latitude": "0",
+                "longitude": "0",
+                "package_name": "FAILED Order Detail Not Found",
+                "customer_name": "PELANGGAN",
+                "contact_phone": "628123456789",
+                "customer_address": "Jalan pelanggan nomor 1",
+            }
+        )
+        self.assertFalse(result["complete"])
+        self.assertEqual(result["missing_fields"], ["ODP", "Koordinat", "Paket"])
+
+    def test_ao_indihome_create_completeness_accepts_valid_required_fields(self):
+        result = bot.evaluate_ao_indihome_create_completeness(
+            {
+                "odp": "ODP-PLK-ABC/001",
+                "latitude": "-2.210000000",
+                "longitude": "113.920000000",
+                "package_name": "EZnet 20 Mbps",
+                "customer_name": "PELANGGAN VALID",
+                "contact_phone": "628123456789",
+                "customer_address": "Jalan pelanggan nomor 1",
+            }
+        )
+        self.assertTrue(result["complete"])
+        self.assertEqual(result["missing_fields"], [])
+
+    def test_incomplete_warning_has_no_assignment_button(self):
+        message = bot.build_incomplete_order_message(
+            {"canonical_order_id": "AO-1"},
+            {"wonum": "WO-1", "kpro_status": "STARTWORK"},
+            ["ODP", "Koordinat"],
+        )
+        keyboard = bot.build_incomplete_order_keyboard(7, 9)
+        callbacks = [button.callback_data for row in keyboard.inline_keyboard for button in row if button.callback_data]
+
+        self.assertIn("DATA BELUM LENGKAP", message)
+        self.assertIn("❌ ODP", message)
+        self.assertNotIn("Assign Teknisi", message)
+        self.assertEqual(callbacks, ["wo:newrecheck:7"])
+
+    def test_waiting_data_notifications_are_rechecked_without_new_ao(self):
+        claim_source = inspect.getsource(postgres_store.claim_pending_new_order_notifications)
+        wait_source = inspect.getsource(postgres_store.wait_for_work_order_notification_data)
+
+        self.assertIn("notification_state = 'WAITING_DATA'", claim_source)
+        self.assertIn("notification_state = 'WAITING_DATA'", wait_source)
+        self.assertIn("payload_snapshot", wait_source)
+
 
 if __name__ == "__main__":
     unittest.main()

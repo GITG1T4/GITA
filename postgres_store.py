@@ -6805,6 +6805,8 @@ def claim_pending_new_order_notifications(limit: int = 10) -> list[dict[str, Any
                     with claimed as (
                         select id from {schema}.work_order_new_notifications
                         where notification_state = 'PENDING'
+                           or (notification_state = 'WAITING_DATA'
+                               and claimed_at < now() - interval '45 seconds')
                            or (notification_state = 'PROCESSING' and claimed_at < now() - interval '5 minutes')
                         order by id for update skip locked limit %s
                     )
@@ -6818,6 +6820,60 @@ def claim_pending_new_order_notifications(limit: int = 10) -> list[dict[str, Any
             )
             columns = [desc.name for desc in cur.description]
             return [dict(zip(columns, row)) for row in cur.fetchall()]
+
+
+def wait_for_work_order_notification_data(
+    notification_id: int,
+    *,
+    missing_fields: list[str] | tuple[str, ...],
+    completeness_snapshot: dict[str, Any] | None = None,
+) -> None:
+    """Keep an eligible AO pending until its required KPRO/BIMA data is complete."""
+    if not is_write_enabled():
+        return
+    schema = _schema_name()
+    snapshot = dict(completeness_snapshot or {})
+    snapshot["missing_fields"] = [str(item) for item in missing_fields]
+    with _connect() as conn:
+        with conn.cursor() as cur:
+            cur.execute(
+                sql.SQL(
+                    """
+                    update {}.work_order_new_notifications
+                    set notification_state = 'WAITING_DATA',
+                        payload_snapshot = coalesce(payload_snapshot, '{}'::jsonb)
+                                           || jsonb_build_object('completeness', %s::jsonb),
+                        last_error = nullif(%s, ''), updated_at = now()
+                    where id = %s
+                    """
+                ).format(sql.Identifier(schema)),
+                (
+                    json.dumps(snapshot, ensure_ascii=False),
+                    "Data belum lengkap: " + ", ".join(str(item) for item in missing_fields),
+                    int(notification_id),
+                ),
+            )
+
+
+def requeue_work_order_notification(notification_id: int) -> bool:
+    """Request an immediate completeness recheck without creating a new notification."""
+    if not is_write_enabled():
+        return False
+    schema = _schema_name()
+    with _connect() as conn:
+        with conn.cursor() as cur:
+            cur.execute(
+                sql.SQL(
+                    """
+                    update {}.work_order_new_notifications
+                    set notification_state = 'PENDING', claimed_at = null, updated_at = now()
+                    where id = %s and notification_state = 'WAITING_DATA'
+                    returning id
+                    """
+                ).format(sql.Identifier(schema)),
+                (int(notification_id),),
+            )
+            return cur.fetchone() is not None
 
 
 def get_work_order_new_notification(notification_id: int) -> dict[str, Any] | None:
