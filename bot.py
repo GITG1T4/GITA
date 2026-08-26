@@ -300,6 +300,9 @@ REKAP_SYNC_HOURS = parse_env_hour_tuple("REKAP_SYNC_HOURS", REMINDER_HOURS + (14
 APPROVAL_REMINDER_HOURS = (0, 4, 8, 12, 16, 20)
 BRIEFING_DEADLINE_HOUR = 8
 BRIEFING_DEADLINE_MINUTE = 30
+BRIEFING_GROUP_MESSAGE_REFS_PATH = Path(
+    os.getenv("BRIEFING_GROUP_MESSAGE_REFS_PATH", "run/briefing_group_message_refs.json")
+)
 REPORT_SEPARATOR = "=" * 28
 OPS_DETAIL_SEPARATOR = "=" * 39
 REPORT_GROUP_ORDER = ["PROVISIONING", "B2C", "B2B", "MYREP", "MAINTENANCE", "WILSUS", "BELUM TERMAPPING"]
@@ -12808,48 +12811,196 @@ async def send_personal_belum_absen_reminders(
             )
 
 
-def build_briefing_recap_message(target_date: datetime | None = None) -> str:
+def _split_briefing_detail_messages(
+    target: datetime,
+    grouped_actions: dict[str, list[str]],
+    total_actions: int,
+) -> list[str]:
+    title = (
+        f"{report_title('⏳ MASUK TETAPI BELUM BRIEFING')}\n"
+        f"SA PALANGKARAYA · {target:%d/%m/%Y}\n"
+        f"Total: {total_actions} teknisi"
+    )
+    if not grouped_actions:
+        return [f"{title}\n\n✅ Tidak ada teknisi MASUK yang belum memiliki briefing valid."]
+
+    sections: list[str] = []
+    for real_job, entries in sorted(grouped_actions.items()):
+        sections.append(
+            f"<b>{escape(real_job)} — {len(entries)}</b>\n" + "\n".join(entries)
+        )
+
+    chunks: list[str] = []
+    current = ""
+    for section in sections:
+        candidate = f"{current}\n\n{section}".strip()
+        if current and len(candidate) > 3300:
+            chunks.append(current)
+            current = section
+        else:
+            current = candidate
+    if current:
+        chunks.append(current)
+
+    count = len(chunks)
+    return [
+        f"{title}{f' · Bagian {index}/{count}' if count > 1 else ''}\n\n{chunk}"
+        for index, chunk in enumerate(chunks, start=1)
+    ]
+
+
+def build_briefing_group_report(target_date: datetime | None = None) -> dict[str, Any]:
     target = target_date or datetime.now(LOCAL_TIMEZONE)
     technicians = fetch_valid_db_tacc_technicians(target)
-    briefing_rows = postgres_store.fetch_briefing_attendance_for_date(target) if postgres_store is not None else []
-    attendance_stats = build_absen_stats(target)
-    present_names = {
-        normalize_text(str(name)).upper()
-        for name in attendance_stats.get("masuk_set", set())
-        if normalize_text(str(name))
+    briefing_rows = (
+        postgres_store.fetch_briefing_attendance_for_date(target)
+        if postgres_store is not None
+        else []
+    )
+    attendance_stats = build_absen_stats(target, technicians_override=technicians)
+    status_by_name = attendance_stats.get("status_by_name") or {}
+    status_counts = attendance_stats.get("status_counts") or {}
+    briefing_by_technician = {
+        int(row.get("technician_id") or 0): row for row in briefing_rows
     }
-    by_technician = {int(row["technician_id"]): row for row in briefing_rows}
-    grouped: dict[tuple[str, str], dict[str, int]] = {}
+    tactical_by_nik: dict[str, dict[str, Any]] = {}
+    if postgres_store is not None:
+        for row in postgres_store.fetch_tactical_status_for_date(target):
+            nik = postgres_store.normalize_nik(row.get("nik"))
+            if nik:
+                tactical_by_nik[nik] = row
+
+    grouped: dict[str, dict[str, int]] = {}
+    grouped_actions: dict[str, list[str]] = {}
+    masuk_count = valid_count = missing_count = rejected_count = late_missing_count = 0
+    deadline = target.replace(
+        hour=BRIEFING_DEADLINE_HOUR,
+        minute=BRIEFING_DEADLINE_MINUTE,
+        second=0,
+        microsecond=0,
+    )
+
     for technician in technicians:
-        service_area = normalize_text(str(technician.get("service_area") or "BELUM MAPPING")).upper()
-        real_job = normalize_real_job_label(str(technician.get("job_id_real") or "")) or "TIDAK DIKETAHUI"
-        status = str(by_technician.get(int(technician.get("id") or 0), {}).get("validation_status") or "NOT_SUBMITTED").upper()
-        bucket = grouped.setdefault(
-            (service_area, real_job),
-            {"total": 0, "present": 0, "absent": 0, "valid": 0, "rejected": 0, "missing": 0},
+        full_name = normalize_text(str(technician.get("full_name") or ""))
+        if status_by_name.get(full_name) != "MASUK":
+            continue
+        masuk_count += 1
+        real_job = (
+            normalize_real_job_label(str(technician.get("job_id_real") or ""))
+            or "TIDAK DIKETAHUI"
         )
-        bucket["total"] += 1
-        technician_name = normalize_text(str(technician.get("full_name") or "")).upper()
-        bucket["present" if technician_name and technician_name in present_names else "absent"] += 1
-        if status == "VALID":
+        bucket = grouped.setdefault(
+            real_job,
+            {"masuk": 0, "valid": 0, "missing": 0, "rejected": 0},
+        )
+        bucket["masuk"] += 1
+        briefing = briefing_by_technician.get(int(technician.get("id") or 0), {})
+        validation_status = str(
+            briefing.get("validation_status") or "NOT_SUBMITTED"
+        ).upper()
+        if validation_status == "VALID":
             bucket["valid"] += 1
-        elif status == "REJECTED":
-            bucket["rejected"] += 1
+            valid_count += 1
+            continue
+
+        action_state = "missing"
+        marker = "•"
+        suffix = ""
+        if validation_status == "REJECTED":
+            action_state = "rejected"
+            marker = "❌"
+            reason = normalize_text(str(briefing.get("validation_reason") or ""))
+            suffix = f" — ditolak: {escape(reason)}" if reason else " — evidence ditolak"
+            rejected_count += 1
         else:
-            bucket["missing"] += 1
-    lines = [
-        report_title("📋 REKAP BRIEFING · SA PALANGKARAYA"),
-        f"📅 {target.strftime('%d/%m/%Y')} · deadline 08:30 WIB",
-        f"👥 Wajib briefing (DB aktif): {len(technicians)}",
+            absence_reason = normalize_text(str(briefing.get("absence_reason") or ""))
+            if absence_reason:
+                marker = "⚠️"
+                suffix = f" — alasan {escape(absence_reason)} tidak sesuai status MASUK"
+            missing_count += 1
+        bucket[action_state] += 1
+
+        nik = postgres_store.normalize_nik(technician.get("nik")) if postgres_store else ""
+        presence_at = tactical_by_nik.get(nik, {}).get("presence_at")
+        if isinstance(presence_at, datetime):
+            localized_presence = (
+                presence_at.replace(tzinfo=LOCAL_TIMEZONE)
+                if presence_at.tzinfo is None
+                else presence_at.astimezone(LOCAL_TIMEZONE)
+            )
+            if localized_presence > deadline:
+                late_missing_count += 1
+                if validation_status != "REJECTED" and not briefing.get("absence_reason"):
+                    marker = "🕙"
+                    suffix = f" — MASUK terlambat {localized_presence:%H:%M} WIB"
+
+        username = normalize_text(str(technician.get("telegram_username") or "")).lstrip("@")
+        contact = f" @{escape(username)}" if username else " — Telegram belum terdaftar"
+        grouped_actions.setdefault(real_job, []).append(
+            f"{marker} {escape(full_name or '-')}" + contact + suffix
+        )
+
+    non_masuk_count = sum(
+        int(status_counts.get(status) or 0)
+        for status in ("LIBUR", "CUTI", "IZIN", "SAKIT", "STATUS LAINNYA")
+    )
+    belum_status_count = int(status_counts.get("BELUM ADA STATUS") or 0)
+    compliance = round((valid_count / masuk_count) * 100, 1) if masuk_count else 0.0
+    summary_lines = [
+        report_title("📋 REKAP KEHADIRAN & BRIEFING · SA PALANGKARAYA"),
+        f"📅 {target:%d/%m/%Y} · Batas 08:30 WIB",
+        f"🕘 Diperbarui {datetime.now(LOCAL_TIMEZONE):%H:%M} WIB",
         "",
+        "<b>RINGKASAN PERSONEL</b>",
+        f"👥 Total teknisi aktif DB: {len(technicians)}",
+        f"🟢 Lensa MASUK (Tactical): {masuk_count}",
+        f"🟠 Lensa Non-MASUK: {non_masuk_count}",
+        f"⚪ Belum terbaca di Tactical: {belum_status_count}",
+        "",
+        "<b>KEPATUHAN BRIEFING</b>",
+        f"🎯 Wajib briefing: {masuk_count}",
+        f"✅ Briefing valid: {valid_count}",
+        f"⏳ Belum mengirim: {missing_count}",
+        f"❌ Evidence ditolak: {rejected_count}",
+        f"🕙 MASUK terlambat & belum valid: {late_missing_count}",
+        f"📈 Kehadiran briefing: {compliance:.1f}%",
+        "",
+        "<b>RINGKASAN PER REAL JOB</b>",
+        "<pre>REAL JOB              M   V   B   X",
     ]
-    for (service_area, real_job), values in sorted(grouped.items()):
-        lines.extend([
-            f"🏢 <b>{escape(service_area)}</b> · {escape(real_job)}",
-            f"Tactical MASUK: ✅ {values['present']} | Non-MASUK/belum: ❌ {values['absent']}",
-            f"Briefing: ✅ Valid {values['valid']} | ⚠️ Belum {values['missing']} | ❌ Ditolak {values['rejected']}",
-        ])
-    return "\n".join(lines)
+    for real_job, values in sorted(grouped.items()):
+        label = real_job.removeprefix("TEKNISI_")[:20]
+        summary_lines.append(
+            f"{label:<20} {values['masuk']:>2}  {values['valid']:>2}  "
+            f"{values['missing']:>2}  {values['rejected']:>2}"
+        )
+    summary_lines.extend([
+        "</pre>",
+        "<i>M=MASUK · V=Valid · B=Belum · X=Ditolak</i>",
+        "",
+        "Catatan: hanya teknisi berstatus Tactical MASUK yang dihitung wajib briefing.",
+    ])
+    action_total = missing_count + rejected_count
+    return {
+        "summary": "\n".join(summary_lines),
+        "details": _split_briefing_detail_messages(
+            target, grouped_actions, action_total
+        ),
+        "counts": {
+            "technicians": len(technicians),
+            "masuk": masuk_count,
+            "non_masuk": non_masuk_count,
+            "belum_status": belum_status_count,
+            "valid": valid_count,
+            "missing": missing_count,
+            "rejected": rejected_count,
+            "late_missing": late_missing_count,
+        },
+    }
+
+
+def build_briefing_recap_message(target_date: datetime | None = None) -> str:
+    return str(build_briefing_group_report(target_date)["summary"])
 
 
 async def send_briefing_personal_reminders(
@@ -12900,14 +13051,125 @@ async def send_briefing_initial_reminder(context: ContextTypes.DEFAULT_TYPE) -> 
 
 
 async def send_briefing_final_reminder(context: ContextTypes.DEFAULT_TYPE) -> None:
-    await send_briefing_personal_reminders(context, pending_only=True)
+    await send_briefing_personal_reminders(
+        context,
+        pending_only=True,
+        present_only=True,
+    )
+
+
+def load_briefing_group_message_refs() -> dict[str, Any]:
+    try:
+        if not BRIEFING_GROUP_MESSAGE_REFS_PATH.exists():
+            return {}
+        payload = json.loads(
+            BRIEFING_GROUP_MESSAGE_REFS_PATH.read_text(encoding="utf-8")
+        )
+        return payload if isinstance(payload, dict) else {}
+    except Exception:
+        logger.warning("Gagal membaca referensi pesan briefing grup", exc_info=True)
+        return {}
+
+
+def save_briefing_group_message_refs(refs: dict[str, Any]) -> None:
+    try:
+        BRIEFING_GROUP_MESSAGE_REFS_PATH.parent.mkdir(parents=True, exist_ok=True)
+        retained_keys = sorted(refs)[-14:]
+        retained = {key: refs[key] for key in retained_keys}
+        temporary = BRIEFING_GROUP_MESSAGE_REFS_PATH.with_suffix(".tmp")
+        temporary.write_text(
+            json.dumps(retained, ensure_ascii=False, indent=2),
+            encoding="utf-8",
+        )
+        temporary.replace(BRIEFING_GROUP_MESSAGE_REFS_PATH)
+    except Exception:
+        logger.warning("Gagal menyimpan referensi pesan briefing grup", exc_info=True)
+
+
+async def upsert_briefing_group_message(
+    bot_instance: Any,
+    *,
+    chat_id: str,
+    message_id: int | None,
+    text: str,
+) -> int:
+    if message_id:
+        try:
+            await bot_instance.edit_message_text(
+                chat_id=chat_id,
+                message_id=message_id,
+                text=text,
+                parse_mode="HTML",
+            )
+            return int(message_id)
+        except TelegramError as exc:
+            if "message is not modified" in str(exc).lower():
+                return int(message_id)
+            logger.warning(
+                "Pesan briefing %s tidak dapat diedit; kirim pengganti",
+                message_id,
+                exc_info=exc,
+            )
+    sent = await bot_instance.send_message(
+        chat_id=chat_id,
+        text=text,
+        parse_mode="HTML",
+    )
+    return int(sent.message_id)
 
 
 async def send_briefing_group_recap(context: ContextTypes.DEFAULT_TYPE) -> None:
     if not GROUP_CHAT_ID:
         return
-    message = await asyncio.to_thread(build_briefing_recap_message, datetime.now(LOCAL_TIMEZONE))
-    await context.bot.send_message(chat_id=GROUP_CHAT_ID, text=message, parse_mode="HTML")
+    target = datetime.now(LOCAL_TIMEZONE)
+    report = await asyncio.to_thread(build_briefing_group_report, target)
+    refs = load_briefing_group_message_refs()
+    date_key = target.strftime("%Y-%m-%d")
+    existing = refs.get(date_key) if isinstance(refs.get(date_key), dict) else {}
+    summary_id = await upsert_briefing_group_message(
+        context.bot,
+        chat_id=GROUP_CHAT_ID,
+        message_id=int(existing.get("summary_id") or 0) or None,
+        text=str(report["summary"]),
+    )
+    existing_detail_ids = [
+        int(value)
+        for value in (existing.get("detail_ids") or [])
+        if str(value).isdigit()
+    ]
+    detail_ids: list[int] = []
+    for index, detail in enumerate(report["details"]):
+        detail_ids.append(
+            await upsert_briefing_group_message(
+                context.bot,
+                chat_id=GROUP_CHAT_ID,
+                message_id=(
+                    existing_detail_ids[index]
+                    if index < len(existing_detail_ids)
+                    else None
+                ),
+                text=str(detail),
+            )
+        )
+    for stale_message_id in existing_detail_ids[len(detail_ids) :]:
+        try:
+            await context.bot.delete_message(
+                chat_id=GROUP_CHAT_ID,
+                message_id=stale_message_id,
+            )
+        except TelegramError:
+            logger.warning(
+                "Pesan detail briefing lama %s tidak dapat dihapus",
+                stale_message_id,
+                exc_info=True,
+            )
+    refs[date_key] = {
+        "chat_id": str(GROUP_CHAT_ID),
+        "summary_id": summary_id,
+        "detail_ids": detail_ids,
+        "updated_at": target.isoformat(),
+    }
+    save_briefing_group_message_refs(refs)
 
 
 async def send_final_report_to_group(
@@ -19398,6 +19660,16 @@ def register_reminder_jobs(app: Application) -> None:
         send_briefing_group_recap,
         time=dt_time(hour=8, minute=31, second=0, tzinfo=LOCAL_TIMEZONE),
         name="briefing_group_recap_0831",
+    )
+    app.job_queue.run_daily(
+        send_briefing_group_recap,
+        time=dt_time(hour=10, minute=31, second=0, tzinfo=LOCAL_TIMEZONE),
+        name="briefing_group_update_1031",
+    )
+    app.job_queue.run_daily(
+        send_briefing_group_recap,
+        time=dt_time(hour=14, minute=1, second=0, tzinfo=LOCAL_TIMEZONE),
+        name="briefing_group_final_1401",
     )
 
     app.job_queue.run_daily(

@@ -119,21 +119,51 @@ class BriefingAttendanceTests(unittest.TestCase):
         self.assertFalse(areas["SA MUARA TEWEH"]["has_data"])
         self.assertIsNone(areas["SA MUARA TEWEH"]["scheduled"])
 
-    @patch("bot.build_absen_stats", return_value={"masuk_set": {"TEKNISI A"}})
+    @patch("bot.postgres_store.fetch_tactical_status_for_date", return_value=[])
+    @patch(
+        "bot.build_absen_stats",
+        return_value={
+            "status_by_name": {
+                "TEKNISI A": "MASUK",
+                "TEKNISI B": "BELUM ADA STATUS",
+            },
+            "status_counts": {
+                "MASUK": 1,
+                "LIBUR": 0,
+                "CUTI": 0,
+                "IZIN": 0,
+                "SAKIT": 0,
+                "STATUS LAINNYA": 0,
+                "BELUM ADA STATUS": 1,
+            },
+        },
+    )
     @patch("bot.postgres_store.fetch_briefing_attendance_for_date", return_value=[])
     @patch("bot.fetch_valid_db_tacc_technicians")
-    def test_group_recap_is_split_by_sa_and_real_job(self, technicians_mock, _briefing_mock, _stats_mock):
+    def test_group_recap_uses_masuk_denominator_and_lists_action_names(
+        self,
+        technicians_mock,
+        _briefing_mock,
+        _stats_mock,
+        _tactical_mock,
+    ):
         technicians_mock.return_value = [
-            {"id": 1, "full_name": "TEKNISI A", "service_area": "PALANGKARAYA", "job_id_real": "TEKNISI_PROVISIONING"},
+            {"id": 1, "nik": "100", "full_name": "TEKNISI A", "service_area": "PALANGKARAYA", "job_id_real": "TEKNISI_PROVISIONING", "telegram_username": "teknisi_a"},
             {"id": 2, "full_name": "TEKNISI B", "service_area": "PALANGKARAYA", "job_id_real": "TEKNISI_B2C"},
         ]
-        message = bot.build_briefing_recap_message(web_app.datetime(2026, 8, 20))
+        report = bot.build_briefing_group_report(web_app.datetime(2026, 8, 20))
+        message = report["summary"]
+        detail = "\n".join(report["details"])
         self.assertIn("SA PALANGKARAYA", message)
-        self.assertNotIn("SA MUARA TEWEH", message)
-        self.assertIn("TEKNISI_PROVISIONING", message)
-        self.assertIn("TEKNISI_B2C", message)
-        self.assertIn("Tactical MASUK: ✅ 1 | Non-MASUK/belum: ❌ 0", message)
-        self.assertIn("Tactical MASUK: ✅ 0 | Non-MASUK/belum: ❌ 1", message)
+        self.assertIn("Total teknisi aktif DB: 2", message)
+        self.assertIn("Lensa MASUK (Tactical): 1", message)
+        self.assertIn("Belum terbaca di Tactical: 1", message)
+        self.assertIn("Wajib briefing: 1", message)
+        self.assertIn("PROVISIONING", message)
+        self.assertNotIn("B2C", message)
+        self.assertIn("TEKNISI_PROVISIONING — 1", detail)
+        self.assertIn("TEKNISI A @teknisi_a", detail)
+        self.assertNotIn("TEKNISI B", detail)
 
 
 if __name__ == "__main__":

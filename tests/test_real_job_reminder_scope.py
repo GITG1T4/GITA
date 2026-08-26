@@ -244,6 +244,8 @@ class RealJobReminderScopeTests(unittest.TestCase):
         self.assertIn("attendance_group_reminder_0705", names)
         self.assertIn("briefing_final_reminder_0815", names)
         self.assertIn("briefing_group_recap_0831", names)
+        self.assertIn("briefing_group_update_1031", names)
+        self.assertIn("briefing_group_final_1401", names)
         self.assertIn("final_report_1400", names)
         self.assertNotIn("personal_reminder_0030", names)
         self.assertNotIn("personal_reminder_0430", names)
