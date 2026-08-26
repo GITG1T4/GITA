@@ -19585,6 +19585,11 @@ async def update_new_order_admin_messages(bot: Any, notification_id: int) -> Non
     if not order:
         return
     message = build_new_order_admin_message(notification, order)
+    keyboard = (
+        None
+        if notification.get("assignment_id")
+        else build_new_order_admin_keyboard(notification_id, int(notification["work_order_id"]))
+    )
     deliveries = await asyncio.to_thread(postgres_store.fetch_work_order_notification_deliveries, notification_id)
     for delivery in deliveries:
         if delivery.get("delivery_status") != "SENT" or not delivery.get("telegram_message_id"):
@@ -19592,7 +19597,7 @@ async def update_new_order_admin_messages(bot: Any, notification_id: int) -> Non
         try:
             await bot.edit_message_text(
                 chat_id=delivery["chat_id"], message_id=int(delivery["telegram_message_id"]),
-                text=message, parse_mode="HTML", disable_web_page_preview=True,
+                text=message, parse_mode="HTML", reply_markup=keyboard, disable_web_page_preview=True,
             )
         except TelegramError:
             logger.warning("Gagal memperbarui pesan admin WO %s", notification_id, exc_info=True)

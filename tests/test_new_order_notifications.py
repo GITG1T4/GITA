@@ -104,6 +104,12 @@ class NewOrderNotificationTests(unittest.TestCase):
         self.assertEqual(keyboard.inline_keyboard[0][0].text, "TEKNISI PLK · 111")
         self.assertEqual(keyboard.inline_keyboard[0][0].callback_data, "wo:newtech:7:1")
 
+    def test_admin_message_refresh_preserves_unassigned_keyboard(self):
+        source = inspect.getsource(bot.update_new_order_admin_messages)
+        self.assertIn('if notification.get("assignment_id")', source)
+        self.assertIn("build_new_order_admin_keyboard", source)
+        self.assertIn("reply_markup=keyboard", source)
+
     def test_bot_assignment_is_locked_and_never_reassigns_existing_order(self):
         source = inspect.getsource(postgres_store.assign_work_order_notification)
 
