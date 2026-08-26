@@ -207,6 +207,23 @@ class NewOrderNotificationTests(unittest.TestCase):
         self.assertIn("notification_state = 'WAITING_DATA'", wait_source)
         self.assertIn("payload_snapshot", wait_source)
 
+    def test_group_delivery_only_happens_after_admin_assignment(self):
+        discovery_source = inspect.getsource(bot.send_new_work_order_notifications)
+        assignment_source = inspect.getsource(bot.work_order_admin_assign_select)
+        group_source = inspect.getsource(bot.send_assigned_order_to_group)
+
+        self.assertNotIn('destinations.append(("GROUP_TOPIC"', discovery_source)
+        self.assertIn("send_assigned_order_to_group", assignment_source)
+        self.assertIn('notification.get("assignment_id")', group_source)
+        self.assertIn('destination_type="GROUP_TOPIC"', group_source)
+        self.assertIn("reply_markup=None", group_source)
+
+    def test_settings_explains_group_is_post_assignment(self):
+        text, _keyboard = bot.build_work_order_notification_settings_message(
+            {"personal_enabled": True, "group_enabled": True}
+        )
+        self.assertIn("Grup setelah admin assign", text)
+
 
 if __name__ == "__main__":
     unittest.main()

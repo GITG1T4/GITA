@@ -19817,6 +19817,103 @@ async def promote_owner_warning_to_complete_order(
     )
 
 
+async def send_assigned_order_to_group(
+    context: ContextTypes.DEFAULT_TYPE, notification_id: int
+) -> tuple[bool, str]:
+    """Publish an order to its STO topic only after the admin assignment is stored."""
+    settings = await asyncio.to_thread(postgres_store.get_work_order_notification_settings)
+    if not bool(settings.get("group_enabled")):
+        return False, "Pengiriman grup dinonaktifkan"
+    if not WORK_ORDER_NEW_GROUP_CHAT_ID:
+        return False, "Chat ID grup belum diatur"
+    notification = await asyncio.to_thread(
+        postgres_store.get_work_order_new_notification, int(notification_id)
+    )
+    if not notification or not notification.get("assignment_id"):
+        return False, "Assignment belum tersimpan"
+    order = await asyncio.to_thread(
+        postgres_store.get_work_order_detail, int(notification["work_order_id"])
+    )
+    if not order:
+        return False, "Detail work order tidak ditemukan"
+    thread_id, topic_label = route_work_order_topic(order)
+    if thread_id is None:
+        return False, "Routing topik STO/Area belum tersedia"
+
+    message = build_new_order_admin_message(notification, order)
+    deliveries = await asyncio.to_thread(
+        postgres_store.fetch_work_order_notification_deliveries, int(notification_id)
+    )
+    existing = next(
+        (
+            item for item in deliveries
+            if item.get("destination_type") == "GROUP_TOPIC"
+            and str(item.get("chat_id")) == str(WORK_ORDER_NEW_GROUP_CHAT_ID)
+            and int(item.get("message_thread_id") or 0) == int(thread_id)
+            and item.get("delivery_status") == "SENT"
+            and item.get("telegram_message_id")
+        ),
+        None,
+    )
+    try:
+        if existing:
+            try:
+                await context.bot.edit_message_text(
+                    chat_id=WORK_ORDER_NEW_GROUP_CHAT_ID,
+                    message_id=int(existing["telegram_message_id"]),
+                    text=message,
+                    parse_mode="HTML",
+                    reply_markup=None,
+                    disable_web_page_preview=True,
+                )
+                message_id = int(existing["telegram_message_id"])
+            except TelegramError as exc:
+                if "message is not modified" in str(exc).casefold():
+                    message_id = int(existing["telegram_message_id"])
+                else:
+                    sent = await context.bot.send_message(
+                        chat_id=WORK_ORDER_NEW_GROUP_CHAT_ID,
+                        message_thread_id=int(thread_id),
+                        text=message,
+                        parse_mode="HTML",
+                        disable_web_page_preview=True,
+                    )
+                    message_id = int(sent.message_id)
+        else:
+            sent = await context.bot.send_message(
+                chat_id=WORK_ORDER_NEW_GROUP_CHAT_ID,
+                message_thread_id=int(thread_id),
+                text=message,
+                parse_mode="HTML",
+                disable_web_page_preview=True,
+            )
+            message_id = int(sent.message_id)
+        await asyncio.to_thread(
+            postgres_store.record_work_order_notification_delivery,
+            int(notification_id),
+            destination_type="GROUP_TOPIC",
+            destination_label=topic_label,
+            chat_id=str(WORK_ORDER_NEW_GROUP_CHAT_ID),
+            message_thread_id=int(thread_id),
+            telegram_message_id=message_id,
+            delivery_status="SENT",
+        )
+        return True, topic_label
+    except Exception as exc:
+        error_text = f"{topic_label}: {str(exc)[:180]}"
+        await asyncio.to_thread(
+            postgres_store.record_work_order_notification_delivery,
+            int(notification_id),
+            destination_type="GROUP_TOPIC",
+            destination_label=topic_label,
+            chat_id=str(WORK_ORDER_NEW_GROUP_CHAT_ID),
+            message_thread_id=int(thread_id),
+            delivery_status="ERROR",
+            error_detail=error_text,
+        )
+        return False, error_text
+
+
 async def send_new_work_order_notifications(context: ContextTypes.DEFAULT_TYPE) -> None:
     if not WORK_ORDER_NEW_NOTIFICATION_ENABLED or postgres_store is None or not db_write_available():
         return
@@ -19879,12 +19976,6 @@ async def send_new_work_order_notifications(context: ContextTypes.DEFAULT_TYPE) 
         destinations: list[tuple[str, str, str, int | None]] = []
         if personal_enabled:
             destinations.extend(("PERSONAL", label, chat_id, None) for chat_id, label in build_work_order_personal_destinations(order))
-        if group_enabled and WORK_ORDER_NEW_GROUP_CHAT_ID:
-            thread_id, topic_label = route_work_order_topic(order)
-            if thread_id is not None:
-                destinations.append(("GROUP_TOPIC", topic_label, WORK_ORDER_NEW_GROUP_CHAT_ID, thread_id))
-            else:
-                logger.info("WO %s tidak memiliki routing topik; dikirim personal saja", order.get("wonum"))
         if not destinations:
             await asyncio.to_thread(
                 postgres_store.finish_work_order_new_notification,
@@ -19934,7 +20025,7 @@ def build_work_order_notification_settings_message(settings: dict[str, Any]) -> 
         "⚙️ <b>NOTIFIKASI ORDER BARU</b>\n\n"
         f"Personal Palangkaraya (Owner/Fachry/Alrasyid) : {'✅ AKTIF' if personal else '⛔ NONAKTIF'}\n"
         "Personal Muara Teweh: Owner saja\n"
-        f"Grup berdasarkan topik STO/Area : {'✅ AKTIF' if group else '⛔ NONAKTIF'}\n\n"
+        f"Grup setelah admin assign : {'✅ AKTIF' if group else '⛔ NONAKTIF'}\n\n"
         "AO yang masuk ketika kedua tujuan nonaktif tetap ditandai sudah diproses dan tidak dikirim ulang."
     )
     keyboard = InlineKeyboardMarkup(
@@ -20236,18 +20327,30 @@ async def work_order_admin_assign_select(update: Update, context: ContextTypes.D
             else:
                 tech_error = "Chat ID teknisi belum tersedia"
         await update_new_order_admin_messages(context.bot, notification_id)
+        group_sent, group_detail = await send_assigned_order_to_group(context, notification_id)
         context.user_data.pop("pending_new_order_assignment", None)
+        group_note = ""
+        if group_sent:
+            group_note = f"\n📣 Dikirim ke grup topik {group_detail}."
+        elif group_detail not in {
+            "Pengiriman grup dinonaktifkan",
+            "Routing topik STO/Area belum tersedia",
+        }:
+            group_note = f"\n⚠️ Pengiriman grup gagal: {group_detail}."
         if result.get("already_assigned"):
             await query.message.reply_text(
                 f"ℹ️ Order sudah lebih dahulu di-assign ke {assignment.get('main_technician_name') or '-'}; tidak ditimpa."
+                f"{group_note}"
             )
         elif tech_sent:
             await query.message.reply_text(
                 f"✅ Order di-assign dan dikirim ke {assignment.get('main_technician_name') or '-'} ({assignment.get('main_technician_nik') or '-'})."
+                f"{group_note}"
             )
         else:
             await query.message.reply_text(
                 f"⚠️ Assignment tersimpan ke {assignment.get('main_technician_name') or '-'}, tetapi Telegram teknisi gagal: {tech_error}."
+                f"{group_note}"
             )
     except Exception as exc:
         logger.exception("Assignment order baru via bot gagal", exc_info=exc)
