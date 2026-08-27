@@ -19566,6 +19566,8 @@ def build_incomplete_order_message(
         f"<b>AO</b>       : <code>{escape(canonical_ao)}</code>",
         f"<b>WONUM</b>    : <code>{escape(_work_order_value(order, 'wonum'))}</code>",
         f"<b>Status</b>   : {escape(_work_order_value(order, 'kpro_status', 'STARTWORK'))}",
+        f"<b>Service Area</b> : {escape(_work_order_value(order, 'service_area'))}",
+        f"<b>STO</b>          : {escape(_work_order_value(order, 'sto2', _work_order_value(order, 'workzone')))}",
         "",
         "<b>MENUNGGU DATA</b>",
         *[f"❌ {escape(field)}" for field in missing_fields],

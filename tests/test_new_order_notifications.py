@@ -190,13 +190,20 @@ class NewOrderNotificationTests(unittest.TestCase):
     def test_incomplete_warning_has_no_assignment_button(self):
         message = bot.build_incomplete_order_message(
             {"canonical_order_id": "AO-1"},
-            {"wonum": "WO-1", "kpro_status": "STARTWORK"},
+            {
+                "wonum": "WO-1",
+                "kpro_status": "STARTWORK",
+                "service_area": "SA PALANGKARAYA",
+                "sto2": "KKN",
+            },
             ["ODP", "Koordinat"],
         )
         keyboard = bot.build_incomplete_order_keyboard(7, 9)
         callbacks = [button.callback_data for row in keyboard.inline_keyboard for button in row if button.callback_data]
 
         self.assertIn("DATA BELUM LENGKAP", message)
+        self.assertIn("SA PALANGKARAYA", message)
+        self.assertIn("KKN", message)
         self.assertIn("❌ ODP", message)
         self.assertNotIn("Assign Teknisi", message)
         self.assertEqual(callbacks, ["wo:newrecheck:7"])

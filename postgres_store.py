@@ -7452,6 +7452,33 @@ def get_work_order_detail(work_order_id: int) -> dict[str, Any] | None:
             if not row:
                 return None
             order = dict(zip([desc.name for desc in cur.description], row))
+            canonical_order_id = str(order.get("order_code") or order.get("sc_order") or "").strip()
+            if canonical_order_id:
+                cur.execute(
+                    sql.SQL(
+                        """
+                        select service_area, sto
+                        from {}.reporting_canonical_orders
+                        where canonical_order_id = %s
+                        order by refreshed_at desc nulls last
+                        limit 1
+                        """
+                    ).format(sql.Identifier(schema)),
+                    (canonical_order_id,),
+                )
+                canonical_location = cur.fetchone()
+                if canonical_location:
+                    canonical_service_area, canonical_sto = canonical_location
+                    if not _valid_work_order_text(order.get("service_area")):
+                        normalized_service_area = str(canonical_service_area or "").strip().upper()
+                        if normalized_service_area.replace(" ", "") == "SAMUARATAWEH":
+                            normalized_service_area = "SA MUARA TEWEH"
+                        if _valid_work_order_text(normalized_service_area):
+                            order["service_area"] = normalized_service_area
+                    if not _valid_work_order_text(order.get("sto2")) and _valid_work_order_text(canonical_sto):
+                        order["sto2"] = str(canonical_sto).strip().upper()
+                    if not _valid_work_order_text(order.get("workzone")) and _valid_work_order_text(canonical_sto):
+                        order["workzone"] = str(canonical_sto).strip().upper()
             cur.execute(
                 sql.SQL(
                     """
