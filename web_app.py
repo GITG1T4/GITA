@@ -24,6 +24,7 @@ from werkzeug.security import check_password_hash
 
 import bot
 from bima_kpro_analysis import build_bima_kpro_report, build_reporting_month_snapshot, select_bima_kpro_detail_rows
+from ffg_worker_api import init_ffg_worker_api
 from kpro_worker_api import init_kpro_worker_api
 
 try:
@@ -4650,6 +4651,7 @@ def ffg_warranty_page() -> str:
     except ValueError:
         page_number, per_page = 1, 50
     dashboard = {"rows": [], "summary": {}, "total": 0, "page": 1, "page_count": 1, "service_areas": [], "stos": []}
+    measurement_control = {"valid": 0, "invalid": 0, "measured_today": 0, "pending_today": 0, "jobs": []}
     warning = ""
     if postgres_store and web_db_read_enabled():
         try:
@@ -4660,6 +4662,7 @@ def ffg_warranty_page() -> str:
                 measurement_status=str(request.args.get("measurement_status") or "").strip(),
                 search=str(request.args.get("q") or "").strip(), page=page_number, per_page=per_page,
             )
+            measurement_control = postgres_store.fetch_ffg_measurement_control(as_of=selected.date())
         except Exception as exc:
             app.logger.warning("Dashboard FFG gagal dibaca: %s", exc, exc_info=True)
             warning = f"Dashboard FFG belum dapat membaca PostgreSQL: {exc}"
@@ -4670,13 +4673,41 @@ def ffg_warranty_page() -> str:
         selected_sto=str(request.args.get("sto") or ""),
         selected_measurement=str(request.args.get("measurement_status") or ""),
         search_value=str(request.args.get("q") or ""), warning=warning,
+        measurement_control=measurement_control,
     )
+
+
+@app.post("/api/ffg-warranty/measure")
+def enqueue_ffg_warranty_measurement():
+    if postgres_store is None or not web_db_read_enabled():
+        return jsonify({"ok": False, "error": "PostgreSQL belum aktif"}), 503
+    data = request.get_json(silent=True)
+    data = data if isinstance(data, dict) else {}
+    selected = parse_selected_date(str(data.get("date") or "")) or datetime.now(bot.LOCAL_TIMEZONE)
+    mode = str(data.get("mode") or "unmeasured").strip().lower()
+    if mode not in {"unmeasured", "all"}:
+        return jsonify({"ok": False, "error": "Mode pengukuran tidak valid"}), 400
+    try:
+        result = postgres_store.enqueue_ffg_measurement_jobs(
+            as_of=selected.date(),
+            requested_by=str(session.get("web_username") or "WEB FFG"),
+            only_unmeasured=mode == "unmeasured",
+            batch_size=1000,
+        )
+        return jsonify({"ok": True, **result})
+    except Exception as exc:
+        app.logger.exception("Gagal membuat antrean pengukuran FFG")
+        return jsonify({"ok": False, "error": str(exc)}), 400
 
 
 _FFG_MEASUREMENT_METRICS = {
     "online_spec": "ONLINE_SPEC",
     "online_underspec": "ONLINE_UNDERSPEC",
     "los": "LOS",
+    "offline": "OFFLINE",
+    "dying_gasp": "DYING_GASP",
+    "invalid_null": "INVALID_NULL",
+    "measure_error": "MEASURE_ERROR",
     "unmeasured": "BELUM_DIUKUR",
 }
 
@@ -5943,6 +5974,7 @@ def health():
 
 if postgres_store is not None:
     WEB_PUBLIC_ENDPOINTS.update(init_kpro_worker_api(app, bot, postgres_store))
+    WEB_PUBLIC_ENDPOINTS.update(init_ffg_worker_api(app, postgres_store))
 
 
 if __name__ == "__main__":

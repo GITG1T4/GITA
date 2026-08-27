@@ -8871,6 +8871,292 @@ def fetch_bima_kpro_reporting_details(
     }
 
 
+FFG_MEASUREMENT_STATUSES = {
+    "BELUM_DIUKUR", "ONLINE_SPEC", "ONLINE_UNDERSPEC", "LOS", "OFFLINE",
+    "DYING_GASP", "INVALID_NULL", "NOT_FOUND", "NO_USAGE", "BUKAN_TREG6", "ERROR",
+}
+
+
+def fetch_ffg_measurement_control(*, as_of: date) -> dict[str, Any]:
+    """Return a truthful, service-number based view of the FFG worker queue."""
+    if not is_read_enabled():
+        return {}
+    schema = _schema_name()
+    expiry_sql = "(co.ps_at::date + interval '60 days')::date"
+    with _connect() as conn:
+        with conn.cursor() as cur:
+            cur.execute(
+                sql.SQL(
+                    """
+                    with candidates as (
+                        select distinct btrim(co.service_number) as service_number
+                        from {}.reporting_canonical_orders co
+                        where upper(co.final_status) = 'COMPWORK'
+                          and co.ps_at is not null
+                          and {} >= %s
+                    )
+                    select
+                        count(*) filter (where service_number ~ '^[0-9]{{6,}}$') as valid,
+                        count(*) filter (where service_number !~ '^[0-9]{{6,}}$' or service_number = '') as invalid,
+                        count(*) filter (where service_number ~ '^[0-9]{{6,}}$' and exists (
+                            select 1 from {}.ffg_measurement_history fh
+                            where fh.service_number = candidates.service_number
+                              and fh.measured_at::date = %s
+                        )) as measured_today
+                    from candidates
+                    """
+                ).format(sql.Identifier(schema), sql.SQL(expiry_sql), sql.Identifier(schema)),
+                (as_of, as_of),
+            )
+            valid, invalid, measured_today = cur.fetchone()
+            cur.execute(
+                sql.SQL(
+                    """
+                    select id, status, worker_id, attempts, created_at, claimed_at,
+                           heartbeat_at, completed_at, last_error, result,
+                           jsonb_array_length(coalesce(payload->'items', '[]'::jsonb)) as item_count
+                    from {}.integration_job_queue
+                    where job_type = 'FFG_MEASURE'
+                    order by id desc
+                    limit 8
+                    """
+                ).format(sql.Identifier(schema))
+            )
+            columns = [desc.name for desc in cur.description]
+            jobs = [dict(zip(columns, row)) for row in cur.fetchall()]
+    valid_count = int(valid or 0)
+    measured_count = int(measured_today or 0)
+    return {
+        "valid": valid_count,
+        "invalid": int(invalid or 0),
+        "measured_today": measured_count,
+        "pending_today": max(0, valid_count - measured_count),
+        "jobs": jobs,
+    }
+
+
+def enqueue_ffg_measurement_jobs(
+    *,
+    as_of: date,
+    requested_by: str,
+    only_unmeasured: bool = True,
+    batch_size: int = 1000,
+) -> dict[str, Any]:
+    """Queue distinct FFG internet numbers in deterministic batches of at most 1000."""
+    if not is_write_enabled():
+        raise RuntimeError("Database write belum aktif")
+    safe_batch_size = max(1, min(int(batch_size or 1000), 1000))
+    schema = _schema_name()
+    expiry_sql = "(co.ps_at::date + interval '60 days')::date"
+    history_filter = sql.SQL("")
+    params: list[Any] = [as_of]
+    if only_unmeasured:
+        history_filter = sql.SQL(
+            """
+            and not exists (
+                select 1 from {}.ffg_measurement_history fh
+                where fh.service_number = btrim(co.service_number)
+                  and fh.measured_at::date = %s
+            )
+            """
+        ).format(sql.Identifier(schema))
+        params.append(as_of)
+    with _connect() as conn:
+        with conn.cursor() as cur:
+            cur.execute(
+                sql.SQL(
+                    """
+                    select btrim(co.service_number) as service_number,
+                           array_agg(distinct co.canonical_order_id order by co.canonical_order_id) as canonical_order_ids
+                    from {}.reporting_canonical_orders co
+                    where upper(co.final_status) = 'COMPWORK'
+                      and co.ps_at is not null
+                      and {} >= %s
+                      and btrim(coalesce(co.service_number, '')) ~ '^[0-9]{{6,}}$'
+                      {}
+                    group by btrim(co.service_number)
+                    order by btrim(co.service_number)
+                    """
+                ).format(sql.Identifier(schema), sql.SQL(expiry_sql), history_filter),
+                params,
+            )
+            items = [
+                {"service_number": str(row[0]), "canonical_order_ids": list(row[1] or [])}
+                for row in cur.fetchall()
+            ]
+    jobs: list[dict[str, Any]] = []
+    for offset in range(0, len(items), safe_batch_size):
+        batch = items[offset:offset + safe_batch_size]
+        digest = hashlib.sha256(
+            "|".join(item["service_number"] for item in batch).encode("utf-8")
+        ).hexdigest()[:16]
+        job = enqueue_integration_job({
+            "job_type": "FFG_MEASURE",
+            "priority": 80,
+            "dedupe_key": f"FFG_MEASURE:{as_of.isoformat()}:{digest}",
+            "requested_by": requested_by,
+            "max_attempts": 3,
+            "payload": {
+                "as_of": as_of.isoformat(),
+                "batch_number": len(jobs) + 1,
+                "batch_size": len(batch),
+                "items": batch,
+            },
+        })
+        if job:
+            jobs.append(job)
+    return {
+        "candidate_count": len(items),
+        "batch_count": len(jobs),
+        "batch_size": safe_batch_size,
+        "jobs": jobs,
+    }
+
+
+def persist_ffg_measurement_results(
+    job_id: int,
+    worker_id: str,
+    results: list[dict[str, Any]],
+) -> dict[str, int]:
+    """Persist worker results only for service numbers authorized by the claimed job."""
+    if not is_write_enabled():
+        raise RuntimeError("Database write belum aktif")
+    schema = _schema_name()
+    written = 0
+    rejected = 0
+    with _connect() as conn:
+        with conn.cursor() as cur:
+            cur.execute(
+                sql.SQL(
+                    """
+                    select payload
+                    from {}.integration_job_queue
+                    where id = %s and job_type = 'FFG_MEASURE'
+                      and status = 'RUNNING' and worker_id = %s
+                    for update
+                    """
+                ).format(sql.Identifier(schema)),
+                (int(job_id), str(worker_id)),
+            )
+            row = cur.fetchone()
+            if not row:
+                raise ValueError("Job FFG tidak aktif atau bukan milik worker ini")
+            payload = row[0] if isinstance(row[0], dict) else {}
+            allowed = {
+                str(item.get("service_number") or ""): [str(value) for value in item.get("canonical_order_ids") or []]
+                for item in payload.get("items") or [] if isinstance(item, dict)
+            }
+            for result in results:
+                service_number = str(result.get("service_number") or "").strip()
+                canonical_ids = allowed.get(service_number)
+                status = str(result.get("measurement_status") or "ERROR").strip().upper()
+                if not canonical_ids or status not in FFG_MEASUREMENT_STATUSES:
+                    rejected += 1
+                    continue
+                measured_at = result.get("measured_at") or datetime.now().isoformat()
+                raw_payload = result.get("raw_payload") if isinstance(result.get("raw_payload"), dict) else {}
+                values = (
+                    int(job_id), service_number, status, measured_at,
+                    str(result.get("onu_link_status") or ""), result.get("onu_rx_power"),
+                    result.get("olt_rx_power"), result.get("onu_tx_power"), result.get("olt_tx_power"),
+                    str(result.get("odp_name") or ""), str(result.get("serial_number") or ""),
+                    str(result.get("fiber_length") or ""), str(result.get("error_code") or ""),
+                    _json_dump(raw_payload),
+                )
+                cur.execute(
+                    sql.SQL(
+                        """
+                        insert into {}.ffg_measurement_history (
+                            integration_job_id, service_number, measurement_status, measured_at,
+                            onu_link_status, onu_rx_power, olt_rx_power, onu_tx_power, olt_tx_power,
+                            odp_name, serial_number, fiber_length, error_code, raw_payload
+                        ) values (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s::jsonb)
+                        on conflict (integration_job_id, service_number) do update set
+                            measurement_status=excluded.measurement_status, measured_at=excluded.measured_at,
+                            onu_link_status=excluded.onu_link_status, onu_rx_power=excluded.onu_rx_power,
+                            olt_rx_power=excluded.olt_rx_power, onu_tx_power=excluded.onu_tx_power,
+                            olt_tx_power=excluded.olt_tx_power, odp_name=excluded.odp_name,
+                            serial_number=excluded.serial_number, fiber_length=excluded.fiber_length,
+                            error_code=excluded.error_code, raw_payload=excluded.raw_payload
+                        """
+                    ).format(sql.Identifier(schema)),
+                    values,
+                )
+                for canonical_id in canonical_ids:
+                    cur.execute(
+                        sql.SQL(
+                            """
+                            insert into {}.ffg_service_measurements (
+                                canonical_order_id, service_number, measurement_status, measured_at,
+                                rx_power, source, raw_payload, onu_link_status, olt_rx_power,
+                                onu_tx_power, olt_tx_power, odp_name, serial_number, fiber_length,
+                                error_code, integration_job_id, updated_at
+                            ) values (%s,%s,%s,%s,%s,'IBOOSTER_MASSAL',%s::jsonb,%s,%s,%s,%s,%s,%s,%s,%s,%s,now())
+                            on conflict (canonical_order_id) do update set
+                                service_number=excluded.service_number,
+                                measurement_status=excluded.measurement_status,
+                                measured_at=excluded.measured_at, rx_power=excluded.rx_power,
+                                source=excluded.source, raw_payload=excluded.raw_payload,
+                                onu_link_status=excluded.onu_link_status,
+                                olt_rx_power=excluded.olt_rx_power,
+                                onu_tx_power=excluded.onu_tx_power,
+                                olt_tx_power=excluded.olt_tx_power, odp_name=excluded.odp_name,
+                                serial_number=excluded.serial_number, fiber_length=excluded.fiber_length,
+                                error_code=excluded.error_code,
+                                integration_job_id=excluded.integration_job_id, updated_at=now()
+                            """
+                        ).format(sql.Identifier(schema)),
+                        (
+                            canonical_id, service_number, status, measured_at, result.get("onu_rx_power"),
+                            _json_dump(raw_payload), str(result.get("onu_link_status") or ""),
+                            result.get("olt_rx_power"), result.get("onu_tx_power"), result.get("olt_tx_power"),
+                            str(result.get("odp_name") or ""), str(result.get("serial_number") or ""),
+                            str(result.get("fiber_length") or ""), str(result.get("error_code") or ""),
+                            int(job_id),
+                        ),
+                    )
+                written += 1
+    return {"written": written, "rejected": rejected}
+
+
+def pause_ffg_measurement_job(job_id: int, worker_id: str, error: str) -> bool:
+    if not is_write_enabled():
+        return False
+    schema = _schema_name()
+    with _connect() as conn:
+        with conn.cursor() as cur:
+            cur.execute(
+                sql.SQL(
+                    """
+                    update {}.integration_job_queue
+                    set status='PAUSED_AUTH', last_error=%s, heartbeat_at=now(), updated_at=now()
+                    where id=%s and worker_id=%s and job_type='FFG_MEASURE' and status='RUNNING'
+                    """
+                ).format(sql.Identifier(schema)),
+                (str(error or "")[:2000], int(job_id), str(worker_id)),
+            )
+            return bool(cur.rowcount)
+
+
+def resume_ffg_measurement_jobs() -> int:
+    if not is_write_enabled():
+        return 0
+    schema = _schema_name()
+    with _connect() as conn:
+        with conn.cursor() as cur:
+            cur.execute(
+                sql.SQL(
+                    """
+                    update {}.integration_job_queue
+                    set status='PENDING', worker_id=null, available_at=now(),
+                        last_error=null, completed_at=null, updated_at=now()
+                    where job_type='FFG_MEASURE' and status='PAUSED_AUTH'
+                    """
+                ).format(sql.Identifier(schema))
+            )
+            return int(cur.rowcount or 0)
+
+
 def fetch_ffg_warranty_dashboard(
     *,
     as_of: date,
@@ -8911,8 +9197,12 @@ def fetch_ffg_warranty_dashboard(
         conditions.append("upper(co.sto) = %s")
         params.append(sto.upper())
     if measurement_status:
-        conditions.append("coalesce(fm.measurement_status, 'BELUM_DIUKUR') = %s")
-        params.append(measurement_status.upper())
+        if measurement_status.upper() == "MEASURE_ERROR":
+            conditions.append("coalesce(fm.measurement_status, 'BELUM_DIUKUR') = any(%s)")
+            params.append(["NOT_FOUND", "NO_USAGE", "BUKAN_TREG6", "ERROR"])
+        else:
+            conditions.append("coalesce(fm.measurement_status, 'BELUM_DIUKUR') = %s")
+            params.append(measurement_status.upper())
     if search:
         conditions.append("(co.canonical_order_id ilike %s or co.work_order_no ilike %s or co.customer ilike %s or coalesce(co.service_number,'') ilike %s)")
         term = f"%{search.strip()}%"
@@ -8990,8 +9280,12 @@ def fetch_ffg_warranty_dashboard(
                 hierarchy_conditions.append("upper(co.sto) = %s")
                 hierarchy_params.append(sto.upper())
             if measurement_status:
-                hierarchy_conditions.append("coalesce(fm.measurement_status, 'BELUM_DIUKUR') = %s")
-                hierarchy_params.append(measurement_status.upper())
+                if measurement_status.upper() == "MEASURE_ERROR":
+                    hierarchy_conditions.append("coalesce(fm.measurement_status, 'BELUM_DIUKUR') = any(%s)")
+                    hierarchy_params.append(["NOT_FOUND", "NO_USAGE", "BUKAN_TREG6", "ERROR"])
+                else:
+                    hierarchy_conditions.append("coalesce(fm.measurement_status, 'BELUM_DIUKUR') = %s")
+                    hierarchy_params.append(measurement_status.upper())
             hierarchy_where = " and ".join(hierarchy_conditions)
             cur.execute(
                 f"""select co.service_area, co.sto, count(*) as active,
@@ -9002,6 +9296,10 @@ def fetch_ffg_warranty_dashboard(
                     count(*) filter (where coalesce(fm.measurement_status,'BELUM_DIUKUR')='ONLINE_SPEC') as online_spec,
                     count(*) filter (where coalesce(fm.measurement_status,'BELUM_DIUKUR')='ONLINE_UNDERSPEC') as online_underspec,
                     count(*) filter (where coalesce(fm.measurement_status,'BELUM_DIUKUR')='LOS') as los,
+                    count(*) filter (where coalesce(fm.measurement_status,'BELUM_DIUKUR')='OFFLINE') as offline,
+                    count(*) filter (where coalesce(fm.measurement_status,'BELUM_DIUKUR')='DYING_GASP') as dying_gasp,
+                    count(*) filter (where coalesce(fm.measurement_status,'BELUM_DIUKUR')='INVALID_NULL') as invalid_null,
+                    count(*) filter (where coalesce(fm.measurement_status,'BELUM_DIUKUR') in ('NOT_FOUND','NO_USAGE','BUKAN_TREG6','ERROR')) as measure_error,
                     count(*) filter (where coalesce(fm.measurement_status,'BELUM_DIUKUR')='BELUM_DIUKUR') as unmeasured
                     from {schema}.reporting_canonical_orders co
                     left join {schema}.ffg_service_measurements fm on fm.canonical_order_id=co.canonical_order_id
@@ -9020,7 +9318,8 @@ def fetch_ffg_warranty_dashboard(
     hierarchy_by_sa: dict[str, dict[str, Any]] = {}
     metric_keys = (
         "active", "release_24h", "release_7_days", "release_1_month", "new_ps",
-        "online_spec", "online_underspec", "los", "unmeasured",
+        "online_spec", "online_underspec", "los", "offline", "dying_gasp",
+        "invalid_null", "measure_error", "unmeasured",
     )
     for leaf in hierarchy_leaf:
         sa_name = str(leaf.get("service_area") or "BELUM MAPPING")
@@ -9058,6 +9357,10 @@ def fetch_ffg_warranty_dashboard(
             "online_spec": sum(int(row["online_spec"] or 0) for row in hierarchy_leaf),
             "online_underspec": sum(int(row["online_underspec"] or 0) for row in hierarchy_leaf),
             "los": sum(int(row["los"] or 0) for row in hierarchy_leaf),
+            "offline": sum(int(row["offline"] or 0) for row in hierarchy_leaf),
+            "dying_gasp": sum(int(row["dying_gasp"] or 0) for row in hierarchy_leaf),
+            "invalid_null": sum(int(row["invalid_null"] or 0) for row in hierarchy_leaf),
+            "measure_error": sum(int(row["measure_error"] or 0) for row in hierarchy_leaf),
             "unmeasured": sum(int(row["unmeasured"] or 0) for row in hierarchy_leaf),
             "refreshed_at": summary_row[4],
         },

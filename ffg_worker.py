@@ -1,0 +1,299 @@
+from __future__ import annotations
+
+import asyncio
+import json
+import logging
+import math
+import os
+import socket
+from datetime import datetime
+from pathlib import Path
+from typing import Any
+
+import requests
+from dotenv import load_dotenv
+from playwright.async_api import APIResponse, BrowserContext, async_playwright
+
+
+ROOT = Path(__file__).resolve().parent
+load_dotenv(ROOT / ".env", encoding="utf-8-sig")
+(ROOT / "logs").mkdir(parents=True, exist_ok=True)
+logging.basicConfig(
+    level=logging.INFO,
+    format="%(asctime)s %(levelname)s %(name)s %(message)s",
+    handlers=[logging.StreamHandler(), logging.FileHandler(ROOT / os.getenv("FFG_WORKER_LOG_FILE", "logs/ffg_worker.log"), encoding="utf-8")],
+)
+logger = logging.getLogger("ffg-worker")
+
+
+def env_int(name: str, default: int) -> int:
+    try:
+        return int(os.getenv(name, str(default)) or default)
+    except ValueError:
+        return default
+
+
+WORKER_ID = os.getenv("FFG_WORKER_ID", f"{socket.gethostname()}-{os.getpid()}").strip()
+API_BASE_URL = (
+    os.getenv("FFG_WORKER_API_BASE_URL", "").strip()
+    or os.getenv("KPRO_WORKER_API_BASE_URL", "").strip()
+).rstrip("/")
+API_TOKEN = os.getenv("FFG_WORKER_API_TOKEN", "").strip() or os.getenv("KPRO_WORKER_API_TOKEN", "").strip()
+MASS_URL = os.getenv("FFG_MASS_URL", "https://maintenance-bppn.treg6.my.id/ukur/massal").strip()
+MEASURE_URL = os.getenv("FFG_MEASURE_URL", "https://maintenance-bppn.treg6.my.id/ukur/massal/measure").strip()
+PROFILE_DIR = Path(os.getenv("FFG_BROWSER_PROFILE", "sessions/ffg_browser_profile"))
+if not PROFILE_DIR.is_absolute():
+    PROFILE_DIR = ROOT / PROFILE_DIR
+BROWSER_CHANNEL = os.getenv("FFG_BROWSER_CHANNEL", "msedge").strip() or None
+HEADLESS = os.getenv("FFG_WORKER_HEADLESS", "true").strip().lower() in {"1", "true", "yes", "on"}
+POLL_SECONDS = max(3, env_int("FFG_WORKER_POLL_SECONDS", 10))
+REQUEST_TIMEOUT_MS = max(10, env_int("FFG_REQUEST_TIMEOUT_SECONDS", 90)) * 1000
+CHUNK_SIZE = max(1, min(env_int("FFG_WORKER_CONCURRENCY", 40), 40))
+CHUNK_PAUSE_SECONDS = max(1, env_int("FFG_WORKER_CHUNK_PAUSE_SECONDS", 1))
+RETRY_PASSES = max(0, min(env_int("FFG_WORKER_RETRY_PASSES", 3), 3))
+RETRY_PAUSE_SECONDS = max(1, env_int("FFG_WORKER_RETRY_PAUSE_SECONDS", 2))
+HEARTBEAT_SECONDS = max(10, env_int("FFG_WORKER_HEARTBEAT_SECONDS", 30))
+LOCK_HANDLE: Any = None
+
+
+class FfgAuthExpiredError(RuntimeError):
+    pass
+
+
+def api_request(path: str, payload: dict[str, Any]) -> dict[str, Any]:
+    if not API_BASE_URL or not API_TOKEN:
+        raise RuntimeError("FFG_WORKER_API_BASE_URL/FFG_WORKER_API_TOKEN belum dikonfigurasi")
+    response = requests.post(
+        f"{API_BASE_URL}{path}", json=payload,
+        headers={"Authorization": f"Bearer {API_TOKEN}"}, timeout=180,
+    )
+    response.raise_for_status()
+    result = response.json()
+    if not isinstance(result, dict) or result.get("ok") is not True:
+        raise RuntimeError(str(result.get("error") if isinstance(result, dict) else "invalid API response"))
+    return result
+
+
+def acquire_singleton_lock() -> None:
+    global LOCK_HANDLE
+    lock_path = ROOT / "run" / "ffg_worker.lock"
+    lock_path.parent.mkdir(parents=True, exist_ok=True)
+    handle = lock_path.open("a+b")
+    try:
+        if os.name == "nt":
+            import msvcrt
+            handle.seek(0)
+            if not handle.read(1):
+                handle.seek(0)
+                handle.write(b"0")
+                handle.flush()
+            handle.seek(0)
+            msvcrt.locking(handle.fileno(), msvcrt.LK_NBLCK, 1)
+        else:
+            import fcntl
+            fcntl.flock(handle.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except (OSError, IOError) as exc:
+        handle.close()
+        raise RuntimeError("FFG worker lain sudah berjalan") from exc
+    LOCK_HANDLE = handle
+
+
+def numeric(value: Any) -> float | None:
+    try:
+        number = float(str(value).strip())
+        return number if math.isfinite(number) else None
+    except (TypeError, ValueError):
+        return None
+
+
+def classify_measurement(payload: dict[str, Any], *, error: str = "") -> str:
+    error_text = str(error or "").strip().lower()
+    if "tidak memiliki usage" in error_text:
+        return "NO_USAGE"
+    if "bukan treg 6" in error_text:
+        return "BUKAN_TREG6"
+    if "tidak ditemukan" in error_text or "not found" in error_text:
+        return "NOT_FOUND"
+    if error_text:
+        return "ERROR"
+    link = str(payload.get("status_cpe") or payload.get("oper_status") or "").strip().upper().replace(" ", "_")
+    if link == "LOS" or "LOS" in link:
+        return "LOS"
+    if link == "DYING_GASP" or "DYING" in link:
+        return "DYING_GASP"
+    if link == "OFFLINE" or "OFFLINE" in link:
+        return "OFFLINE"
+    if link not in {"ONLINE", "UP", "ACTIVE"}:
+        return "INVALID_NULL"
+    onu_rx = numeric(payload.get("onu_rx_pwr") if "onu_rx_pwr" in payload else payload.get("rx_onu"))
+    if onu_rx is None or onu_rx == 0 or onu_rx <= -100:
+        return "INVALID_NULL"
+    return "ONLINE_UNDERSPEC" if onu_rx <= -23.0 else "ONLINE_SPEC"
+
+
+async def decode_response(response: APIResponse, service_number: str) -> tuple[dict[str, Any] | None, str, bool]:
+    content_type = (response.headers.get("content-type") or "").lower()
+    if response.status in {401, 403} or "/login" in response.url or "text/html" in content_type:
+        raise FfgAuthExpiredError("Session web Ukur Massal kedaluwarsa; login lokal diperlukan")
+    try:
+        body = await response.json()
+    except Exception:
+        return None, f"HTTP {response.status}: respons bukan JSON", response.status >= 500
+    if not isinstance(body, dict):
+        return None, "Respons ukur tidak valid", True
+    if response.ok and not body.get("error"):
+        data = body.get("data") if isinstance(body.get("data"), dict) else {}
+        if body.get("type") == "sn" or data.get("internet"):
+            normalized = {
+                "nd": str(data.get("internet") or service_number), "odp_name_ex": data.get("odp"),
+                "status_cpe": "ONLINE", "type": "SN", "clid": data.get("gpon"),
+                "serial_number": data.get("serial_number"), "olt_rx_pwr": data.get("rx_olt", data.get("olt_rx_pwr")),
+                "onu_rx_pwr": data.get("rx_onu", data.get("onu_rx_pwr")), "onu_name": data.get("onu_name"),
+                "service": data.get("service"), "source": "sn",
+            }
+        else:
+            normalized = {**data, "nd": service_number, "source": "inet"}
+        return normalized, "", False
+    error = str(body.get("error") or f"HTTP {response.status}")
+    terminal = response.status == 404 and any(text in error.lower() for text in ("tidak memiliki usage", "bukan treg 6", "tidak ditemukan"))
+    return None, error, not terminal
+
+
+async def measure_once(context: BrowserContext, service_number: str) -> tuple[dict[str, Any] | None, str, bool]:
+    try:
+        response = await context.request.post(
+            MEASURE_URL, data={"input": service_number}, timeout=REQUEST_TIMEOUT_MS,
+        )
+        return await decode_response(response, service_number)
+    except FfgAuthExpiredError:
+        raise
+    except Exception as exc:
+        return None, f"Network failure: {exc}", True
+
+
+def build_result(service_number: str, payload: dict[str, Any] | None, error: str) -> dict[str, Any]:
+    raw = payload or {}
+    status = classify_measurement(raw, error=error)
+    return {
+        "service_number": service_number,
+        "measurement_status": status,
+        "measured_at": datetime.now().astimezone().isoformat(),
+        "onu_link_status": str(raw.get("status_cpe") or raw.get("oper_status") or ""),
+        "onu_rx_power": numeric(raw.get("onu_rx_pwr") if "onu_rx_pwr" in raw else raw.get("rx_onu")),
+        "olt_rx_power": numeric(raw.get("olt_rx_pwr") if "olt_rx_pwr" in raw else raw.get("rx_olt")),
+        "onu_tx_power": numeric(raw.get("onu_tx_pwr")),
+        "olt_tx_power": numeric(raw.get("olt_tx_pwr")),
+        "odp_name": str(raw.get("odp_name_ex") or raw.get("odp") or ""),
+        "serial_number": str(raw.get("serial_number") or ""),
+        "fiber_length": str(raw.get("fiber_length") or ""),
+        "error_code": error[:500],
+        "raw_payload": raw if raw else {"error": error},
+    }
+
+
+async def process_chunk(context: BrowserContext, items: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    pending = [str(item.get("service_number") or "").strip() for item in items]
+    successful: dict[str, dict[str, Any]] = {}
+    last_errors: dict[str, str] = {}
+    for retry_pass in range(RETRY_PASSES + 1):
+        retry: list[str] = []
+        responses = await asyncio.gather(*(measure_once(context, nd) for nd in pending))
+        for service_number, (payload, error, retryable) in zip(pending, responses):
+            if payload is not None or not retryable or retry_pass >= RETRY_PASSES:
+                successful[service_number] = build_result(service_number, payload, error)
+            else:
+                retry.append(service_number)
+                last_errors[service_number] = error
+        pending = retry
+        if not pending:
+            break
+        await asyncio.sleep(RETRY_PAUSE_SECONDS)
+    for service_number in pending:
+        successful[service_number] = build_result(service_number, None, last_errors.get(service_number, "Measurement failed"))
+    return [successful[str(item.get("service_number") or "").strip()] for item in items]
+
+
+async def heartbeat(job_id: int) -> None:
+    while True:
+        await asyncio.sleep(HEARTBEAT_SECONDS)
+        try:
+            await asyncio.to_thread(api_request, "/api/internal/ffg-worker/heartbeat", {"job_id": job_id, "worker_id": WORKER_ID})
+        except Exception:
+            logger.warning("Heartbeat FFG job #%s gagal", job_id, exc_info=True)
+
+
+async def process_job(context: BrowserContext, job: dict[str, Any]) -> dict[str, Any]:
+    payload = job.get("payload") if isinstance(job.get("payload"), dict) else {}
+    items = [item for item in payload.get("items") or [] if isinstance(item, dict)]
+    if not items or len(items) > 1000:
+        raise ValueError("Payload FFG kosong atau melebihi 1000 nomor")
+    counts: dict[str, int] = {}
+    persisted = 0
+    for offset in range(0, len(items), CHUNK_SIZE):
+        chunk = items[offset:offset + CHUNK_SIZE]
+        results = await process_chunk(context, chunk)
+        response = await asyncio.to_thread(
+            api_request, "/api/internal/ffg-worker/persist",
+            {"job_id": int(job["id"]), "worker_id": WORKER_ID, "results": results},
+        )
+        persisted += int((response.get("result") or {}).get("written") or 0)
+        for result in results:
+            status = str(result.get("measurement_status") or "ERROR")
+            counts[status] = counts.get(status, 0) + 1
+        logger.info("FFG job #%s progres %s/%s", job["id"], min(offset + len(chunk), len(items)), len(items))
+        if offset + CHUNK_SIZE < len(items):
+            await asyncio.sleep(CHUNK_PAUSE_SECONDS)
+    return {"items": len(items), "persisted": persisted, "counts": counts, "finished_at": datetime.now().astimezone().isoformat()}
+
+
+async def run_worker() -> None:
+    if not API_BASE_URL or not API_TOKEN:
+        raise RuntimeError("Konfigurasi API worker FFG belum lengkap")
+    PROFILE_DIR.mkdir(parents=True, exist_ok=True)
+    logger.info("FFG worker aktif id=%s concurrency=%s", WORKER_ID, CHUNK_SIZE)
+    async with async_playwright() as playwright:
+        context = await playwright.chromium.launch_persistent_context(
+            str(PROFILE_DIR), channel=BROWSER_CHANNEL, headless=HEADLESS,
+        )
+        try:
+            page = context.pages[0] if context.pages else await context.new_page()
+            await page.goto(MASS_URL, wait_until="domcontentloaded", timeout=REQUEST_TIMEOUT_MS)
+            if "/login" in page.url:
+                raise FfgAuthExpiredError("Session belum tersedia. Jalankan login_ffg_local.bat")
+            while True:
+                job = (await asyncio.to_thread(api_request, "/api/internal/ffg-worker/claim", {"worker_id": WORKER_ID})).get("job")
+                if not job:
+                    await asyncio.sleep(POLL_SECONDS)
+                    continue
+                logger.info("Memproses FFG job #%s (%s nomor)", job["id"], (job.get("payload") or {}).get("batch_size"))
+                keep_alive = asyncio.create_task(heartbeat(int(job["id"])))
+                try:
+                    result = await process_job(context, job)
+                    await asyncio.to_thread(api_request, "/api/internal/ffg-worker/complete", {"job_id": int(job["id"]), "worker_id": WORKER_ID, "result": result})
+                except FfgAuthExpiredError as exc:
+                    await asyncio.to_thread(api_request, "/api/internal/ffg-worker/pause-auth", {"job_id": int(job["id"]), "worker_id": WORKER_ID, "error": str(exc)})
+                    logger.error("%s", exc)
+                    raise
+                except Exception as exc:
+                    logger.exception("FFG job #%s gagal", job["id"])
+                    await asyncio.to_thread(api_request, "/api/internal/ffg-worker/fail", {"job_id": int(job["id"]), "worker_id": WORKER_ID, "error": str(exc), "retry_delay_seconds": 300, "retryable": True})
+                finally:
+                    keep_alive.cancel()
+                    await asyncio.gather(keep_alive, return_exceptions=True)
+        finally:
+            await context.close()
+
+
+def main() -> None:
+    acquire_singleton_lock()
+    try:
+        asyncio.run(run_worker())
+    except FfgAuthExpiredError as exc:
+        print(f"FFG WORKER DIHENTIKAN: {exc}")
+        raise SystemExit(2)
+    except KeyboardInterrupt:
+        raise SystemExit(130)
+
+
+if __name__ == "__main__":
+    main()

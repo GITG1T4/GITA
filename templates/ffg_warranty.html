@@ -10,8 +10,9 @@
 .ffg-summary th,.ffg-summary td{text-align:center;white-space:nowrap}.ffg-summary th:first-child,.ffg-summary td:first-child{text-align:left}.ffg-sa-row{background:rgba(10,55,72,.45);font-weight:800}.ffg-count{color:var(--cyan);text-decoration:underline;text-underline-offset:3px}.ffg-zero{color:var(--muted)}
 .ffg-scope-trigger{display:inline-flex;align-items:center;gap:8px;color:var(--ink);font-weight:800}.ffg-scope-trigger::before{content:'\25A3';color:var(--cyan)}.ffg-scope-trigger:hover,.ffg-scope-trigger:focus-visible{color:var(--cyan);outline:none}
 .ffg-table td,.ffg-table th{white-space:nowrap}.ffg-table td:first-child,.ffg-table th:first-child{text-align:left}.warranty-bar{min-width:125px}.warranty-bar small{display:block;color:var(--muted);margin-top:4px}.measure-pending{color:var(--muted)}.measure-ok{color:var(--ok)}.measure-bad{color:var(--danger)}
+.ffg-worker{padding:16px;display:grid;gap:14px}.ffg-worker-head{display:flex;align-items:center;justify-content:space-between;gap:12px}.ffg-worker-actions{display:flex;gap:8px;flex-wrap:wrap}.ffg-worker-grid{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:9px}.ffg-worker-stat{padding:12px;border:1px solid var(--line);border-radius:12px}.ffg-worker-stat span{display:block;color:var(--muted);font-size:.7rem}.ffg-worker-stat strong{display:block;margin-top:5px;font-size:1.25rem}.ffg-job{display:flex;gap:10px;align-items:center;flex-wrap:wrap;color:var(--muted);font-size:.73rem}.ffg-job b{color:var(--ink)}.ffg-worker-message{min-height:20px;color:var(--cyan);font-size:.78rem}
 .ffg-note{display:flex;gap:10px;color:var(--muted);font-size:.78rem}.ffg-modal[hidden]{display:none}.ffg-modal{position:fixed;inset:0;z-index:1400;display:grid;place-items:center;padding:18px;background:rgba(1,8,15,.82);backdrop-filter:blur(5px)}.ffg-modal-card{width:min(1480px,97vw);max-height:92vh;display:flex;flex-direction:column;border:1px solid var(--line);border-radius:20px;background:#071522;box-shadow:0 24px 80px rgba(0,0,0,.55)}.ffg-modal-head,.ffg-modal-foot{display:flex;justify-content:space-between;align-items:center;gap:12px;padding:16px 18px}.ffg-modal-head{border-bottom:1px solid var(--line)}.ffg-modal-head h3{margin:3px 0}.ffg-modal-actions{display:flex;gap:8px}.ffg-modal-scroll{overflow:auto;padding:0 18px}.ffg-modal-foot{border-top:1px solid var(--line)}.ffg-modal-close,.ffg-modal-page{border:1px solid var(--line);border-radius:10px;padding:8px 12px;background:transparent;color:var(--ink);cursor:pointer}.ffg-modal-page:disabled{opacity:.4;cursor:not-allowed}.ffg-loading{padding:35px;text-align:center;color:var(--muted)}
-@media(max-width:1100px){.ffg-filter{grid-template-columns:repeat(2,1fr)}.ffg-kpis{grid-template-columns:repeat(2,1fr)}}@media(max-width:620px){.ffg-hero{align-items:flex-start;flex-direction:column}.ffg-filter,.ffg-kpis{grid-template-columns:1fr}}
+@media(max-width:1100px){.ffg-filter{grid-template-columns:repeat(2,1fr)}.ffg-kpis,.ffg-worker-grid{grid-template-columns:repeat(2,1fr)}}@media(max-width:620px){.ffg-hero,.ffg-worker-head{align-items:flex-start;flex-direction:column}.ffg-filter,.ffg-kpis,.ffg-worker-grid{grid-template-columns:1fr}}
 </style>
 <div class="ffg">
  <section class="surface-card ffg-hero"><div><div class="eyebrow">Fulfillment Guaranteed &middot; BIMA + KPRO Canonical</div><h2>Garansi Pasang Baru</h2><p>Order COMPWORK yang masih berada dalam masa karantina garansi.</p></div><span class="pill">Tanggal acuan {{ target_label }}</span></section>
@@ -20,11 +21,22 @@
   <label>Cari order / WONUM / pelanggan / internet<input name="q" value="{{ search_value }}" placeholder="AO..., WO..., nomor internet..."></label>
   <label>Service Area<select name="service_area"><option value="">Semua</option>{% for v in dashboard.service_areas %}<option value="{{ v }}" {% if v==selected_service_area %}selected{% endif %}>{{ v }}</option>{% endfor %}</select></label>
   <label>STO<select name="sto"><option value="">Semua</option>{% for v in dashboard.stos %}<option value="{{ v }}" {% if v==selected_sto %}selected{% endif %}>{{ v }}</option>{% endfor %}</select></label>
-  <label>Status ukur<select name="measurement_status"><option value="">Semua</option>{% for v in ['BELUM_DIUKUR','ONLINE_SPEC','ONLINE_UNDERSPEC','LOS','ERROR'] %}<option value="{{ v }}" {% if v==selected_measurement %}selected{% endif %}>{{ v|replace('_',' ') }}</option>{% endfor %}</select></label>
+  <label>Status ukur<select name="measurement_status"><option value="">Semua</option>{% for v in ['BELUM_DIUKUR','ONLINE_SPEC','ONLINE_UNDERSPEC','LOS','OFFLINE','DYING_GASP','INVALID_NULL','NOT_FOUND','NO_USAGE','BUKAN_TREG6','ERROR'] %}<option value="{{ v }}" {% if v==selected_measurement %}selected{% endif %}>{{ v|replace('_',' ') }}</option>{% endfor %}</select></label>
   <button class="primary-btn" type="submit">Terapkan</button>
   <div class="cat-box">{% for c in ['AO','MO','PDA','INDIBIZ'] %}<label><input type="checkbox" name="category" value="{{ c }}" {% if c in selected_categories %}checked{% endif %}>{{ c }}</label>{% endfor %}</div>
   <input type="hidden" name="date" value="{{ selected_date_value }}">
  </form>
+ <section class="surface-card ffg-worker">
+  <div class="ffg-worker-head"><div><div class="eyebrow">Worker lokal &middot; VPN</div><h3>Pengukuran IBooster FFG</h3></div><div class="ffg-worker-actions"><button class="primary-btn" id="ffg-measure-pending" type="button">Ukur yang belum diukur</button><button class="ffg-modal-close" id="ffg-measure-all" type="button">Ukur ulang semua</button></div></div>
+  <div class="ffg-worker-grid">
+   <div class="ffg-worker-stat"><span>No. internet valid</span><strong>{{ measurement_control.valid or 0 }}</strong></div>
+   <div class="ffg-worker-stat"><span>Sudah diukur hari ini</span><strong>{{ measurement_control.measured_today or 0 }}</strong></div>
+   <div class="ffg-worker-stat"><span>Perlu diukur</span><strong>{{ measurement_control.pending_today or 0 }}</strong></div>
+   <div class="ffg-worker-stat"><span>No. internet tidak valid</span><strong>{{ measurement_control.invalid or 0 }}</strong></div>
+  </div>
+  {% for job in measurement_control.jobs or [] %}<div class="ffg-job"><b>Batch #{{ job.id }}</b><span>{{ job.status }}</span><span>{{ job.item_count }} nomor</span>{% if job.worker_id %}<span>{{ job.worker_id }}</span>{% endif %}{% if job.last_error %}<span>{{ job.last_error }}</span>{% endif %}</div>{% endfor %}
+  <div class="ffg-worker-message" id="ffg-worker-message">Pengukuran dijalankan worker lokal saat VPN dan sesi login aktif.</div>
+ </section>
  <section class="ffg-kpis">
   <article class="ffg-kpi"><button class="ffg-detail-trigger" type="button" data-ffg-metric="active"><span>Garansi aktif</span><strong>{{ dashboard.summary.active or 0 }}</strong></button></article>
   <article class="ffg-kpi"><button class="ffg-detail-trigger" type="button" data-ffg-metric="active"><span>Top 3 STO Karantina</span><strong>{{ dashboard.summary.active or 0 }}</strong></button><div class="ffg-top-sto">{% for item in dashboard.summary.top_stos or [] %}<button class="ffg-detail-trigger" type="button" data-ffg-metric="active" data-ffg-sto="{{ item.sto }}">{{ item.sto }}: {{ item.count }}</button>{% endfor %}</div></article>
@@ -34,10 +46,10 @@
   <article class="ffg-kpi warn"><button class="ffg-detail-trigger" type="button" data-ffg-metric="release_24h"><span>Rilis &lt;24 jam</span><strong>{{ dashboard.summary.release_24h or 0 }}</strong><small>Hari terakhir karantina</small></button></article>
  </section>
  <section class="surface-card"><div class="section-heading"><div><div class="eyebrow">Ringkasan FFG &middot; Model tetap 60 hari</div><h3>Karantina per Branch &amp; SA</h3></div><span class="pill">Klik nama atau angka untuk detail &amp; Excel</span></div>
-  <div class="table-wrap"><table class="dense-table ffg-summary"><thead><tr><th>Branch / SA</th><th>Garansi aktif</th><th>Baru PS</th><th>Rilis &lt;1 bulan</th><th>Rilis &le;7 hari</th><th>Rilis &lt;24 jam</th><th>Online spec</th><th>Underspec</th><th>LOS</th><th>Belum diukur</th></tr></thead><tbody>
-   <tr class="ffg-sa-row"><td><button class="ffg-detail-trigger ffg-scope-trigger" type="button" data-ffg-metric="active">BRANCH PALANGKARAYA</button></td>{% for key in ['active','new_ps','release_1_month','release_7_days','release_24h','online_spec','online_underspec','los','unmeasured'] %}<td>{% if dashboard.summary[key] %}<button class="ffg-detail-trigger ffg-count" type="button" data-ffg-metric="{{ key }}">{{ dashboard.summary[key] }}</button>{% else %}<span class="ffg-zero">0</span>{% endif %}</td>{% endfor %}</tr>
+  <div class="table-wrap"><table class="dense-table ffg-summary"><thead><tr><th>Branch / SA</th><th>Garansi aktif</th><th>Baru PS</th><th>Rilis &lt;1 bulan</th><th>Rilis &le;7 hari</th><th>Rilis &lt;24 jam</th><th>Online spec</th><th>Underspec</th><th>LOS</th><th>Offline</th><th>Dying Gasp</th><th>Invalid</th><th>Error ukur</th><th>Belum diukur</th></tr></thead><tbody>
+   <tr class="ffg-sa-row"><td><button class="ffg-detail-trigger ffg-scope-trigger" type="button" data-ffg-metric="active">BRANCH PALANGKARAYA</button></td>{% for key in ['active','new_ps','release_1_month','release_7_days','release_24h','online_spec','online_underspec','los','offline','dying_gasp','invalid_null','measure_error','unmeasured'] %}<td>{% if dashboard.summary[key] %}<button class="ffg-detail-trigger ffg-count" type="button" data-ffg-metric="{{ key }}">{{ dashboard.summary[key] }}</button>{% else %}<span class="ffg-zero">0</span>{% endif %}</td>{% endfor %}</tr>
    {% for sa in dashboard.hierarchy or [] %}
-   <tr class="ffg-sa-row"><td><button class="ffg-detail-trigger ffg-scope-trigger" type="button" data-ffg-metric="active" data-ffg-service-area="{{ sa.service_area }}">{{ sa.service_area }}</button></td>{% for key in ['active','new_ps','release_1_month','release_7_days','release_24h','online_spec','online_underspec','los','unmeasured'] %}<td>{% if sa[key] %}<button class="ffg-detail-trigger ffg-count" type="button" data-ffg-metric="{{ key }}" data-ffg-service-area="{{ sa.service_area }}">{{ sa[key] }}</button>{% else %}<span class="ffg-zero">0</span>{% endif %}</td>{% endfor %}</tr>
+   <tr class="ffg-sa-row"><td><button class="ffg-detail-trigger ffg-scope-trigger" type="button" data-ffg-metric="active" data-ffg-service-area="{{ sa.service_area }}">{{ sa.service_area }}</button></td>{% for key in ['active','new_ps','release_1_month','release_7_days','release_24h','online_spec','online_underspec','los','offline','dying_gasp','invalid_null','measure_error','unmeasured'] %}<td>{% if sa[key] %}<button class="ffg-detail-trigger ffg-count" type="button" data-ffg-metric="{{ key }}" data-ffg-service-area="{{ sa.service_area }}">{{ sa[key] }}</button>{% else %}<span class="ffg-zero">0</span>{% endif %}</td>{% endfor %}</tr>
    {% endfor %}
   </tbody></table></div>
  </section>
@@ -53,6 +65,25 @@
 </div>
 <script>
 (() => {
+ const measureEndpoint = {{ url_for('enqueue_ffg_warranty_measurement')|tojson }};
+ const measureMessage = document.getElementById('ffg-worker-message');
+ const measureButtons = [document.getElementById('ffg-measure-pending'), document.getElementById('ffg-measure-all')];
+ const enqueueMeasurement = async (mode) => {
+  measureButtons.forEach((button) => { if (button) button.disabled = true; });
+  measureMessage.textContent = 'Membuat antrean pengukuran...';
+  try {
+   const response = await fetch(measureEndpoint, { method: 'POST', headers: { 'Content-Type': 'application/json', Accept: 'application/json' }, body: JSON.stringify({ mode, date: {{ selected_date_value|tojson }} }) });
+   const payload = await response.json();
+   if (!response.ok || !payload.ok) throw new Error(payload.error || `HTTP ${response.status}`);
+   measureMessage.textContent = `${payload.candidate_count || 0} nomor masuk ${payload.batch_count || 0} batch. Worker lokal akan mengambil antrean.`;
+   window.setTimeout(() => window.location.reload(), 1500);
+  } catch (error) {
+   measureMessage.textContent = `Gagal membuat antrean: ${error.message}`;
+   measureButtons.forEach((button) => { if (button) button.disabled = false; });
+  }
+ };
+ document.getElementById('ffg-measure-pending')?.addEventListener('click', () => enqueueMeasurement('unmeasured'));
+ document.getElementById('ffg-measure-all')?.addEventListener('click', () => { if (window.confirm('Ukur ulang seluruh nomor FFG aktif untuk tanggal ini?')) enqueueMeasurement('all'); });
  const modal = document.getElementById('ffg-detail-modal');
  const modalCard = modal && modal.querySelector('.ffg-modal-card');
  const closeButton = document.getElementById('ffg-modal-close');
@@ -71,7 +102,8 @@
   active: 'Garansi aktif', new_ps: 'Baru PS', release_1_month: 'Rilis <1 bulan',
   release_7_days: 'Rilis ≤7 hari', release_24h: 'Rilis <24 jam',
   online_spec: 'Online spec', online_underspec: 'Online underspec',
-  los: 'LOS', unmeasured: 'Belum diukur'
+  los: 'LOS', offline: 'Offline', dying_gasp: 'Dying Gasp', invalid_null: 'Invalid / null',
+  measure_error: 'Error ukur', unmeasured: 'Belum diukur'
  };
  let detailState = { page: 1, pageCount: 1, metric: 'active', serviceArea: '', sto: '' };
 
