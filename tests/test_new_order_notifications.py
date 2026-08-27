@@ -63,6 +63,7 @@ class NewOrderNotificationTests(unittest.TestCase):
                 "booking_date_display": "26/08/2026 15:00 WIB",
                 "customer_name": "PELANGGAN",
                 "customer_address": "ALAMAT",
+                "description": "Pull Drop Core",
             },
         )
 
@@ -73,6 +74,7 @@ class NewOrderNotificationTests(unittest.TestCase):
         self.assertIn("LOKASI PEKERJAAN", message)
         self.assertIn("DATA PELANGGAN", message)
         self.assertIn("DETAIL PEKERJAAN", message)
+        self.assertIn("Description   : Pull Drop Core", message)
         self.assertEqual(message.count("<pre>"), 4)
         self.assertIn("WONUM         : WO-STARTWORK", message)
 

@@ -267,15 +267,26 @@ class WorkOrderDispatchReconciliationTests(unittest.TestCase):
                     "LONGITUDE_INS": "113.92061614990234",
                     "DESC_TASK": "Pull Drop Core",
                 },
-                "bima_raw": {"OSS Order ID": "121096936_602"},
+                "bima_raw": {
+                    "OSS Order ID": "121096936_602",
+                    "Description": "Testing Service Broadband",
+                },
             }
         )
 
         self.assertEqual(enriched["homepass_id"], "-")
         self.assertEqual(enriched["oss_order_id"], "121096936_602")
         self.assertEqual(enriched["coordinates"], "-2.260222435, 113.920616150")
+        self.assertEqual(enriched["description"], "Testing Service Broadband")
         self.assertEqual(enriched["activity"], "Pull Drop Core")
         self.assertTrue(enriched["maps_url"].endswith("-2.260222435,113.920616150"))
+
+    def test_work_order_description_falls_back_to_kpro_desc_task(self):
+        enriched = postgres_store._enrich_work_order_presentation(
+            {"bima_raw": {}, "kpro_raw": {"DESC_TASK": "Pull Drop Core"}}
+        )
+
+        self.assertEqual(enriched["description"], "Pull Drop Core")
 
     def test_assignment_query_prioritizes_odc_area_mapping_and_telegram_username(self):
         source = inspect.getsource(postgres_store.get_work_order_assignment)

@@ -6328,6 +6328,15 @@ def _enrich_work_order_presentation(order: dict[str, Any]) -> dict[str, Any]:
         _work_order_raw_value(kpro_raw, "HOMEPASSID", "HOMEPASS ID", "HOME PASS ID"),
         "HOMEPASSID",
     ) or "-"
+    order["description"] = (
+        _valid_work_order_text(
+            _work_order_raw_value(bima_raw, "Description", "DESCRIPTION")
+        )
+        or _valid_work_order_text(
+            _work_order_raw_value(kpro_raw, "DESC_TASK", "DESCRIPTION", "ACTIVITY")
+        )
+        or "-"
+    )
     order["activity"] = _valid_work_order_text(
         _work_order_raw_value(kpro_raw, "DESC_TASK", "DESCRIPTION", "ACTIVITY")
     ) or "-"

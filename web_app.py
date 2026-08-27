@@ -1264,6 +1264,7 @@ def build_work_order_assignment_message(assignment: dict[str, Any]) -> str:
             ("CRM Type", assignment.get("crm_type") or "-"),
             ("Product", assignment.get("product") or "-"),
             ("Paket", assignment.get("package_name") or "-"),
+            ("Description", assignment.get("description") or "-"),
             ("Aktivitas", assignment.get("activity") or "-"),
         ]),
     ])

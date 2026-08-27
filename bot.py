@@ -19627,6 +19627,7 @@ def build_full_work_order_lines(order: dict[str, Any], canonical_ao: str = "") -
                     ("CRM Type", _work_order_value(order, "crm_type")),
                     ("Product", _work_order_value(order, "product")),
                     ("Paket", _work_order_value(order, "package_name")),
+                    ("Description", _work_order_value(order, "description")),
                     ("Aktivitas", _work_order_value(order, "activity")),
                 ]
             ),
