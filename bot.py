@@ -19642,21 +19642,33 @@ def build_new_order_admin_message(
     lines = ["🆕 <b>ORDER BARU · STARTWORK</b>", "", *build_full_work_order_lines(order, canonical_ao)]
     if notification.get("assignment_id"):
         username = str(notification.get("main_technician_username") or "").strip().lstrip("@")
+        partner_username = str(notification.get("partner_technician_username") or "").strip().lstrip("@")
+        assignment_rows = [
+            ("Teknisi", str(notification.get("main_technician_name") or "-")),
+            ("NIK", str(notification.get("main_technician_nik") or "-")),
+        ]
+        if notification.get("partner_technician_name"):
+            assignment_rows.extend(
+                [
+                    ("Partner", str(notification.get("partner_technician_name") or "-")),
+                    ("NIK Partner", str(notification.get("partner_technician_nik") or "-")),
+                ]
+            )
+        assignment_rows.append(
+            ("Oleh", str(notification.get("assigned_by_name") or notification.get("assigned_by") or "-"))
+        )
         lines.extend(
             [
                 "",
                 "✅ <b>SUDAH DI-ASSIGN</b>",
-                _work_order_monotype_block(
-                    [
-                        ("Teknisi", str(notification.get("main_technician_name") or "-")),
-                        ("NIK", str(notification.get("main_technician_nik") or "-")),
-                        ("Oleh", str(notification.get("assigned_by_name") or notification.get("assigned_by") or "-")),
-                    ],
-                    width=8,
-                ),
+                _work_order_monotype_block(assignment_rows, width=11),
             ]
         )
         lines.append(f"Telegram : @{escape(username)}" if username else "Telegram : -")
+        if notification.get("partner_technician_name"):
+            lines.append(
+                f"Partner  : @{escape(partner_username)}" if partner_username else "Partner  : -"
+            )
     else:
         lines.extend(["", "Klik <b>Assign Teknisi</b> untuk meneruskan order."])
     return "\n".join(lines)
@@ -19664,21 +19676,32 @@ def build_new_order_admin_message(
 
 def build_bot_assignment_message(assignment: dict[str, Any]) -> str:
     username = str(assignment.get("main_technician_username") or "").strip().lstrip("@")
+    partner_username = str(assignment.get("partner_technician_username") or "").strip().lstrip("@")
+    technician_rows = [
+        ("Nama", str(assignment.get("main_technician_name") or "-")),
+        ("NIK", str(assignment.get("main_technician_nik") or "-")),
+    ]
+    if assignment.get("partner_technician_name"):
+        technician_rows.extend(
+            [
+                ("Partner", str(assignment.get("partner_technician_name") or "-")),
+                ("NIK Partner", str(assignment.get("partner_technician_nik") or "-")),
+            ]
+        )
     lines = [
         "🆕 <b>WO BARU DITUGASKAN</b>",
         "",
         "👷 <b>TEKNISI</b>",
-        _work_order_monotype_block(
-            [
-                ("Nama", str(assignment.get("main_technician_name") or "-")),
-                ("NIK", str(assignment.get("main_technician_nik") or "-")),
-            ],
-            width=8,
-        ),
+        _work_order_monotype_block(technician_rows, width=11),
         f"Telegram : @{escape(username)}" if username else "Telegram : -",
         "",
         *build_full_work_order_lines(assignment),
     ]
+    if assignment.get("partner_technician_name"):
+        lines.insert(
+            5,
+            f"Partner  : @{escape(partner_username)}" if partner_username else "Partner  : -",
+        )
     lines.extend(["", "Silakan terima pekerjaan dan perbarui progres melalui tombol di bawah."])
     return "\n".join(lines)
 
@@ -20244,8 +20267,14 @@ def filter_work_order_assignment_technicians(
 
 
 def build_work_order_technician_picker(
-    notification_id: int, technicians: list[dict[str, Any]], page: int
+    notification_id: int,
+    technicians: list[dict[str, Any]],
+    page: int,
+    *,
+    selection_mode: str = "main",
 ) -> InlineKeyboardMarkup:
+    partner_mode = selection_mode == "partner"
+    select_callback = "wo:newpartner" if partner_mode else "wo:newtech"
     page_count = max(1, (len(technicians) + WORK_ORDER_TECHNICIAN_PAGE_SIZE - 1) // WORK_ORDER_TECHNICIAN_PAGE_SIZE)
     safe_page = max(0, min(int(page), page_count - 1))
     start = safe_page * WORK_ORDER_TECHNICIAN_PAGE_SIZE
@@ -20253,10 +20282,15 @@ def build_work_order_technician_picker(
     rows = [
         [InlineKeyboardButton(
             f"{str(item.get('full_name') or '-')[:30]} · {item.get('nik') or '-'}",
-            callback_data=f"wo:newtech:{int(notification_id)}:{int(item['id'])}",
+            callback_data=f"{select_callback}:{int(notification_id)}:{int(item['id'])}",
         )]
         for item in current
     ]
+    if partner_mode and safe_page == 0:
+        rows.insert(
+            0,
+            [InlineKeyboardButton("👤 Solo · tanpa partner", callback_data=f"wo:newpartner:{notification_id}:0")],
+        )
     navigation: list[InlineKeyboardButton] = []
     if safe_page > 0:
         navigation.append(InlineKeyboardButton("◀️", callback_data=f"wo:newpage:{notification_id}:{safe_page - 1}"))
@@ -20283,9 +20317,12 @@ async def work_order_admin_assign_page(update: Update, context: ContextTypes.DEF
     technicians = await asyncio.to_thread(postgres_store.fetch_active_technicians)
     candidate_ids = {int(value) for value in pending.get("picker_candidate_ids") or []}
     candidates = [item for item in technicians if int(item.get("id") or 0) in candidate_ids]
+    selection_mode = str(pending.get("selection_mode") or "main")
     await query.answer()
     await query.edit_message_reply_markup(
-        reply_markup=build_work_order_technician_picker(int(parts[2]), candidates, int(parts[3]))
+        reply_markup=build_work_order_technician_picker(
+            int(parts[2]), candidates, int(parts[3]), selection_mode=selection_mode
+        )
     )
     return STATE_WO_ADMIN_ASSIGN_SEARCH
 
@@ -20323,9 +20360,11 @@ async def work_order_admin_assign_search(update: Update, context: ContextTypes.D
     search = normalize_text(str(update.message.text or "")).upper()
     technicians = await asyncio.to_thread(postgres_store.fetch_active_technicians)
     candidate_ids = {int(value) for value in pending.get("candidate_ids") or []}
+    selected_main_id = int(pending.get("selected_main_technician_id") or 0)
     matches = [
         item for item in technicians
         if int(item.get("id") or 0) in candidate_ids
+        and int(item.get("id") or 0) != selected_main_id
         and (
             search in normalize_text(str(item.get("full_name") or "")).upper()
             or search in normalize_text(str(item.get("nik") or "")).upper()
@@ -20338,10 +20377,17 @@ async def work_order_admin_assign_search(update: Update, context: ContextTypes.D
     keyboard = InlineKeyboardMarkup(
         [[InlineKeyboardButton(
             f"{str(item.get('full_name') or '-')[:32]} · {item.get('nik') or '-'}",
-            callback_data=f"wo:newtech:{int(notification_id)}:{int(item['id'])}",
+            callback_data=(
+                f"wo:newpartner:{int(notification_id)}:{int(item['id'])}"
+                if pending.get("selection_mode") == "partner"
+                else f"wo:newtech:{int(notification_id)}:{int(item['id'])}"
+            ),
         )] for item in matches]
     )
-    await update.message.reply_text("Pilih teknisi:", reply_markup=keyboard)
+    await update.message.reply_text(
+        "Pilih partner / pendamping:" if pending.get("selection_mode") == "partner" else "Pilih teknisi:",
+        reply_markup=keyboard,
+    )
     return STATE_WO_ADMIN_ASSIGN_SEARCH
 
 
@@ -20352,7 +20398,7 @@ async def work_order_admin_assign_select(update: Update, context: ContextTypes.D
     if not is_work_order_admin_user(update):
         await query.answer("Anda bukan admin assignment order", show_alert=True)
         return ConversationHandler.END
-    await query.answer("Memproses assignment...")
+    await query.answer("Teknisi utama dipilih")
     parts = str(query.data or "").split(":")
     if len(parts) != 4 or not parts[2].isdigit() or not parts[3].isdigit():
         return ConversationHandler.END
@@ -20395,32 +20441,147 @@ async def work_order_admin_assign_select(update: Update, context: ContextTypes.D
                 + "\n".join(f"❌ {field}" for field in completeness["missing_fields"])
             )
             return ConversationHandler.END
+    technicians = await asyncio.to_thread(postgres_store.fetch_active_technicians)
+    main_technician = next(
+        (item for item in technicians if int(item.get("id") or 0) == technician_id), None
+    )
+    if not main_technician:
+        await query.message.reply_text("❌ Teknisi utama tidak lagi tersedia atau sudah nonaktif.")
+        return ConversationHandler.END
+    picker_ids = {int(value) for value in pending.get("picker_candidate_ids") or []}
+    partner_candidates = [
+        item for item in technicians
+        if int(item.get("id") or 0) in picker_ids and int(item.get("id") or 0) != technician_id
+    ]
+    if not partner_candidates:
+        partner_candidates = [
+            item for item in technicians
+            if int(item.get("id") or 0) in candidate_ids and int(item.get("id") or 0) != technician_id
+        ]
+    pending["selected_main_technician_id"] = technician_id
+    pending["selection_mode"] = "partner"
+    pending["picker_candidate_ids"] = [int(item["id"]) for item in partner_candidates]
+    context.user_data["pending_new_order_assignment"] = pending
+    await query.message.reply_text(
+        "👥 <b>PILIH PARTNER / PENDAMPING</b>\n"
+        f"Teknisi utama: <b>{escape(str(main_technician.get('full_name') or '-'))}</b> "
+        f"· {escape(str(main_technician.get('nik') or '-'))}\n"
+        "Pilih partner, cari seluruh teknisi aktif Branch, atau gunakan <b>Solo</b>.",
+        parse_mode="HTML",
+        reply_markup=build_work_order_technician_picker(
+            notification_id, partner_candidates, 0, selection_mode="partner"
+        ),
+    )
+    return STATE_WO_ADMIN_ASSIGN_SEARCH
+
+
+async def work_order_admin_assign_partner_select(
+    update: Update, context: ContextTypes.DEFAULT_TYPE
+) -> int:
+    query = update.callback_query
+    if query is None:
+        return ConversationHandler.END
+    if not is_work_order_admin_user(update):
+        await query.answer("Anda bukan admin assignment order", show_alert=True)
+        return ConversationHandler.END
+    parts = str(query.data or "").split(":")
+    if len(parts) != 4 or not parts[2].isdigit() or not parts[3].isdigit():
+        await query.answer("Pilihan partner tidak valid", show_alert=True)
+        return ConversationHandler.END
+    notification_id, partner_technician_id = int(parts[2]), int(parts[3])
+    pending = context.user_data.get("pending_new_order_assignment") or {}
+    technician_id = int(pending.get("selected_main_technician_id") or 0)
+    candidate_ids = {int(value) for value in pending.get("candidate_ids") or []}
+    if (
+        notification_id != int(pending.get("notification_id") or 0)
+        or not technician_id
+        or technician_id not in candidate_ids
+        or (partner_technician_id and partner_technician_id not in candidate_ids)
+        or partner_technician_id == technician_id
+    ):
+        await query.answer("Sesi atau pilihan partner tidak valid", show_alert=True)
+        return ConversationHandler.END
+    await query.answer("Memproses assignment...")
+    notification = await asyncio.to_thread(
+        postgres_store.get_work_order_new_notification, notification_id
+    )
+    order = (
+        await asyncio.to_thread(
+            postgres_store.get_work_order_detail, int(notification["work_order_id"])
+        )
+        if notification
+        else None
+    )
+    if not notification or not order:
+        await query.message.reply_text("❌ Detail notifikasi order tidak ditemukan.")
+        return ConversationHandler.END
+    if is_ao_indihome_create_order(notification, order):
+        completeness = evaluate_ao_indihome_create_completeness(order)
+        if not completeness["complete"]:
+            await asyncio.to_thread(
+                postgres_store.wait_for_work_order_notification_data,
+                notification_id,
+                missing_fields=completeness["missing_fields"],
+                completeness_snapshot={
+                    "complete": False,
+                    "checks": completeness["checks"],
+                    "checked_at": datetime.now(LOCAL_TIMEZONE).isoformat(),
+                    "blocked_at": "assignment_partner_select",
+                },
+            )
+            context.user_data.pop("pending_new_order_assignment", None)
+            await query.message.reply_text(
+                "⛔ Assignment dibatalkan karena data order belum lengkap:\n"
+                + "\n".join(f"❌ {field}" for field in completeness["missing_fields"])
+            )
+            return ConversationHandler.END
     actor_name = update.effective_user.full_name if update.effective_user else "BOT ADMIN"
     try:
         result = await asyncio.to_thread(
             postgres_store.assign_work_order_notification,
             notification_id, technician_id=technician_id,
+            partner_technician_id=partner_technician_id or None,
             assigned_by_chat_id=str(update.effective_user.id if update.effective_user else ""),
             assigned_by_name=actor_name,
         )
         assignment = result.get("assignment") or {}
-        tech_sent = False
-        tech_error = ""
+        sent_names: list[str] = []
+        tech_errors: list[str] = []
         if not result.get("already_assigned"):
-            tech_chat_id = str(assignment.get("main_technician_chat_id") or "").strip()
-            if tech_chat_id:
+            recipients = [
+                (
+                    str(assignment.get("main_technician_name") or "Teknisi utama"),
+                    str(assignment.get("main_technician_chat_id") or "").strip(),
+                )
+            ]
+            if assignment.get("partner_technician_name"):
+                recipients.append(
+                    (
+                        str(assignment.get("partner_technician_name") or "Partner"),
+                        str(assignment.get("partner_technician_chat_id") or "").strip(),
+                    )
+                )
+            seen_chat_ids: set[str] = set()
+            for recipient_name, tech_chat_id in recipients:
+                if not tech_chat_id:
+                    tech_errors.append(f"{recipient_name}: Chat ID belum tersedia")
+                    continue
+                if tech_chat_id in seen_chat_ids:
+                    continue
+                seen_chat_ids.add(tech_chat_id)
                 try:
                     await context.bot.send_message(
                         chat_id=tech_chat_id, text=build_bot_assignment_message(assignment),
                         parse_mode="HTML", reply_markup=build_bot_assignment_keyboard(int(assignment["id"])),
                         disable_web_page_preview=True,
                     )
-                    await asyncio.to_thread(postgres_store.mark_work_order_assignment_sent, int(assignment["id"]))
-                    tech_sent = True
+                    sent_names.append(recipient_name)
                 except Exception as exc:
-                    tech_error = str(exc)[:180]
-            else:
-                tech_error = "Chat ID teknisi belum tersedia"
+                    tech_errors.append(f"{recipient_name}: {str(exc)[:120]}")
+            if sent_names:
+                await asyncio.to_thread(
+                    postgres_store.mark_work_order_assignment_sent, int(assignment["id"])
+                )
         await update_new_order_admin_messages(context.bot, notification_id)
         group_sent, group_detail = await send_assigned_order_to_group(context, notification_id)
         context.user_data.pop("pending_new_order_assignment", None)
@@ -20437,14 +20598,21 @@ async def work_order_admin_assign_select(update: Update, context: ContextTypes.D
                 f"ℹ️ Order sudah lebih dahulu di-assign ke {assignment.get('main_technician_name') or '-'}; tidak ditimpa."
                 f"{group_note}"
             )
-        elif tech_sent:
+        elif sent_names and not tech_errors:
+            partner_note = (
+                f" + partner {assignment.get('partner_technician_name')} ({assignment.get('partner_technician_nik') or '-'})"
+                if assignment.get("partner_technician_name")
+                else " · Solo"
+            )
             await query.message.reply_text(
-                f"✅ Order di-assign dan dikirim ke {assignment.get('main_technician_name') or '-'} ({assignment.get('main_technician_nik') or '-'})."
+                f"✅ Order di-assign dan dikirim ke {assignment.get('main_technician_name') or '-'} ({assignment.get('main_technician_nik') or '-'})"
+                f"{partner_note}."
                 f"{group_note}"
             )
         else:
             await query.message.reply_text(
-                f"⚠️ Assignment tersimpan ke {assignment.get('main_technician_name') or '-'}, tetapi Telegram teknisi gagal: {tech_error}."
+                f"⚠️ Assignment tersimpan ke {assignment.get('main_technician_name') or '-'}, "
+                f"tetapi pengiriman Telegram belum lengkap: {'; '.join(tech_errors) or 'tidak ada penerima yang berhasil'} ."
                 f"{group_note}"
             )
     except Exception as exc:
@@ -21075,6 +21243,7 @@ def main() -> None:
         states={
             STATE_WO_ADMIN_ASSIGN_SEARCH: [
                 CallbackQueryHandler(work_order_admin_assign_select, pattern=r"^wo:newtech:\d+:\d+$"),
+                CallbackQueryHandler(work_order_admin_assign_partner_select, pattern=r"^wo:newpartner:\d+:\d+$"),
                 CallbackQueryHandler(work_order_admin_assign_page, pattern=r"^wo:newpage:\d+:\d+$"),
                 CallbackQueryHandler(work_order_admin_assign_search_prompt, pattern=r"^wo:newsearch:\d+$"),
                 CallbackQueryHandler(work_order_admin_assign_noop, pattern=r"^wo:newnoop$"),

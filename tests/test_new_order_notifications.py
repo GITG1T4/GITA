@@ -218,7 +218,7 @@ class NewOrderNotificationTests(unittest.TestCase):
 
     def test_group_delivery_only_happens_after_admin_assignment(self):
         discovery_source = inspect.getsource(bot.send_new_work_order_notifications)
-        assignment_source = inspect.getsource(bot.work_order_admin_assign_select)
+        assignment_source = inspect.getsource(bot.work_order_admin_assign_partner_select)
         group_source = inspect.getsource(bot.send_assigned_order_to_group)
 
         self.assertNotIn('destinations.append(("GROUP_TOPIC"', discovery_source)
@@ -241,22 +241,29 @@ class NewOrderNotificationTests(unittest.TestCase):
                 "main_technician_name": "BOBI PRATAMA",
                 "main_technician_nik": "25020199",
                 "main_technician_username": "bobipratama",
+                "partner_technician_name": "DODI SETIAWAN",
+                "partner_technician_nik": "26020248",
+                "partner_technician_username": "Dodisetwan",
                 "assigned_by_name": "ADMIN",
             },
             {"wonum": "WO-1"},
         )
         self.assertIn("Telegram : @bobipratama", message)
-        self.assertIn("<pre>Teknisi : BOBI PRATAMA", message)
+        self.assertIn("Partner  : @Dodisetwan", message)
+        self.assertIn("Partner    : DODI SETIAWAN", message)
+        self.assertIn("<pre>Teknisi    : BOBI PRATAMA", message)
 
     def test_assignment_and_group_revalidate_completeness(self):
         start_source = inspect.getsource(bot.work_order_admin_assign_start)
         select_source = inspect.getsource(bot.work_order_admin_assign_select)
+        partner_source = inspect.getsource(bot.work_order_admin_assign_partner_select)
         group_source = inspect.getsource(bot.send_assigned_order_to_group)
 
-        for source in (start_source, select_source, group_source):
+        for source in (start_source, select_source, partner_source, group_source):
             self.assertIn("evaluate_ao_indihome_create_completeness", source)
         self.assertIn("assignment_start", start_source)
         self.assertIn("assignment_select", select_source)
+        self.assertIn("assignment_partner_select", partner_source)
 
     def test_kpro_snapshot_duplicate_keys_keep_last_row(self):
         rows = [
@@ -271,7 +278,29 @@ class NewOrderNotificationTests(unittest.TestCase):
     def test_notification_query_loads_assigned_technician_username(self):
         source = inspect.getsource(postgres_store.get_work_order_new_notification)
         self.assertIn("main_technician_username", source)
+        self.assertIn("partner_technician_username", source)
         self.assertIn("technicians tech", source)
+
+    def test_partner_picker_offers_solo_and_partner_callbacks(self):
+        keyboard = bot.build_work_order_technician_picker(
+            7,
+            [{"id": 2, "full_name": "PARTNER DUA", "nik": "222"}],
+            0,
+            selection_mode="partner",
+        )
+        buttons = [button for row in keyboard.inline_keyboard for button in row]
+        self.assertEqual(buttons[0].text, "👤 Solo · tanpa partner")
+        self.assertEqual(buttons[0].callback_data, "wo:newpartner:7:0")
+        self.assertTrue(any(button.callback_data == "wo:newpartner:7:2" for button in buttons))
+
+    def test_bot_assignment_supports_partner_and_notifies_both(self):
+        store_source = inspect.getsource(postgres_store.assign_work_order_notification)
+        select_source = inspect.getsource(bot.work_order_admin_assign_partner_select)
+
+        self.assertIn("partner_technician_id", store_source)
+        self.assertIn("partner_technician_name", store_source)
+        self.assertIn("partner_technician_chat_id", store_source)
+        self.assertIn('assignment.get("partner_technician_chat_id")', select_source)
 
 
 if __name__ == "__main__":

@@ -6900,11 +6900,14 @@ def get_work_order_new_notification(notification_id: int) -> dict[str, Any] | No
                 sql.SQL(
                     """
                     select n.*, a.main_technician_name, a.main_technician_nik,
+                           a.partner_technician_name, a.partner_technician_nik,
                            tech.telegram_username as main_technician_username,
+                           partner_tech.telegram_username as partner_technician_username,
                            a.status as assignment_status, a.assigned_by
                     from {schema}.work_order_new_notifications n
                     left join {schema}.work_order_assignments a on a.id = n.assignment_id
                     left join {schema}.technicians tech on tech.id = a.main_technician_id
+                    left join {schema}.technicians partner_tech on partner_tech.id = a.partner_technician_id
                     where n.id = %s limit 1
                     """
                 ).format(schema=sql.Identifier(schema)),
@@ -7583,6 +7586,7 @@ def assign_work_order_notification(
     notification_id: int,
     *,
     technician_id: int,
+    partner_technician_id: int | None = None,
     assigned_by_chat_id: str,
     assigned_by_name: str,
 ) -> dict[str, Any]:
@@ -7638,23 +7642,47 @@ def assign_work_order_notification(
                     if not tech_row:
                         raise ValueError("Teknisi tidak ditemukan atau tidak aktif")
                     technician = dict(zip([desc.name for desc in cur.description], tech_row))
+                    partner: dict[str, Any] | None = None
+                    if partner_technician_id:
+                        if int(partner_technician_id) == int(technician_id):
+                            raise ValueError("Partner tidak boleh sama dengan teknisi utama")
+                        cur.execute(
+                            sql.SQL(
+                                """
+                                select id, nik, full_name, telegram_chat_id, chat_id, telegram_user_id
+                                from {}.technicians
+                                where id = %s and active is true and archived_at is null limit 1
+                                """
+                            ).format(sql.Identifier(schema)),
+                            (int(partner_technician_id),),
+                        )
+                        partner_row = cur.fetchone()
+                        if not partner_row:
+                            raise ValueError("Partner tidak ditemukan atau tidak aktif")
+                        partner = dict(zip([desc.name for desc in cur.description], partner_row))
                     actor = str(assigned_by_name or assigned_by_chat_id or "BOT ADMIN").strip()
                     cur.execute(
                         sql.SQL(
                             """
                             insert into {}.work_order_assignments (
-                                work_order_id, main_technician_id, main_technician_name,
+                                work_order_id, main_technician_id, partner_technician_id,
+                                main_technician_name,
                                 main_technician_nik, main_technician_chat_id, assigned_by,
+                                partner_technician_name, partner_technician_nik, partner_technician_chat_id,
                                 priority, status, active
-                            ) values (%s,%s,%s,%s,%s,%s,'NORMAL','ASSIGNED',true)
+                            ) values (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,'NORMAL','ASSIGNED',true)
                             returning id
                             """
                         ).format(sql.Identifier(schema)),
                         (
                             int(notification["work_order_id"]), int(technician["id"]),
+                            int(partner["id"]) if partner else None,
                             technician.get("full_name"), technician.get("nik"),
                             technician.get("telegram_chat_id") or technician.get("chat_id") or technician.get("telegram_user_id"),
                             actor,
+                            partner.get("full_name") if partner else None,
+                            partner.get("nik") if partner else None,
+                            (partner.get("telegram_chat_id") or partner.get("chat_id") or partner.get("telegram_user_id")) if partner else None,
                         ),
                     )
                     assignment_id = int(cur.fetchone()[0])
@@ -7675,7 +7703,11 @@ def assign_work_order_notification(
                         (
                             int(notification["work_order_id"]), assignment_id, actor,
                             f"Assigned from new-order notification to {technician.get('full_name') or '-'}",
-                            _json_dump({"source": "telegram_new_order", "notification_id": int(notification_id)}),
+                            _json_dump({
+                                "source": "telegram_new_order",
+                                "notification_id": int(notification_id),
+                                "partner": partner.get("full_name") if partner else None,
+                            }),
                         ),
                     )
 
