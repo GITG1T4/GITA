@@ -4448,6 +4448,8 @@ def bima_kpro_report_page() -> str:
     reporting_periods = postgres_store.list_reporting_periods() if postgres_store else []
     latest_runs = postgres_store.fetch_latest_integration_runs() if postgres_store else {}
     successful_runs = postgres_store.fetch_integration_runs(status="SUCCESS", limit=200) if postgres_store else []
+    bima_cycle_runs = postgres_store.fetch_integration_runs(integration="BIMA_AUTO_CYCLE", limit=20) if postgres_store else []
+    kpro_jobs = postgres_store.fetch_latest_integration_jobs([bot.KPRO_REMOTE_WORKER_JOB_TYPE], limit=20) if postgres_store else []
 
     def latest_run_text(names: tuple[str, ...]) -> str:
         accepted = set(names)
@@ -4465,6 +4467,44 @@ def bima_kpro_report_page() -> str:
         run_time = latest.get("run_time")
         return run_time.strftime("%d/%m/%Y %H:%M") if run_time else "Belum ada"
 
+    latest_bima_cycle = bima_cycle_runs[0] if bima_cycle_runs else {}
+    latest_kpro_job = next(
+        (
+            job for job in kpro_jobs
+            if isinstance(job.get("payload"), dict) and job["payload"].get("sync_cycle_id")
+        ),
+        {},
+    )
+    bima_raw = latest_bima_cycle.get("raw") if isinstance(latest_bima_cycle.get("raw"), dict) else {}
+    kpro_payload = latest_kpro_job.get("payload") if isinstance(latest_kpro_job.get("payload"), dict) else {}
+    bima_cycle_id = str(bima_raw.get("sync_cycle_id") or "")
+    kpro_cycle_id = str(kpro_payload.get("sync_cycle_id") or "")
+    bima_cycle_status = str(latest_bima_cycle.get("status") or "UNKNOWN").upper()
+    kpro_cycle_status = str(latest_kpro_job.get("status") or "UNKNOWN").upper()
+    now = datetime.now(bot.LOCAL_TIMEZONE)
+
+    def age_minutes(value: Any) -> int | None:
+        if not isinstance(value, datetime):
+            return None
+        if value.tzinfo is None:
+            value = value.replace(tzinfo=bot.LOCAL_TIMEZONE)
+        return max(0, int((now - value.astimezone(bot.LOCAL_TIMEZONE)).total_seconds() // 60))
+
+    bima_age = age_minutes(latest_bima_cycle.get("run_time"))
+    kpro_age = age_minutes(latest_kpro_job.get("completed_at") or latest_kpro_job.get("updated_at"))
+    if bima_age is not None and bima_age > 40 and bima_cycle_status == "SUCCESS":
+        bima_cycle_status = "STALE"
+    if kpro_age is not None and kpro_age > 40 and kpro_cycle_status == "SUCCESS":
+        kpro_cycle_status = "STALE"
+    if bima_cycle_id and bima_cycle_id == kpro_cycle_id and bima_cycle_status == "SUCCESS" and kpro_cycle_status == "SUCCESS":
+        combined_sync_status = "SYNCED"
+    elif bima_cycle_status == "RUNNING" or kpro_cycle_status in {"PENDING", "RUNNING"}:
+        combined_sync_status = "PROCESSING"
+    elif bima_cycle_status in {"ERROR", "SKIPPED", "STALE"} or kpro_cycle_status in {"ERROR", "STALE"}:
+        combined_sync_status = "FAILED" if bima_cycle_status == "ERROR" and kpro_cycle_status == "ERROR" else "PARTIAL"
+    else:
+        combined_sync_status = "UNKNOWN"
+
     return render_template(
         "bima_kpro_report.html",
         **page,
@@ -4480,6 +4520,16 @@ def bima_kpro_report_page() -> str:
         kpro_last_update=latest_run_text(
             ("KPRO", "KPRO_DOWNLOAD", "KPRO_ENDSTATE", "KPRO_ENDSTATED", "KPRO_FULFILLMENT_ENDSTATE", "AUTO_KPRO_UPDATE")
         ),
+        auto_chain_enabled=bot.BIMA_KPRO_AUTO_CHAIN_ENABLED,
+        sync_health={
+            "combined": combined_sync_status,
+            "cycle_id": bima_cycle_id or kpro_cycle_id or "-",
+            "bima_status": bima_cycle_status,
+            "kpro_status": kpro_cycle_status,
+            "bima_age": bima_age,
+            "kpro_age": kpro_age,
+            "kpro_error": str(latest_kpro_job.get("last_error") or ""),
+        },
     )
 
 

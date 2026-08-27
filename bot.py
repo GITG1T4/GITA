@@ -366,6 +366,7 @@ def mark_db_write_error(exc: Exception, label: str = "PostgreSQL ArenHost write"
 WFM_AUTO_DOWNLOAD_ENABLED = parse_env_bool("WFM_AUTO_DOWNLOAD_ENABLED", True)
 WFM_SESSION_KEEPALIVE_ENABLED = parse_env_bool("WFM_SESSION_KEEPALIVE_ENABLED", True)
 WFM_SESSION_KEEPALIVE_MINUTES = max(5, parse_env_int("WFM_SESSION_KEEPALIVE_MINUTES", 10))
+WFM_SYNC_TIMEOUT_SECONDS = max(120, parse_env_int("WFM_SYNC_TIMEOUT_SECONDS", 480))
 WFM_AUTO_DOWNLOAD_MINUTE = parse_env_int("WFM_AUTO_DOWNLOAD_MINUTE", 5)
 WFM_AUTO_DOWNLOAD_HOURS = parse_env_hour_tuple(
     "WFM_AUTO_DOWNLOAD_HOURS",
@@ -547,6 +548,7 @@ KPRO_ENDSTATED_BRANCH_DB_SYNC_FIRST_SECONDS = max(
 KPRO_GSHEET_CHUNK_SIZE = parse_env_int("KPRO_GSHEET_CHUNK_SIZE", 1000)
 KPRO_AUTO_UPDATE_ENABLED = parse_env_bool("KPRO_AUTO_UPDATE_ENABLED", True)
 KPRO_REMOTE_WORKER_ENABLED = parse_env_bool("KPRO_REMOTE_WORKER_ENABLED", False)
+BIMA_KPRO_AUTO_CHAIN_ENABLED = parse_env_bool("BIMA_KPRO_AUTO_CHAIN_ENABLED", True)
 KPRO_REMOTE_WORKER_JOB_TYPE = (
     os.getenv("KPRO_REMOTE_WORKER_JOB_TYPE", "KPRO_ENDSTATE").strip().upper() or "KPRO_ENDSTATE"
 )
@@ -5965,7 +5967,17 @@ async def run_wfm_download(
         stdout=asyncio.subprocess.PIPE,
         stderr=asyncio.subprocess.PIPE,
     )
-    stdout_bytes, stderr_bytes = await process.communicate()
+    try:
+        stdout_bytes, stderr_bytes = await asyncio.wait_for(
+            process.communicate(),
+            timeout=WFM_SYNC_TIMEOUT_SECONDS,
+        )
+    except asyncio.TimeoutError as exc:
+        process.kill()
+        await process.communicate()
+        raise RuntimeError(
+            f"Proses download WFM melewati batas {WFM_SYNC_TIMEOUT_SECONDS} detik dan dihentikan."
+        ) from exc
     stdout_text = stdout_bytes.decode("utf-8", errors="replace").strip()
     stderr_text = stderr_bytes.decode("utf-8", errors="replace").strip()
     combined_output = "\n".join(part for part in [stdout_text, stderr_text] if part).strip()
@@ -6104,6 +6116,10 @@ async def append_wfm_gsheet_status_to_caption(
     sync_line = build_wfm_gsheet_caption_line(sync_result, sync_error)
     if sync_line:
         caption = f"{caption}\n{sync_line}"
+    db_result = sync_result.get("db_result") if isinstance(sync_result, dict) else None
+    if isinstance(db_result, dict) and db_result.get("error"):
+        db_error = f"PostgreSQL ArenHost: {str(db_result['error'])[:500]}"
+        sync_error = f"{sync_error}; {db_error}" if sync_error else db_error
     return caption, sync_error
 
 
@@ -18821,6 +18837,40 @@ WFM_SYNC_LOCK = asyncio.Lock()
 BROWSER_AUTOMATION_LOCK = asyncio.Lock()
 
 
+def build_bima_kpro_sync_cycle_id(now: datetime | None = None) -> str:
+    target = now or datetime.now(LOCAL_TIMEZONE)
+    if target.tzinfo is None:
+        target = target.replace(tzinfo=LOCAL_TIMEZONE)
+    return target.astimezone(LOCAL_TIMEZONE).strftime("%Y%m%d-%H%M")
+
+
+async def record_bima_auto_cycle(
+    cycle_id: str,
+    *,
+    status: str,
+    detail: str,
+    file_name: str = "",
+) -> None:
+    if postgres_store is None or not postgres_store.is_write_enabled():
+        return
+    try:
+        await asyncio.to_thread(
+            postgres_store.insert_integration_run,
+            {
+                "run_key": f"BIMA_AUTO_CYCLE:{cycle_id}",
+                "integration": "BIMA_AUTO_CYCLE",
+                "command": "AUTO_CHAIN",
+                "status": status,
+                "detail": detail,
+                "file_name": file_name,
+                "source": "AUTO_WFM_SCHEDULER",
+                "sync_cycle_id": cycle_id,
+            },
+        )
+    except Exception:
+        logger.warning("Gagal mencatat status siklus BIMA %s", cycle_id, exc_info=True)
+
+
 async def _send_wfm_auto_download_unlocked(context: ContextTypes.DEFAULT_TYPE) -> None:
     target_chat_ids = build_wfm_target_chat_ids()
     if not target_chat_ids:
@@ -18829,10 +18879,21 @@ async def _send_wfm_auto_download_unlocked(context: ContextTypes.DEFAULT_TYPE) -
     # Scheduled sync only refreshes data. Telegram capture has one dedicated
     # two-hour scheduler to prevent duplicate reports from WFM, KPRO and watcher.
     capture_report = context.job is None
+    cycle_id = build_bima_kpro_sync_cycle_id()
+    bima_status = "ERROR"
+    cycle_detail = "Sinkronisasi BIMA belum dijalankan"
+    cycle_file_name = ""
+    await record_bima_auto_cycle(
+        cycle_id,
+        status="RUNNING",
+        detail="Sinkronisasi BIMA dimulai",
+    )
     try:
         dynamic_start, dynamic_end = reporting_wfm_sync_date_range(WFM_DATE_START)
         if BIMA_LOGIN_SESSIONS:
             logger.info("Auto WFM dilewati karena login BIMA interaktif sedang aktif")
+            bima_status = "SKIPPED"
+            cycle_detail = "Login BIMA interaktif sedang aktif"
             return
         file_path, _ = await run_wfm_download_exclusive(
             date_start=dynamic_start,
@@ -18856,6 +18917,11 @@ async def _send_wfm_auto_download_unlocked(context: ContextTypes.DEFAULT_TYPE) -
             date_end=dynamic_end,
             region_site=WFM_REGION_SITE,
         )
+        if sync_error and "PostgreSQL ArenHost:" in sync_error:
+            raise RuntimeError(sync_error)
+        bima_status = "SUCCESS"
+        cycle_file_name = file_path.name
+        cycle_detail = f"Snapshot BIMA tersimpan: {file_path.name}"
         for chat_id in target_chat_ids if capture_report else ():
             try:
                 if WFM_AUTO_SEND_FILE_TO_TELEGRAM:
@@ -18905,6 +18971,7 @@ async def _send_wfm_auto_download_unlocked(context: ContextTypes.DEFAULT_TYPE) -
             bot=context.bot,
         )
     except Exception as exc:
+        cycle_detail = str(exc)[:500]
         logger.exception("Gagal menjalankan auto download WFM", exc_info=exc)
         await log_bot_usage(
             None,
@@ -18914,6 +18981,22 @@ async def _send_wfm_auto_download_unlocked(context: ContextTypes.DEFAULT_TYPE) -
             extra_payload={"chat_id": ",".join(target_chat_ids), "chat_type": "private"},
             bot=context.bot,
         )
+    finally:
+        await record_bima_auto_cycle(
+            cycle_id,
+            status=bima_status,
+            detail=cycle_detail,
+            file_name=cycle_file_name,
+        )
+        if BIMA_KPRO_AUTO_CHAIN_ENABLED and KPRO_AUTO_UPDATE_ENABLED:
+            try:
+                await send_kpro_auto_update(
+                    context,
+                    sync_cycle_id=cycle_id,
+                    upstream_bima_status=bima_status,
+                )
+            except Exception:
+                logger.exception("Gagal meneruskan siklus %s dari BIMA ke KPRO", cycle_id)
 
 
 async def send_wfm_auto_download(context: ContextTypes.DEFAULT_TYPE) -> None:
@@ -19014,7 +19097,12 @@ async def process_manual_wfm_sync_jobs(context: ContextTypes.DEFAULT_TYPE) -> No
             )
 
 
-async def send_kpro_auto_update(context: ContextTypes.DEFAULT_TYPE) -> None:
+async def send_kpro_auto_update(
+    context: ContextTypes.DEFAULT_TYPE,
+    *,
+    sync_cycle_id: str = "",
+    upstream_bima_status: str = "",
+) -> None:
     target_chat_ids = build_kpro_target_chat_ids()
     if KPRO_REMOTE_WORKER_ENABLED:
         if postgres_store is None or not postgres_store.is_write_enabled():
@@ -19033,6 +19121,8 @@ async def send_kpro_auto_update(context: ContextTypes.DEFAULT_TYPE) -> None:
                     "max_attempts": 3,
                     "payload": {
                         "source": "AUTO_KPRO_UPDATE",
+                        "sync_cycle_id": sync_cycle_id,
+                        "upstream_bima_status": upstream_bima_status,
                         "target_chat_ids": target_chat_ids if capture_report else [],
                         "send_file_to_telegram": KPRO_AUTO_SEND_FILE_TO_TELEGRAM,
                         "territory": KPRO_DEFAULT_TERRITORY,
@@ -20817,7 +20907,11 @@ def register_reminder_jobs(app: Application) -> None:
             name="wfm_manual_sync_queue",
         )
 
-    if KPRO_AUTO_UPDATE_ENABLED and (build_kpro_target_chat_ids() or KPRO_SYNC_TO_GSHEET):
+    if (
+        KPRO_AUTO_UPDATE_ENABLED
+        and not BIMA_KPRO_AUTO_CHAIN_ENABLED
+        and (build_kpro_target_chat_ids() or KPRO_SYNC_TO_GSHEET)
+    ):
         for hour in KPRO_AUTO_UPDATE_HOURS:
             for minute in (15, 45):
                 app.job_queue.run_daily(

@@ -205,7 +205,12 @@
       <div class="settings-body"><div class="sync-control-grid">
         <section class="surface-card">
             <div class="section-heading"><div><div class="eyebrow">Near real-time</div><h3>Sinkronisasi data</h3></div><span class="pill">Otomatis 30 menit</span></div>
-            <p class="source-note">BIMA berjalan menit :05 dan :35. KPRO menit :15 dan :45. Capture Telegram hanya pada siklus satu jam.</p>
+            <p class="source-note">{% if auto_chain_enabled %}BIMA berjalan menit :05 dan :35. Setelah BIMA selesai atau gagal, KPRO langsung dijalankan. Setiap sumber tetap independen dan data lama tidak dianggap sebagai data baru.{% else %}BIMA berjalan menit :05 dan :35. KPRO menit :15 dan :45.{% endif %} Capture Telegram hanya pada siklus satu jam.</p>
+            <div class="period-result">
+                Status gabungan: <strong>{{ sync_health.combined }}</strong> · Siklus {{ sync_health.cycle_id }}<br>
+                BIMA: {{ sync_health.bima_status }}{% if sync_health.bima_age is not none %} ({{ sync_health.bima_age }} menit){% endif %} · KPRO: {{ sync_health.kpro_status }}{% if sync_health.kpro_age is not none %} ({{ sync_health.kpro_age }} menit){% endif %}
+                {% if sync_health.kpro_error %}<br><span class="danger-text">KPRO: {{ sync_health.kpro_error[:180] }}</span>{% endif %}
+            </div>
             <div class="sync-buttons">
                 <button type="button" class="ghost-btn manual-sync" data-source="BIMA">Sinkronkan BIMA</button>
                 <button type="button" class="ghost-btn manual-sync" data-source="KPRO">Sinkronkan KPRO</button>

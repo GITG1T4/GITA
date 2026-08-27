@@ -3564,6 +3564,37 @@ def fetch_latest_integration_runs() -> dict[str, dict[str, Any]]:
     return latest
 
 
+def fetch_latest_integration_jobs(
+    job_types: list[str] | tuple[str, ...],
+    *,
+    limit: int = 20,
+) -> list[dict[str, Any]]:
+    if not is_read_enabled():
+        return []
+    clean_types = [str(item or "").strip().upper() for item in job_types if str(item or "").strip()]
+    if not clean_types:
+        return []
+    schema = _schema_name()
+    with _connect() as conn:
+        with conn.cursor() as cur:
+            cur.execute(
+                sql.SQL(
+                    """
+                    select id, job_type, status, attempts, max_attempts, dedupe_key,
+                           requested_by, payload, result, last_error, created_at,
+                           claimed_at, completed_at, updated_at
+                    from {}.integration_job_queue
+                    where job_type = any(%s)
+                    order by created_at desc, id desc
+                    limit %s
+                    """
+                ).format(sql.Identifier(schema)),
+                (clean_types, max(1, min(int(limit), 200))),
+            )
+            columns = [desc.name for desc in cur.description]
+            return [dict(zip(columns, row)) for row in cur.fetchall()]
+
+
 def get_integration_run(run_id: int) -> dict[str, Any] | None:
     if not is_read_enabled():
         return None

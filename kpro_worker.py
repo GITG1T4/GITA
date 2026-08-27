@@ -492,6 +492,8 @@ async def process_kpro_job(telegram_bot: Bot, job: dict[str, Any]) -> dict[str, 
 
     return {
         "status": "SUCCESS",
+        "sync_cycle_id": str(payload.get("sync_cycle_id") or ""),
+        "upstream_bima_status": str(payload.get("upstream_bima_status") or ""),
         "screenshot": result.screenshot_path.name,
         "download": result.download_path.name if result.download_path else "",
         "sync_error": sync_error or "",
