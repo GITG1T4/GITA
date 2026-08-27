@@ -19494,6 +19494,11 @@ def _work_order_value(order: dict[str, Any], key: str, fallback: str = "-") -> s
     return value if value else fallback
 
 
+def _work_order_monotype_block(rows: list[tuple[str, str]], width: int = 14) -> str:
+    text = "\n".join(f"{label:<{width}}: {value}" for label, value in rows)
+    return f"<pre>{escape(text)}</pre>"
+
+
 def is_ao_indihome_create_order(notification: dict[str, Any], order: dict[str, Any]) -> bool:
     canonical = normalize_text(
         str(notification.get("canonical_order_id") or order.get("order_code") or order.get("sc_order") or "")
@@ -19575,19 +19580,27 @@ def build_full_work_order_lines(order: dict[str, Any], canonical_ao: str = "") -
     ao = canonical_ao or _work_order_value(order, "order_code", _work_order_value(order, "sc_order"))
     lines = [
         "📋 <b>IDENTITAS ORDER</b>",
-        f"<b>WONUM</b>          : <code>{escape(_work_order_value(order, 'wonum'))}</code>",
-        f"<b>SC / AO</b>        : <code>{escape(ao)}</code>",
-        f"<b>OSS Order ID</b>    : <code>{escape(_work_order_value(order, 'oss_order_id'))}</code>",
-        f"<b>Service No</b>      : <code>{escape(_work_order_value(order, 'service_no_display'))}</code>",
-        f"<b>Homepass ID</b>     : <code>{escape(_work_order_value(order, 'homepass_id'))}</code>",
+        _work_order_monotype_block(
+            [
+                ("WONUM", _work_order_value(order, "wonum")),
+                ("SC / AO", ao),
+                ("OSS Order ID", _work_order_value(order, "oss_order_id")),
+                ("Service No", _work_order_value(order, "service_no_display")),
+                ("Homepass ID", _work_order_value(order, "homepass_id")),
+            ]
+        ),
         "",
         "📍 <b>LOKASI PEKERJAAN</b>",
-        f"<b>Service Area</b>    : {escape(_work_order_value(order, 'service_area'))}",
-        f"<b>Workzone / STO</b>  : {escape(_work_order_value(order, 'workzone', _work_order_value(order, 'sto2')))}",
-        f"<b>Area</b>            : {escape(_work_order_value(order, 'area'))}",
-        f"<b>Sector</b>          : {escape(_work_order_value(order, 'sector'))}",
-        f"<b>ODP</b>             : {escape(_work_order_value(order, 'odp'))}",
-        f"<b>Koordinat</b>       : <code>{escape(_work_order_value(order, 'coordinates'))}</code>",
+        _work_order_monotype_block(
+            [
+                ("Service Area", _work_order_value(order, "service_area")),
+                ("Workzone / STO", _work_order_value(order, "workzone", _work_order_value(order, "sto2"))),
+                ("Area", _work_order_value(order, "area")),
+                ("Sector", _work_order_value(order, "sector")),
+                ("ODP", _work_order_value(order, "odp")),
+                ("Koordinat", _work_order_value(order, "coordinates")),
+            ]
+        ),
     ]
     if order.get("maps_url"):
         lines.append(f'<b>Google Maps</b>      : <a href="{escape(str(order["maps_url"]))}">Buka lokasi</a>')
@@ -19595,18 +19608,26 @@ def build_full_work_order_lines(order: dict[str, Any], canonical_ao: str = "") -
         [
             "",
             "👤 <b>DATA PELANGGAN</b>",
-            f"<b>Nama</b>            : {escape(_work_order_value(order, 'customer_name'))}",
-            f"<b>Kontak</b>          : <code>{escape(_work_order_value(order, 'contact_phone'))}</code>",
-            f"<b>Alamat</b>          : {escape(_work_order_value(order, 'customer_address'))}",
+            _work_order_monotype_block(
+                [
+                    ("Nama", _work_order_value(order, "customer_name")),
+                    ("Kontak", _work_order_value(order, "contact_phone")),
+                    ("Alamat", _work_order_value(order, "customer_address")),
+                ]
+            ),
             "",
             "📦 <b>DETAIL PEKERJAAN</b>",
-            f"<b>Order Date</b>      : {escape(_work_order_value(order, 'order_date_display'))}",
-            f"<b>Booking Date</b>    : {escape(_work_order_value(order, 'booking_date_display'))}",
-            f"<b>Status</b>          : {escape(_work_order_value(order, 'kpro_status', 'STARTWORK'))}",
-            f"<b>CRM Type</b>        : {escape(_work_order_value(order, 'crm_type'))}",
-            f"<b>Product</b>         : {escape(_work_order_value(order, 'product'))}",
-            f"<b>Paket</b>           : {escape(_work_order_value(order, 'package_name'))}",
-            f"<b>Aktivitas</b>       : {escape(_work_order_value(order, 'activity'))}",
+            _work_order_monotype_block(
+                [
+                    ("Order Date", _work_order_value(order, "order_date_display")),
+                    ("Booking Date", _work_order_value(order, "booking_date_display")),
+                    ("Status", _work_order_value(order, "kpro_status", "STARTWORK")),
+                    ("CRM Type", _work_order_value(order, "crm_type")),
+                    ("Product", _work_order_value(order, "product")),
+                    ("Paket", _work_order_value(order, "package_name")),
+                    ("Aktivitas", _work_order_value(order, "activity")),
+                ]
+            ),
         ]
     )
     return lines
@@ -19618,15 +19639,22 @@ def build_new_order_admin_message(
     canonical_ao = str(notification.get("canonical_order_id") or order.get("order_code") or "-").strip()
     lines = ["🆕 <b>ORDER BARU · STARTWORK</b>", "", *build_full_work_order_lines(order, canonical_ao)]
     if notification.get("assignment_id"):
+        username = str(notification.get("main_technician_username") or "").strip().lstrip("@")
         lines.extend(
             [
                 "",
                 "✅ <b>SUDAH DI-ASSIGN</b>",
-                f"Teknisi : {escape(str(notification.get('main_technician_name') or '-'))}",
-                f"NIK     : {escape(str(notification.get('main_technician_nik') or '-'))}",
-                f"Oleh    : {escape(str(notification.get('assigned_by_name') or notification.get('assigned_by') or '-'))}",
+                _work_order_monotype_block(
+                    [
+                        ("Teknisi", str(notification.get("main_technician_name") or "-")),
+                        ("NIK", str(notification.get("main_technician_nik") or "-")),
+                        ("Oleh", str(notification.get("assigned_by_name") or notification.get("assigned_by") or "-")),
+                    ],
+                    width=8,
+                ),
             ]
         )
+        lines.append(f"Telegram : @{escape(username)}" if username else "Telegram : -")
     else:
         lines.extend(["", "Klik <b>Assign Teknisi</b> untuk meneruskan order."])
     return "\n".join(lines)
@@ -19637,9 +19665,15 @@ def build_bot_assignment_message(assignment: dict[str, Any]) -> str:
     lines = [
         "🆕 <b>WO BARU DITUGASKAN</b>",
         "",
-        f"<b>Teknisi</b>   : {escape(str(assignment.get('main_technician_name') or '-'))}",
-        f"<b>NIK</b>       : <code>{escape(str(assignment.get('main_technician_nik') or '-'))}</code>",
-        f"<b>Telegram</b>  : @{escape(username)}" if username else "<b>Telegram</b>  : -",
+        "👷 <b>TEKNISI</b>",
+        _work_order_monotype_block(
+            [
+                ("Nama", str(assignment.get("main_technician_name") or "-")),
+                ("NIK", str(assignment.get("main_technician_nik") or "-")),
+            ],
+            width=8,
+        ),
+        f"Telegram : @{escape(username)}" if username else "Telegram : -",
         "",
         *build_full_work_order_lines(assignment),
     ]
@@ -19836,6 +19870,10 @@ async def send_assigned_order_to_group(
     )
     if not order:
         return False, "Detail work order tidak ditemukan"
+    if is_ao_indihome_create_order(notification, order):
+        completeness = evaluate_ao_indihome_create_completeness(order)
+        if not completeness["complete"]:
+            return False, "Data belum lengkap: " + ", ".join(completeness["missing_fields"])
     thread_id, topic_label = route_work_order_topic(order)
     if thread_id is None:
         return False, "Routing topik STO/Area belum tersedia"
@@ -20115,6 +20153,28 @@ async def work_order_admin_assign_start(update: Update, context: ContextTypes.DE
     if not order:
         await query.message.reply_text("❌ Detail work order tidak ditemukan.")
         return ConversationHandler.END
+    if is_ao_indihome_create_order(notification, order):
+        completeness = evaluate_ao_indihome_create_completeness(order)
+        if not completeness["complete"]:
+            await asyncio.to_thread(
+                postgres_store.wait_for_work_order_notification_data,
+                int(notification_id_text),
+                missing_fields=completeness["missing_fields"],
+                completeness_snapshot={
+                    "complete": False,
+                    "checks": completeness["checks"],
+                    "checked_at": datetime.now(LOCAL_TIMEZONE).isoformat(),
+                    "blocked_at": "assignment_start",
+                },
+            )
+            await query.message.reply_text(
+                build_incomplete_order_message(notification, order, completeness["missing_fields"]),
+                parse_mode="HTML",
+                reply_markup=build_incomplete_order_keyboard(
+                    int(notification_id_text), int(notification["work_order_id"])
+                ),
+            )
+            return ConversationHandler.END
     technicians = await asyncio.to_thread(postgres_store.fetch_active_technicians)
     candidates = filter_work_order_assignment_technicians(order, technicians)
     if not candidates:
@@ -20300,6 +20360,39 @@ async def work_order_admin_assign_select(update: Update, context: ContextTypes.D
     if notification_id != int(pending.get("notification_id") or 0) or technician_id not in candidate_ids:
         await query.message.reply_text("❌ Pilihan teknisi tidak sesuai sesi assignment aktif.")
         return ConversationHandler.END
+    notification = await asyncio.to_thread(
+        postgres_store.get_work_order_new_notification, notification_id
+    )
+    order = (
+        await asyncio.to_thread(
+            postgres_store.get_work_order_detail, int(notification["work_order_id"])
+        )
+        if notification
+        else None
+    )
+    if not notification or not order:
+        await query.message.reply_text("❌ Detail notifikasi order tidak ditemukan.")
+        return ConversationHandler.END
+    if is_ao_indihome_create_order(notification, order):
+        completeness = evaluate_ao_indihome_create_completeness(order)
+        if not completeness["complete"]:
+            await asyncio.to_thread(
+                postgres_store.wait_for_work_order_notification_data,
+                notification_id,
+                missing_fields=completeness["missing_fields"],
+                completeness_snapshot={
+                    "complete": False,
+                    "checks": completeness["checks"],
+                    "checked_at": datetime.now(LOCAL_TIMEZONE).isoformat(),
+                    "blocked_at": "assignment_select",
+                },
+            )
+            context.user_data.pop("pending_new_order_assignment", None)
+            await query.message.reply_text(
+                "⛔ Assignment dibatalkan karena data order belum lengkap:\n"
+                + "\n".join(f"❌ {field}" for field in completeness["missing_fields"])
+            )
+            return ConversationHandler.END
     actor_name = update.effective_user.full_name if update.effective_user else "BOT ADMIN"
     try:
         result = await asyncio.to_thread(

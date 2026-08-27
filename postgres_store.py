@@ -4041,6 +4041,14 @@ def _build_kpro_raw_objects(values: list[list[Any]], *, max_rows: int | None = N
     return objects
 
 
+def _deduplicate_kpro_normalized_rows(rows: list[tuple[Any, ...]]) -> list[tuple[Any, ...]]:
+    """Keep one row per snapshot key; later sheet rows override earlier duplicates."""
+    rows_by_key: dict[str, tuple[Any, ...]] = {}
+    for row in rows:
+        rows_by_key[str(row[0])] = row
+    return list(rows_by_key.values())
+
+
 def upsert_kpro_endstated_branch_rows(
     values: list[list[Any]],
     *,
@@ -4118,6 +4126,12 @@ def upsert_kpro_endstated_branch_rows(
                 _json_dump(raw),
             )
         )
+
+    # Satu snapshot Google Sheet dapat memuat WONUM/SC Order yang sama lebih
+    # dari sekali. Upsert lama secara efektif memenangkan baris terakhir, tetapi
+    # COPY ke tabel temporary ber-primary-key gagal sebelum upsert dijalankan.
+    # Pertahankan perilaku last-row-wins sambil memastikan row_key unik.
+    normalized = _deduplicate_kpro_normalized_rows(normalized)
 
     with _connect() as conn:
         with conn.cursor() as cur:
@@ -6886,9 +6900,11 @@ def get_work_order_new_notification(notification_id: int) -> dict[str, Any] | No
                 sql.SQL(
                     """
                     select n.*, a.main_technician_name, a.main_technician_nik,
+                           tech.telegram_username as main_technician_username,
                            a.status as assignment_status, a.assigned_by
                     from {schema}.work_order_new_notifications n
                     left join {schema}.work_order_assignments a on a.id = n.assignment_id
+                    left join {schema}.technicians tech on tech.id = a.main_technician_id
                     where n.id = %s limit 1
                     """
                 ).format(schema=sql.Identifier(schema)),

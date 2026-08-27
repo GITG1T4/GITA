@@ -73,6 +73,8 @@ class NewOrderNotificationTests(unittest.TestCase):
         self.assertIn("LOKASI PEKERJAAN", message)
         self.assertIn("DATA PELANGGAN", message)
         self.assertIn("DETAIL PEKERJAAN", message)
+        self.assertEqual(message.count("<pre>"), 4)
+        self.assertIn("WONUM         : WO-STARTWORK", message)
 
     def test_muara_teweh_personal_destination_is_owner_only(self):
         with unittest.mock.patch.object(bot, "OWNER_CHAT_ID", "OWNER"), unittest.mock.patch.object(
@@ -223,6 +225,46 @@ class NewOrderNotificationTests(unittest.TestCase):
             {"personal_enabled": True, "group_enabled": True}
         )
         self.assertIn("Grup setelah admin assign", text)
+
+    def test_assigned_group_message_tags_technician_username(self):
+        message = bot.build_new_order_admin_message(
+            {
+                "canonical_order_id": "AO-1",
+                "assignment_id": 99,
+                "main_technician_name": "BOBI PRATAMA",
+                "main_technician_nik": "25020199",
+                "main_technician_username": "bobipratama",
+                "assigned_by_name": "ADMIN",
+            },
+            {"wonum": "WO-1"},
+        )
+        self.assertIn("Telegram : @bobipratama", message)
+        self.assertIn("<pre>Teknisi : BOBI PRATAMA", message)
+
+    def test_assignment_and_group_revalidate_completeness(self):
+        start_source = inspect.getsource(bot.work_order_admin_assign_start)
+        select_source = inspect.getsource(bot.work_order_admin_assign_select)
+        group_source = inspect.getsource(bot.send_assigned_order_to_group)
+
+        for source in (start_source, select_source, group_source):
+            self.assertIn("evaluate_ao_indihome_create_completeness", source)
+        self.assertIn("assignment_start", start_source)
+        self.assertIn("assignment_select", select_source)
+
+    def test_kpro_snapshot_duplicate_keys_keep_last_row(self):
+        rows = [
+            ("WO-1", "older"),
+            ("WO-2", "only"),
+            ("WO-1", "newer"),
+        ]
+        deduplicated = postgres_store._deduplicate_kpro_normalized_rows(rows)
+
+        self.assertEqual(deduplicated, [("WO-1", "newer"), ("WO-2", "only")])
+
+    def test_notification_query_loads_assigned_technician_username(self):
+        source = inspect.getsource(postgres_store.get_work_order_new_notification)
+        self.assertIn("main_technician_username", source)
+        self.assertIn("technicians tech", source)
 
 
 if __name__ == "__main__":
