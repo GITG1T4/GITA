@@ -12,10 +12,12 @@ worker pengukuran.
 2. Isi `FFG_WORKER_API_BASE_URL` di laptop dengan URL web SA Palangkaraya.
 3. Pastikan Playwright Chromium/Edge tersedia di laptop.
 4. Sambungkan VPN, kemudian jalankan `login_ffg_local.bat`.
-5. Setelah login berhasil, jalankan `start_ffg_worker.bat`.
+5. Login pada jendela browser khusus yang terbuka. Setelah login terdeteksi,
+   browser dan CMD menutup otomatis dan worker langsung berjalan tersembunyi.
 
-Cookie dan profil browser tersimpan hanya di `sessions/ffg_browser_profile` pada
-laptop dan tidak boleh dimasukkan ke Git atau dipindahkan ke ArenHost.
+Cookie dan profil browser tersimpan hanya di `sessions/ffg_browser_profile` dan
+`sessions/ffg_storage_state.json` pada laptop dan tidak boleh dimasukkan ke Git
+atau dipindahkan ke ArenHost.
 
 ## Operasional
 

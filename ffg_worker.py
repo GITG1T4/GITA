@@ -44,6 +44,9 @@ MEASURE_URL = os.getenv("FFG_MEASURE_URL", "https://maintenance-bppn.treg6.my.id
 PROFILE_DIR = Path(os.getenv("FFG_BROWSER_PROFILE", "sessions/ffg_browser_profile"))
 if not PROFILE_DIR.is_absolute():
     PROFILE_DIR = ROOT / PROFILE_DIR
+STORAGE_STATE_PATH = Path(os.getenv("FFG_STORAGE_STATE_PATH", "sessions/ffg_storage_state.json"))
+if not STORAGE_STATE_PATH.is_absolute():
+    STORAGE_STATE_PATH = ROOT / STORAGE_STATE_PATH
 BROWSER_CHANNEL = os.getenv("FFG_BROWSER_CHANNEL", "msedge").strip() or None
 HEADLESS = os.getenv("FFG_WORKER_HEADLESS", "true").strip().lower() in {"1", "true", "yes", "on"}
 POLL_SECONDS = max(3, env_int("FFG_WORKER_POLL_SECONDS", 10))
@@ -53,6 +56,7 @@ CHUNK_PAUSE_SECONDS = max(1, env_int("FFG_WORKER_CHUNK_PAUSE_SECONDS", 1))
 RETRY_PASSES = max(0, min(env_int("FFG_WORKER_RETRY_PASSES", 3), 3))
 RETRY_PAUSE_SECONDS = max(1, env_int("FFG_WORKER_RETRY_PAUSE_SECONDS", 2))
 HEARTBEAT_SECONDS = max(10, env_int("FFG_WORKER_HEARTBEAT_SECONDS", 30))
+SESSION_KEEPALIVE_SECONDS = max(60, env_int("FFG_SESSION_KEEPALIVE_SECONDS", 180))
 LOCK_HANDLE: Any = None
 
 
@@ -256,16 +260,34 @@ async def run_worker() -> None:
             str(PROFILE_DIR), channel=BROWSER_CHANNEL, headless=HEADLESS,
         )
         try:
+            if STORAGE_STATE_PATH.exists():
+                try:
+                    state = json.loads(STORAGE_STATE_PATH.read_text(encoding="utf-8"))
+                    cookies = state.get("cookies") if isinstance(state, dict) else None
+                    if cookies:
+                        await context.add_cookies(cookies)
+                        logger.info("Memuat %s cookie dari sesi login tersimpan", len(cookies))
+                except Exception:
+                    logger.warning("Sesi login tersimpan tidak dapat dimuat", exc_info=True)
             page = context.pages[0] if context.pages else await context.new_page()
             await page.goto(MASS_URL, wait_until="domcontentloaded", timeout=REQUEST_TIMEOUT_MS)
             if "/login" in page.url:
                 raise FfgAuthExpiredError("Session belum tersedia. Jalankan login_ffg_local.bat")
+            loop = asyncio.get_running_loop()
+            last_site_touch = loop.time()
             while True:
                 job = (await asyncio.to_thread(api_request, "/api/internal/ffg-worker/claim", {"worker_id": WORKER_ID})).get("job")
                 if not job:
+                    if loop.time() - last_site_touch >= SESSION_KEEPALIVE_SECONDS:
+                        await page.goto(MASS_URL, wait_until="domcontentloaded", timeout=REQUEST_TIMEOUT_MS)
+                        if "/login" in page.url:
+                            raise FfgAuthExpiredError("Session web Ukur Massal kedaluwarsa; login lokal diperlukan")
+                        last_site_touch = loop.time()
+                        logger.info("Keepalive sesi Ukur Massal berhasil")
                     await asyncio.sleep(POLL_SECONDS)
                     continue
                 logger.info("Memproses FFG job #%s (%s nomor)", job["id"], (job.get("payload") or {}).get("batch_size"))
+                last_site_touch = loop.time()
                 keep_alive = asyncio.create_task(heartbeat(int(job["id"])))
                 try:
                     result = await process_job(context, job)

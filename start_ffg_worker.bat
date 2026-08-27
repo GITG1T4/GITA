@@ -1,8 +1,7 @@
 @echo off
 cd /d "%~dp0"
-if exist ".venv\Scripts\python.exe" (
-  ".venv\Scripts\python.exe" ffg_worker.py
-) else (
-  python ffg_worker.py
-)
-pause
+set "FFG_PYTHONW=pythonw"
+if exist "venv\Scripts\pythonw.exe" set "FFG_PYTHONW=venv\Scripts\pythonw.exe"
+if exist ".venv\Scripts\pythonw.exe" set "FFG_PYTHONW=.venv\Scripts\pythonw.exe"
+start "FFG Worker" /b "%FFG_PYTHONW%" ffg_worker.py
+exit
