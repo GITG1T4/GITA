@@ -12,7 +12,7 @@ from typing import Any
 
 import requests
 from dotenv import load_dotenv
-from playwright.async_api import APIResponse, BrowserContext, async_playwright
+from playwright.async_api import Page, async_playwright
 
 
 ROOT = Path(__file__).resolve().parent
@@ -135,17 +135,19 @@ def classify_measurement(payload: dict[str, Any], *, error: str = "") -> str:
     return "ONLINE_UNDERSPEC" if onu_rx <= -23.0 else "ONLINE_SPEC"
 
 
-async def decode_response(response: APIResponse, service_number: str) -> tuple[dict[str, Any] | None, str, bool]:
-    content_type = (response.headers.get("content-type") or "").lower()
-    if response.status in {401, 403} or "/login" in response.url or "text/html" in content_type:
+async def decode_response(response: dict[str, Any], service_number: str) -> tuple[dict[str, Any] | None, str, bool]:
+    status_code = int(response.get("status") or 0)
+    response_url = str(response.get("url") or "")
+    content_type = str(response.get("content_type") or "").lower()
+    if status_code in {401, 403} or "/login" in response_url or "text/html" in content_type:
         raise FfgAuthExpiredError("Session web Ukur Massal kedaluwarsa; login lokal diperlukan")
     try:
-        body = await response.json()
+        body = json.loads(str(response.get("body") or ""))
     except Exception:
-        return None, f"HTTP {response.status}: respons bukan JSON", response.status >= 500
+        return None, f"HTTP {status_code}: respons bukan JSON", status_code >= 500
     if not isinstance(body, dict):
         return None, "Respons ukur tidak valid", True
-    if response.ok and not body.get("error"):
+    if 200 <= status_code < 300 and not body.get("error"):
         data = body.get("data") if isinstance(body.get("data"), dict) else {}
         if body.get("type") == "sn" or data.get("internet"):
             normalized = {
@@ -158,15 +160,38 @@ async def decode_response(response: APIResponse, service_number: str) -> tuple[d
         else:
             normalized = {**data, "nd": service_number, "source": "inet"}
         return normalized, "", False
-    error = str(body.get("error") or f"HTTP {response.status}")
-    terminal = response.status == 404 and any(text in error.lower() for text in ("tidak memiliki usage", "bukan treg 6", "tidak ditemukan"))
+    error = str(body.get("error") or f"HTTP {status_code}")
+    terminal = status_code == 404 and any(text in error.lower() for text in ("tidak memiliki usage", "bukan treg 6", "tidak ditemukan"))
     return None, error, not terminal
 
 
-async def measure_once(context: BrowserContext, service_number: str) -> tuple[dict[str, Any] | None, str, bool]:
+async def measure_once(page: Page, service_number: str) -> tuple[dict[str, Any] | None, str, bool]:
     try:
-        response = await context.request.post(
-            MEASURE_URL, data={"input": service_number}, timeout=REQUEST_TIMEOUT_MS,
+        response = await page.evaluate(
+            """
+            async ({ url, input }) => {
+                const controller = new AbortController();
+                const timer = setTimeout(() => controller.abort(), %d);
+                try {
+                    const response = await fetch(url, {
+                        method: "POST",
+                        credentials: "same-origin",
+                        headers: {"Content-Type": "application/json"},
+                        body: JSON.stringify({input}),
+                        signal: controller.signal
+                    });
+                    return {
+                        status: response.status,
+                        url: response.url,
+                        content_type: response.headers.get("content-type") || "",
+                        body: await response.text()
+                    };
+                } finally {
+                    clearTimeout(timer);
+                }
+            }
+            """ % REQUEST_TIMEOUT_MS,
+            {"url": MEASURE_URL, "input": service_number},
         )
         return await decode_response(response, service_number)
     except FfgAuthExpiredError:
@@ -195,13 +220,13 @@ def build_result(service_number: str, payload: dict[str, Any] | None, error: str
     }
 
 
-async def process_chunk(context: BrowserContext, items: list[dict[str, Any]]) -> list[dict[str, Any]]:
+async def process_chunk(page: Page, items: list[dict[str, Any]]) -> list[dict[str, Any]]:
     pending = [str(item.get("service_number") or "").strip() for item in items]
     successful: dict[str, dict[str, Any]] = {}
     last_errors: dict[str, str] = {}
     for retry_pass in range(RETRY_PASSES + 1):
         retry: list[str] = []
-        responses = await asyncio.gather(*(measure_once(context, nd) for nd in pending))
+        responses = await asyncio.gather(*(measure_once(page, nd) for nd in pending))
         for service_number, (payload, error, retryable) in zip(pending, responses):
             if payload is not None or not retryable or retry_pass >= RETRY_PASSES:
                 successful[service_number] = build_result(service_number, payload, error)
@@ -226,7 +251,7 @@ async def heartbeat(job_id: int) -> None:
             logger.warning("Heartbeat FFG job #%s gagal", job_id, exc_info=True)
 
 
-async def process_job(context: BrowserContext, job: dict[str, Any]) -> dict[str, Any]:
+async def process_job(page: Page, job: dict[str, Any]) -> dict[str, Any]:
     payload = job.get("payload") if isinstance(job.get("payload"), dict) else {}
     items = [item for item in payload.get("items") or [] if isinstance(item, dict)]
     if not items or len(items) > 1000:
@@ -235,7 +260,7 @@ async def process_job(context: BrowserContext, job: dict[str, Any]) -> dict[str,
     persisted = 0
     for offset in range(0, len(items), CHUNK_SIZE):
         chunk = items[offset:offset + CHUNK_SIZE]
-        results = await process_chunk(context, chunk)
+        results = await process_chunk(page, chunk)
         response = await asyncio.to_thread(
             api_request, "/api/internal/ffg-worker/persist",
             {"job_id": int(job["id"]), "worker_id": WORKER_ID, "results": results},
@@ -290,7 +315,7 @@ async def run_worker() -> None:
                 last_site_touch = loop.time()
                 keep_alive = asyncio.create_task(heartbeat(int(job["id"])))
                 try:
-                    result = await process_job(context, job)
+                    result = await process_job(page, job)
                     await asyncio.to_thread(api_request, "/api/internal/ffg-worker/complete", {"job_id": int(job["id"]), "worker_id": WORKER_ID, "result": result})
                 except FfgAuthExpiredError as exc:
                     await asyncio.to_thread(api_request, "/api/internal/ffg-worker/pause-auth", {"job_id": int(job["id"]), "worker_id": WORKER_ID, "error": str(exc)})
