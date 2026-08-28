@@ -4787,36 +4787,258 @@ def ffg_warranty_details():
         return jsonify({"ok": False, "error": str(exc)}), 400
 
 
+def _ffg_signal_status(row: dict[str, Any]) -> str:
+    status = str(row.get("measurement_status") or "").strip().upper()
+    if status == "ONLINE_SPEC":
+        return "NORMAL"
+    if status == "ONLINE_UNDERSPEC":
+        return "UNDERSPEC"
+    return "-"
+
+
+def _build_ffg_excel_workbook(
+    rows: list[dict[str, Any]], *, selected: date, metric: str, scope: dict[str, str]
+) -> Any:
+    from collections import Counter
+
+    from openpyxl import Workbook
+    from openpyxl.chart import BarChart, DoughnutChart, Reference
+    from openpyxl.formatting.rule import FormulaRule
+    from openpyxl.styles import Alignment, Border, Font, PatternFill, Side
+    from openpyxl.utils import get_column_letter
+    from openpyxl.worksheet.table import Table, TableStyleInfo
+
+    navy = "071522"
+    panel = "0B2132"
+    cyan = "22D3EE"
+    white = "E8F1FA"
+    muted = "94A3B8"
+    green = "34D399"
+    amber = "FBBF24"
+    red = "FB7185"
+    line = "1F3A4D"
+
+    workbook = Workbook()
+    dashboard = workbook.active
+    dashboard.title = "Dashboard"
+    detail = workbook.create_sheet("Detail Pengukuran")
+    dashboard.sheet_view.showGridLines = False
+    detail.sheet_view.showGridLines = False
+
+    columns = [
+        ("canonical_order_id", "Canonical Order ID"), ("work_order_no", "WONUM"),
+        ("service_number", "No. Internet"), ("source", "Sumber"), ("category", "Kategori"),
+        ("product", "Produk"), ("crm_order_type", "CRM Order Type"),
+        ("service_area", "Service Area"), ("sto", "STO"), ("area", "Area"),
+        ("ps_at", "Tanggal PS"), ("age_days", "Umur PS (hari)"),
+        ("warranty_end", "Akhir Garansi"), ("remaining_days", "Sisa (hari)"),
+        ("measurement_status", "Status Ukur"), ("onu_link_status", "Status Link"),
+        ("olt_rx_power", "OLT RX (dBm)"), ("onu_rx_power", "ONU RX (dBm)"),
+        ("signal_status", "Status Signal"), ("measurement_odp", "ODP Hasil Ukur"),
+        ("fiber_length", "Fiber Length"), ("ont_serial_number", "ONT Serial"),
+        ("measured_at", "Waktu Ukur"), ("integration_job_id", "Batch"),
+        ("measurement_error", "Error Ukur"), ("technician_nik", "NIK Teknisi"),
+        ("technician_name", "Nama Teknisi"), ("customer", "Pelanggan"),
+        ("refreshed_at", "Refresh Canonical"),
+    ]
+    detail.append([label for _, label in columns])
+    detail_rows: list[list[Any]] = []
+    for row in rows:
+        category = "INDIBIZ" if str(row.get("order_prefix") or "").upper() == "SC" or str(row.get("product") or "").upper() == "INDIBIZ" else str(row.get("order_prefix") or "-").upper()
+        enriched = {**row, "category": category, "signal_status": _ffg_signal_status(row)}
+        values: list[Any] = []
+        for key, _ in columns:
+            value = enriched.get(key)
+            if isinstance(value, datetime) and value.tzinfo is not None:
+                value = value.astimezone(bot.LOCAL_TIMEZONE).replace(tzinfo=None)
+            if key in {"olt_rx_power", "onu_rx_power"} and value is not None:
+                try:
+                    value = float(value)
+                except (TypeError, ValueError):
+                    value = None
+            if value is None or value == "":
+                value = "-" if key not in {"age_days", "remaining_days", "integration_job_id"} else None
+            values.append(value)
+        detail_rows.append(values)
+        detail.append(values)
+
+    header_fill = PatternFill("solid", fgColor="0A5266")
+    for cell in detail[1]:
+        cell.fill = header_fill
+        cell.font = Font(color=white, bold=True)
+        cell.alignment = Alignment(horizontal="center", vertical="center", wrap_text=True)
+    detail.row_dimensions[1].height = 34
+    detail.freeze_panes = "E2"
+    detail.auto_filter.ref = f"A1:{get_column_letter(len(columns))}{max(1, len(rows) + 1)}"
+    if rows:
+        detail_table = Table(displayName="FfgDetailTable", ref=f"A1:{get_column_letter(len(columns))}{len(rows) + 1}")
+        detail_table.tableStyleInfo = TableStyleInfo(name="TableStyleMedium2", showRowStripes=True, showColumnStripes=False)
+        detail.add_table(detail_table)
+    widths = [28, 16, 16, 13, 12, 15, 18, 22, 10, 16, 19, 14, 17, 13, 20, 14, 14, 14, 16, 24, 15, 22, 20, 11, 34, 15, 25, 28, 20]
+    for index, width in enumerate(widths, 1):
+        detail.column_dimensions[get_column_letter(index)].width = width
+    for row_cells in detail.iter_rows(min_row=2):
+        for cell in row_cells:
+            cell.alignment = Alignment(vertical="top")
+            cell.font = Font(color="1E293B", size=10)
+    for col in (11, 13, 23, 29):
+        for cell in detail.iter_cols(min_col=col, max_col=col, min_row=2, max_row=max(2, len(rows) + 1)):
+            for item in cell:
+                if item.value not in (None, "-"):
+                    item.number_format = "dd/mm/yyyy hh:mm"
+    for col in (17, 18):
+        for cell in detail.iter_cols(min_col=col, max_col=col, min_row=2, max_row=max(2, len(rows) + 1)):
+            for item in cell:
+                if isinstance(item.value, (int, float)):
+                    item.number_format = '0.00 "dBm"'
+    if rows:
+        last_row = len(rows) + 1
+        detail.conditional_formatting.add(f"S2:S{last_row}", FormulaRule(formula=['$S2="NORMAL"'], fill=PatternFill("solid", fgColor="DCFCE7"), font=Font(color="166534", bold=True)))
+        detail.conditional_formatting.add(f"S2:S{last_row}", FormulaRule(formula=['$S2="UNDERSPEC"'], fill=PatternFill("solid", fgColor="FEF3C7"), font=Font(color="92400E", bold=True)))
+        detail.conditional_formatting.add(f"O2:O{last_row}", FormulaRule(formula=['OR($O2="INVALID_NULL",$O2="ERROR",$O2="NOT_FOUND",$O2="NO_USAGE",$O2="BUKAN_TREG6")'], fill=PatternFill("solid", fgColor="FFE4E6"), font=Font(color="9F1239", bold=True)))
+
+    status_counts = Counter(str(row.get("measurement_status") or "BELUM_DIUKUR").upper() for row in rows)
+    sa_counts = Counter(str(row.get("service_area") or "BELUM MAPPING").upper() for row in rows)
+    measure_error = sum(status_counts[name] for name in ("NOT_FOUND", "NO_USAGE", "BUKAN_TREG6", "ERROR"))
+    dashboard.sheet_properties.pageSetUpPr.fitToPage = True
+    dashboard.merge_cells("A1:N2")
+    dashboard["A1"] = f"DASHBOARD FFG · {selected.strftime('%d/%m/%Y')}"
+    dashboard["A1"].font = Font(color=white, bold=True, size=20)
+    dashboard["A1"].fill = PatternFill("solid", fgColor=navy)
+    dashboard["A1"].alignment = Alignment(vertical="center")
+    dashboard.row_dimensions[1].height = 28
+    dashboard.merge_cells("A4:N4")
+    dashboard["A4"] = " · ".join([
+        f"Metric: {metric.upper()}", f"Kategori: {scope.get('categories') or 'SEMUA'}",
+        f"SA: {scope.get('service_area') or 'SEMUA'}", f"STO: {scope.get('sto') or 'SEMUA'}",
+        f"Status: {scope.get('measurement_status') or 'SEMUA'}",
+    ])
+    dashboard["A4"].font = Font(color=muted, italic=True)
+    dashboard["A4"].fill = PatternFill("solid", fgColor=panel)
+
+    kpis = [
+        ("TOTAL ORDER", len(rows), cyan), ("ONLINE SPEC", status_counts["ONLINE_SPEC"], green),
+        ("UNDERSPEC", status_counts["ONLINE_UNDERSPEC"], amber),
+        ("INVALID", status_counts["INVALID_NULL"], red), ("ERROR UKUR", measure_error, red),
+        ("BELUM DIUKUR", status_counts["BELUM_DIUKUR"], muted),
+    ]
+    for index, (label, value, color) in enumerate(kpis):
+        start = 1 + index * 2
+        dashboard.merge_cells(start_row=6, start_column=start, end_row=6, end_column=start + 1)
+        dashboard.merge_cells(start_row=7, start_column=start, end_row=8, end_column=start + 1)
+        label_cell = dashboard.cell(6, start, label)
+        value_cell = dashboard.cell(7, start, value)
+        for cell in (label_cell, value_cell):
+            cell.fill = PatternFill("solid", fgColor=panel)
+            cell.alignment = Alignment(horizontal="center", vertical="center")
+        label_cell.font = Font(color=muted, bold=True, size=10)
+        value_cell.font = Font(color=color, bold=True, size=22)
+    dashboard.row_dimensions[7].height = 28
+
+    status_rows = [
+        ("ONLINE SPEC", status_counts["ONLINE_SPEC"]), ("UNDERSPEC", status_counts["ONLINE_UNDERSPEC"]),
+        ("LOS", status_counts["LOS"]), ("OFFLINE", status_counts["OFFLINE"]),
+        ("DYING GASP", status_counts["DYING_GASP"]), ("INVALID", status_counts["INVALID_NULL"]),
+        ("ERROR UKUR", measure_error), ("BELUM DIUKUR", status_counts["BELUM_DIUKUR"]),
+    ]
+    dashboard["A11"] = "STATUS HASIL UKUR"
+    dashboard["A11"].font = Font(color=cyan, bold=True, size=12)
+    dashboard.append([])
+    dashboard["A12"], dashboard["B12"], dashboard["C12"] = "Status", "Jumlah", "%"
+    for row_index, (label, count) in enumerate(status_rows, 13):
+        dashboard.cell(row_index, 1, label)
+        dashboard.cell(row_index, 2, count)
+        dashboard.cell(row_index, 3, count / len(rows) if rows else 0)
+        dashboard.cell(row_index, 3).number_format = "0.0%"
+
+    dashboard["E11"] = "RINGKASAN PER SERVICE AREA"
+    dashboard["E11"].font = Font(color=cyan, bold=True, size=12)
+    dashboard["E12"], dashboard["F12"], dashboard["G12"], dashboard["H12"], dashboard["I12"] = "Service Area", "Total", "Online Spec", "Underspec", "Belum/Error"
+    for row_index, sa_name in enumerate(sorted(sa_counts), 13):
+        sa_rows = [row for row in rows if str(row.get("service_area") or "BELUM MAPPING").upper() == sa_name]
+        sa_status = Counter(str(row.get("measurement_status") or "BELUM_DIUKUR").upper() for row in sa_rows)
+        sa_error = sum(sa_status[name] for name in ("BELUM_DIUKUR", "INVALID_NULL", "NOT_FOUND", "NO_USAGE", "BUKAN_TREG6", "ERROR"))
+        dashboard.cell(row_index, 5, sa_name)
+        dashboard.cell(row_index, 6, len(sa_rows))
+        dashboard.cell(row_index, 7, sa_status["ONLINE_SPEC"])
+        dashboard.cell(row_index, 8, sa_status["ONLINE_UNDERSPEC"])
+        dashboard.cell(row_index, 9, sa_error)
+
+    for header_range in ("A12:C12", "E12:I12"):
+        for cell in dashboard[header_range][0]:
+            cell.fill = header_fill
+            cell.font = Font(color=white, bold=True)
+            cell.alignment = Alignment(horizontal="center")
+    thin = Side(style="thin", color=line)
+    for row_cells in dashboard.iter_rows(min_row=12, max_row=max(20, 12 + len(sa_counts)), min_col=1, max_col=9):
+        for cell in row_cells:
+            cell.border = Border(bottom=thin)
+            if cell.row > 12:
+                cell.font = Font(color=white)
+                cell.fill = PatternFill("solid", fgColor=navy)
+
+    status_chart = BarChart()
+    status_chart.type = "bar"
+    status_chart.style = 10
+    status_chart.title = "Distribusi hasil ukur"
+    status_chart.y_axis.title = "Status"
+    status_chart.x_axis.title = "Jumlah order"
+    status_chart.x_axis.scaling.min = 0
+    status_chart.x_axis.majorUnit = 1
+    status_chart.x_axis.numFmt = "0"
+    status_chart.legend = None
+    status_chart.add_data(Reference(dashboard, min_col=2, min_row=12, max_row=20), titles_from_data=True)
+    status_chart.set_categories(Reference(dashboard, min_col=1, min_row=13, max_row=20))
+    status_chart.height = 8
+    status_chart.width = 13
+    dashboard.add_chart(status_chart, "A23")
+
+    if sa_counts:
+        sa_last = 12 + len(sa_counts)
+        sa_chart = DoughnutChart()
+        sa_chart.title = "Komposisi order per SA"
+        sa_chart.holeSize = 58
+        sa_chart.add_data(Reference(dashboard, min_col=6, min_row=12, max_row=sa_last), titles_from_data=True)
+        sa_chart.set_categories(Reference(dashboard, min_col=5, min_row=13, max_row=sa_last))
+        sa_chart.height = 8
+        sa_chart.width = 11
+        dashboard.add_chart(sa_chart, "H23")
+
+    for column in range(1, 15):
+        dashboard.column_dimensions[get_column_letter(column)].width = 13
+    dashboard.column_dimensions["A"].width = 22
+    dashboard.column_dimensions["E"].width = 24
+    dashboard.freeze_panes = "A6"
+    dashboard.sheet_properties.pageSetUpPr.fitToPage = True
+    dashboard.page_setup.fitToWidth = 1
+    dashboard.page_setup.fitToHeight = 0
+    return workbook
+
+
 @app.route("/ffg-warranty/details.xlsx")
 def ffg_warranty_details_excel():
     try:
-        from openpyxl import Workbook
         all_rows: list[dict[str, Any]] = []
         page = 1
         selected: date | None = None
         metric = "active"
         while True:
-            dashboard, selected, metric = _ffg_detail_dashboard(page, 200)
-            all_rows.extend(dashboard.get("rows", []))
-            if page >= int(dashboard.get("page_count") or 1):
+            dashboard_data, selected, metric = _ffg_detail_dashboard(page, 200)
+            all_rows.extend(dashboard_data.get("rows", []))
+            if page >= int(dashboard_data.get("page_count") or 1):
                 break
             page += 1
-        workbook = Workbook(write_only=True)
-        sheet = workbook.create_sheet("Detail FFG")
-        columns = [("canonical_order_id", "Canonical Order ID"), ("work_order_no", "WONUM"),
-                   ("service_number", "No. Internet"), ("source", "Sumber"),
-                   ("order_prefix", "Kategori"), ("product", "Produk"), ("crm_order_type", "CRM Order Type"),
-                   ("service_area", "Service Area"), ("sto", "STO"), ("area", "Area"),
-                   ("ps_at", "Tanggal PS"), ("age_days", "Umur PS (hari)"),
-                   ("warranty_end", "Akhir Garansi"), ("remaining_days", "Sisa (hari)"),
-                   ("measurement_status", "Status Ukur"), ("technician_nik", "NIK Teknisi"),
-                   ("technician_name", "Nama Teknisi"), ("customer", "Pelanggan")]
-        sheet.append([label for _, label in columns])
-        for row in all_rows:
-            sheet.append([row.get(key) for key, _ in columns])
+        selected = selected or datetime.now(bot.LOCAL_TIMEZONE).date()
+        scope = {
+            "categories": ", ".join(request.args.getlist("category")),
+            "service_area": str(request.args.get("detail_service_area") or request.args.get("service_area") or ""),
+            "sto": str(request.args.get("detail_sto") or request.args.get("sto") or ""),
+            "measurement_status": str(request.args.get("measurement_status") or ""),
+        }
+        workbook = _build_ffg_excel_workbook(all_rows, selected=selected, metric=metric, scope=scope)
         output = io.BytesIO()
         workbook.save(output)
-        filename = f"FFG-{metric.upper()}-{selected.isoformat() if selected else 'DETAIL'}.xlsx"
+        filename = f"FFG-{metric.upper()}-{selected.isoformat()}.xlsx"
         return Response(output.getvalue(), mimetype="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
                         headers={"Content-Disposition": f'attachment; filename="{filename}"'})
     except Exception as exc:

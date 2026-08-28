@@ -10,6 +10,7 @@
 .ffg-summary th,.ffg-summary td{text-align:center;white-space:nowrap}.ffg-summary th:first-child,.ffg-summary td:first-child{text-align:left}.ffg-sa-row{background:rgba(10,55,72,.45);font-weight:800}.ffg-count{color:var(--cyan);text-decoration:underline;text-underline-offset:3px}.ffg-zero{color:var(--muted)}
 .ffg-scope-trigger{display:inline-flex;align-items:center;gap:8px;color:var(--ink);font-weight:800}.ffg-scope-trigger::before{content:'\25A3';color:var(--cyan)}.ffg-scope-trigger:hover,.ffg-scope-trigger:focus-visible{color:var(--cyan);outline:none}
 .ffg-table td,.ffg-table th{white-space:nowrap}.ffg-table td:first-child,.ffg-table th:first-child{text-align:left}.warranty-bar{min-width:125px}.warranty-bar small{display:block;color:var(--muted);margin-top:4px}.measure-pending{color:var(--muted)}.measure-ok{color:var(--ok)}.measure-bad{color:var(--danger)}
+.ffg-rx{font-variant-numeric:tabular-nums;font-weight:800}.ffg-rx.normal{color:var(--ok)}.ffg-rx.underspec{color:#fbbf24}.ffg-rx.empty{color:var(--muted)}.ffg-signal-pill{display:inline-flex;padding:4px 8px;border:1px solid var(--line);border-radius:999px;font-size:.68rem;font-weight:900}.ffg-signal-pill.normal{color:var(--ok);border-color:rgba(52,211,153,.35)}.ffg-signal-pill.underspec{color:#fbbf24;border-color:rgba(251,191,36,.4)}.ffg-signal-pill.unknown{color:var(--muted)}
 .ffg-worker{padding:16px;display:grid;min-width:0;gap:14px;overflow:hidden}.ffg-worker-head{display:flex;min-width:0;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap}.ffg-worker-head>div:first-child{min-width:0}.ffg-worker-actions{display:flex;max-width:100%;gap:8px;flex-wrap:wrap}.ffg-worker-actions button{max-width:100%;white-space:normal}.ffg-worker-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,210px),1fr));gap:9px}.ffg-worker-stat{min-width:0;padding:12px;border:1px solid var(--line);border-radius:12px}.ffg-worker-stat span{display:block;color:var(--muted);font-size:.7rem}.ffg-worker-stat strong{display:block;margin-top:5px;font-size:1.25rem}.ffg-job{display:flex;min-width:0;max-width:100%;gap:10px;align-items:center;flex-wrap:wrap;color:var(--muted);font-size:.73rem;overflow-wrap:anywhere}.ffg-job b{color:var(--ink)}.ffg-worker-message{min-height:20px;color:var(--cyan);font-size:.78rem;overflow-wrap:anywhere}
 .ffg-worker-title{display:flex;align-items:center;gap:10px;flex-wrap:wrap}.ffg-worker-state{display:inline-flex;align-items:center;gap:7px;padding:5px 9px;border:1px solid var(--line);border-radius:999px;font-size:.68rem;font-weight:900;letter-spacing:.04em}.ffg-worker-state::before{content:'';width:7px;height:7px;border-radius:50%;background:var(--muted)}.ffg-worker-state.running,.ffg-worker-state.complete{color:var(--ok);border-color:rgba(52,211,153,.35)}.ffg-worker-state.running::before,.ffg-worker-state.complete::before{background:var(--ok);box-shadow:0 0 9px var(--ok)}.ffg-worker-state.waiting_worker,.ffg-worker-state.auth_required{color:#fbbf24;border-color:rgba(251,191,36,.35)}.ffg-worker-state.waiting_worker::before,.ffg-worker-state.auth_required::before{background:#fbbf24}.ffg-worker-state.error{color:var(--danger);border-color:rgba(251,113,133,.4)}.ffg-worker-state.error::before{background:var(--danger)}
 .ffg-cycle-progress{display:grid;gap:6px}.ffg-cycle-progress-head{display:flex;justify-content:space-between;gap:12px;color:var(--muted);font-size:.75rem}.ffg-cycle-track{height:9px;overflow:hidden;border:1px solid var(--line);border-radius:999px;background:rgba(2,10,18,.7)}.ffg-cycle-fill{height:100%;background:linear-gradient(90deg,var(--cyan),var(--ok));transition:width .3s ease}.ffg-cycle-results{display:grid;grid-template-columns:repeat(auto-fit,minmax(130px,1fr));gap:7px}.ffg-cycle-result{padding:9px 10px;border:1px solid var(--line);border-radius:10px;background:rgba(3,16,27,.6)}.ffg-cycle-result span{display:block;color:var(--muted);font-size:.65rem}.ffg-cycle-result strong{display:block;margin-top:3px;color:var(--ink)}.ffg-job-progress{min-width:120px;flex:1 1 170px;height:6px;overflow:hidden;border-radius:999px;background:rgba(255,255,255,.08)}.ffg-job-progress i{display:block;height:100%;background:var(--cyan)}.ffg-latest-note{display:flex;justify-content:space-between;gap:12px;align-items:center;flex-wrap:wrap;padding:11px 14px;border:1px solid var(--line);border-radius:12px;color:var(--muted);font-size:.76rem}.ffg-latest-note strong{color:var(--ink)}
@@ -71,7 +72,7 @@
  <section class="ffg-modal-card" role="dialog" aria-modal="true" aria-labelledby="ffg-modal-title">
   <header class="ffg-modal-head"><div><div class="eyebrow" id="ffg-modal-scope">Detail FFG</div><h3 id="ffg-modal-title">Detail Order Garansi</h3></div><div class="ffg-modal-actions"><a class="primary-btn" id="ffg-modal-excel" href="#">Download Excel</a><button class="ffg-modal-close" id="ffg-modal-close" type="button">Tutup</button></div></header>
   <div class="ffg-loading" id="ffg-modal-loading">Memuat detail order...</div>
-  <div class="ffg-modal-scroll"><table class="dense-table ffg-table" id="ffg-modal-table" hidden><thead><tr><th>Order / WONUM</th><th>No. Internet</th><th>Kategori</th><th>SA / STO / Area</th><th>Tanggal PS</th><th>Umur PS</th><th>Akhir Garansi</th><th>Sisa</th><th>Status Ukur</th><th>Teknisi</th></tr></thead><tbody id="ffg-modal-body"></tbody></table></div>
+  <div class="ffg-modal-scroll"><table class="dense-table ffg-table" id="ffg-modal-table" hidden><thead><tr><th>Order / WONUM</th><th>No. Internet</th><th>Kategori</th><th>SA / STO / Area</th><th>Tanggal PS</th><th>Umur PS</th><th>Akhir Garansi</th><th>Sisa</th><th>Status Ukur</th><th>OLT RX</th><th>ONU RX</th><th>Status Signal</th><th>Teknisi</th></tr></thead><tbody id="ffg-modal-body"></tbody></table></div>
   <footer class="ffg-modal-foot"><button class="ffg-modal-page" id="ffg-modal-prev" type="button">Sebelumnya</button><span id="ffg-modal-page-info">Halaman 1 / 1</span><button class="ffg-modal-page" id="ffg-modal-next" type="button">Berikutnya</button></footer>
  </section>
 </div>
@@ -155,11 +156,27 @@
   });
   if (!cell.textContent) cell.textContent = '-';
  };
+ const formatRx = (value) => {
+  if (value === null || value === undefined || value === '') return '-';
+  const number = Number(value);
+  return Number.isFinite(number) ? `${number.toFixed(2)} dBm` : '-';
+ };
+ const rxClass = (value) => {
+  const number = Number(value);
+  if (value === null || value === undefined || value === '' || !Number.isFinite(number)) return 'empty';
+  return number <= -23 ? 'underspec' : 'normal';
+ };
+ const signalStatus = (row) => {
+  const status = String(row.measurement_status || '').toUpperCase();
+  if (status === 'ONLINE_SPEC') return ['NORMAL', 'normal'];
+  if (status === 'ONLINE_UNDERSPEC') return ['UNDERSPEC', 'underspec'];
+  return ['-', 'unknown'];
+ };
  const renderRows = (rows) => {
   tableBody.replaceChildren();
   rows.forEach((row) => {
    const tr = document.createElement('tr');
-   const cells = Array.from({ length: 10 }, () => tr.appendChild(document.createElement('td')));
+   const cells = Array.from({ length: 13 }, () => tr.appendChild(document.createElement('td')));
    appendLines(cells[0], [row.canonical_order_id, row.work_order_no]);
    setText(cells[1], row.service_number);
    setText(cells[2], String(row.order_prefix || '').toUpperCase() === 'SC' || String(row.product || '').toUpperCase() === 'INDIBIZ' ? 'INDIBIZ' : row.order_prefix);
@@ -169,7 +186,16 @@
    setText(cells[6], formatDateTime(row.warranty_end).split(' ')[0]);
    setText(cells[7], Number(row.remaining_days) === 0 ? 'Rilis <24 jam' : `${row.remaining_days} hari`);
    setText(cells[8], String(row.measurement_status || 'BELUM_DIUKUR').replaceAll('_', ' '));
-   appendLines(cells[9], [row.technician_name, row.technician_nik]);
+   setText(cells[9], formatRx(row.olt_rx_power));
+   cells[9].className = `ffg-rx ${rxClass(row.olt_rx_power)}`;
+   setText(cells[10], formatRx(row.onu_rx_power));
+   cells[10].className = `ffg-rx ${rxClass(row.onu_rx_power)}`;
+   const [signalLabel, signalClass] = signalStatus(row);
+   const signal = document.createElement('span');
+   signal.className = `ffg-signal-pill ${signalClass}`;
+   signal.textContent = signalLabel;
+   cells[11].appendChild(signal);
+   appendLines(cells[12], [row.technician_name, row.technician_nik]);
    tableBody.appendChild(tr);
   });
  };

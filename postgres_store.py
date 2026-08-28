@@ -9412,7 +9412,14 @@ def fetch_ffg_warranty_dashboard(
                     co.technician_nik, co.technician_name, co.customer,
                     coalesce(nullif(co.service_number,''), '-') as service_number,
                     coalesce(fm.measurement_status, 'BELUM_DIUKUR') as measurement_status,
-                    fm.measured_at, co.refreshed_at
+                    fm.measured_at, fm.onu_link_status,
+                    fm.olt_rx_power, fm.rx_power as onu_rx_power,
+                    fm.onu_tx_power, fm.olt_tx_power,
+                    coalesce(nullif(fm.odp_name,''), '-') as measurement_odp,
+                    coalesce(nullif(fm.serial_number,''), '-') as ont_serial_number,
+                    coalesce(nullif(fm.fiber_length,''), '-') as fiber_length,
+                    coalesce(nullif(fm.error_code,''), '-') as measurement_error,
+                    fm.integration_job_id, co.refreshed_at
                     {base_sql}
                     order by warranty_end asc, co.ps_at desc
                     limit %s offset %s""",
