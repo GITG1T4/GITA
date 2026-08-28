@@ -26,6 +26,26 @@ def is_login_url(url: str) -> bool:
     return "/login" in str(url or "").lower()
 
 
+async def autofill_login(page) -> bool:
+    """Fill the verified Ukur Massal login form when local credentials exist."""
+    username = os.getenv("FFG_USERNAME", "").strip()
+    password = os.getenv("FFG_PASSWORD", "").strip()
+    if not username or not password or not is_login_url(page.url):
+        return False
+
+    username_input = page.get_by_placeholder("Enter username")
+    password_input = page.get_by_placeholder("••••••••")
+    if not await username_input.count() or not await password_input.count():
+        print("Form login Ukur Massal berubah; silakan isi login secara manual.")
+        return False
+
+    await username_input.fill(username)
+    await password_input.fill(password)
+    await page.get_by_role("button", name="Login").click()
+    print("Akun lokal sudah diisikan. Menunggu hasil login Ukur Massal...")
+    return True
+
+
 async def wait_for_authenticated_page(context, initial_page, timeout_seconds: int = 600):
     """Wait until the login flow reaches a non-login page in this browser profile."""
     loop = asyncio.get_running_loop()
@@ -53,7 +73,9 @@ async def run_login() -> int:
         try:
             page = context.pages[0] if context.pages else await context.new_page()
             await page.goto(MASS_URL, wait_until="domcontentloaded", timeout=120_000)
-            print("Silakan login ke web Ukur Massal pada jendela browser.")
+            filled = await autofill_login(page)
+            if not filled:
+                print("Silakan login ke web Ukur Massal pada jendela browser.")
             print("Tidak perlu menekan ENTER. Jendela ini akan tertutup otomatis setelah login terdeteksi.")
             page = await wait_for_authenticated_page(context, page)
             await page.wait_for_load_state("domcontentloaded")
