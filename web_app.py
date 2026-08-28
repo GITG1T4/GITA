@@ -4662,11 +4662,25 @@ def ffg_warranty_page() -> str:
                 measurement_status=str(request.args.get("measurement_status") or "").strip(),
                 search=str(request.args.get("q") or "").strip(), page=page_number, per_page=per_page,
             )
-            measurement_control = postgres_store.fetch_ffg_measurement_control(as_of=selected.date())
+            measurement_control = postgres_store.fetch_ffg_measurement_control(
+                as_of=selected.date(), categories=categories,
+                service_area=str(request.args.get("service_area") or "").strip(),
+                sto=str(request.args.get("sto") or "").strip(),
+            )
         except Exception as exc:
             app.logger.warning("Dashboard FFG gagal dibaca: %s", exc, exc_info=True)
             warning = f"Dashboard FFG belum dapat membaca PostgreSQL: {exc}"
     page = build_page_context(selected)
+    last_result_at = measurement_control.get("last_result_at")
+    last_heartbeat_at = measurement_control.get("last_heartbeat_at")
+    measurement_last_label = (
+        last_result_at.astimezone(bot.LOCAL_TIMEZONE).strftime("%d/%m/%Y %H:%M WIB")
+        if isinstance(last_result_at, datetime) else "Belum ada hasil"
+    )
+    measurement_heartbeat_label = (
+        last_heartbeat_at.astimezone(bot.LOCAL_TIMEZONE).strftime("%d/%m/%Y %H:%M:%S WIB")
+        if isinstance(last_heartbeat_at, datetime) else "Belum ada heartbeat"
+    )
     return render_template(
         "ffg_warranty.html", **page, dashboard=dashboard, warranty_mode=mode,
         selected_categories=categories, selected_service_area=str(request.args.get("service_area") or ""),
@@ -4674,6 +4688,8 @@ def ffg_warranty_page() -> str:
         selected_measurement=str(request.args.get("measurement_status") or ""),
         search_value=str(request.args.get("q") or ""), warning=warning,
         measurement_control=measurement_control,
+        measurement_last_label=measurement_last_label,
+        measurement_heartbeat_label=measurement_heartbeat_label,
     )
 
 
@@ -4688,11 +4704,20 @@ def enqueue_ffg_warranty_measurement():
     if mode not in {"unmeasured", "all"}:
         return jsonify({"ok": False, "error": "Mode pengukuran tidak valid"}), 400
     try:
+        categories = [
+            str(value).strip().upper() for value in (data.get("categories") or [])
+            if str(value).strip().upper() in {"AO", "MO", "PDA", "INDIBIZ"}
+        ]
+        if not categories:
+            categories = ["AO", "MO", "PDA", "INDIBIZ"]
         result = postgres_store.enqueue_ffg_measurement_jobs(
             as_of=selected.date(),
             requested_by=str(session.get("web_username") or "WEB FFG"),
             only_unmeasured=mode == "unmeasured",
             batch_size=1000,
+            categories=categories,
+            service_area=str(data.get("service_area") or "").strip(),
+            sto=str(data.get("sto") or "").strip(),
         )
         return jsonify({"ok": True, **result})
     except Exception as exc:

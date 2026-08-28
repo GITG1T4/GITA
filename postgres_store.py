@@ -6,6 +6,7 @@ import os
 import re
 import hashlib
 import time
+import uuid
 from datetime import date, datetime, timedelta
 from pathlib import Path
 from typing import Any
@@ -8877,60 +8878,185 @@ FFG_MEASUREMENT_STATUSES = {
 }
 
 
-def fetch_ffg_measurement_control(*, as_of: date) -> dict[str, Any]:
-    """Return a truthful, service-number based view of the FFG worker queue."""
+def _ffg_candidate_scope(
+    *,
+    as_of: date,
+    categories: list[str] | None = None,
+    service_area: str = "",
+    sto: str = "",
+) -> tuple[list[str], list[Any], list[str]]:
+    clean_categories = [
+        str(value).strip().upper() for value in (categories or [])
+        if str(value).strip().upper() not in {"", "ALL", "SEMUA"}
+    ]
+    conditions = [
+        "upper(co.final_status) = 'COMPWORK'",
+        "co.ps_at is not null",
+        "co.ps_at::date <= %s",
+        "(co.ps_at::date + interval '60 days')::date >= %s",
+    ]
+    params: list[Any] = [as_of, as_of]
+    if clean_categories:
+        conditions.append(
+            "(case when upper(co.order_prefix)='SC' or upper(co.product)='INDIBIZ' "
+            "then 'INDIBIZ' else upper(co.order_prefix) end) = any(%s)"
+        )
+        params.append(clean_categories)
+    if service_area:
+        conditions.append("upper(co.service_area) = %s")
+        params.append(service_area.strip().upper())
+    if sto:
+        conditions.append("upper(co.sto) = %s")
+        params.append(sto.strip().upper())
+    return conditions, params, clean_categories
+
+
+def fetch_ffg_measurement_control(
+    *,
+    as_of: date,
+    categories: list[str] | None = None,
+    service_area: str = "",
+    sto: str = "",
+) -> dict[str, Any]:
+    """Return one date/scope cycle separately from the latest stored results."""
     if not is_read_enabled():
         return {}
     schema = _schema_name()
-    expiry_sql = "(co.ps_at::date + interval '60 days')::date"
+    conditions, scope_params, clean_categories = _ffg_candidate_scope(
+        as_of=as_of, categories=categories, service_area=service_area, sto=sto,
+    )
+    where_sql = " and ".join(conditions)
+    scope = {
+        "categories": clean_categories,
+        "service_area": service_area.strip().upper(),
+        "sto": sto.strip().upper(),
+    }
     with _connect() as conn:
         with conn.cursor() as cur:
             cur.execute(
-                sql.SQL(
-                    """
-                    with candidates as (
-                        select distinct btrim(co.service_number) as service_number
-                        from {}.reporting_canonical_orders co
-                        where upper(co.final_status) = 'COMPWORK'
-                          and co.ps_at is not null
-                          and {} >= %s
-                    )
-                    select
-                        count(*) filter (where service_number ~ '^[0-9]{{6,}}$') as valid,
-                        count(*) filter (where service_number !~ '^[0-9]{{6,}}$' or service_number = '') as invalid,
-                        count(*) filter (where service_number ~ '^[0-9]{{6,}}$' and exists (
-                            select 1 from {}.ffg_measurement_history fh
-                            where fh.service_number = candidates.service_number
-                              and fh.measured_at::date = %s
-                        )) as measured_today
-                    from candidates
-                    """
-                ).format(sql.Identifier(schema), sql.SQL(expiry_sql), sql.Identifier(schema)),
-                (as_of, as_of),
+                f"""
+                with candidates as (
+                    select distinct btrim(coalesce(co.service_number,'')) service_number
+                    from {schema}.reporting_canonical_orders co where {where_sql}
+                )
+                select
+                    count(*) filter(where service_number ~ '^[0-9]{{6,}}$'),
+                    count(*) filter(where service_number !~ '^[0-9]{{6,}}$' or service_number=''),
+                    count(*) filter(where service_number ~ '^[0-9]{{6,}}$' and exists(
+                        select 1 from {schema}.ffg_measurement_history fh
+                        where fh.service_number=candidates.service_number and fh.measured_at::date=%s))
+                from candidates
+                """,
+                [*scope_params, as_of],
             )
             valid, invalid, measured_today = cur.fetchone()
+
+            common_cycle_sql = (
+                "job_type='FFG_MEASURE' and payload->>'as_of'=%s "
+                "and ((payload ? 'scope' and payload->'scope'=%s::jsonb) or not(payload ? 'scope'))"
+            )
             cur.execute(
-                sql.SQL(
-                    """
-                    select id, status, worker_id, attempts, created_at, claimed_at,
-                           heartbeat_at, completed_at, last_error, result,
-                           jsonb_array_length(coalesce(payload->'items', '[]'::jsonb)) as item_count
-                    from {}.integration_job_queue
-                    where job_type = 'FFG_MEASURE'
-                    order by id desc
-                    limit 8
-                    """
-                ).format(sql.Identifier(schema))
+                f"""select coalesce(payload->>'cycle_id','')
+                    from {schema}.integration_job_queue
+                    where {common_cycle_sql} and status in ('PENDING','RUNNING','PAUSED_AUTH')
+                    order by created_at desc,id desc limit 1""",
+                (as_of.isoformat(), _json_dump(scope)),
+            )
+            cycle_row = cur.fetchone()
+            if cycle_row is None:
+                cur.execute(
+                    f"""select coalesce(payload->>'cycle_id','')
+                        from {schema}.integration_job_queue
+                        where {common_cycle_sql}
+                        order by created_at desc,id desc limit 1""",
+                    (as_of.isoformat(), _json_dump(scope)),
+                )
+                cycle_row = cur.fetchone()
+            cycle_id = str(cycle_row[0] or "") if cycle_row else ""
+
+            cur.execute(
+                f"""
+                select jobs.id,jobs.status,jobs.worker_id,jobs.attempts,jobs.created_at,
+                       jobs.claimed_at,jobs.heartbeat_at,jobs.completed_at,jobs.last_error,jobs.result,
+                       jsonb_array_length(coalesce(jobs.payload->'items','[]'::jsonb)) item_count,
+                       coalesce(progress.completed_items,0) completed_items
+                from {schema}.integration_job_queue jobs
+                left join lateral (
+                    select count(*) completed_items from {schema}.ffg_measurement_history history
+                    where history.integration_job_id=jobs.id
+                ) progress on true
+                where jobs.job_type='FFG_MEASURE' and jobs.payload->>'as_of'=%s
+                  and coalesce(jobs.payload->>'cycle_id','')=%s
+                order by jobs.id asc limit 100
+                """,
+                (as_of.isoformat(), cycle_id),
             )
             columns = [desc.name for desc in cur.description]
             jobs = [dict(zip(columns, row)) for row in cur.fetchall()]
+            job_ids = [int(job["id"]) for job in jobs]
+            result_counts = {status: 0 for status in FFG_MEASUREMENT_STATUSES}
+            if job_ids:
+                cur.execute(
+                    f"""select measurement_status,count(distinct service_number)
+                        from {schema}.ffg_measurement_history
+                        where integration_job_id=any(%s) group by measurement_status""",
+                    (job_ids,),
+                )
+                for status, count in cur.fetchall():
+                    result_counts[str(status)] = int(count or 0)
+            result_counts["MEASURE_ERROR"] = sum(
+                result_counts.get(status, 0)
+                for status in ("NOT_FOUND", "NO_USAGE", "BUKAN_TREG6", "ERROR")
+            )
+            cur.execute(
+                f"""
+                with candidates as (
+                    select distinct btrim(coalesce(co.service_number,'')) service_number
+                    from {schema}.reporting_canonical_orders co where {where_sql}
+                )
+                select max(history.measured_at) from {schema}.ffg_measurement_history history
+                where exists(select 1 from candidates where candidates.service_number=history.service_number)
+                """,
+                scope_params,
+            )
+            last_result_at = cur.fetchone()[0]
+
     valid_count = int(valid or 0)
     measured_count = int(measured_today or 0)
+    queued_count = sum(int(job.get("item_count") or 0) for job in jobs)
+    completed_count = sum(int(job.get("completed_items") or 0) for job in jobs)
+    for job in jobs:
+        item_count = int(job.get("item_count") or 0)
+        completed_items = int(job.get("completed_items") or 0)
+        job["progress_percent"] = round(completed_items / item_count * 100, 1) if item_count else 0.0
+    statuses = {str(job.get("status") or "") for job in jobs}
+    if "PAUSED_AUTH" in statuses:
+        worker_status = "AUTH_REQUIRED"
+    elif "RUNNING" in statuses:
+        worker_status = "RUNNING"
+    elif "PENDING" in statuses:
+        worker_status = "WAITING_WORKER"
+    elif "ERROR" in statuses:
+        worker_status = "ERROR"
+    elif jobs and statuses == {"SUCCESS"}:
+        worker_status = "COMPLETE"
+    else:
+        worker_status = "IDLE"
     return {
         "valid": valid_count,
         "invalid": int(invalid or 0),
         "measured_today": measured_count,
         "pending_today": max(0, valid_count - measured_count),
+        "cycle_id": cycle_id,
+        "cycle_queued": queued_count,
+        "cycle_completed": completed_count,
+        "cycle_remaining": max(0, queued_count - completed_count),
+        "cycle_progress": round(completed_count / queued_count * 100, 1) if queued_count else 0.0,
+        "cycle_results": result_counts,
+        "worker_status": worker_status,
+        "last_heartbeat_at": max((job.get("heartbeat_at") for job in jobs if job.get("heartbeat_at")), default=None),
+        "last_result_at": last_result_at,
+        "cycle_active": bool(statuses & {"PENDING", "RUNNING", "PAUSED_AUTH"}),
         "jobs": jobs,
     }
 
@@ -8941,43 +9067,60 @@ def enqueue_ffg_measurement_jobs(
     requested_by: str,
     only_unmeasured: bool = True,
     batch_size: int = 1000,
+    categories: list[str] | None = None,
+    service_area: str = "",
+    sto: str = "",
 ) -> dict[str, Any]:
-    """Queue distinct FFG internet numbers in deterministic batches of at most 1000."""
+    """Queue one scoped cycle in deterministic batches of at most 1000."""
     if not is_write_enabled():
         raise RuntimeError("Database write belum aktif")
     safe_batch_size = max(1, min(int(batch_size or 1000), 1000))
     schema = _schema_name()
-    expiry_sql = "(co.ps_at::date + interval '60 days')::date"
+    conditions, params, clean_categories = _ffg_candidate_scope(
+        as_of=as_of, categories=categories, service_area=service_area, sto=sto,
+    )
+    where_sql = " and ".join(conditions)
+    scope = {
+        "categories": clean_categories,
+        "service_area": service_area.strip().upper(),
+        "sto": sto.strip().upper(),
+    }
     history_filter = sql.SQL("")
-    params: list[Any] = [as_of]
     if only_unmeasured:
         history_filter = sql.SQL(
-            """
-            and not exists (
+            """and not exists (
                 select 1 from {}.ffg_measurement_history fh
-                where fh.service_number = btrim(co.service_number)
-                  and fh.measured_at::date = %s
-            )
-            """
+                where fh.service_number=btrim(co.service_number) and fh.measured_at::date=%s
+            )"""
         ).format(sql.Identifier(schema))
         params.append(as_of)
     with _connect() as conn:
         with conn.cursor() as cur:
             cur.execute(
+                f"""select id,status,jsonb_array_length(coalesce(payload->'items','[]'::jsonb)) item_count
+                    from {schema}.integration_job_queue
+                    where job_type='FFG_MEASURE' and payload->>'as_of'=%s
+                      and status in ('PENDING','RUNNING','PAUSED_AUTH')
+                      and ((payload ? 'scope' and payload->'scope'=%s::jsonb) or not(payload ? 'scope'))
+                    order by id""",
+                (as_of.isoformat(), _json_dump(scope)),
+            )
+            active_columns = [item.name for item in cur.description]
+            active_jobs = [dict(zip(active_columns, row)) for row in cur.fetchall()]
+            if active_jobs:
+                return {
+                    "candidate_count": sum(int(job.get("item_count") or 0) for job in active_jobs),
+                    "batch_count": len(active_jobs), "batch_size": safe_batch_size,
+                    "jobs": active_jobs, "reused_cycle": True,
+                }
+            cur.execute(
                 sql.SQL(
-                    """
-                    select btrim(co.service_number) as service_number,
-                           array_agg(distinct co.canonical_order_id order by co.canonical_order_id) as canonical_order_ids
-                    from {}.reporting_canonical_orders co
-                    where upper(co.final_status) = 'COMPWORK'
-                      and co.ps_at is not null
-                      and {} >= %s
-                      and btrim(coalesce(co.service_number, '')) ~ '^[0-9]{{6,}}$'
-                      {}
-                    group by btrim(co.service_number)
-                    order by btrim(co.service_number)
-                    """
-                ).format(sql.Identifier(schema), sql.SQL(expiry_sql), history_filter),
+                    """select btrim(co.service_number) service_number,
+                              array_agg(distinct co.canonical_order_id order by co.canonical_order_id) canonical_order_ids
+                       from {}.reporting_canonical_orders co
+                       where {} and btrim(coalesce(co.service_number,'')) ~ '^[0-9]{{6,}}$' {}
+                       group by btrim(co.service_number) order by btrim(co.service_number)"""
+                ).format(sql.Identifier(schema), sql.SQL(where_sql), history_filter),
                 params,
             )
             items = [
@@ -8985,31 +9128,24 @@ def enqueue_ffg_measurement_jobs(
                 for row in cur.fetchall()
             ]
     jobs: list[dict[str, Any]] = []
+    cycle_id = f"{as_of.isoformat()}-{datetime.now().strftime('%H%M%S')}-{uuid.uuid4().hex[:8]}"
     for offset in range(0, len(items), safe_batch_size):
         batch = items[offset:offset + safe_batch_size]
-        digest = hashlib.sha256(
-            "|".join(item["service_number"] for item in batch).encode("utf-8")
-        ).hexdigest()[:16]
+        digest = hashlib.sha256("|".join(item["service_number"] for item in batch).encode("utf-8")).hexdigest()[:16]
         job = enqueue_integration_job({
-            "job_type": "FFG_MEASURE",
-            "priority": 80,
-            "dedupe_key": f"FFG_MEASURE:{as_of.isoformat()}:{digest}",
-            "requested_by": requested_by,
-            "max_attempts": 3,
+            "job_type": "FFG_MEASURE", "priority": 80,
+            "dedupe_key": f"FFG_MEASURE:{cycle_id}:{digest}",
+            "requested_by": requested_by, "max_attempts": 3,
             "payload": {
-                "as_of": as_of.isoformat(),
-                "batch_number": len(jobs) + 1,
-                "batch_size": len(batch),
-                "items": batch,
+                "as_of": as_of.isoformat(), "cycle_id": cycle_id, "scope": scope,
+                "batch_number": len(jobs) + 1, "batch_size": len(batch), "items": batch,
             },
         })
         if job:
             jobs.append(job)
     return {
-        "candidate_count": len(items),
-        "batch_count": len(jobs),
-        "batch_size": safe_batch_size,
-        "jobs": jobs,
+        "candidate_count": len(items), "batch_count": len(jobs), "batch_size": safe_batch_size,
+        "cycle_id": cycle_id, "reused_cycle": False, "jobs": jobs,
     }
 
 
@@ -9185,8 +9321,11 @@ def fetch_ffg_warranty_dashboard(
     ]
     schema = _schema_name()
     expiry_sql = "(co.ps_at::date + interval '60 days')::date"
-    conditions = ["upper(co.final_status) = 'COMPWORK'", "co.ps_at is not null", f"{expiry_sql} >= %s"]
-    params: list[Any] = [as_of]
+    conditions = [
+        "upper(co.final_status) = 'COMPWORK'", "co.ps_at is not null",
+        "co.ps_at::date <= %s", f"{expiry_sql} >= %s",
+    ]
+    params: list[Any] = [as_of, as_of]
     if clean_categories:
         conditions.append("(case when upper(co.order_prefix)='SC' or upper(co.product)='INDIBIZ' then 'INDIBIZ' else upper(co.order_prefix) end) = any(%s)")
         params.append(clean_categories)
@@ -9267,9 +9406,9 @@ def fetch_ffg_warranty_dashboard(
             # are only rendered when the user drills into a subtotal.
             hierarchy_conditions = [
                 "upper(co.final_status) = 'COMPWORK'", "co.ps_at is not null",
-                f"{expiry_sql} >= %s",
+                "co.ps_at::date <= %s", f"{expiry_sql} >= %s",
             ]
-            hierarchy_params: list[Any] = [as_of]
+            hierarchy_params: list[Any] = [as_of, as_of]
             if clean_categories:
                 hierarchy_conditions.append("(case when upper(co.order_prefix)='SC' or upper(co.product)='INDIBIZ' then 'INDIBIZ' else upper(co.order_prefix) end) = any(%s)")
                 hierarchy_params.append(clean_categories)
