@@ -4651,7 +4651,15 @@ def ffg_warranty_page() -> str:
     except ValueError:
         page_number, per_page = 1, 50
     dashboard = {"rows": [], "summary": {}, "total": 0, "page": 1, "page_count": 1, "service_areas": [], "stos": []}
-    measurement_control = {"valid": 0, "invalid": 0, "measured_today": 0, "pending_today": 0, "jobs": []}
+    measurement_control = {
+        "valid": 0, "invalid": 0, "measured_today": 0, "pending_today": 0, "jobs": [],
+        "filter_scope": {
+            "categories": categories,
+            "service_area": str(request.args.get("service_area") or "").strip().upper(),
+            "sto": str(request.args.get("sto") or "").strip().upper(),
+        },
+        "legacy_cycle": False,
+    }
     warning = ""
     if postgres_store and web_db_read_enabled():
         try:

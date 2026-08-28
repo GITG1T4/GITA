@@ -8976,31 +8976,57 @@ def fetch_ffg_measurement_control(
 
             cur.execute(
                 f"""
+                with candidates as (
+                    select distinct btrim(coalesce(co.service_number,'')) service_number
+                    from {schema}.reporting_canonical_orders co
+                    where {where_sql}
+                      and btrim(coalesce(co.service_number,'')) ~ '^[0-9]{{6,}}$'
+                )
                 select jobs.id,jobs.status,jobs.worker_id,jobs.attempts,jobs.created_at,
                        jobs.claimed_at,jobs.heartbeat_at,jobs.completed_at,jobs.last_error,jobs.result,
-                       jsonb_array_length(coalesce(jobs.payload->'items','[]'::jsonb)) item_count,
+                       coalesce(progress.item_count,0) item_count,
                        coalesce(progress.completed_items,0) completed_items
                 from {schema}.integration_job_queue jobs
                 left join lateral (
-                    select count(*) completed_items from {schema}.ffg_measurement_history history
-                    where history.integration_job_id=jobs.id
+                    select count(*) item_count,
+                           count(*) filter(where exists(
+                               select 1 from {schema}.ffg_measurement_history history
+                               where history.integration_job_id=jobs.id
+                                 and history.service_number=item->>'service_number'
+                           )) completed_items
+                    from jsonb_array_elements(coalesce(jobs.payload->'items','[]'::jsonb)) item
+                    where exists(
+                        select 1 from candidates
+                        where candidates.service_number=item->>'service_number'
+                    )
                 ) progress on true
                 where jobs.job_type='FFG_MEASURE' and jobs.payload->>'as_of'=%s
                   and coalesce(jobs.payload->>'cycle_id','')=%s
                 order by jobs.id asc limit 100
                 """,
-                (as_of.isoformat(), cycle_id),
+                [*scope_params, as_of.isoformat(), cycle_id],
             )
             columns = [desc.name for desc in cur.description]
-            jobs = [dict(zip(columns, row)) for row in cur.fetchall()]
+            jobs = [
+                dict(zip(columns, row)) for row in cur.fetchall()
+                if int(row[columns.index("item_count")] or 0) > 0
+            ]
             job_ids = [int(job["id"]) for job in jobs]
             result_counts = {status: 0 for status in FFG_MEASUREMENT_STATUSES}
             if job_ids:
                 cur.execute(
-                    f"""select measurement_status,count(distinct service_number)
-                        from {schema}.ffg_measurement_history
-                        where integration_job_id=any(%s) group by measurement_status""",
-                    (job_ids,),
+                    f"""with candidates as (
+                            select distinct btrim(coalesce(co.service_number,'')) service_number
+                            from {schema}.reporting_canonical_orders co
+                            where {where_sql}
+                              and btrim(coalesce(co.service_number,'')) ~ '^[0-9]{{6,}}$'
+                        )
+                        select history.measurement_status,count(distinct history.service_number)
+                        from {schema}.ffg_measurement_history history
+                        where history.integration_job_id=any(%s)
+                          and exists(select 1 from candidates where candidates.service_number=history.service_number)
+                        group by history.measurement_status""",
+                    [*scope_params, job_ids],
                 )
                 for status, count in cur.fetchall():
                     result_counts[str(status)] = int(count or 0)
@@ -9057,6 +9083,8 @@ def fetch_ffg_measurement_control(
         "last_heartbeat_at": max((job.get("heartbeat_at") for job in jobs if job.get("heartbeat_at")), default=None),
         "last_result_at": last_result_at,
         "cycle_active": bool(statuses & {"PENDING", "RUNNING", "PAUSED_AUTH"}),
+        "filter_scope": scope,
+        "legacy_cycle": bool(jobs and not cycle_id),
         "jobs": jobs,
     }
 
