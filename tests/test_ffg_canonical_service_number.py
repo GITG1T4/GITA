@@ -2,6 +2,7 @@ import unittest
 from datetime import date, datetime, timezone
 from io import BytesIO
 from pathlib import Path
+from zipfile import ZipFile
 
 import postgres_store
 from openpyxl import load_workbook
@@ -72,6 +73,11 @@ class FfgCanonicalServiceNumberTests(unittest.TestCase):
         )
         payload = BytesIO()
         workbook.save(payload)
+        payload.seek(0)
+        with ZipFile(payload) as archive:
+            self.assertNotIn("xl/tables/table1.xml", archive.namelist())
+            detail_xml = archive.read("xl/worksheets/sheet2.xml").decode("utf-8")
+            self.assertIn('<autoFilter ref="A1:AC2"', detail_xml)
         payload.seek(0)
         exported = load_workbook(payload, data_only=False)
         self.assertEqual(exported.sheetnames, ["Dashboard", "Detail Pengukuran"])

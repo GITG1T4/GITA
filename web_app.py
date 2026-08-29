@@ -4806,7 +4806,6 @@ def _build_ffg_excel_workbook(
     from openpyxl.formatting.rule import FormulaRule
     from openpyxl.styles import Alignment, Border, Font, PatternFill, Side
     from openpyxl.utils import get_column_letter
-    from openpyxl.worksheet.table import Table, TableStyleInfo
 
     navy = "071522"
     panel = "0B2132"
@@ -4870,17 +4869,18 @@ def _build_ffg_excel_workbook(
     detail.row_dimensions[1].height = 34
     detail.freeze_panes = "E2"
     detail.auto_filter.ref = f"A1:{get_column_letter(len(columns))}{max(1, len(rows) + 1)}"
-    if rows:
-        detail_table = Table(displayName="FfgDetailTable", ref=f"A1:{get_column_letter(len(columns))}{len(rows) + 1}")
-        detail_table.tableStyleInfo = TableStyleInfo(name="TableStyleMedium2", showRowStripes=True, showColumnStripes=False)
-        detail.add_table(detail_table)
     widths = [28, 16, 16, 13, 12, 15, 18, 22, 10, 16, 19, 14, 17, 13, 20, 14, 14, 14, 16, 24, 15, 22, 20, 11, 34, 15, 25, 28, 20]
     for index, width in enumerate(widths, 1):
         detail.column_dimensions[get_column_letter(index)].width = width
-    for row_cells in detail.iter_rows(min_row=2):
+    detail_border = Border(bottom=Side(style="thin", color="D7E2EA"))
+    alternate_fill = PatternFill("solid", fgColor="F3F8FB")
+    for row_index, row_cells in enumerate(detail.iter_rows(min_row=2), start=2):
         for cell in row_cells:
             cell.alignment = Alignment(vertical="top")
             cell.font = Font(color="1E293B", size=10)
+            cell.border = detail_border
+            if row_index % 2 == 0:
+                cell.fill = alternate_fill
     for col in (11, 13, 23, 29):
         for cell in detail.iter_cols(min_col=col, max_col=col, min_row=2, max_row=max(2, len(rows) + 1)):
             for item in cell:
