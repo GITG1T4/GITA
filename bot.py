@@ -252,6 +252,10 @@ LATE_CUTOFF_HOUR = 7
 GROUP_CHAT_ID = os.getenv("TELEGRAM_GROUP_CHAT_ID")
 OWNER_CHAT_ID = os.getenv("TELEGRAM_OWNER_CHAT_ID")
 FFG_COMPLETION_REPORT_ENABLED = parse_env_bool("FFG_COMPLETION_REPORT_ENABLED", True)
+FFG_COMPLETION_REPORT_CC = os.getenv(
+    "FFG_COMPLETION_REPORT_CC",
+    "@AlrasyidS @De_ky @rezaliansyah",
+).strip()
 WORK_ORDER_NEW_NOTIFICATION_ENABLED = parse_env_bool("WORK_ORDER_NEW_NOTIFICATION_ENABLED", False)
 WORK_ORDER_NEW_ADMIN_CHAT_IDS = tuple(
     chat_id.strip()
@@ -5601,11 +5605,25 @@ def _ffg_duration_label(seconds: Any) -> str:
 
 def build_ffg_completion_caption(report: dict[str, Any]) -> str:
     summary = report.get("summary") if isinstance(report.get("summary"), dict) else {}
+    los_count = int(summary.get("los") or 0)
     completed_at = report.get("completed_at")
     if isinstance(completed_at, datetime):
         completed_label = completed_at.astimezone(LOCAL_TIMEZONE).strftime("%d/%m/%Y %H:%M WIB")
     else:
         completed_label = str(report.get("as_of") or "-")
+    if los_count:
+        operational_note = (
+            f"⚠️ Ditemukan <b>{los_count:,}</b> nomor internet berstatus LOS. "
+            "Mohon prioritaskan tindak lanjut preventif untuk LOS dan Underspec, "
+            "serta lakukan verifikasi atau pengukuran ulang terhadap data Invalid dan Error Ukur."
+        )
+    else:
+        operational_note = (
+            "✅ Tidak ditemukan nomor internet berstatus LOS pada siklus ini. "
+            "Mohon lakukan tindak lanjut preventif terhadap nomor internet Underspec, "
+            "serta verifikasi atau pengukuran ulang terhadap data Invalid dan Error Ukur."
+        )
+    cc_line = f"\n\nCC: {escape(FFG_COMPLETION_REPORT_CC)}" if FFG_COMPLETION_REPORT_CC else ""
     return (
         "✅ <b>PENGUKURAN FFG SELESAI</b>\n"
         f"📅 {escape(completed_label)}\n"
@@ -5616,9 +5634,10 @@ def build_ffg_completion_caption(report: dict[str, Any]) -> str:
         f"🟡 Underspec: <b>{int(summary.get('underspec') or 0):,}</b>\n"
         f"🟣 Invalid: <b>{int(summary.get('invalid') or 0):,}</b>\n"
         f"🔴 Error ukur: <b>{int(summary.get('error') or 0):,}</b>\n"
-        f"⏱ Durasi siklus: <b>{escape(_ffg_duration_label(report.get('duration_seconds')))}</b>\n\n"
-        "📏 Acuan: ONU RX -23,99 dBm masih normal; mulai -24,00 dBm underspec.\n"
+        f"\n{operational_note}\n\n"
+        f"⏱ Durasi siklus: <b>{escape(_ffg_duration_label(report.get('duration_seconds')))}</b>\n"
         "📎 Capture dan Excel memakai hasil siklus yang sama, bukan gabungan siklus lama."
+        f"{cc_line}"
     )
 
 

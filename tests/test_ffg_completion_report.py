@@ -60,11 +60,22 @@ class FfgCompletionReportTests(unittest.TestCase):
         self.assertIn("PENGUKURAN FFG SELESAI", caption)
         self.assertIn("2,786", caption)
         self.assertIn("AO · SEMUA SA · SEMUA STO", caption)
+        self.assertIn("Tidak ditemukan nomor internet berstatus LOS", caption)
+        self.assertIn("tindak lanjut preventif", caption)
+        self.assertIn("verifikasi atau pengukuran ulang", caption)
+        self.assertIn("CC: @AlrasyidS @De_ky @rezaliansyah", caption)
         image = render_ffg_completion_image(report)
         output = io.BytesIO()
         image.save(output, format="PNG")
         self.assertGreater(len(output.getvalue()), 10_000)
         self.assertEqual(image.width, 1600)
+
+    def test_caption_prioritizes_los_when_detected(self):
+        report = sample_report()
+        report["summary"]["los"] = 3
+        caption = build_ffg_completion_caption(report)
+        self.assertIn("Ditemukan <b>3</b> nomor internet berstatus LOS", caption)
+        self.assertIn("prioritaskan tindak lanjut preventif", caption)
 
     def test_completion_workbook_has_dashboard_detail_and_signal_rule(self):
         workbook = build_ffg_completion_workbook(sample_report())
