@@ -7,6 +7,7 @@ import re
 import hashlib
 import time
 import uuid
+from collections import Counter
 from datetime import date, datetime, timedelta
 from pathlib import Path
 from typing import Any
@@ -9174,6 +9175,182 @@ def enqueue_ffg_measurement_jobs(
     return {
         "candidate_count": len(items), "batch_count": len(jobs), "batch_size": safe_batch_size,
         "cycle_id": cycle_id, "reused_cycle": False, "jobs": jobs,
+    }
+
+
+def enqueue_ffg_cycle_report_if_complete(job_id: int) -> dict[str, Any] | None:
+    """Queue one owner report only after every measurement batch in the cycle succeeds."""
+    if not is_write_enabled():
+        return None
+    schema = _schema_name()
+    with _connect() as conn:
+        with conn.cursor() as cur:
+            cur.execute(
+                sql.SQL(
+                    """select payload from {}.integration_job_queue
+                       where id=%s and job_type='FFG_MEASURE' and status='SUCCESS'"""
+                ).format(sql.Identifier(schema)),
+                (int(job_id),),
+            )
+            row = cur.fetchone()
+            payload = row[0] if row and isinstance(row[0], dict) else {}
+            cycle_id = str(payload.get("cycle_id") or "").strip()
+            if not cycle_id:
+                return None
+            cur.execute(
+                sql.SQL(
+                    """select count(*), count(*) filter(where status='SUCCESS')
+                       from {}.integration_job_queue
+                       where job_type='FFG_MEASURE' and payload->>'cycle_id'=%s"""
+                ).format(sql.Identifier(schema)),
+                (cycle_id,),
+            )
+            total_jobs, successful_jobs = cur.fetchone()
+            if int(total_jobs or 0) == 0 or int(successful_jobs or 0) != int(total_jobs or 0):
+                return None
+            cur.execute(
+                sql.SQL(
+                    """with cycle_jobs as (
+                           select id,payload from {}.integration_job_queue
+                           where job_type='FFG_MEASURE' and payload->>'cycle_id'=%s
+                       ), cycle_items as (
+                           select distinct item->>'service_number' service_number
+                           from cycle_jobs cross join lateral
+                                jsonb_array_elements(coalesce(payload->'items','[]'::jsonb)) item
+                           where btrim(coalesce(item->>'service_number',''))<>''
+                       )
+                       select count(*), count(*) filter(where exists(
+                           select 1 from {}.ffg_measurement_history history
+                           where history.integration_job_id in (select id from cycle_jobs)
+                             and history.service_number=cycle_items.service_number
+                       )) from cycle_items"""
+                ).format(sql.Identifier(schema), sql.Identifier(schema)),
+                (cycle_id,),
+            )
+            item_count, measured_count = cur.fetchone()
+            if int(item_count or 0) == 0 or int(measured_count or 0) != int(item_count or 0):
+                return None
+            scope = payload.get("scope") if isinstance(payload.get("scope"), dict) else {}
+            report_payload = {
+                "cycle_id": cycle_id,
+                "as_of": str(payload.get("as_of") or ""),
+                "scope": scope,
+            }
+    return enqueue_integration_job({
+        "job_type": "FFG_CYCLE_REPORT",
+        "priority": 70,
+        "dedupe_key": f"FFG_CYCLE_REPORT:{cycle_id}",
+        "requested_by": "FFG_WORKER",
+        "max_attempts": 3,
+        "payload": report_payload,
+    })
+
+
+def fetch_ffg_cycle_report(cycle_id: str) -> dict[str, Any]:
+    """Build an exact unique-service summary for one completed FFG cycle."""
+    if not is_read_enabled():
+        return {}
+    clean_cycle_id = str(cycle_id or "").strip()
+    if not clean_cycle_id:
+        raise ValueError("cycle_id wajib diisi")
+    schema = _schema_name()
+    with _connect() as conn:
+        with conn.cursor() as cur:
+            cur.execute(
+                sql.SQL(
+                    """select id,status,payload,created_at,completed_at
+                       from {}.integration_job_queue
+                       where job_type='FFG_MEASURE' and payload->>'cycle_id'=%s
+                       order by id"""
+                ).format(sql.Identifier(schema)),
+                (clean_cycle_id,),
+            )
+            job_rows = cur.fetchall()
+            if not job_rows:
+                raise ValueError("Siklus FFG tidak ditemukan")
+            if any(str(row[1] or "") != "SUCCESS" for row in job_rows):
+                raise ValueError("Siklus FFG belum selesai seluruhnya")
+
+            first_payload = job_rows[0][2] if isinstance(job_rows[0][2], dict) else {}
+            item_map: dict[str, list[str]] = {}
+            for _job_id, _status, payload, _created_at, _completed_at in job_rows:
+                job_payload = payload if isinstance(payload, dict) else {}
+                for item in job_payload.get("items") or []:
+                    if not isinstance(item, dict):
+                        continue
+                    service_number = str(item.get("service_number") or "").strip()
+                    if service_number:
+                        item_map.setdefault(service_number, [str(value) for value in item.get("canonical_order_ids") or []])
+            service_numbers = sorted(item_map)
+            job_ids = [int(row[0]) for row in job_rows]
+
+            measurements: dict[str, str] = {}
+            if job_ids:
+                cur.execute(
+                    sql.SQL(
+                        """select distinct on (service_number) service_number,measurement_status
+                           from {}.ffg_measurement_history
+                           where integration_job_id=any(%s)
+                           order by service_number,measured_at desc,id desc"""
+                    ).format(sql.Identifier(schema)),
+                    (job_ids,),
+                )
+                measurements = {str(number): str(status or "BELUM_DIUKUR").upper() for number, status in cur.fetchall()}
+
+            locations: dict[str, str] = {}
+            if service_numbers:
+                cur.execute(
+                    sql.SQL(
+                        """select distinct on (btrim(service_number))
+                                  btrim(service_number),
+                                  coalesce(nullif(btrim(service_area),''),'BELUM MAPPING')
+                           from {}.reporting_canonical_orders
+                           where btrim(service_number)=any(%s)
+                           order by btrim(service_number),refreshed_at desc nulls last,canonical_order_id"""
+                    ).format(sql.Identifier(schema)),
+                    (service_numbers,),
+                )
+                locations = {str(number): str(service_area or "BELUM MAPPING").upper() for number, service_area in cur.fetchall()}
+
+    statuses = [measurements.get(number, "BELUM_DIUKUR") for number in service_numbers]
+    result_counts = Counter(statuses)
+    error_statuses = {"NOT_FOUND", "NO_USAGE", "BUKAN_TREG6", "ERROR"}
+    per_sa: dict[str, Counter[str]] = {}
+    for number in service_numbers:
+        service_area = locations.get(number, "BELUM MAPPING")
+        per_sa.setdefault(service_area, Counter())[measurements.get(number, "BELUM_DIUKUR")] += 1
+
+    def summary_row(label: str, counts: Counter[str]) -> dict[str, Any]:
+        return {
+            "service_area": label,
+            "total": sum(counts.values()),
+            "online_spec": counts["ONLINE_SPEC"],
+            "underspec": counts["ONLINE_UNDERSPEC"],
+            "los": counts["LOS"],
+            "offline": counts["OFFLINE"],
+            "dying_gasp": counts["DYING_GASP"],
+            "invalid": counts["INVALID_NULL"],
+            "error": sum(counts[status] for status in error_statuses),
+            "belum_diukur": counts["BELUM_DIUKUR"],
+        }
+
+    started_at = min((row[3] for row in job_rows if row[3]), default=None)
+    completed_at = max((row[4] for row in job_rows if row[4]), default=None)
+    scope = first_payload.get("scope") if isinstance(first_payload.get("scope"), dict) else {}
+    return {
+        "cycle_id": clean_cycle_id,
+        "as_of": str(first_payload.get("as_of") or ""),
+        "scope": scope,
+        "batch_count": len(job_rows),
+        "total": len(service_numbers),
+        "completed": len(measurements),
+        "remaining": max(0, len(service_numbers) - len(measurements)),
+        "progress": round(len(measurements) / len(service_numbers) * 100, 1) if service_numbers else 0.0,
+        "started_at": started_at,
+        "completed_at": completed_at,
+        "duration_seconds": max(0, int((completed_at - started_at).total_seconds())) if started_at and completed_at else None,
+        "summary": summary_row("BRANCH PALANGKARAYA", result_counts),
+        "per_sa": [summary_row(label, counts) for label, counts in sorted(per_sa.items())],
     }
 
 

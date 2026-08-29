@@ -251,6 +251,7 @@ DATA_MASTER_MEMORY_TTL_SECONDS = max(30, parse_env_int("DATA_MASTER_MEMORY_TTL_S
 LATE_CUTOFF_HOUR = 7
 GROUP_CHAT_ID = os.getenv("TELEGRAM_GROUP_CHAT_ID")
 OWNER_CHAT_ID = os.getenv("TELEGRAM_OWNER_CHAT_ID")
+FFG_COMPLETION_REPORT_ENABLED = parse_env_bool("FFG_COMPLETION_REPORT_ENABLED", True)
 WORK_ORDER_NEW_NOTIFICATION_ENABLED = parse_env_bool("WORK_ORDER_NEW_NOTIFICATION_ENABLED", False)
 WORK_ORDER_NEW_ADMIN_CHAT_IDS = tuple(
     chat_id.strip()
@@ -5573,6 +5574,145 @@ def render_gsheet_values_image(values: list[list[str]], title: str) -> Any:
             x += width_px
         y += row_height
 
+    return image
+
+
+def _ffg_scope_label(scope: dict[str, Any]) -> str:
+    categories = scope.get("categories") if isinstance(scope.get("categories"), list) else []
+    category_text = ", ".join(str(value).upper() for value in categories if str(value).strip()) or "SEMUA KATEGORI"
+    service_area = str(scope.get("service_area") or "").strip().upper() or "SEMUA SA"
+    sto = str(scope.get("sto") or "").strip().upper() or "SEMUA STO"
+    return f"{category_text} · {service_area} · {sto}"
+
+
+def _ffg_duration_label(seconds: Any) -> str:
+    try:
+        total_seconds = max(0, int(seconds))
+    except (TypeError, ValueError):
+        return "-"
+    hours, remainder = divmod(total_seconds, 3600)
+    minutes, seconds_value = divmod(remainder, 60)
+    if hours:
+        return f"{hours} jam {minutes} menit"
+    if minutes:
+        return f"{minutes} menit {seconds_value} detik"
+    return f"{seconds_value} detik"
+
+
+def build_ffg_completion_caption(report: dict[str, Any]) -> str:
+    summary = report.get("summary") if isinstance(report.get("summary"), dict) else {}
+    completed_at = report.get("completed_at")
+    if isinstance(completed_at, datetime):
+        completed_label = completed_at.astimezone(LOCAL_TIMEZONE).strftime("%d/%m/%Y %H:%M WIB")
+    else:
+        completed_label = str(report.get("as_of") or "-")
+    return (
+        "✅ <b>PENGUKURAN FFG SELESAI</b>\n"
+        f"📅 {escape(completed_label)}\n"
+        f"🎯 Filter: {escape(_ffg_scope_label(report.get('scope') or {}))}\n\n"
+        f"🌐 No. internet unik: <b>{int(report.get('total') or 0):,}</b>\n"
+        f"✅ Selesai: <b>{int(report.get('completed') or 0):,}</b> ({float(report.get('progress') or 0):.1f}%)\n"
+        f"🟢 Online spec: <b>{int(summary.get('online_spec') or 0):,}</b>\n"
+        f"🟡 Underspec: <b>{int(summary.get('underspec') or 0):,}</b>\n"
+        f"🟣 Invalid: <b>{int(summary.get('invalid') or 0):,}</b>\n"
+        f"🔴 Error ukur: <b>{int(summary.get('error') or 0):,}</b>\n"
+        f"⏱ Durasi siklus: <b>{escape(_ffg_duration_label(report.get('duration_seconds')))}</b>\n\n"
+        "Capture berisi hasil siklus yang sama, bukan gabungan siklus lama."
+    )
+
+
+def render_ffg_completion_image(report: dict[str, Any]) -> Any:
+    if Image is None or ImageDraw is None:
+        raise RuntimeError("Pillow belum tersedia, tidak bisa membuat capture FFG.")
+
+    width = 1600
+    per_sa = report.get("per_sa") if isinstance(report.get("per_sa"), list) else []
+    table_rows = [report.get("summary") or {}, *per_sa]
+    height = 650 + max(3, len(table_rows)) * 58
+    background = "#061521"
+    panel = "#0b2132"
+    line = "#1f3a4d"
+    cyan = "#22d3ee"
+    white = "#e8f1fa"
+    muted = "#94a3b8"
+    green = "#34d399"
+    amber = "#fbbf24"
+    red = "#fb7185"
+    purple = "#c084fc"
+
+    image = Image.new("RGB", (width, height), background)
+    draw = ImageDraw.Draw(image)
+    title_font = load_kpro_report_font(34, bold=True)
+    section_font = load_kpro_report_font(21, bold=True)
+    label_font = load_kpro_report_font(16, bold=True)
+    value_font = load_kpro_report_font(30, bold=True)
+    body_font = load_kpro_report_font(17)
+    small_font = load_kpro_report_font(14)
+
+    draw.rounded_rectangle((24, 24, width - 24, height - 24), radius=24, fill=background, outline=line, width=2)
+    draw.text((55, 48), "PENGUKURAN IBOOSTER FFG", fill=white, font=title_font)
+    draw.rounded_rectangle((1195, 48, 1515, 92), radius=18, fill="#073a36", outline="#0f766e", width=2)
+    draw.text((1260, 59), "SELESAI 100%", fill=green, font=label_font)
+
+    as_of = str(report.get("as_of") or "-")
+    draw.text((58, 105), f"SIKLUS {as_of} · {_ffg_scope_label(report.get('scope') or {})}", fill=muted, font=body_font)
+
+    summary = report.get("summary") if isinstance(report.get("summary"), dict) else {}
+    kpis = [
+        ("NO. INTERNET UNIK", report.get("total"), cyan),
+        ("SELESAI", report.get("completed"), green),
+        ("ONLINE SPEC", summary.get("online_spec"), green),
+        ("UNDERSPEC", summary.get("underspec"), amber),
+        ("INVALID", summary.get("invalid"), purple),
+        ("ERROR UKUR", summary.get("error"), red),
+    ]
+    card_y = 155
+    card_width = 238
+    gap = 15
+    for index, (label, value, color) in enumerate(kpis):
+        x = 55 + index * (card_width + gap)
+        draw.rounded_rectangle((x, card_y, x + card_width, card_y + 125), radius=16, fill=panel, outline=line, width=2)
+        draw.text((x + 18, card_y + 18), label, fill=muted, font=small_font)
+        draw.text((x + 18, card_y + 55), f"{int(value or 0):,}", fill=color, font=value_font)
+
+    draw.text((55, 315), "HASIL PER BRANCH & SERVICE AREA", fill=cyan, font=section_font)
+    headers = ["BRANCH / SA", "TOTAL", "ONLINE SPEC", "UNDERSPEC", "LOS", "OFFLINE", "DYING GASP", "INVALID", "ERROR"]
+    widths = [355, 125, 175, 155, 100, 105, 145, 125, 125]
+    table_x = 55
+    table_y = 355
+    x = table_x
+    for label, column_width in zip(headers, widths):
+        draw.rectangle((x, table_y, x + column_width, table_y + 48), fill="#0a5266", outline=line)
+        draw.text((x + 10, table_y + 14), label, fill=white, font=small_font)
+        x += column_width
+
+    for row_index, row in enumerate(table_rows):
+        y = table_y + 48 + row_index * 58
+        row_fill = "#0d2b3d" if row_index == 0 else (panel if row_index % 2 else "#0a1c2a")
+        values = [
+            str(row.get("service_area") or "-"), int(row.get("total") or 0),
+            int(row.get("online_spec") or 0), int(row.get("underspec") or 0),
+            int(row.get("los") or 0), int(row.get("offline") or 0),
+            int(row.get("dying_gasp") or 0), int(row.get("invalid") or 0),
+            int(row.get("error") or 0),
+        ]
+        x = table_x
+        for column_index, (value, column_width) in enumerate(zip(values, widths)):
+            draw.rectangle((x, y, x + column_width, y + 58), fill=row_fill, outline=line)
+            text_fill = white if column_index == 0 else (cyan if value else muted)
+            draw.text((x + 12, y + 18), str(value), fill=text_fill, font=label_font if row_index == 0 else body_font)
+            x += column_width
+
+    footer_y = table_y + 48 + len(table_rows) * 58 + 30
+    completed_at = report.get("completed_at")
+    completed_label = completed_at.astimezone(LOCAL_TIMEZONE).strftime("%d/%m/%Y %H:%M:%S WIB") if isinstance(completed_at, datetime) else "-"
+    draw.text(
+        (55, footer_y),
+        f"{int(report.get('batch_count') or 0)} batch · Durasi {_ffg_duration_label(report.get('duration_seconds'))} · Selesai {completed_label}",
+        fill=muted,
+        font=body_font,
+    )
+    draw.text((55, footer_y + 34), "Sumber: hasil pengukuran IBooster pada cycle_id yang sama.", fill=muted, font=small_font)
     return image
 
 
@@ -19097,6 +19237,75 @@ async def process_manual_wfm_sync_jobs(context: ContextTypes.DEFAULT_TYPE) -> No
             )
 
 
+async def process_ffg_cycle_report_jobs(context: ContextTypes.DEFAULT_TYPE) -> None:
+    if (
+        not FFG_COMPLETION_REPORT_ENABLED
+        or postgres_store is None
+        or not postgres_store.is_write_enabled()
+    ):
+        return
+    owner_chat_id = get_primary_owner_chat_id()
+    if not owner_chat_id:
+        return
+    worker_id = "bot-ffg-cycle-report"
+    job = await asyncio.to_thread(
+        postgres_store.claim_integration_job,
+        worker_id,
+        job_types=["FFG_CYCLE_REPORT"],
+    )
+    if not job:
+        return
+    try:
+        payload = job.get("payload") if isinstance(job.get("payload"), dict) else {}
+        report = await asyncio.to_thread(
+            postgres_store.fetch_ffg_cycle_report,
+            str(payload.get("cycle_id") or ""),
+        )
+        if int(report.get("remaining") or 0) != 0 or float(report.get("progress") or 0) < 100:
+            raise RuntimeError("Laporan FFG ditahan karena hasil siklus belum lengkap 100%")
+
+        capture = render_ffg_completion_image(report)
+        output = io.BytesIO()
+        capture.save(output, format="PNG", optimize=True)
+        output.seek(0)
+        output.name = f"FFG-SELESAI-{str(report.get('as_of') or 'cycle')}.png"
+        keyboard = None
+        if WEB_PUBLIC_BASE_URL:
+            report_date = quote(str(report.get("as_of") or ""), safe="")
+            keyboard = InlineKeyboardMarkup([[InlineKeyboardButton(
+                "🌐 Buka Dashboard FFG",
+                url=f"{WEB_PUBLIC_BASE_URL}/ffg-warranty?date={report_date}",
+            )]])
+        await context.bot.send_photo(
+            chat_id=owner_chat_id,
+            photo=output,
+            caption=build_ffg_completion_caption(report),
+            parse_mode="HTML",
+            reply_markup=keyboard,
+        )
+        await asyncio.to_thread(
+            postgres_store.complete_integration_job,
+            int(job["id"]),
+            worker_id,
+            {
+                "status": "SENT",
+                "cycle_id": str(report.get("cycle_id") or ""),
+                "chat_id": str(owner_chat_id),
+                "sent_at": datetime.now(LOCAL_TIMEZONE).isoformat(),
+            },
+        )
+    except Exception as exc:
+        logger.exception("Laporan selesai FFG gagal dikirim")
+        await asyncio.to_thread(
+            postgres_store.fail_integration_job,
+            int(job["id"]),
+            worker_id,
+            str(exc),
+            retry_delay_seconds=120,
+            retryable=True,
+        )
+
+
 async def send_kpro_auto_update(
     context: ContextTypes.DEFAULT_TYPE,
     *,
@@ -20906,6 +21115,13 @@ def register_reminder_jobs(app: Application) -> None:
             first=20,
             name="wfm_manual_sync_queue",
         )
+        if FFG_COMPLETION_REPORT_ENABLED and get_primary_owner_chat_id():
+            app.job_queue.run_repeating(
+                process_ffg_cycle_report_jobs,
+                interval=20,
+                first=30,
+                name="ffg_cycle_report_queue",
+            )
 
     if (
         KPRO_AUTO_UPDATE_ENABLED

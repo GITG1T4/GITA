@@ -77,7 +77,18 @@ def init_ffg_worker_api(app: Flask, store: Any) -> set[str]:
             str(data.get("worker_id") or ""),
             data.get("result") if isinstance(data.get("result"), dict) else {},
         )
-        return jsonify({"ok": True, "updated": bool(updated)})
+        report_job = None
+        report_error = ""
+        if updated and hasattr(store, "enqueue_ffg_cycle_report_if_complete"):
+            try:
+                report_job = store.enqueue_ffg_cycle_report_if_complete(int(data.get("job_id") or 0))
+            except Exception as exc:
+                report_error = str(exc)[:500]
+                app.logger.exception("Job FFG selesai, tetapi antrean laporan owner gagal dibuat")
+        return jsonify({
+            "ok": True, "updated": bool(updated), "report_job": report_job,
+            "report_error": report_error,
+        })
 
     @app.post("/api/internal/ffg-worker/fail")
     def ffg_worker_fail():
