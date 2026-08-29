@@ -9538,7 +9538,7 @@ def resume_ffg_measurement_jobs() -> int:
                 sql.SQL(
                     """
                     update {}.integration_job_queue
-                    set status='PENDING', worker_id=null, available_at=now(),
+                    set status='PENDING', worker_id=null, attempts=0, available_at=now(),
                         last_error=null, completed_at=null, updated_at=now()
                     where job_type='FFG_MEASURE' and status='PAUSED_AUTH'
                     """

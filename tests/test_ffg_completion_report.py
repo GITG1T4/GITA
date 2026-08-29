@@ -1,6 +1,7 @@
 import io
 import os
 import asyncio
+import inspect
 import unittest
 from datetime import datetime, timezone
 from types import SimpleNamespace
@@ -17,6 +18,7 @@ from bot import (
     render_ffg_completion_image,
 )
 from ffg_worker_api import init_ffg_worker_api
+import postgres_store
 
 
 def sample_report():
@@ -54,6 +56,10 @@ def sample_report():
 
 
 class FfgCompletionReportTests(unittest.TestCase):
+    def test_resume_auth_resets_exhausted_attempts(self):
+        source = inspect.getsource(postgres_store.resume_ffg_measurement_jobs)
+        self.assertIn("attempts=0", source)
+
     def test_caption_and_capture_show_exact_completed_cycle(self):
         report = sample_report()
         caption = build_ffg_completion_caption(report)
