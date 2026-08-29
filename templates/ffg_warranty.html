@@ -164,7 +164,7 @@
  const rxClass = (value) => {
   const number = Number(value);
   if (value === null || value === undefined || value === '' || !Number.isFinite(number)) return 'empty';
-  return number <= -23 ? 'underspec' : 'normal';
+  return number <= -24 ? 'underspec' : 'normal';
  };
  const signalStatus = (row) => {
   const status = String(row.measurement_status || '').toUpperCase();

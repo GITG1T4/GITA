@@ -39,6 +39,9 @@ class FfgCanonicalServiceNumberTests(unittest.TestCase):
 
     def test_measurement_classifier_preserves_operational_states(self):
         self.assertEqual(classify_measurement({"status_cpe": "ONLINE", "onu_rx_pwr": "-21.5"}), "ONLINE_SPEC")
+        self.assertEqual(classify_measurement({"status_cpe": "ONLINE", "onu_rx_pwr": "-23.99", "olt_rx_pwr": "-30"}), "ONLINE_SPEC")
+        self.assertEqual(classify_measurement({"status_cpe": "ONLINE", "onu_rx_pwr": "-23.78", "olt_rx_pwr": "-26"}), "ONLINE_SPEC")
+        self.assertEqual(classify_measurement({"status_cpe": "ONLINE", "onu_rx_pwr": "-24.00", "olt_rx_pwr": "-18"}), "ONLINE_UNDERSPEC")
         self.assertEqual(classify_measurement({"status_cpe": "ONLINE", "onu_rx_pwr": "-24.1"}), "ONLINE_UNDERSPEC")
         self.assertEqual(classify_measurement({"status_cpe": "LOS", "onu_rx_pwr": "-40"}), "LOS")
         self.assertEqual(classify_measurement({"status_cpe": "OFFLINE"}), "OFFLINE")

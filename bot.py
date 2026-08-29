@@ -5617,7 +5617,8 @@ def build_ffg_completion_caption(report: dict[str, Any]) -> str:
         f"🟣 Invalid: <b>{int(summary.get('invalid') or 0):,}</b>\n"
         f"🔴 Error ukur: <b>{int(summary.get('error') or 0):,}</b>\n"
         f"⏱ Durasi siklus: <b>{escape(_ffg_duration_label(report.get('duration_seconds')))}</b>\n\n"
-        "Capture berisi hasil siklus yang sama, bukan gabungan siklus lama."
+        "📏 Acuan: ONU RX -23,99 dBm masih normal; mulai -24,00 dBm underspec.\n"
+        "📎 Capture dan Excel memakai hasil siklus yang sama, bukan gabungan siklus lama."
     )
 
 
@@ -5714,6 +5715,211 @@ def render_ffg_completion_image(report: dict[str, Any]) -> Any:
     )
     draw.text((55, footer_y + 34), "Sumber: hasil pengukuran IBooster pada cycle_id yang sama.", fill=muted, font=small_font)
     return image
+
+
+def build_ffg_completion_workbook(report: dict[str, Any]) -> Any:
+    """Create an auditable dashboard + detail workbook for one exact FFG cycle."""
+    from openpyxl import Workbook
+    from openpyxl.chart import BarChart, DoughnutChart, Reference
+    from openpyxl.formatting.rule import FormulaRule
+    from openpyxl.styles import Alignment, Border, Font, PatternFill, Side
+    from openpyxl.utils import get_column_letter
+
+    navy = "071522"
+    panel = "0B2132"
+    cyan = "22D3EE"
+    white = "E8F1FA"
+    muted = "94A3B8"
+    green = "34D399"
+    amber = "FBBF24"
+    red = "FB7185"
+    line = "1F3A4D"
+
+    workbook = Workbook()
+    dashboard = workbook.active
+    dashboard.title = "Dashboard"
+    detail = workbook.create_sheet("Detail Pengukuran")
+    dashboard.sheet_view.showGridLines = False
+    detail.sheet_view.showGridLines = False
+
+    as_of = str(report.get("as_of") or "-")
+    dashboard.merge_cells("A1:N2")
+    dashboard["A1"] = f"LAPORAN HASIL PENGUKURAN FFG · {as_of}"
+    dashboard["A1"].font = Font(color=white, bold=True, size=20)
+    dashboard["A1"].fill = PatternFill("solid", fgColor=navy)
+    dashboard["A1"].alignment = Alignment(vertical="center")
+    dashboard.merge_cells("A4:N4")
+    dashboard["A4"] = f"Filter: {_ffg_scope_label(report.get('scope') or {})}"
+    dashboard["A4"].font = Font(color=muted, italic=True)
+    dashboard["A4"].fill = PatternFill("solid", fgColor=panel)
+    dashboard.merge_cells("A5:N5")
+    dashboard["A5"] = "Patokan signal: ONU RX -23,99 dBm masih NORMAL; ONU RX <= -24,00 dBm UNDERSPEC. OLT RX hanya informasi."
+    dashboard["A5"].font = Font(color=amber, bold=True)
+    dashboard["A5"].fill = PatternFill("solid", fgColor=panel)
+
+    summary = report.get("summary") if isinstance(report.get("summary"), dict) else {}
+    kpis = [
+        ("TOTAL INTERNET", report.get("total"), cyan),
+        ("ONLINE SPEC", summary.get("online_spec"), green),
+        ("UNDERSPEC", summary.get("underspec"), amber),
+        ("LOS/OFFLINE", int(summary.get("los") or 0) + int(summary.get("offline") or 0), red),
+        ("INVALID", summary.get("invalid"), red),
+        ("ERROR UKUR", summary.get("error"), red),
+    ]
+    for index, (label, value, color) in enumerate(kpis):
+        start = 1 + index * 2
+        dashboard.merge_cells(start_row=7, start_column=start, end_row=7, end_column=start + 1)
+        dashboard.merge_cells(start_row=8, start_column=start, end_row=9, end_column=start + 1)
+        label_cell = dashboard.cell(7, start, label)
+        value_cell = dashboard.cell(8, start, int(value or 0))
+        for cell in (label_cell, value_cell):
+            cell.fill = PatternFill("solid", fgColor=panel)
+            cell.alignment = Alignment(horizontal="center", vertical="center")
+        label_cell.font = Font(color=muted, bold=True, size=10)
+        value_cell.font = Font(color=color, bold=True, size=22)
+
+    status_rows = [
+        ("ONLINE SPEC", int(summary.get("online_spec") or 0)),
+        ("UNDERSPEC", int(summary.get("underspec") or 0)),
+        ("LOS", int(summary.get("los") or 0)),
+        ("OFFLINE", int(summary.get("offline") or 0)),
+        ("DYING GASP", int(summary.get("dying_gasp") or 0)),
+        ("INVALID", int(summary.get("invalid") or 0)),
+        ("ERROR UKUR", int(summary.get("error") or 0)),
+        ("BELUM DIUKUR", int(summary.get("belum_diukur") or 0)),
+    ]
+    dashboard["A12"] = "STATUS HASIL UKUR"
+    dashboard["A12"].font = Font(color=cyan, bold=True, size=12)
+    dashboard["A13"], dashboard["B13"], dashboard["C13"] = "Status", "Jumlah", "%"
+    total = int(report.get("total") or 0)
+    for row_index, (label, count) in enumerate(status_rows, 14):
+        dashboard.cell(row_index, 1, label)
+        dashboard.cell(row_index, 2, count)
+        dashboard.cell(row_index, 3, count / total if total else 0)
+        dashboard.cell(row_index, 3).number_format = "0.0%"
+
+    per_sa = report.get("per_sa") if isinstance(report.get("per_sa"), list) else []
+    dashboard["E12"] = "RINGKASAN PER SERVICE AREA"
+    dashboard["E12"].font = Font(color=cyan, bold=True, size=12)
+    sa_headers = ["Service Area", "Total", "Online Spec", "Underspec", "LOS", "Offline", "Invalid", "Error"]
+    for column_index, label in enumerate(sa_headers, 5):
+        dashboard.cell(13, column_index, label)
+    for row_index, row in enumerate(per_sa, 14):
+        values = [
+            row.get("service_area") or "-", int(row.get("total") or 0),
+            int(row.get("online_spec") or 0), int(row.get("underspec") or 0),
+            int(row.get("los") or 0), int(row.get("offline") or 0),
+            int(row.get("invalid") or 0), int(row.get("error") or 0),
+        ]
+        for column_index, value in enumerate(values, 5):
+            dashboard.cell(row_index, column_index, value)
+
+    header_fill = PatternFill("solid", fgColor="0A5266")
+    for header_range in ("A13:C13", "E13:L13"):
+        for cell in dashboard[header_range][0]:
+            cell.fill = header_fill
+            cell.font = Font(color=white, bold=True)
+            cell.alignment = Alignment(horizontal="center", vertical="center")
+    thin = Side(style="thin", color=line)
+    for row_cells in dashboard.iter_rows(min_row=13, max_row=max(22, 13 + len(per_sa)), min_col=1, max_col=12):
+        for cell in row_cells:
+            cell.border = Border(bottom=thin)
+            if cell.row > 13:
+                cell.font = Font(color=white)
+                cell.fill = PatternFill("solid", fgColor=navy)
+
+    status_chart = BarChart()
+    status_chart.type = "bar"
+    status_chart.title = "Distribusi hasil ukur"
+    status_chart.legend = None
+    status_chart.add_data(Reference(dashboard, min_col=2, min_row=13, max_row=21), titles_from_data=True)
+    status_chart.set_categories(Reference(dashboard, min_col=1, min_row=14, max_row=21))
+    status_chart.height = 8
+    status_chart.width = 13
+    dashboard.add_chart(status_chart, "A24")
+    if per_sa:
+        sa_chart = DoughnutChart()
+        sa_chart.title = "Komposisi order per SA"
+        sa_chart.holeSize = 58
+        sa_chart.add_data(Reference(dashboard, min_col=6, min_row=13, max_row=13 + len(per_sa)), titles_from_data=True)
+        sa_chart.set_categories(Reference(dashboard, min_col=5, min_row=14, max_row=13 + len(per_sa)))
+        sa_chart.height = 8
+        sa_chart.width = 11
+        dashboard.add_chart(sa_chart, "H24")
+    for column in range(1, 15):
+        dashboard.column_dimensions[get_column_letter(column)].width = 14
+    dashboard.column_dimensions["A"].width = 22
+    dashboard.column_dimensions["E"].width = 24
+    dashboard.freeze_panes = "A7"
+
+    columns = [
+        ("service_number", "No. Internet"), ("canonical_order_id", "AO / Order ID"),
+        ("work_order_no", "WONUM"), ("source", "Sumber"), ("order_prefix", "Kategori"),
+        ("product", "Produk"), ("crm_order_type", "CRM Order Type"),
+        ("service_area", "Service Area"), ("sto", "STO"), ("area", "Area"),
+        ("ps_at", "Tanggal PS"), ("measurement_status", "Status Ukur"),
+        ("onu_link_status", "Status Link"), ("olt_rx_power", "OLT RX (dBm)"),
+        ("onu_rx_power", "ONU RX (dBm)"), ("signal_status", "Status Signal"),
+        ("measurement_odp", "ODP Hasil Ukur"), ("ont_serial_number", "ONT Serial"),
+        ("fiber_length", "Fiber Length"), ("measured_at", "Waktu Ukur"),
+        ("integration_job_id", "Batch"), ("measurement_error", "Error Ukur"),
+        ("technician_nik", "NIK Teknisi"), ("technician_name", "Nama Teknisi"),
+        ("customer", "Pelanggan"),
+    ]
+    detail.append([label for _, label in columns])
+    rows = report.get("rows") if isinstance(report.get("rows"), list) else []
+    for row in rows:
+        status = str(row.get("measurement_status") or "BELUM_DIUKUR").upper()
+        enriched = {
+            **row,
+            "signal_status": "NORMAL" if status == "ONLINE_SPEC" else ("UNDERSPEC" if status == "ONLINE_UNDERSPEC" else "-"),
+        }
+        values = []
+        for key, _label in columns:
+            value = enriched.get(key)
+            if isinstance(value, datetime) and value.tzinfo is not None:
+                value = value.astimezone(LOCAL_TIMEZONE).replace(tzinfo=None)
+            if key in {"olt_rx_power", "onu_rx_power"} and value is not None:
+                try:
+                    value = float(value)
+                except (TypeError, ValueError):
+                    value = None
+            values.append(value if value not in (None, "") else "-")
+        detail.append(values)
+
+    for cell in detail[1]:
+        cell.fill = header_fill
+        cell.font = Font(color=white, bold=True)
+        cell.alignment = Alignment(horizontal="center", vertical="center", wrap_text=True)
+    detail.freeze_panes = "D2"
+    detail.auto_filter.ref = f"A1:{get_column_letter(len(columns))}{max(1, len(rows) + 1)}"
+    widths = [17, 28, 17, 14, 12, 15, 18, 23, 10, 17, 19, 20, 14, 14, 14, 16, 24, 22, 15, 20, 11, 34, 15, 25, 28]
+    for index, width in enumerate(widths, 1):
+        detail.column_dimensions[get_column_letter(index)].width = width
+    detail_border = Border(bottom=Side(style="thin", color="D7E2EA"))
+    alternate_fill = PatternFill("solid", fgColor="F3F8FB")
+    for row_index, cells in enumerate(detail.iter_rows(min_row=2), 2):
+        for cell in cells:
+            cell.alignment = Alignment(vertical="top")
+            cell.font = Font(color="1E293B", size=10)
+            cell.border = detail_border
+            if row_index % 2 == 0:
+                cell.fill = alternate_fill
+    for column in (11, 20):
+        for cells in detail.iter_cols(min_col=column, max_col=column, min_row=2, max_row=max(2, len(rows) + 1)):
+            for cell in cells:
+                if isinstance(cell.value, datetime):
+                    cell.number_format = "dd/mm/yyyy hh:mm"
+    for column in (14, 15):
+        for cells in detail.iter_cols(min_col=column, max_col=column, min_row=2, max_row=max(2, len(rows) + 1)):
+            for cell in cells:
+                if isinstance(cell.value, (int, float)):
+                    cell.number_format = '0.00 "dBm"'
+    if rows:
+        last_row = len(rows) + 1
+        detail.conditional_formatting.add(f"P2:P{last_row}", FormulaRule(formula=['$P2="NORMAL"'], fill=PatternFill("solid", fgColor="DCFCE7"), font=Font(color="166534", bold=True)))
+        detail.conditional_formatting.add(f"P2:P{last_row}", FormulaRule(formula=['$P2="UNDERSPEC"'], fill=PatternFill("solid", fgColor="FEF3C7"), font=Font(color="92400E", bold=True)))
+    return workbook
 
 
 def export_gsheet_range_pdf(spreadsheet_id: str, worksheet_name: str, range_name: str) -> bytes:
@@ -19269,6 +19475,11 @@ async def process_ffg_cycle_report_jobs(context: ContextTypes.DEFAULT_TYPE) -> N
         capture.save(output, format="PNG", optimize=True)
         output.seek(0)
         output.name = f"FFG-SELESAI-{str(report.get('as_of') or 'cycle')}.png"
+        workbook = build_ffg_completion_workbook(report)
+        excel_output = io.BytesIO()
+        workbook.save(excel_output)
+        excel_output.seek(0)
+        excel_output.name = f"FFG-SELESAI-{str(report.get('as_of') or 'cycle')}.xlsx"
         keyboard = None
         if WEB_PUBLIC_BASE_URL:
             report_date = quote(str(report.get("as_of") or ""), safe="")
@@ -19276,12 +19487,28 @@ async def process_ffg_cycle_report_jobs(context: ContextTypes.DEFAULT_TYPE) -> N
                 "🌐 Buka Dashboard FFG",
                 url=f"{WEB_PUBLIC_BASE_URL}/ffg-warranty?date={report_date}",
             )]])
-        await context.bot.send_photo(
+        photo_message = await context.bot.send_photo(
             chat_id=owner_chat_id,
             photo=output,
             caption=build_ffg_completion_caption(report),
             parse_mode="HTML",
             reply_markup=keyboard,
+        )
+        await context.bot.send_document(
+            chat_id=owner_chat_id,
+            document=excel_output,
+            filename=excel_output.name,
+            caption=(
+                "📥 File Excel hasil pengukuran FFG\n"
+                "• Dashboard ringkasan\n"
+                "• Detail per nomor internet\n"
+                "• Status signal berdasarkan ONU RX"
+            ),
+            reply_to_message_id=getattr(photo_message, "message_id", None),
+            connect_timeout=30,
+            read_timeout=180,
+            write_timeout=300,
+            pool_timeout=60,
         )
         await asyncio.to_thread(
             postgres_store.complete_integration_job,
@@ -19291,6 +19518,7 @@ async def process_ffg_cycle_report_jobs(context: ContextTypes.DEFAULT_TYPE) -> N
                 "status": "SENT",
                 "cycle_id": str(report.get("cycle_id") or ""),
                 "chat_id": str(owner_chat_id),
+                "excel_filename": excel_output.name,
                 "sent_at": datetime.now(LOCAL_TIMEZONE).isoformat(),
             },
         )

@@ -132,7 +132,9 @@ def classify_measurement(payload: dict[str, Any], *, error: str = "") -> str:
     onu_rx = numeric(payload.get("onu_rx_pwr") if "onu_rx_pwr" in payload else payload.get("rx_onu"))
     if onu_rx is None or onu_rx == 0 or onu_rx <= -100:
         return "INVALID_NULL"
-    return "ONLINE_UNDERSPEC" if onu_rx <= -23.0 else "ONLINE_SPEC"
+    # Operational FFG rule uses ONU RX only. OLT RX remains informational:
+    # -23.99 dBm is still normal, while -24.00 dBm and below is underspec.
+    return "ONLINE_UNDERSPEC" if onu_rx <= -24.0 else "ONLINE_SPEC"
 
 
 async def decode_response(response: dict[str, Any], service_number: str) -> tuple[dict[str, Any] | None, str, bool]:

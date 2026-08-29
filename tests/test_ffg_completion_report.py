@@ -1,12 +1,21 @@
 import io
 import os
+import asyncio
 import unittest
 from datetime import datetime, timezone
-from unittest.mock import patch
+from types import SimpleNamespace
+from unittest.mock import AsyncMock, patch
+
+from openpyxl import load_workbook
 
 from flask import Flask
 
-from bot import build_ffg_completion_caption, render_ffg_completion_image
+from bot import (
+    build_ffg_completion_caption,
+    build_ffg_completion_workbook,
+    process_ffg_cycle_report_jobs,
+    render_ffg_completion_image,
+)
 from ffg_worker_api import init_ffg_worker_api
 
 
@@ -16,7 +25,7 @@ def sample_report():
         "online_spec": 2073, "underspec": 185, "los": 0, "offline": 0,
         "dying_gasp": 0, "invalid": 375, "error": 103, "belum_diukur": 0,
     }
-    return {
+    report = {
         "cycle_id": "2026-08-29-test", "as_of": "2026-08-29",
         "scope": {"categories": ["AO"], "service_area": "", "sto": ""},
         "batch_count": 3, "total": 2786, "completed": 2786,
@@ -30,6 +39,18 @@ def sample_report():
              "underspec": 99, "invalid": 120, "error": 55},
         ],
     }
+    report["rows"] = [{
+        "service_number": "162401234567", "canonical_order_id": "AOi426082900001",
+        "work_order_no": "WO062700001", "source": "BIMA+KPRO", "order_prefix": "AO",
+        "product": "INDIHOME", "crm_order_type": "CREATE", "service_area": "SA PALANGKARAYA",
+        "sto": "PLK", "area": "PALANGKARAYA", "measurement_status": "ONLINE_SPEC",
+        "onu_link_status": "ONLINE", "olt_rx_power": -26.0, "onu_rx_power": -23.78,
+        "measurement_odp": "ODP-PLK-001", "ont_serial_number": "ZTE123",
+        "fiber_length": "2.1 km", "measured_at": datetime(2026, 8, 29, 10, 25, tzinfo=timezone.utc),
+        "integration_job_id": 1666, "measurement_error": "", "technician_nik": "25010001",
+        "technician_name": "TEKNISI SATU", "customer": "PELANGGAN SATU",
+    }]
+    return report
 
 
 class FfgCompletionReportTests(unittest.TestCase):
@@ -44,6 +65,55 @@ class FfgCompletionReportTests(unittest.TestCase):
         image.save(output, format="PNG")
         self.assertGreater(len(output.getvalue()), 10_000)
         self.assertEqual(image.width, 1600)
+
+    def test_completion_workbook_has_dashboard_detail_and_signal_rule(self):
+        workbook = build_ffg_completion_workbook(sample_report())
+        output = io.BytesIO()
+        workbook.save(output)
+        output.seek(0)
+        exported = load_workbook(output, data_only=False)
+        self.assertEqual(exported.sheetnames, ["Dashboard", "Detail Pengukuran"])
+        self.assertIn("-23,99", exported["Dashboard"]["A5"].value)
+        detail = exported["Detail Pengukuran"]
+        headers = [cell.value for cell in detail[1]]
+        self.assertEqual(detail.cell(2, headers.index("OLT RX (dBm)") + 1).value, -26.0)
+        self.assertEqual(detail.cell(2, headers.index("ONU RX (dBm)") + 1).value, -23.78)
+        self.assertEqual(detail.cell(2, headers.index("Status Signal") + 1).value, "NORMAL")
+
+    def test_report_job_sends_capture_and_excel_to_owner(self):
+        class Store:
+            def __init__(self):
+                self.completed = []
+
+            def is_write_enabled(self):
+                return True
+
+            def claim_integration_job(self, worker_id, job_types):
+                return {"id": 91, "payload": {"cycle_id": "2026-08-29-test"}}
+
+            def fetch_ffg_cycle_report(self, cycle_id):
+                return sample_report()
+
+            def complete_integration_job(self, job_id, worker_id, result):
+                self.completed.append(result)
+
+            def fail_integration_job(self, *args, **kwargs):
+                raise AssertionError("report job should not fail")
+
+        store = Store()
+        telegram = SimpleNamespace(
+            send_photo=AsyncMock(return_value=SimpleNamespace(message_id=77)),
+            send_document=AsyncMock(),
+        )
+        context = SimpleNamespace(bot=telegram)
+        with patch("bot.postgres_store", store), patch("bot.get_primary_owner_chat_id", return_value="123"):
+            asyncio.run(process_ffg_cycle_report_jobs(context))
+        telegram.send_photo.assert_awaited_once()
+        telegram.send_document.assert_awaited_once()
+        document_call = telegram.send_document.await_args.kwargs
+        self.assertEqual(document_call["reply_to_message_id"], 77)
+        self.assertTrue(document_call["filename"].endswith(".xlsx"))
+        self.assertTrue(store.completed[0]["excel_filename"].endswith(".xlsx"))
 
     def test_worker_complete_queues_report_only_after_successful_update(self):
         class Store:

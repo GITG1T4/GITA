@@ -9284,41 +9284,89 @@ def fetch_ffg_cycle_report(cycle_id: str) -> dict[str, Any]:
             service_numbers = sorted(item_map)
             job_ids = [int(row[0]) for row in job_rows]
 
-            measurements: dict[str, str] = {}
+            measurements: dict[str, dict[str, Any]] = {}
             if job_ids:
                 cur.execute(
                     sql.SQL(
-                        """select distinct on (service_number) service_number,measurement_status
+                        """select distinct on (service_number)
+                                  service_number,measurement_status,measured_at,onu_link_status,
+                                  onu_rx_power,olt_rx_power,onu_tx_power,olt_tx_power,
+                                  odp_name,serial_number,fiber_length,error_code,integration_job_id
                            from {}.ffg_measurement_history
                            where integration_job_id=any(%s)
                            order by service_number,measured_at desc,id desc"""
                     ).format(sql.Identifier(schema)),
                     (job_ids,),
                 )
-                measurements = {str(number): str(status or "BELUM_DIUKUR").upper() for number, status in cur.fetchall()}
+                measurements = {
+                    str(row[0]): {
+                        "measurement_status": str(row[1] or "BELUM_DIUKUR").upper(),
+                        "measured_at": row[2],
+                        "onu_link_status": str(row[3] or ""),
+                        "onu_rx_power": row[4],
+                        "olt_rx_power": row[5],
+                        "onu_tx_power": row[6],
+                        "olt_tx_power": row[7],
+                        "measurement_odp": str(row[8] or ""),
+                        "ont_serial_number": str(row[9] or ""),
+                        "fiber_length": str(row[10] or ""),
+                        "measurement_error": str(row[11] or ""),
+                        "integration_job_id": row[12],
+                    }
+                    for row in cur.fetchall()
+                }
 
-            locations: dict[str, str] = {}
+            order_details: dict[str, dict[str, Any]] = {}
             if service_numbers:
                 cur.execute(
                     sql.SQL(
                         """select distinct on (btrim(service_number))
-                                  btrim(service_number),
-                                  coalesce(nullif(btrim(service_area),''),'BELUM MAPPING')
+                                  btrim(service_number),canonical_order_id,work_order_no,source,
+                                  coalesce(nullif(btrim(service_area),''),'BELUM MAPPING'),
+                                  sto,area,order_prefix,product,crm_order_type,ps_at,
+                                  technician_nik,technician_name,customer
                            from {}.reporting_canonical_orders
                            where btrim(service_number)=any(%s)
                            order by btrim(service_number),refreshed_at desc nulls last,canonical_order_id"""
                     ).format(sql.Identifier(schema)),
                     (service_numbers,),
                 )
-                locations = {str(number): str(service_area or "BELUM MAPPING").upper() for number, service_area in cur.fetchall()}
+                order_details = {
+                    str(row[0]): {
+                        "canonical_order_id": str(row[1] or ""),
+                        "work_order_no": str(row[2] or ""),
+                        "source": str(row[3] or ""),
+                        "service_area": str(row[4] or "BELUM MAPPING").upper(),
+                        "sto": str(row[5] or ""),
+                        "area": str(row[6] or ""),
+                        "order_prefix": str(row[7] or ""),
+                        "product": str(row[8] or ""),
+                        "crm_order_type": str(row[9] or ""),
+                        "ps_at": row[10],
+                        "technician_nik": str(row[11] or ""),
+                        "technician_name": str(row[12] or ""),
+                        "customer": str(row[13] or ""),
+                    }
+                    for row in cur.fetchall()
+                }
 
-    statuses = [measurements.get(number, "BELUM_DIUKUR") for number in service_numbers]
+    statuses = [measurements.get(number, {}).get("measurement_status", "BELUM_DIUKUR") for number in service_numbers]
     result_counts = Counter(statuses)
     error_statuses = {"NOT_FOUND", "NO_USAGE", "BUKAN_TREG6", "ERROR"}
     per_sa: dict[str, Counter[str]] = {}
     for number in service_numbers:
-        service_area = locations.get(number, "BELUM MAPPING")
-        per_sa.setdefault(service_area, Counter())[measurements.get(number, "BELUM_DIUKUR")] += 1
+        service_area = order_details.get(number, {}).get("service_area", "BELUM MAPPING")
+        status = measurements.get(number, {}).get("measurement_status", "BELUM_DIUKUR")
+        per_sa.setdefault(service_area, Counter())[status] += 1
+
+    detail_rows = []
+    for number in service_numbers:
+        measurement = measurements.get(number, {})
+        detail_rows.append({
+            "service_number": number,
+            **order_details.get(number, {}),
+            **measurement,
+        })
 
     def summary_row(label: str, counts: Counter[str]) -> dict[str, Any]:
         return {
@@ -9351,6 +9399,7 @@ def fetch_ffg_cycle_report(cycle_id: str) -> dict[str, Any]:
         "duration_seconds": max(0, int((completed_at - started_at).total_seconds())) if started_at and completed_at else None,
         "summary": summary_row("BRANCH PALANGKARAYA", result_counts),
         "per_sa": [summary_row(label, counts) for label, counts in sorted(per_sa.items())],
+        "rows": detail_rows,
     }
 
 
