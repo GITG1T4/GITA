@@ -5624,19 +5624,21 @@ def build_ffg_completion_caption(report: dict[str, Any]) -> str:
             "serta verifikasi atau pengukuran ulang terhadap data Invalid dan Error Ukur."
         )
     cc_line = f"\n\nCC: {escape(FFG_COMPLETION_REPORT_CC)}" if FFG_COMPLETION_REPORT_CC else ""
+    metric_block = "\n".join([
+        f"🌐 No. internet unik: {int(report.get('total') or 0):,}",
+        f"✅ Selesai: {int(report.get('completed') or 0):,} ({float(report.get('progress') or 0):.1f}%)",
+        f"🟢 Online spec: {int(summary.get('online_spec') or 0):,}",
+        f"🟡 Underspec: {int(summary.get('underspec') or 0):,}",
+        f"🟣 Invalid: {int(summary.get('invalid') or 0):,}",
+        f"🔴 Error ukur: {int(summary.get('error') or 0):,}",
+    ])
     return (
         "✅ <b>PENGUKURAN FFG SELESAI</b>\n"
         f"📅 {escape(completed_label)}\n"
         f"🎯 Filter: {escape(_ffg_scope_label(report.get('scope') or {}))}\n\n"
-        f"🌐 No. internet unik: <b>{int(report.get('total') or 0):,}</b>\n"
-        f"✅ Selesai: <b>{int(report.get('completed') or 0):,}</b> ({float(report.get('progress') or 0):.1f}%)\n"
-        f"🟢 Online spec: <b>{int(summary.get('online_spec') or 0):,}</b>\n"
-        f"🟡 Underspec: <b>{int(summary.get('underspec') or 0):,}</b>\n"
-        f"🟣 Invalid: <b>{int(summary.get('invalid') or 0):,}</b>\n"
-        f"🔴 Error ukur: <b>{int(summary.get('error') or 0):,}</b>\n"
+        f"<pre>{escape(metric_block)}</pre>\n"
         f"\n{operational_note}\n\n"
-        f"⏱ Durasi siklus: <b>{escape(_ffg_duration_label(report.get('duration_seconds')))}</b>\n"
-        "📎 Capture dan Excel memakai hasil siklus yang sama, bukan gabungan siklus lama."
+        f"⏱ Durasi siklus: <b>{escape(_ffg_duration_label(report.get('duration_seconds')))}</b>"
         f"{cc_line}"
     )
 
@@ -5736,10 +5738,66 @@ def render_ffg_completion_image(report: dict[str, Any]) -> Any:
     return image
 
 
+async def capture_ffg_dashboard_image(report: dict[str, Any]) -> Any:
+    """Capture the real FFG web dashboard; retain the renderer only as a safe fallback."""
+    if not WEB_PUBLIC_BASE_URL or Image is None:
+        return render_ffg_completion_image(report)
+    try:
+        from playwright.async_api import async_playwright
+
+        scope = report.get("scope") if isinstance(report.get("scope"), dict) else {}
+        params: list[tuple[str, str]] = [("date", str(report.get("as_of") or ""))]
+        categories = scope.get("categories") if isinstance(scope.get("categories"), list) else []
+        params.extend(("category", str(value)) for value in categories if str(value).strip())
+        if str(scope.get("service_area") or "").strip():
+            params.append(("service_area", str(scope["service_area"])))
+        if str(scope.get("sto") or "").strip():
+            params.append(("sto", str(scope["sto"])))
+        target_url = f"{WEB_PUBLIC_BASE_URL}/ffg-warranty?{urlencode(params)}"
+        async with async_playwright() as playwright:
+            browser = await playwright.chromium.launch(headless=True)
+            context = await browser.new_context(viewport={"width": 1600, "height": 1050}, device_scale_factor=1)
+            web_secret = os.getenv("WEB_SECRET_KEY", "").strip()
+            if web_secret:
+                from flask import Flask
+                from flask.sessions import SecureCookieSessionInterface
+
+                signing_app = Flask("ffg-report-capture")
+                signing_app.config["SECRET_KEY"] = web_secret
+                serializer = SecureCookieSessionInterface().get_signing_serializer(signing_app)
+                if serializer is not None:
+                    session_value = serializer.dumps({
+                        "web_authenticated": True,
+                        "web_username": os.getenv("WEB_LOGIN_USERNAME", "FFG REPORT") or "FFG REPORT",
+                        "_permanent": True,
+                    })
+                    await context.add_cookies([{"name": "session", "value": session_value, "url": WEB_PUBLIC_BASE_URL}])
+            page = await context.new_page()
+            await page.goto(target_url, wait_until="networkidle", timeout=90_000)
+            if "/login" in page.url:
+                username = os.getenv("WEB_LOGIN_USERNAME", "").strip()
+                password = os.getenv("WEB_LOGIN_PASSWORD", "")
+                if not username or not password:
+                    raise RuntimeError("Credential login web untuk capture belum tersedia")
+                await page.locator('input[name="username"]').fill(username)
+                await page.locator('input[name="password"]').fill(password)
+                await page.locator('button[type="submit"]').click()
+                await page.wait_for_url("**/ffg-warranty**", wait_until="networkidle", timeout=90_000)
+            await page.add_style_tag(content=".ffg-hero,.ffg-filter{display:none!important}.ffg{gap:14px!important}")
+            capture = await page.locator(".ffg").screenshot(type="png")
+            await browser.close()
+        return Image.open(io.BytesIO(capture)).convert("RGB")
+    except Exception:
+        logger.exception("Capture asli dashboard FFG gagal; memakai fallback")
+        return render_ffg_completion_image(report)
+
+
 def build_ffg_completion_workbook(report: dict[str, Any]) -> Any:
     """Create an auditable dashboard + detail workbook for one exact FFG cycle."""
     from openpyxl import Workbook
     from openpyxl.chart import BarChart, DoughnutChart, Reference
+    from openpyxl.chart.label import DataLabelList
+    from openpyxl.chart.shapes import GraphicalProperties
     from openpyxl.formatting.rule import FormulaRule
     from openpyxl.styles import Alignment, Border, Font, PatternFill, Side
     from openpyxl.utils import get_column_letter
@@ -5763,7 +5821,7 @@ def build_ffg_completion_workbook(report: dict[str, Any]) -> Any:
 
     as_of = str(report.get("as_of") or "-")
     dashboard.merge_cells("A1:N2")
-    dashboard["A1"] = f"LAPORAN HASIL PENGUKURAN FFG · {as_of}"
+    dashboard["A1"] = f"LAPORAN HASIL PENGUKURAN Karantina FFG 60 Hari · {as_of}"
     dashboard["A1"].font = Font(color=white, bold=True, size=20)
     dashboard["A1"].fill = PatternFill("solid", fgColor=navy)
     dashboard["A1"].alignment = Alignment(vertical="center")
@@ -5772,122 +5830,147 @@ def build_ffg_completion_workbook(report: dict[str, Any]) -> Any:
     dashboard["A4"].font = Font(color=muted, italic=True)
     dashboard["A4"].fill = PatternFill("solid", fgColor=panel)
     dashboard.merge_cells("A5:N5")
-    dashboard["A5"] = "Patokan signal: ONU RX -23,99 dBm masih NORMAL; ONU RX <= -24,00 dBm UNDERSPEC. OLT RX hanya informasi."
-    dashboard["A5"].font = Font(color=amber, bold=True)
+    dashboard["A5"] = "Karantina FFG 60 Hari · Dashboard dihitung otomatis dari Detail Pengukuran"
+    dashboard["A5"].font = Font(color=cyan, bold=True)
     dashboard["A5"].fill = PatternFill("solid", fgColor=panel)
 
     summary = report.get("summary") if isinstance(report.get("summary"), dict) else {}
+    detail_last_row = max(2, len(report.get("rows") or []) + 1)
+    detail_service_range = f"'Detail Pengukuran'!$A$2:$A${detail_last_row}"
+    detail_remaining_range = f"'Detail Pengukuran'!$N$2:$N${detail_last_row}"
+    detail_status_range = f"'Detail Pengukuran'!$O$2:$O${detail_last_row}"
     kpis = [
-        ("TOTAL INTERNET", report.get("total"), cyan),
-        ("ONLINE SPEC", summary.get("online_spec"), green),
-        ("UNDERSPEC", summary.get("underspec"), amber),
-        ("LOS/OFFLINE", int(summary.get("los") or 0) + int(summary.get("offline") or 0), red),
-        ("INVALID", summary.get("invalid"), red),
-        ("ERROR UKUR", summary.get("error"), red),
+        ("GARANSI AKTIF", f"=COUNTA({detail_service_range})", cyan),
+        ("RILIS <1 BULAN", f'=COUNTIFS({detail_remaining_range},">=8",{detail_remaining_range},"<=30")', cyan),
+        ("RILIS ≤7 HARI", f'=COUNTIFS({detail_remaining_range},">=1",{detail_remaining_range},"<=7")', amber),
+        ("RILIS <24 JAM", f'=COUNTIF({detail_remaining_range},0)', amber),
+        ("ONLINE SPEC", f'=COUNTIF({detail_status_range},"ONLINE_SPEC")', green),
+        ("UNDERSPEC", f'=COUNTIF({detail_status_range},"ONLINE_UNDERSPEC")', amber),
     ]
-    for index, (label, value, color) in enumerate(kpis):
+    for index, (label, formula, color) in enumerate(kpis):
         start = 1 + index * 2
         dashboard.merge_cells(start_row=7, start_column=start, end_row=7, end_column=start + 1)
         dashboard.merge_cells(start_row=8, start_column=start, end_row=9, end_column=start + 1)
         label_cell = dashboard.cell(7, start, label)
-        value_cell = dashboard.cell(8, start, int(value or 0))
+        value_cell = dashboard.cell(8, start, formula)
         for cell in (label_cell, value_cell):
             cell.fill = PatternFill("solid", fgColor=panel)
             cell.alignment = Alignment(horizontal="center", vertical="center")
         label_cell.font = Font(color=muted, bold=True, size=10)
         value_cell.font = Font(color=color, bold=True, size=22)
 
-    status_rows = [
-        ("ONLINE SPEC", int(summary.get("online_spec") or 0)),
-        ("UNDERSPEC", int(summary.get("underspec") or 0)),
-        ("LOS", int(summary.get("los") or 0)),
-        ("OFFLINE", int(summary.get("offline") or 0)),
-        ("DYING GASP", int(summary.get("dying_gasp") or 0)),
-        ("INVALID", int(summary.get("invalid") or 0)),
-        ("ERROR UKUR", int(summary.get("error") or 0)),
-        ("BELUM DIUKUR", int(summary.get("belum_diukur") or 0)),
+    quarantine_rows = [
+        ("GARANSI AKTIF", f"=COUNTA({detail_service_range})"),
+        ("BARU PS", f'=COUNTIFS({detail_remaining_range},">=31",{detail_remaining_range},"<=60")'),
+        ("RILIS <1 BULAN", f'=COUNTIFS({detail_remaining_range},">=8",{detail_remaining_range},"<=30")'),
+        ("RILIS ≤7 HARI", f'=COUNTIFS({detail_remaining_range},">=1",{detail_remaining_range},"<=7")'),
+        ("RILIS <24 JAM", f'=COUNTIF({detail_remaining_range},0)'),
     ]
-    dashboard["A12"] = "STATUS HASIL UKUR"
+    dashboard["A12"] = "INFORMASI KARANTINA / GARANSI AKTIF"
     dashboard["A12"].font = Font(color=cyan, bold=True, size=12)
     dashboard["A13"], dashboard["B13"], dashboard["C13"] = "Status", "Jumlah", "%"
-    total = int(report.get("total") or 0)
-    for row_index, (label, count) in enumerate(status_rows, 14):
+    for row_index, (label, formula) in enumerate(quarantine_rows, 14):
         dashboard.cell(row_index, 1, label)
-        dashboard.cell(row_index, 2, count)
-        dashboard.cell(row_index, 3, count / total if total else 0)
+        dashboard.cell(row_index, 2, formula)
+        dashboard.cell(row_index, 3, f'=IFERROR(B{row_index}/$B$14,0)')
         dashboard.cell(row_index, 3).number_format = "0.0%"
 
     per_sa = report.get("per_sa") if isinstance(report.get("per_sa"), list) else []
     dashboard["E12"] = "RINGKASAN PER SERVICE AREA"
     dashboard["E12"].font = Font(color=cyan, bold=True, size=12)
-    sa_headers = ["Service Area", "Total", "Online Spec", "Underspec", "LOS", "Offline", "Invalid", "Error"]
+    sa_headers = ["Service Area", "Total", "% Komposisi", "Online Spec", "Underspec", "Invalid", "Error"]
     for column_index, label in enumerate(sa_headers, 5):
         dashboard.cell(13, column_index, label)
     for row_index, row in enumerate(per_sa, 14):
-        values = [
-            row.get("service_area") or "-", int(row.get("total") or 0),
-            int(row.get("online_spec") or 0), int(row.get("underspec") or 0),
-            int(row.get("los") or 0), int(row.get("offline") or 0),
-            int(row.get("invalid") or 0), int(row.get("error") or 0),
-        ]
+        sa_name = str(row.get("service_area") or "-")
+        escaped_sa = sa_name.replace('"', '""')
+        detail_sa_range = f"'Detail Pengukuran'!$H$2:$H${detail_last_row}"
+        values = [sa_name, f'=COUNTIF({detail_sa_range},"{escaped_sa}")', f'=IFERROR(F{row_index}/$B$14,0)',
+                  f'=COUNTIFS({detail_sa_range},"{escaped_sa}",{detail_status_range},"ONLINE_SPEC")',
+                  f'=COUNTIFS({detail_sa_range},"{escaped_sa}",{detail_status_range},"ONLINE_UNDERSPEC")',
+                  f'=COUNTIFS({detail_sa_range},"{escaped_sa}",{detail_status_range},"INVALID_NULL")',
+                  f'=COUNTIFS({detail_sa_range},"{escaped_sa}",{detail_status_range},"NOT_FOUND")'
+                  f'+COUNTIFS({detail_sa_range},"{escaped_sa}",{detail_status_range},"NO_USAGE")'
+                  f'+COUNTIFS({detail_sa_range},"{escaped_sa}",{detail_status_range},"BUKAN_TREG6")'
+                  f'+COUNTIFS({detail_sa_range},"{escaped_sa}",{detail_status_range},"ERROR")']
         for column_index, value in enumerate(values, 5):
             dashboard.cell(row_index, column_index, value)
+        dashboard.cell(row_index, 7).number_format = "0.0%"
 
     header_fill = PatternFill("solid", fgColor="0A5266")
-    for header_range in ("A13:C13", "E13:L13"):
+    for header_range in ("A13:C13", "E13:K13"):
         for cell in dashboard[header_range][0]:
             cell.fill = header_fill
             cell.font = Font(color=white, bold=True)
             cell.alignment = Alignment(horizontal="center", vertical="center")
     thin = Side(style="thin", color=line)
-    for row_cells in dashboard.iter_rows(min_row=13, max_row=max(22, 13 + len(per_sa)), min_col=1, max_col=12):
+    for row_cells in dashboard.iter_rows(min_row=13, max_row=max(20, 13 + len(per_sa)), min_col=1, max_col=14):
         for cell in row_cells:
             cell.border = Border(bottom=thin)
             if cell.row > 13:
                 cell.font = Font(color=white)
                 cell.fill = PatternFill("solid", fgColor=navy)
 
-    status_chart = BarChart()
-    status_chart.type = "bar"
-    status_chart.title = "Distribusi hasil ukur"
-    status_chart.legend = None
-    status_chart.add_data(Reference(dashboard, min_col=2, min_row=13, max_row=21), titles_from_data=True)
-    status_chart.set_categories(Reference(dashboard, min_col=1, min_row=14, max_row=21))
-    status_chart.height = 8
-    status_chart.width = 13
-    dashboard.add_chart(status_chart, "A24")
+    quarantine_chart = BarChart()
+    quarantine_chart.type = "col"
+    quarantine_chart.title = "Profil Karantina FFG 60 Hari"
+    quarantine_chart.legend = None
+    quarantine_chart.add_data(Reference(dashboard, min_col=2, min_row=13, max_row=18), titles_from_data=True)
+    quarantine_chart.set_categories(Reference(dashboard, min_col=1, min_row=14, max_row=18))
+    quarantine_chart.height = 8
+    quarantine_chart.width = 13
+    quarantine_chart.graphical_properties = GraphicalProperties(solidFill="DCEEFF")
+    quarantine_chart.plot_area.graphicalProperties = GraphicalProperties(solidFill="DCEEFF")
+    dashboard.add_chart(quarantine_chart, "A21")
     if per_sa:
         sa_chart = DoughnutChart()
         sa_chart.title = "Komposisi order per SA"
         sa_chart.holeSize = 58
         sa_chart.add_data(Reference(dashboard, min_col=6, min_row=13, max_row=13 + len(per_sa)), titles_from_data=True)
         sa_chart.set_categories(Reference(dashboard, min_col=5, min_row=14, max_row=13 + len(per_sa)))
+        sa_chart.dataLabels = DataLabelList()
+        sa_chart.dataLabels.showPercent = True
+        sa_chart.dataLabels.showLeaderLines = True
         sa_chart.height = 8
         sa_chart.width = 11
-        dashboard.add_chart(sa_chart, "H24")
+        sa_chart.graphical_properties = GraphicalProperties(solidFill="DCEEFF")
+        sa_chart.plot_area.graphicalProperties = GraphicalProperties(solidFill="DCEEFF")
+        dashboard.add_chart(sa_chart, "H21")
     for column in range(1, 15):
         dashboard.column_dimensions[get_column_letter(column)].width = 14
     dashboard.column_dimensions["A"].width = 22
     dashboard.column_dimensions["E"].width = 24
     dashboard.freeze_panes = "A7"
+    dashboard.sheet_properties.pageSetUpPr.fitToPage = True
+    dashboard.page_setup.orientation = "landscape"
+    dashboard.page_setup.fitToWidth = 1
+    dashboard.page_setup.fitToHeight = 1
+    dashboard.print_area = "A1:N38"
+    for row_cells in dashboard.iter_rows(min_row=1, max_row=38, min_col=1, max_col=14):
+        for cell in row_cells:
+            if cell.fill.fill_type is None:
+                cell.fill = PatternFill("solid", fgColor=navy)
 
     columns = [
         ("service_number", "No. Internet"), ("canonical_order_id", "AO / Order ID"),
         ("work_order_no", "WONUM"), ("source", "Sumber"), ("order_prefix", "Kategori"),
         ("product", "Produk"), ("crm_order_type", "CRM Order Type"),
         ("service_area", "Service Area"), ("sto", "STO"), ("area", "Area"),
-        ("ps_at", "Tanggal PS"), ("measurement_status", "Status Ukur"),
+        ("ps_at", "Tanggal PS"), ("age_days", "Umur PS (hari)"),
+        ("warranty_end", "Akhir Garansi"), ("remaining_days", "Sisa (hari)"),
+        ("measurement_status", "Status Ukur"),
         ("onu_link_status", "Status Link"), ("olt_rx_power", "OLT RX (dBm)"),
         ("onu_rx_power", "ONU RX (dBm)"), ("signal_status", "Status Signal"),
         ("measurement_odp", "ODP Hasil Ukur"), ("ont_serial_number", "ONT Serial"),
         ("fiber_length", "Fiber Length"), ("measured_at", "Waktu Ukur"),
         ("integration_job_id", "Batch"), ("measurement_error", "Error Ukur"),
         ("technician_nik", "NIK Teknisi"), ("technician_name", "Nama Teknisi"),
-        ("customer", "Pelanggan"),
+        ("customer", "Pelanggan"), ("refreshed_at", "Refresh Canonical"),
     ]
     detail.append([label for _, label in columns])
     rows = report.get("rows") if isinstance(report.get("rows"), list) else []
-    for row in rows:
+    as_of_date = datetime.strptime(as_of, "%Y-%m-%d").date() if re.fullmatch(r"\d{4}-\d{2}-\d{2}", as_of) else datetime.now(LOCAL_TIMEZONE).date()
+    for detail_row_index, row in enumerate(rows, 2):
         status = str(row.get("measurement_status") or "BELUM_DIUKUR").upper()
         enriched = {
             **row,
@@ -5905,6 +5988,13 @@ def build_ffg_completion_workbook(report: dict[str, Any]) -> Any:
                     value = None
             values.append(value if value not in (None, "") else "-")
         detail.append(values)
+        detail.cell(detail_row_index, 12, f'=IF(K{detail_row_index}="",0,MAX(0,Dashboard!$N$6-K{detail_row_index}))')
+        detail.cell(detail_row_index, 13, f'=IF(K{detail_row_index}="","",K{detail_row_index}+60)')
+        detail.cell(detail_row_index, 14, f'=IF(M{detail_row_index}="",0,MAX(0,M{detail_row_index}-Dashboard!$N$6))')
+
+    dashboard["N6"] = as_of_date
+    dashboard["N6"].number_format = "dd/mm/yyyy"
+    dashboard["N6"].font = Font(color=navy)
 
     for cell in detail[1]:
         cell.fill = header_fill
@@ -5912,7 +6002,7 @@ def build_ffg_completion_workbook(report: dict[str, Any]) -> Any:
         cell.alignment = Alignment(horizontal="center", vertical="center", wrap_text=True)
     detail.freeze_panes = "D2"
     detail.auto_filter.ref = f"A1:{get_column_letter(len(columns))}{max(1, len(rows) + 1)}"
-    widths = [17, 28, 17, 14, 12, 15, 18, 23, 10, 17, 19, 20, 14, 14, 14, 16, 24, 22, 15, 20, 11, 34, 15, 25, 28]
+    widths = [17, 28, 17, 14, 12, 15, 18, 23, 10, 17, 19, 14, 17, 12, 20, 14, 14, 14, 16, 24, 22, 15, 20, 11, 34, 15, 25, 28, 20]
     for index, width in enumerate(widths, 1):
         detail.column_dimensions[get_column_letter(index)].width = width
     detail_border = Border(bottom=Side(style="thin", color="D7E2EA"))
@@ -5924,20 +6014,24 @@ def build_ffg_completion_workbook(report: dict[str, Any]) -> Any:
             cell.border = detail_border
             if row_index % 2 == 0:
                 cell.fill = alternate_fill
-    for column in (11, 20):
+    for column in (11, 13, 23, 29):
         for cells in detail.iter_cols(min_col=column, max_col=column, min_row=2, max_row=max(2, len(rows) + 1)):
             for cell in cells:
                 if isinstance(cell.value, datetime):
                     cell.number_format = "dd/mm/yyyy hh:mm"
-    for column in (14, 15):
+    for column in (17, 18):
         for cells in detail.iter_cols(min_col=column, max_col=column, min_row=2, max_row=max(2, len(rows) + 1)):
             for cell in cells:
                 if isinstance(cell.value, (int, float)):
                     cell.number_format = '0.00 "dBm"'
     if rows:
         last_row = len(rows) + 1
-        detail.conditional_formatting.add(f"P2:P{last_row}", FormulaRule(formula=['$P2="NORMAL"'], fill=PatternFill("solid", fgColor="DCFCE7"), font=Font(color="166534", bold=True)))
-        detail.conditional_formatting.add(f"P2:P{last_row}", FormulaRule(formula=['$P2="UNDERSPEC"'], fill=PatternFill("solid", fgColor="FEF3C7"), font=Font(color="92400E", bold=True)))
+        detail.conditional_formatting.add(f"S2:S{last_row}", FormulaRule(formula=['$S2="NORMAL"'], fill=PatternFill("solid", fgColor="DCFCE7"), font=Font(color="166534", bold=True)))
+        detail.conditional_formatting.add(f"S2:S{last_row}", FormulaRule(formula=['$S2="UNDERSPEC"'], fill=PatternFill("solid", fgColor="FEF3C7"), font=Font(color="92400E", bold=True)))
+    detail.sheet_properties.pageSetUpPr.fitToPage = True
+    detail.page_setup.orientation = "landscape"
+    detail.page_setup.fitToWidth = 1
+    detail.page_setup.fitToHeight = 0
     return workbook
 
 
@@ -19489,7 +19583,7 @@ async def process_ffg_cycle_report_jobs(context: ContextTypes.DEFAULT_TYPE) -> N
         if int(report.get("remaining") or 0) != 0 or float(report.get("progress") or 0) < 100:
             raise RuntimeError("Laporan FFG ditahan karena hasil siklus belum lengkap 100%")
 
-        capture = render_ffg_completion_image(report)
+        capture = await capture_ffg_dashboard_image(report)
         output = io.BytesIO()
         capture.save(output, format="PNG", optimize=True)
         output.seek(0)

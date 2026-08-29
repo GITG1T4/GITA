@@ -65,11 +65,13 @@ class FfgCompletionReportTests(unittest.TestCase):
         caption = build_ffg_completion_caption(report)
         self.assertIn("PENGUKURAN FFG SELESAI", caption)
         self.assertIn("2,786", caption)
+        self.assertIn("<pre>", caption)
         self.assertIn("AO · SEMUA SA · SEMUA STO", caption)
         self.assertIn("Tidak ditemukan nomor internet berstatus LOS", caption)
         self.assertIn("tindak lanjut preventif", caption)
         self.assertIn("verifikasi atau pengukuran ulang", caption)
         self.assertIn("CC: @AlrasyidS @De_ky @rezaliansyah", caption)
+        self.assertNotIn("Capture dan Excel memakai hasil siklus", caption)
         image = render_ffg_completion_image(report)
         output = io.BytesIO()
         image.save(output, format="PNG")
@@ -90,12 +92,20 @@ class FfgCompletionReportTests(unittest.TestCase):
         output.seek(0)
         exported = load_workbook(output, data_only=False)
         self.assertEqual(exported.sheetnames, ["Dashboard", "Detail Pengukuran"])
-        self.assertIn("-23,99", exported["Dashboard"]["A5"].value)
+        dashboard = exported["Dashboard"]
+        self.assertIn("Karantina FFG 60 Hari", dashboard["A1"].value)
+        self.assertNotIn("Patokan signal", dashboard["A5"].value)
+        self.assertEqual(dashboard["B14"].data_type, "f")
+        self.assertEqual(dashboard["G13"].value, "% Komposisi")
+        self.assertEqual({chart.title.tx.rich.p[0].r[0].t for chart in dashboard._charts}, {"Profil Karantina FFG 60 Hari", "Komposisi order per SA"})
         detail = exported["Detail Pengukuran"]
         headers = [cell.value for cell in detail[1]]
         self.assertEqual(detail.cell(2, headers.index("OLT RX (dBm)") + 1).value, -26.0)
         self.assertEqual(detail.cell(2, headers.index("ONU RX (dBm)") + 1).value, -23.78)
         self.assertEqual(detail.cell(2, headers.index("Status Signal") + 1).value, "NORMAL")
+        self.assertEqual(detail.cell(2, headers.index("Sisa (hari)") + 1).data_type, "f")
+        self.assertEqual(len(detail.tables), 0)
+        self.assertEqual(detail.auto_filter.ref, f"A1:AC{detail.max_row}")
 
     def test_report_job_sends_capture_and_excel_to_owner(self):
         class Store:

@@ -4796,7 +4796,7 @@ def _ffg_signal_status(row: dict[str, Any]) -> str:
     return "-"
 
 
-def _build_ffg_excel_workbook(
+def _build_ffg_excel_workbook_legacy(
     rows: list[dict[str, Any]], *, selected: date, metric: str, scope: dict[str, str]
 ) -> Any:
     from collections import Counter
@@ -5013,6 +5013,51 @@ def _build_ffg_excel_workbook(
     dashboard.page_setup.fitToWidth = 1
     dashboard.page_setup.fitToHeight = 0
     return workbook
+
+
+def _build_ffg_excel_workbook(
+    rows: list[dict[str, Any]], *, selected: date, metric: str, scope: dict[str, str]
+) -> Any:
+    """Use the same formula-driven 60-day workbook for web and Telegram exports."""
+    from collections import Counter
+
+    error_statuses = {"NOT_FOUND", "NO_USAGE", "BUKAN_TREG6", "ERROR"}
+
+    def summarize(label: str, selected_rows: list[dict[str, Any]]) -> dict[str, Any]:
+        counts = Counter(str(row.get("measurement_status") or "BELUM_DIUKUR").upper() for row in selected_rows)
+        return {
+            "service_area": label,
+            "total": len(selected_rows),
+            "online_spec": counts["ONLINE_SPEC"],
+            "underspec": counts["ONLINE_UNDERSPEC"],
+            "los": counts["LOS"],
+            "offline": counts["OFFLINE"],
+            "dying_gasp": counts["DYING_GASP"],
+            "invalid": counts["INVALID_NULL"],
+            "error": sum(counts[value] for value in error_statuses),
+            "belum_diukur": counts["BELUM_DIUKUR"],
+        }
+
+    categories = [value.strip() for value in str(scope.get("categories") or "").split(",") if value.strip()]
+    service_areas = sorted({str(row.get("service_area") or "BELUM MAPPING").upper() for row in rows})
+    return bot.build_ffg_completion_workbook({
+        "as_of": selected.isoformat(),
+        "scope": {
+            "categories": categories,
+            "service_area": scope.get("service_area") or "",
+            "sto": scope.get("sto") or "",
+            "measurement_status": scope.get("measurement_status") or "",
+            "metric": metric,
+        },
+        "total": len(rows),
+        "completed": len(rows),
+        "summary": summarize("BRANCH PALANGKARAYA", rows),
+        "per_sa": [
+            summarize(sa, [row for row in rows if str(row.get("service_area") or "BELUM MAPPING").upper() == sa])
+            for sa in service_areas
+        ],
+        "rows": rows,
+    })
 
 
 @app.route("/ffg-warranty/details.xlsx")
