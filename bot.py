@@ -5786,16 +5786,16 @@ async def capture_ffg_dashboard_image(report: dict[str, Any]) -> Any:
             capture_font_css = ""
             capture_font_path = Path(os.getenv(
                 "FFG_CAPTURE_FONT_PATH",
-                "/usr/share/fonts/google-droid-sans-fonts/DroidSansFallbackFull.ttf",
+                str(Path(__file__).with_name("static") / "fonts" / "Inter-Variable.ttf"),
             ))
-            capture_font_family = '"Droid Sans Fallback","Nimbus Sans",Arial,sans-serif'
+            capture_font_family = 'Arial,sans-serif'
             if capture_font_path.is_file():
                 encoded_font = base64.b64encode(capture_font_path.read_bytes()).decode("ascii")
                 capture_font_css = (
                     '@font-face{font-family:"FFGCapture";src:url(data:font/ttf;base64,'
                     f'{encoded_font}) format("truetype");font-weight:100 900;font-style:normal;font-display:block}}'
                 )
-                capture_font_family = '"FFGCapture","Droid Sans Fallback",Arial,sans-serif'
+                capture_font_family = '"FFGCapture",Arial,sans-serif'
             await page.add_style_tag(content=(
                 capture_font_css
                 + f".ffg,.ffg *{{font-family:{capture_font_family}!important}}"
