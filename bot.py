@@ -5799,7 +5799,9 @@ async def capture_ffg_dashboard_image(report: dict[str, Any]) -> Any:
             await page.add_style_tag(content=(
                 capture_font_css
                 + f".ffg,.ffg *{{font-family:{capture_font_family}!important}}"
-                ".ffg-hero,.ffg-filter{display:none!important}.ffg{gap:14px!important}"
+                ".sidebar,.topbar,.ffg-hero,.ffg-filter{display:none!important}"
+                ".page-shell{display:block!important}.main-content{padding:12px!important;max-width:100vw!important;width:100%!important}"
+                ".ffg{gap:14px!important}"
             ))
             await page.evaluate("document.fonts.load('16px FFGCapture')")
             await page.evaluate("document.fonts.ready")
