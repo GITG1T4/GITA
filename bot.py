@@ -5783,7 +5783,11 @@ async def capture_ffg_dashboard_image(report: dict[str, Any]) -> Any:
                 await page.locator('input[name="password"]').fill(password)
                 await page.locator('button[type="submit"]').click()
                 await page.wait_for_url("**/ffg-warranty**", wait_until="networkidle", timeout=90_000)
-            await page.add_style_tag(content=".ffg-hero,.ffg-filter{display:none!important}.ffg{gap:14px!important}")
+            await page.add_style_tag(content=(
+                '.ffg,.ffg *{font-family:"Droid Sans Fallback","Nimbus Sans",Arial,sans-serif!important}'
+                ".ffg-hero,.ffg-filter{display:none!important}.ffg{gap:14px!important}"
+            ))
+            await page.evaluate("document.fonts.ready")
             capture = await page.locator(".ffg").screenshot(type="png")
             await browser.close()
         return Image.open(io.BytesIO(capture)).convert("RGB")
