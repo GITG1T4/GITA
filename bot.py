@@ -5783,10 +5783,25 @@ async def capture_ffg_dashboard_image(report: dict[str, Any]) -> Any:
                 await page.locator('input[name="password"]').fill(password)
                 await page.locator('button[type="submit"]').click()
                 await page.wait_for_url("**/ffg-warranty**", wait_until="networkidle", timeout=90_000)
+            capture_font_css = ""
+            capture_font_path = Path(os.getenv(
+                "FFG_CAPTURE_FONT_PATH",
+                "/usr/share/fonts/google-droid-sans-fonts/DroidSansFallbackFull.ttf",
+            ))
+            capture_font_family = '"Droid Sans Fallback","Nimbus Sans",Arial,sans-serif'
+            if capture_font_path.is_file():
+                encoded_font = base64.b64encode(capture_font_path.read_bytes()).decode("ascii")
+                capture_font_css = (
+                    '@font-face{font-family:"FFGCapture";src:url(data:font/ttf;base64,'
+                    f'{encoded_font}) format("truetype");font-weight:100 900;font-style:normal;font-display:block}}'
+                )
+                capture_font_family = '"FFGCapture","Droid Sans Fallback",Arial,sans-serif'
             await page.add_style_tag(content=(
-                '.ffg,.ffg *{font-family:"Droid Sans Fallback","Nimbus Sans",Arial,sans-serif!important}'
+                capture_font_css
+                + f".ffg,.ffg *{{font-family:{capture_font_family}!important}}"
                 ".ffg-hero,.ffg-filter{display:none!important}.ffg{gap:14px!important}"
             ))
+            await page.evaluate("document.fonts.load('16px FFGCapture')")
             await page.evaluate("document.fonts.ready")
             capture = await page.locator(".ffg").screenshot(type="png")
             await browser.close()
