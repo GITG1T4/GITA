@@ -4660,6 +4660,10 @@ def ffg_warranty_page() -> str:
         },
         "legacy_cycle": False,
     }
+    monitoring_settings = {
+        "enabled": False, "interval_minutes": 30, "next_run_at": None,
+        "full_refresh_hours": 6, "confirmation_count": 2, "reminder_minutes": 60,
+    }
     warning = ""
     if postgres_store and web_db_read_enabled():
         try:
@@ -4675,6 +4679,7 @@ def ffg_warranty_page() -> str:
                 service_area=str(request.args.get("service_area") or "").strip(),
                 sto=str(request.args.get("sto") or "").strip(),
             )
+            monitoring_settings = postgres_store.get_ffg_monitoring_settings() or monitoring_settings
         except Exception as exc:
             app.logger.warning("Dashboard FFG gagal dibaca: %s", exc, exc_info=True)
             warning = f"Dashboard FFG belum dapat membaca PostgreSQL: {exc}"
@@ -4698,6 +4703,7 @@ def ffg_warranty_page() -> str:
         measurement_control=measurement_control,
         measurement_last_label=measurement_last_label,
         measurement_heartbeat_label=measurement_heartbeat_label,
+        monitoring_settings=monitoring_settings,
     )
 
 
@@ -4730,6 +4736,31 @@ def enqueue_ffg_warranty_measurement():
         return jsonify({"ok": True, **result})
     except Exception as exc:
         app.logger.exception("Gagal membuat antrean pengukuran FFG")
+        return jsonify({"ok": False, "error": str(exc)}), 400
+
+
+@app.post("/api/ffg-warranty/monitoring")
+def update_ffg_warranty_monitoring():
+    if postgres_store is None or not web_db_read_enabled():
+        return jsonify({"ok": False, "error": "PostgreSQL belum aktif"}), 503
+    data = request.get_json(silent=True)
+    data = data if isinstance(data, dict) else {}
+    try:
+        categories = [
+            str(value).strip().upper() for value in (data.get("categories") or [])
+            if str(value).strip().upper() in {"AO", "MO", "PDA", "INDIBIZ"}
+        ]
+        result = postgres_store.update_ffg_monitoring_settings(
+            enabled=bool(data.get("enabled")),
+            interval_minutes=int(data.get("interval_minutes") or 30),
+            categories=categories,
+            service_area=str(data.get("service_area") or "").strip(),
+            sto=str(data.get("sto") or "").strip(),
+            updated_by=str(session.get("web_username") or "WEB FFG"),
+        )
+        return jsonify({"ok": True, "settings": result})
+    except Exception as exc:
+        app.logger.exception("Gagal memperbarui monitoring FFG")
         return jsonify({"ok": False, "error": str(exc)}), 400
 
 

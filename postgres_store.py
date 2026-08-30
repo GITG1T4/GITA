@@ -8877,6 +8877,55 @@ FFG_MEASUREMENT_STATUSES = {
     "BELUM_DIUKUR", "ONLINE_SPEC", "ONLINE_UNDERSPEC", "LOS", "OFFLINE",
     "DYING_GASP", "INVALID_NULL", "NOT_FOUND", "NO_USAGE", "BUKAN_TREG6", "ERROR",
 }
+FFG_CONTINUOUS_RISK_STATUSES = {
+    "ONLINE_UNDERSPEC", "LOS", "OFFLINE", "DYING_GASP", "INVALID_NULL",
+    "NOT_FOUND", "NO_USAGE", "BUKAN_TREG6", "ERROR",
+}
+
+
+def get_ffg_monitoring_settings() -> dict[str, Any]:
+    if not is_read_enabled():
+        return {}
+    schema = _schema_name()
+    with _connect() as conn:
+        with conn.cursor() as cur:
+            cur.execute(sql.SQL("select * from {}.ffg_monitoring_settings where id=1").format(sql.Identifier(schema)))
+            row = cur.fetchone()
+            if not row:
+                return {}
+            return dict(zip([item.name for item in cur.description], row))
+
+
+def update_ffg_monitoring_settings(
+    *, enabled: bool, interval_minutes: int, categories: list[str] | None = None,
+    service_area: str = "", sto: str = "", updated_by: str = "WEB FFG",
+) -> dict[str, Any]:
+    if not is_write_enabled():
+        raise RuntimeError("Database write belum aktif")
+    interval = int(interval_minutes or 30)
+    if interval not in {15, 30, 60}:
+        raise ValueError("Interval monitoring harus 15, 30, atau 60 menit")
+    clean_categories = [
+        str(value).strip().upper() for value in (categories or [])
+        if str(value).strip().upper() in {"AO", "MO", "PDA", "INDIBIZ"}
+    ] or ["AO", "MO", "PDA", "INDIBIZ"]
+    schema = _schema_name()
+    with _connect() as conn:
+        with conn.cursor() as cur:
+            cur.execute(
+                sql.SQL(
+                    """update {}.ffg_monitoring_settings
+                       set enabled=%s, interval_minutes=%s, categories=%s::jsonb,
+                           service_area=%s, sto=%s,
+                           next_run_at=case when %s then now() else null end,
+                           updated_by=%s, updated_at=now()
+                       where id=1 returning *"""
+                ).format(sql.Identifier(schema)),
+                (bool(enabled), interval, _json_dump(clean_categories), service_area.strip().upper(),
+                 sto.strip().upper(), bool(enabled), str(updated_by or "WEB FFG")[:200]),
+            )
+            row = cur.fetchone()
+            return dict(zip([item.name for item in cur.description], row)) if row else {}
 
 
 def _ffg_candidate_scope(
@@ -9099,6 +9148,8 @@ def enqueue_ffg_measurement_jobs(
     categories: list[str] | None = None,
     service_area: str = "",
     sto: str = "",
+    measurement_statuses: list[str] | None = None,
+    report_on_complete: bool = True,
 ) -> dict[str, Any]:
     """Queue one scoped cycle in deterministic batches of at most 1000."""
     if not is_write_enabled():
@@ -9109,6 +9160,16 @@ def enqueue_ffg_measurement_jobs(
         as_of=as_of, categories=categories, service_area=service_area, sto=sto,
     )
     where_sql = " and ".join(conditions)
+    clean_measurement_statuses = [
+        str(value).strip().upper() for value in (measurement_statuses or [])
+        if str(value).strip().upper() in FFG_MEASUREMENT_STATUSES
+    ]
+    if clean_measurement_statuses:
+        where_sql += (
+            f" and exists (select 1 from {schema}.ffg_service_measurements fm "
+            "where fm.canonical_order_id=co.canonical_order_id and fm.measurement_status=any(%s))"
+        )
+        params.append(clean_measurement_statuses)
     scope = {
         "categories": clean_categories,
         "service_area": service_area.strip().upper(),
@@ -9168,6 +9229,7 @@ def enqueue_ffg_measurement_jobs(
             "payload": {
                 "as_of": as_of.isoformat(), "cycle_id": cycle_id, "scope": scope,
                 "batch_number": len(jobs) + 1, "batch_size": len(batch), "items": batch,
+                "report_on_complete": bool(report_on_complete),
             },
         })
         if job:
@@ -9176,6 +9238,46 @@ def enqueue_ffg_measurement_jobs(
         "candidate_count": len(items), "batch_count": len(jobs), "batch_size": safe_batch_size,
         "cycle_id": cycle_id, "reused_cycle": False, "jobs": jobs,
     }
+
+
+def schedule_ffg_continuous_cycle(*, now: datetime | None = None) -> dict[str, Any] | None:
+    """Queue a due smart monitoring cycle; full refresh runs at least every configured period."""
+    if not is_write_enabled():
+        return None
+    current = now or datetime.now().astimezone()
+    settings = get_ffg_monitoring_settings()
+    if not settings or not bool(settings.get("enabled")):
+        return None
+    next_run_at = settings.get("next_run_at")
+    if isinstance(next_run_at, datetime) and next_run_at > current:
+        return None
+    last_full_at = settings.get("last_full_at")
+    full_hours = max(1, int(settings.get("full_refresh_hours") or 6))
+    full_refresh = not isinstance(last_full_at, datetime) or last_full_at <= current - timedelta(hours=full_hours)
+    categories = settings.get("categories") if isinstance(settings.get("categories"), list) else []
+    result = enqueue_ffg_measurement_jobs(
+        as_of=current.date(), requested_by="FFG CONTINUOUS", only_unmeasured=False,
+        batch_size=1000, categories=categories,
+        service_area=str(settings.get("service_area") or ""), sto=str(settings.get("sto") or ""),
+        measurement_statuses=None if full_refresh else sorted(FFG_CONTINUOUS_RISK_STATUSES),
+        report_on_complete=False,
+    )
+    schema = _schema_name()
+    interval = int(settings.get("interval_minutes") or 30)
+    with _connect() as conn:
+        with conn.cursor() as cur:
+            cur.execute(
+                sql.SQL(
+                    """update {}.ffg_monitoring_settings
+                       set next_run_at=%s, last_enqueued_at=%s,
+                           last_full_at=case when %s then %s else last_full_at end,
+                           last_cycle_id=%s, updated_at=now()
+                       where id=1"""
+                ).format(sql.Identifier(schema)),
+                (current + timedelta(minutes=interval), current, full_refresh, current,
+                 str(result.get("cycle_id") or "")),
+            )
+    return {**result, "full_refresh": full_refresh, "interval_minutes": interval}
 
 
 def enqueue_ffg_cycle_report_if_complete(job_id: int) -> dict[str, Any] | None:
@@ -9194,6 +9296,8 @@ def enqueue_ffg_cycle_report_if_complete(job_id: int) -> dict[str, Any] | None:
             )
             row = cur.fetchone()
             payload = row[0] if row and isinstance(row[0], dict) else {}
+            if payload.get("report_on_complete") is False:
+                return None
             cycle_id = str(payload.get("cycle_id") or "").strip()
             if not cycle_id:
                 return None
@@ -9414,8 +9518,17 @@ def persist_ffg_measurement_results(
     schema = _schema_name()
     written = 0
     rejected = 0
+    alert_events: list[dict[str, Any]] = []
     with _connect() as conn:
         with conn.cursor() as cur:
+            cur.execute(
+                sql.SQL(
+                    "select confirmation_count,reminder_minutes from {}.ffg_monitoring_settings where id=1"
+                ).format(sql.Identifier(schema))
+            )
+            monitor_row = cur.fetchone() or (2, 60)
+            confirmation_count = max(1, int(monitor_row[0] or 2))
+            reminder_minutes = max(15, int(monitor_row[1] or 60))
             cur.execute(
                 sql.SQL(
                     """
@@ -9468,10 +9581,12 @@ def persist_ffg_measurement_results(
                             olt_tx_power=excluded.olt_tx_power, odp_name=excluded.odp_name,
                             serial_number=excluded.serial_number, fiber_length=excluded.fiber_length,
                             error_code=excluded.error_code, raw_payload=excluded.raw_payload
+                        returning id
                         """
                     ).format(sql.Identifier(schema)),
                     values,
                 )
+                history_id = int(cur.fetchone()[0])
                 for canonical_id in canonical_ids:
                     cur.execute(
                         sql.SQL(
@@ -9505,8 +9620,119 @@ def persist_ffg_measurement_results(
                             int(job_id),
                         ),
                     )
+                cur.execute(
+                    sql.SQL(
+                        """select active,consecutive_los,first_detected_at,last_alert_at,latest_measurement_id
+                           from {}.ffg_los_alert_state where service_number=%s for update"""
+                    ).format(sql.Identifier(schema)),
+                    (service_number,),
+                )
+                state_row = cur.fetchone()
+                was_active = bool(state_row[0]) if state_row else False
+                previous_count = int(state_row[1] or 0) if state_row else 0
+                first_detected_at = state_row[2] if state_row else None
+                last_alert_at = state_row[3] if state_row else None
+                latest_measurement_id = int(state_row[4] or 0) if state_row else 0
+                event_type = ""
+                alert_due = not isinstance(last_alert_at, datetime) or last_alert_at <= datetime.now().astimezone() - timedelta(minutes=reminder_minutes)
+                if status == "LOS":
+                    consecutive = previous_count if latest_measurement_id == history_id else previous_count + 1
+                    is_active = was_active or consecutive >= confirmation_count
+                    if is_active and not was_active:
+                        event_type = "CONFIRMED"
+                    elif is_active and was_active and alert_due:
+                        event_type = "REMINDER"
+                    cur.execute(
+                        sql.SQL(
+                            """insert into {}.ffg_los_alert_state (
+                                   service_number,active,consecutive_los,first_detected_at,last_detected_at,
+                                   last_alert_at,resolved_at,latest_measurement_id,updated_at
+                               ) values (%s,%s,%s,coalesce(%s,now()),now(),case when %s then now() else %s end,
+                                         null,%s,now())
+                               on conflict (service_number) do update set
+                                   active=excluded.active,consecutive_los=excluded.consecutive_los,
+                                   first_detected_at=coalesce({}.ffg_los_alert_state.first_detected_at,excluded.first_detected_at),
+                                   last_detected_at=excluded.last_detected_at,last_alert_at=excluded.last_alert_at,
+                                   resolved_at=null,latest_measurement_id=excluded.latest_measurement_id,updated_at=now()"""
+                        ).format(sql.Identifier(schema), sql.Identifier(schema)),
+                        (service_number, is_active, consecutive, first_detected_at, bool(event_type), last_alert_at, history_id),
+                    )
+                else:
+                    if was_active:
+                        event_type = "RECOVERED"
+                    cur.execute(
+                        sql.SQL(
+                            """insert into {}.ffg_los_alert_state (
+                                   service_number,active,consecutive_los,last_alert_at,resolved_at,latest_measurement_id,updated_at
+                               ) values (%s,false,0,case when %s then now() else null end,
+                                         case when %s then now() else null end,%s,now())
+                               on conflict (service_number) do update set
+                                   active=false,consecutive_los=0,
+                                   last_alert_at=case when %s then now() else {}.ffg_los_alert_state.last_alert_at end,
+                                   resolved_at=case when %s then now() else {}.ffg_los_alert_state.resolved_at end,
+                                   latest_measurement_id=excluded.latest_measurement_id,updated_at=now()"""
+                        ).format(sql.Identifier(schema), sql.Identifier(schema), sql.Identifier(schema)),
+                        (service_number, bool(event_type), bool(event_type), history_id, bool(event_type), bool(event_type)),
+                    )
+                if event_type:
+                    alert_events.append({
+                        "event_type": event_type,
+                        "service_number": service_number,
+                        "measurement_id": history_id,
+                        "measurement_status": status,
+                    })
                 written += 1
-    return {"written": written, "rejected": rejected}
+    alerts_queued = 0
+    for event in alert_events:
+        queued = enqueue_integration_job({
+            "job_type": "FFG_LOS_ALERT",
+            "priority": 95,
+            "dedupe_key": (
+                f"FFG_LOS_ALERT:{event['service_number']}:{event['event_type']}:{event['measurement_id']}"
+            ),
+            "requested_by": "FFG MONITOR",
+            "max_attempts": 5,
+            "payload": event,
+        })
+        alerts_queued += int(bool(queued))
+    return {"written": written, "rejected": rejected, "alerts_queued": alerts_queued}
+
+
+def fetch_ffg_los_alert_detail(service_number: str) -> dict[str, Any]:
+    """Return the freshest canonical order and measurement used by a LOS alert."""
+    if not is_read_enabled():
+        return {}
+    clean_number = str(service_number or "").strip()
+    if not clean_number:
+        return {}
+    schema = _schema_name()
+    with _connect() as conn:
+        with conn.cursor() as cur:
+            cur.execute(
+                sql.SQL(
+                    """select btrim(co.service_number),co.canonical_order_id,co.service_area,co.sto,co.area,
+                              co.ps_at,co.technician_nik,co.technician_name,
+                              fh.measurement_status,fh.onu_link_status,fh.olt_rx_power,fh.onu_rx_power,
+                              fh.odp_name,fh.serial_number,fh.measured_at
+                       from {}.reporting_canonical_orders co
+                       left join lateral (
+                           select measurement_status,onu_link_status,olt_rx_power,onu_rx_power,
+                                  odp_name,serial_number,measured_at
+                           from {}.ffg_measurement_history
+                           where service_number=btrim(co.service_number)
+                           order by measured_at desc,id desc limit 1
+                       ) fh on true
+                       where btrim(co.service_number)=%s
+                       order by co.refreshed_at desc nulls last,co.canonical_order_id
+                       limit 1"""
+                ).format(sql.Identifier(schema), sql.Identifier(schema)),
+                (clean_number,),
+            )
+            row = cur.fetchone()
+            if not row:
+                return {}
+            columns = [item.name for item in cur.description]
+            return dict(zip(columns, row))
 
 
 def pause_ffg_measurement_job(job_id: int, worker_id: str, error: str) -> bool:

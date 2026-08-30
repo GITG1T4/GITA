@@ -19668,6 +19668,138 @@ async def process_ffg_cycle_report_jobs(context: ContextTypes.DEFAULT_TYPE) -> N
         )
 
 
+def build_ffg_los_alert_caption(detail: dict[str, Any], event_type: str) -> str:
+    """Build a compact owner alert; values are escaped inside one monotype block."""
+    event = str(event_type or "CONFIRMED").upper()
+    status = str(detail.get("measurement_status") or "-").upper()
+    if event == "RECOVERED":
+        title = "✅ LINK FFG PULIH"
+        explanation = "Link sudah kembali terbaca. Alarm LOS dinyatakan pulih."
+    elif event == "REMINDER":
+        title = "⏰ PENGINGAT LOS FFG"
+        explanation = "LOS masih terdeteksi. Mohon tindak lanjut preventive dan pengecekan lapangan."
+    else:
+        title = "🚨 ALERT LOS FFG"
+        explanation = "LOS terkonfirmasi pada 2 pengukuran berturut-turut. Mohon tindak lanjut preventive."
+
+    measured_at = detail.get("measured_at")
+    if isinstance(measured_at, datetime):
+        if measured_at.tzinfo is None:
+            measured_at = measured_at.replace(tzinfo=LOCAL_TIMEZONE)
+        measured_label = measured_at.astimezone(LOCAL_TIMEZONE).strftime("%d/%m/%Y %H:%M:%S WIB")
+    else:
+        measured_label = str(measured_at or "-")
+    ps_at = detail.get("ps_at")
+    if isinstance(ps_at, datetime):
+        ps_date = ps_at.date()
+    elif isinstance(ps_at, date):
+        ps_date = ps_at
+    else:
+        ps_date = None
+    today = measured_at.astimezone(LOCAL_TIMEZONE).date() if isinstance(measured_at, datetime) else datetime.now(LOCAL_TIMEZONE).date()
+    warranty_end = ps_date + timedelta(days=60) if ps_date else None
+    age_days = (today - ps_date).days if ps_date else None
+    remaining_days = (warranty_end - today).days if warranty_end else None
+
+    def value(name: str) -> str:
+        raw = detail.get(name)
+        return str(raw if raw not in (None, "") else "-")
+
+    lines = [
+        title,
+        "",
+        "IDENTITAS ORDER",
+        f"No. Internet : {value('service_number')}",
+        f"AO / Order ID: {value('canonical_order_id')}",
+        f"Service Area : {value('service_area')}",
+        f"STO / Area   : {value('sto')} / {value('area')}",
+        "",
+        "HASIL PENGUKURAN",
+        f"Waktu Ukur   : {measured_label}",
+        f"Status Ukur  : {status}",
+        f"Status Link  : {value('onu_link_status')}",
+        f"OLT RX       : {value('olt_rx_power')} dBm",
+        f"ONU RX       : {value('onu_rx_power')} dBm",
+        f"ODP          : {value('odp_name')}",
+        f"ONT Serial   : {value('serial_number')}",
+        "",
+        "KARANTINA 60 HARI",
+        f"Tanggal PS   : {ps_date.strftime('%d/%m/%Y') if ps_date else '-'}",
+        f"Umur PS      : {age_days if age_days is not None else '-'} hari",
+        f"Akhir Garansi: {warranty_end.strftime('%d/%m/%Y') if warranty_end else '-'}",
+        f"Sisa Garansi : {remaining_days if remaining_days is not None else '-'} hari",
+        "",
+        "TEKNISI",
+        f"NIK          : {value('technician_nik')}",
+        f"Nama         : {value('technician_name')}",
+    ]
+    cc = str(FFG_COMPLETION_REPORT_CC or "").strip()
+    caption = f"<pre>{escape(chr(10).join(lines))}</pre>\n{escape(explanation)}"
+    if cc:
+        caption += f"\n\ncc {escape(cc)}"
+    return caption
+
+
+async def schedule_ffg_continuous_measurements(context: ContextTypes.DEFAULT_TYPE) -> None:
+    if postgres_store is None or not postgres_store.is_write_enabled():
+        return
+    try:
+        result = await asyncio.to_thread(postgres_store.schedule_ffg_continuous_cycle)
+        if result and int(result.get("candidate_count") or 0):
+            logger.info(
+                "Monitoring FFG membuat siklus %s: %s nomor (%s)",
+                result.get("cycle_id"), result.get("candidate_count"),
+                "refresh penuh" if result.get("full_refresh") else "status berisiko",
+            )
+    except Exception:
+        logger.exception("Scheduler monitoring kontinu FFG gagal")
+
+
+async def process_ffg_los_alert_jobs(context: ContextTypes.DEFAULT_TYPE) -> None:
+    if postgres_store is None or not postgres_store.is_write_enabled():
+        return
+    owner_chat_id = get_primary_owner_chat_id()
+    if not owner_chat_id:
+        return
+    worker_id = "bot-ffg-los-alert"
+    job = await asyncio.to_thread(
+        postgres_store.claim_integration_job, worker_id, job_types=["FFG_LOS_ALERT"]
+    )
+    if not job:
+        return
+    try:
+        payload = job.get("payload") if isinstance(job.get("payload"), dict) else {}
+        service_number = str(payload.get("service_number") or "")
+        detail = await asyncio.to_thread(postgres_store.fetch_ffg_los_alert_detail, service_number)
+        if not detail:
+            raise RuntimeError(f"Detail FFG {service_number} tidak ditemukan")
+        keyboard = None
+        if WEB_PUBLIC_BASE_URL:
+            keyboard = InlineKeyboardMarkup([[
+                InlineKeyboardButton(
+                    "🌐 Buka Detail FFG",
+                    url=f"{WEB_PUBLIC_BASE_URL}/ffg-warranty?q={quote(service_number, safe='')}",
+                )
+            ]])
+        await context.bot.send_message(
+            chat_id=owner_chat_id,
+            text=build_ffg_los_alert_caption(detail, str(payload.get("event_type") or "CONFIRMED")),
+            parse_mode="HTML",
+            reply_markup=keyboard,
+        )
+        await asyncio.to_thread(
+            postgres_store.complete_integration_job, int(job["id"]), worker_id,
+            {"status": "SENT", "service_number": service_number,
+             "event_type": str(payload.get("event_type") or "CONFIRMED")},
+        )
+    except Exception as exc:
+        logger.exception("Alert LOS FFG gagal dikirim")
+        await asyncio.to_thread(
+            postgres_store.fail_integration_job, int(job["id"]), worker_id, str(exc),
+            retry_delay_seconds=120, retryable=True,
+        )
+
+
 async def send_kpro_auto_update(
     context: ContextTypes.DEFAULT_TYPE,
     *,
@@ -21483,6 +21615,19 @@ def register_reminder_jobs(app: Application) -> None:
                 interval=20,
                 first=30,
                 name="ffg_cycle_report_queue",
+            )
+        app.job_queue.run_repeating(
+            schedule_ffg_continuous_measurements,
+            interval=60,
+            first=20,
+            name="ffg_continuous_scheduler",
+        )
+        if get_primary_owner_chat_id():
+            app.job_queue.run_repeating(
+                process_ffg_los_alert_jobs,
+                interval=15,
+                first=25,
+                name="ffg_los_alert_queue",
             )
 
     if (
