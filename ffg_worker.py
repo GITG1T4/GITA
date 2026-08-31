@@ -40,6 +40,7 @@ API_BASE_URL = (
 ).rstrip("/")
 API_TOKEN = os.getenv("FFG_WORKER_API_TOKEN", "").strip() or os.getenv("KPRO_WORKER_API_TOKEN", "").strip()
 MASS_URL = os.getenv("FFG_MASS_URL", "https://maintenance-bppn.treg6.my.id/ukur/massal").strip()
+LOGIN_URL = os.getenv("FFG_LOGIN_URL", "https://maintenance-bppn.treg6.my.id/login").strip()
 MEASURE_URL = os.getenv("FFG_MEASURE_URL", "https://maintenance-bppn.treg6.my.id/ukur/massal/measure").strip()
 PROFILE_DIR = Path(os.getenv("FFG_BROWSER_PROFILE", "sessions/ffg_browser_profile"))
 if not PROFILE_DIR.is_absolute():
@@ -61,6 +62,8 @@ AUTO_LOGIN_ENABLED = os.getenv("FFG_AUTO_LOGIN_ENABLED", "true").strip().lower()
 AUTO_LOGIN_MAX_ATTEMPTS = max(1, min(env_int("FFG_AUTO_LOGIN_MAX_ATTEMPTS", 3), 5))
 AUTO_LOGIN_TIMEOUT_MS = max(10, env_int("FFG_AUTO_LOGIN_TIMEOUT_SECONDS", 45)) * 1000
 AUTO_LOGIN_RETRY_SECONDS = max(1, env_int("FFG_AUTO_LOGIN_RETRY_SECONDS", 5))
+AUTO_LOGIN_CHECK_SECONDS = max(10, env_int("FFG_AUTO_LOGIN_CHECK_SECONDS", 30))
+AUTO_LOGIN_FAILURE_COOLDOWN_SECONDS = max(60, env_int("FFG_AUTO_LOGIN_FAILURE_COOLDOWN_SECONDS", 300))
 LOCK_HANDLE: Any = None
 
 
@@ -78,7 +81,9 @@ async def save_browser_session(context: Any) -> None:
     STORAGE_STATE_PATH.write_text(json.dumps(state, ensure_ascii=False), encoding="utf-8")
 
 
-async def auto_login_ukur_massal(context: Any, page: Page, *, reason: str) -> bool:
+async def auto_login_ukur_massal(
+    context: Any, page: Page, *, reason: str, force_login: bool = False,
+) -> bool:
     """Refresh an expired password-only session without exposing credentials in logs."""
     username = os.getenv("FFG_USERNAME", "").strip()
     password = os.getenv("FFG_PASSWORD", "").strip()
@@ -91,7 +96,12 @@ async def auto_login_ukur_massal(context: Any, page: Page, *, reason: str) -> bo
 
     for attempt in range(1, AUTO_LOGIN_MAX_ATTEMPTS + 1):
         try:
-            await page.goto(MASS_URL, wait_until="domcontentloaded", timeout=REQUEST_TIMEOUT_MS)
+            if force_login:
+                await context.clear_cookies()
+            await page.goto(
+                LOGIN_URL if force_login else MASS_URL,
+                wait_until="domcontentloaded", timeout=REQUEST_TIMEOUT_MS,
+            )
             if not is_login_url(page.url):
                 await save_browser_session(context)
                 logger.info("Sesi Ukur Massal masih aktif setelah pemeriksaan (%s)", reason)
@@ -138,6 +148,17 @@ async def resume_paused_auth_jobs() -> None:
             logger.info("Login pulih; %s antrean PAUSED_AUTH dikembalikan ke PENDING", resumed)
     except Exception:
         logger.warning("Sesi pulih tetapi antrean PAUSED_AUTH belum dapat di-resume", exc_info=True)
+
+
+async def auth_recovery_required() -> bool:
+    try:
+        response = await asyncio.to_thread(
+            api_request, "/api/internal/ffg-worker/auth-recovery-status", {}
+        )
+        return bool(response.get("required"))
+    except Exception:
+        logger.warning("Status pemulihan autentikasi FFG belum dapat dibaca", exc_info=True)
+        return False
 
 
 def api_request(path: str, payload: dict[str, Any]) -> dict[str, Any]:
@@ -381,16 +402,33 @@ async def run_worker() -> None:
                 await resume_paused_auth_jobs()
             loop = asyncio.get_running_loop()
             last_site_touch = loop.time()
+            last_auth_check = 0.0
+            next_auth_retry = 0.0
             while True:
+                if loop.time() - last_auth_check >= AUTO_LOGIN_CHECK_SECONDS:
+                    last_auth_check = loop.time()
+                    if loop.time() >= next_auth_retry and await auth_recovery_required():
+                        recovered = await auto_login_ukur_massal(
+                            context, page, reason="permintaan recovery dari server", force_login=True,
+                        )
+                        if recovered:
+                            await resume_paused_auth_jobs()
+                            next_auth_retry = 0.0
+                            last_site_touch = loop.time()
+                        else:
+                            next_auth_retry = loop.time() + AUTO_LOGIN_FAILURE_COOLDOWN_SECONDS
                 job = (await asyncio.to_thread(api_request, "/api/internal/ffg-worker/claim", {"worker_id": WORKER_ID})).get("job")
                 if not job:
                     if loop.time() - last_site_touch >= SESSION_KEEPALIVE_SECONDS:
                         await page.goto(MASS_URL, wait_until="domcontentloaded", timeout=REQUEST_TIMEOUT_MS)
                         if is_login_url(page.url):
-                            recovered = await auto_login_ukur_massal(context, page, reason="keepalive session")
+                            recovered = await auto_login_ukur_massal(
+                                context, page, reason="keepalive session", force_login=True,
+                            )
                             if not recovered:
-                                raise FfgAuthExpiredError("Session web Ukur Massal kedaluwarsa dan login otomatis gagal")
-                            await resume_paused_auth_jobs()
+                                next_auth_retry = loop.time() + AUTO_LOGIN_FAILURE_COOLDOWN_SECONDS
+                            else:
+                                await resume_paused_auth_jobs()
                         last_site_touch = loop.time()
                         logger.info("Keepalive sesi Ukur Massal berhasil")
                     await asyncio.sleep(POLL_SECONDS)
@@ -399,29 +437,19 @@ async def run_worker() -> None:
                 last_site_touch = loop.time()
                 keep_alive = asyncio.create_task(heartbeat(int(job["id"])))
                 try:
-                    auth_recoveries = 0
-                    while True:
-                        try:
-                            result = await process_job(page, job)
-                            break
-                        except FfgAuthExpiredError:
-                            auth_recoveries += 1
-                            if auth_recoveries > AUTO_LOGIN_MAX_ATTEMPTS:
-                                raise
-                            recovered = await auto_login_ukur_massal(
-                                context, page,
-                                reason=f"job #{job['id']} percobaan pemulihan {auth_recoveries}",
-                            )
-                            if not recovered:
-                                raise FfgAuthExpiredError(
-                                    "Session web Ukur Massal kedaluwarsa dan login otomatis gagal"
-                                )
-                            logger.info("Job FFG #%s dilanjutkan setelah login otomatis", job["id"])
+                    result = await process_job(page, job)
                     await asyncio.to_thread(api_request, "/api/internal/ffg-worker/complete", {"job_id": int(job["id"]), "worker_id": WORKER_ID, "result": result})
                 except FfgAuthExpiredError as exc:
                     await asyncio.to_thread(api_request, "/api/internal/ffg-worker/pause-auth", {"job_id": int(job["id"]), "worker_id": WORKER_ID, "error": str(exc)})
                     logger.error("%s", exc)
-                    raise
+                    recovered = await auto_login_ukur_massal(
+                        context, page, reason=f"job #{job['id']} kedaluwarsa", force_login=True,
+                    )
+                    if recovered:
+                        await resume_paused_auth_jobs()
+                        next_auth_retry = 0.0
+                    else:
+                        next_auth_retry = loop.time() + AUTO_LOGIN_FAILURE_COOLDOWN_SECONDS
                 except Exception as exc:
                     logger.exception("FFG job #%s gagal", job["id"])
                     await asyncio.to_thread(api_request, "/api/internal/ffg-worker/fail", {"job_id": int(job["id"]), "worker_id": WORKER_ID, "error": str(exc), "retry_delay_seconds": 300, "retryable": True})

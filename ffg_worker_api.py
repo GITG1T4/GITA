@@ -11,7 +11,7 @@ def init_ffg_worker_api(app: Flask, store: Any) -> set[str]:
     public_endpoints = {
         "ffg_worker_claim", "ffg_worker_heartbeat", "ffg_worker_persist",
         "ffg_worker_complete", "ffg_worker_fail", "ffg_worker_pause_auth",
-        "ffg_worker_resume_auth",
+        "ffg_worker_resume_auth", "ffg_worker_auth_recovery_status",
     }
 
     def authorized() -> bool:
@@ -122,5 +122,12 @@ def init_ffg_worker_api(app: Flask, store: Any) -> set[str]:
             return reject()
         resumed = store.resume_ffg_measurement_jobs()
         return jsonify({"ok": True, "resumed": int(resumed or 0)})
+
+    @app.post("/api/internal/ffg-worker/auth-recovery-status")
+    def ffg_worker_auth_recovery_status():
+        if not authorized():
+            return reject()
+        status = store.ffg_auth_recovery_status()
+        return jsonify({"ok": True, **status})
 
     return public_endpoints

@@ -9252,7 +9252,7 @@ def schedule_ffg_continuous_cycle(*, now: datetime | None = None) -> dict[str, A
     if isinstance(next_run_at, datetime) and next_run_at > current:
         return None
     last_full_at = settings.get("last_full_at")
-    full_hours = max(1, int(settings.get("full_refresh_hours") or 6))
+    full_hours = max(1, int(settings.get("full_refresh_hours") or 4))
     full_refresh = not isinstance(last_full_at, datetime) or last_full_at <= current - timedelta(hours=full_hours)
     categories = settings.get("categories") if isinstance(settings.get("categories"), list) else []
     result = enqueue_ffg_measurement_jobs(
@@ -9260,24 +9260,56 @@ def schedule_ffg_continuous_cycle(*, now: datetime | None = None) -> dict[str, A
         batch_size=1000, categories=categories,
         service_area=str(settings.get("service_area") or ""), sto=str(settings.get("sto") or ""),
         measurement_statuses=None if full_refresh else sorted(FFG_CONTINUOUS_RISK_STATUSES),
-        report_on_complete=False,
+        report_on_complete=full_refresh,
     )
     schema = _schema_name()
     interval = int(settings.get("interval_minutes") or 30)
+    reused_cycle = bool(result.get("reused_cycle"))
     with _connect() as conn:
         with conn.cursor() as cur:
             cur.execute(
                 sql.SQL(
                     """update {}.ffg_monitoring_settings
                        set next_run_at=%s, last_enqueued_at=%s,
-                           last_full_at=case when %s then %s else last_full_at end,
-                           last_cycle_id=%s, updated_at=now()
+                            last_full_at=case when %s and not %s then %s else last_full_at end,
+                            last_cycle_id=case when %s then last_cycle_id else %s end,
+                            updated_at=now()
                        where id=1"""
                 ).format(sql.Identifier(schema)),
-                (current + timedelta(minutes=interval), current, full_refresh, current,
-                 str(result.get("cycle_id") or "")),
+                (
+                    current + timedelta(minutes=5 if reused_cycle else interval), current,
+                    full_refresh, reused_cycle, current,
+                    reused_cycle, str(result.get("cycle_id") or ""),
+                ),
             )
-    return {**result, "full_refresh": full_refresh, "interval_minutes": interval}
+    return {
+        **result, "full_refresh": full_refresh and not reused_cycle,
+        "full_refresh_deferred": full_refresh and reused_cycle,
+        "interval_minutes": interval,
+    }
+
+
+def ffg_auth_recovery_status() -> dict[str, Any]:
+    """Expose server-side PAUSED_AUTH state to the local VPN worker."""
+    if not is_read_enabled():
+        return {"required": False, "paused_jobs": 0}
+    schema = _schema_name()
+    with _connect() as conn:
+        with conn.cursor() as cur:
+            cur.execute(
+                sql.SQL(
+                    """select count(*),max(updated_at),max(last_error)
+                       from {}.integration_job_queue
+                       where job_type='FFG_MEASURE' and status='PAUSED_AUTH'"""
+                ).format(sql.Identifier(schema))
+            )
+            count, updated_at, last_error = cur.fetchone()
+    return {
+        "required": int(count or 0) > 0,
+        "paused_jobs": int(count or 0),
+        "updated_at": updated_at,
+        "last_error": str(last_error or ""),
+    }
 
 
 def enqueue_ffg_cycle_report_if_complete(job_id: int) -> dict[str, Any] | None:

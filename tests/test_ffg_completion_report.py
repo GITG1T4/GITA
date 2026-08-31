@@ -142,6 +142,43 @@ class FfgCompletionReportTests(unittest.TestCase):
         self.assertTrue(document_call["filename"].endswith(".xlsx"))
         self.assertTrue(store.completed[0]["excel_filename"].endswith(".xlsx"))
 
+    def test_report_with_los_also_sends_capture_and_excel_to_group_topic(self):
+        class Store:
+            def is_write_enabled(self):
+                return True
+
+            def claim_integration_job(self, worker_id, job_types):
+                return {"id": 92, "payload": {"cycle_id": "cycle-los"}}
+
+            def fetch_ffg_cycle_report(self, cycle_id):
+                report = sample_report()
+                report["summary"]["los"] = 1
+                return report
+
+            def complete_integration_job(self, *args):
+                return True
+
+            def fail_integration_job(self, *args, **kwargs):
+                raise AssertionError("report job should not fail")
+
+        telegram = SimpleNamespace(
+            send_photo=AsyncMock(return_value=SimpleNamespace(message_id=77)),
+            send_document=AsyncMock(),
+        )
+        context = SimpleNamespace(bot=telegram)
+        with (
+            patch("bot.postgres_store", Store()),
+            patch("bot.get_primary_owner_chat_id", return_value="123"),
+            patch("bot.FFG_LOS_ALERT_GROUP_CHAT_ID", "-1003652585127"),
+            patch("bot.FFG_LOS_ALERT_GROUP_THREAD_ID", 1),
+        ):
+            asyncio.run(process_ffg_cycle_report_jobs(context))
+        self.assertEqual(telegram.send_photo.await_count, 2)
+        self.assertEqual(telegram.send_document.await_count, 2)
+        group_photo = telegram.send_photo.await_args_list[1].kwargs
+        self.assertEqual(group_photo["chat_id"], "-1003652585127")
+        self.assertEqual(group_photo["message_thread_id"], 1)
+
     def test_worker_complete_queues_report_only_after_successful_update(self):
         class Store:
             def __init__(self):
@@ -166,6 +203,23 @@ class FfgCompletionReportTests(unittest.TestCase):
         self.assertEqual(response.status_code, 200)
         self.assertEqual(store.report_calls, [42])
         self.assertEqual(response.get_json()["report_job"]["id"], 99)
+
+    def test_worker_can_poll_server_auth_recovery_status(self):
+        class Store:
+            def ffg_auth_recovery_status(self):
+                return {"required": True, "paused_jobs": 1, "last_error": "expired"}
+
+        app = Flask(__name__)
+        with patch.dict(os.environ, {"FFG_WORKER_API_TOKEN": "test-token"}, clear=False):
+            init_ffg_worker_api(app, Store())
+            response = app.test_client().post(
+                "/api/internal/ffg-worker/auth-recovery-status",
+                headers={"Authorization": "Bearer test-token"},
+                json={},
+            )
+        self.assertEqual(response.status_code, 200)
+        self.assertTrue(response.get_json()["required"])
+        self.assertEqual(response.get_json()["paused_jobs"], 1)
 
 
 if __name__ == "__main__":

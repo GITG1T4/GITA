@@ -256,6 +256,12 @@ FFG_COMPLETION_REPORT_CC = os.getenv(
     "FFG_COMPLETION_REPORT_CC",
     "@AlrasyidS @De_ky @rezaliansyah",
 ).strip()
+FFG_LOS_ALERT_GROUP_CHAT_ID = os.getenv(
+    "FFG_LOS_ALERT_GROUP_CHAT_ID", "-1003652585127"
+).strip()
+FFG_LOS_ALERT_GROUP_THREAD_ID = max(
+    0, parse_env_int("FFG_LOS_ALERT_GROUP_THREAD_ID", 1)
+)
 WORK_ORDER_NEW_NOTIFICATION_ENABLED = parse_env_bool("WORK_ORDER_NEW_NOTIFICATION_ENABLED", False)
 WORK_ORDER_NEW_ADMIN_CHAT_IDS = tuple(
     chat_id.strip()
@@ -19607,13 +19613,13 @@ async def process_ffg_cycle_report_jobs(context: ContextTypes.DEFAULT_TYPE) -> N
         capture = await capture_ffg_dashboard_image(report)
         output = io.BytesIO()
         capture.save(output, format="PNG", optimize=True)
-        output.seek(0)
-        output.name = f"FFG-SELESAI-{str(report.get('as_of') or 'cycle')}.png"
+        capture_bytes = output.getvalue()
+        capture_name = f"FFG-SELESAI-{str(report.get('as_of') or 'cycle')}.png"
         workbook = build_ffg_completion_workbook(report)
         excel_output = io.BytesIO()
         workbook.save(excel_output)
-        excel_output.seek(0)
-        excel_output.name = f"FFG-SELESAI-{str(report.get('as_of') or 'cycle')}.xlsx"
+        excel_bytes = excel_output.getvalue()
+        excel_name = f"FFG-SELESAI-{str(report.get('as_of') or 'cycle')}.xlsx"
         keyboard = None
         if WEB_PUBLIC_BASE_URL:
             report_date = quote(str(report.get("as_of") or ""), safe="")
@@ -19621,29 +19627,45 @@ async def process_ffg_cycle_report_jobs(context: ContextTypes.DEFAULT_TYPE) -> N
                 "🌐 Buka Dashboard FFG",
                 url=f"{WEB_PUBLIC_BASE_URL}/ffg-warranty?date={report_date}",
             )]])
-        photo_message = await context.bot.send_photo(
-            chat_id=owner_chat_id,
-            photo=output,
-            caption=build_ffg_completion_caption(report),
-            parse_mode="HTML",
-            reply_markup=keyboard,
-        )
-        await context.bot.send_document(
-            chat_id=owner_chat_id,
-            document=excel_output,
-            filename=excel_output.name,
-            caption=(
-                "📥 File Excel hasil pengukuran FFG\n"
-                "• Dashboard ringkasan\n"
-                "• Detail per nomor internet\n"
-                "• Status signal berdasarkan ONU RX"
-            ),
-            reply_to_message_id=getattr(photo_message, "message_id", None),
-            connect_timeout=30,
-            read_timeout=180,
-            write_timeout=300,
-            pool_timeout=60,
-        )
+        targets: list[tuple[str, int | None]] = [(str(owner_chat_id), None)]
+        summary = report.get("summary") if isinstance(report.get("summary"), dict) else {}
+        if int(summary.get("los") or 0) > 0 and FFG_LOS_ALERT_GROUP_CHAT_ID:
+            group_target = (
+                FFG_LOS_ALERT_GROUP_CHAT_ID,
+                FFG_LOS_ALERT_GROUP_THREAD_ID or None,
+            )
+            if group_target not in targets:
+                targets.append(group_target)
+        for chat_id, thread_id in targets:
+            photo = io.BytesIO(capture_bytes)
+            photo.name = capture_name
+            document = io.BytesIO(excel_bytes)
+            document.name = excel_name
+            photo_message = await context.bot.send_photo(
+                chat_id=chat_id,
+                message_thread_id=thread_id,
+                photo=photo,
+                caption=build_ffg_completion_caption(report),
+                parse_mode="HTML",
+                reply_markup=keyboard,
+            )
+            await context.bot.send_document(
+                chat_id=chat_id,
+                message_thread_id=thread_id,
+                document=document,
+                filename=excel_name,
+                caption=(
+                    "📥 File Excel hasil pengukuran FFG\n"
+                    "• Dashboard ringkasan\n"
+                    "• Detail per nomor internet\n"
+                    "• Status signal berdasarkan ONU RX"
+                ),
+                reply_to_message_id=getattr(photo_message, "message_id", None),
+                connect_timeout=30,
+                read_timeout=180,
+                write_timeout=300,
+                pool_timeout=60,
+            )
         await asyncio.to_thread(
             postgres_store.complete_integration_job,
             int(job["id"]),
@@ -19651,8 +19673,8 @@ async def process_ffg_cycle_report_jobs(context: ContextTypes.DEFAULT_TYPE) -> N
             {
                 "status": "SENT",
                 "cycle_id": str(report.get("cycle_id") or ""),
-                "chat_id": str(owner_chat_id),
-                "excel_filename": excel_output.name,
+                "chat_ids": [target[0] for target in targets],
+                "excel_filename": excel_name,
                 "sent_at": datetime.now(LOCAL_TIMEZONE).isoformat(),
             },
         )
@@ -19781,15 +19803,28 @@ async def process_ffg_los_alert_jobs(context: ContextTypes.DEFAULT_TYPE) -> None
                     url=f"{WEB_PUBLIC_BASE_URL}/ffg-warranty?q={quote(service_number, safe='')}",
                 )
             ]])
-        await context.bot.send_message(
-            chat_id=owner_chat_id,
-            text=build_ffg_los_alert_caption(detail, str(payload.get("event_type") or "CONFIRMED")),
-            parse_mode="HTML",
-            reply_markup=keyboard,
-        )
+        targets: list[tuple[str, int | None]] = [(str(owner_chat_id), None)]
+        if FFG_LOS_ALERT_GROUP_CHAT_ID:
+            group_target = (
+                FFG_LOS_ALERT_GROUP_CHAT_ID,
+                FFG_LOS_ALERT_GROUP_THREAD_ID or None,
+            )
+            if group_target not in targets:
+                targets.append(group_target)
+        for chat_id, thread_id in targets:
+            await context.bot.send_message(
+                chat_id=chat_id,
+                message_thread_id=thread_id,
+                text=build_ffg_los_alert_caption(
+                    detail, str(payload.get("event_type") or "CONFIRMED")
+                ),
+                parse_mode="HTML",
+                reply_markup=keyboard,
+            )
         await asyncio.to_thread(
             postgres_store.complete_integration_job, int(job["id"]), worker_id,
             {"status": "SENT", "service_number": service_number,
+             "chat_ids": [target[0] for target in targets],
              "event_type": str(payload.get("event_type") or "CONFIRMED")},
         )
     except Exception as exc:

@@ -46,6 +46,12 @@ class FakePage:
 
 
 class FakeContext:
+    def __init__(self):
+        self.cookies_cleared = False
+
+    async def clear_cookies(self):
+        self.cookies_cleared = True
+
     async def storage_state(self):
         return {"cookies": [{"name": "session", "value": "new"}], "origins": []}
 
@@ -82,6 +88,23 @@ class FfgWorkerAutoLoginTests(unittest.IsolatedAsyncioTestCase):
         self.assertFalse(result)
         self.assertEqual(page.username.value, "")
         self.assertEqual(page.password.value, "")
+
+    async def test_forced_recovery_clears_old_cookies_before_login(self):
+        page = FakePage()
+        context = FakeContext()
+        import tempfile
+
+        with tempfile.TemporaryDirectory() as temp_dir:
+            with (
+                patch.dict(os.environ, {"FFG_USERNAME": "operator", "FFG_PASSWORD": "secret"}),
+                patch.object(ffg_worker, "STORAGE_STATE_PATH", Path(temp_dir) / "state.json"),
+                patch.object(ffg_worker, "AUTO_LOGIN_ENABLED", True),
+            ):
+                result = await ffg_worker.auto_login_ukur_massal(
+                    context, page, reason="server paused auth", force_login=True,
+                )
+        self.assertTrue(result)
+        self.assertTrue(context.cookies_cleared)
 
 
 if __name__ == "__main__":

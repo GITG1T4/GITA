@@ -54,7 +54,8 @@ class FfgContinuousMonitoringTests(unittest.TestCase):
         self.assertIn("FFG_CONTINUOUS_RISK_STATUSES", source)
         self.assertIn("full_refresh_hours", source)
         self.assertIn("only_unmeasured=False", source)
-        self.assertIn("report_on_complete=False", source)
+        self.assertIn("report_on_complete=full_refresh", source)
+        self.assertIn("full_refresh_deferred", source)
 
     def test_continuous_cycles_do_not_spam_completion_reports(self):
         source = inspect.getsource(postgres_store.enqueue_ffg_cycle_report_if_complete)

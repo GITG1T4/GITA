@@ -4662,7 +4662,7 @@ def ffg_warranty_page() -> str:
     }
     monitoring_settings = {
         "enabled": False, "interval_minutes": 30, "next_run_at": None,
-        "full_refresh_hours": 6, "confirmation_count": 2, "reminder_minutes": 60,
+        "full_refresh_hours": 4, "confirmation_count": 2, "reminder_minutes": 60,
     }
     warning = ""
     if postgres_store and web_db_read_enabled():
