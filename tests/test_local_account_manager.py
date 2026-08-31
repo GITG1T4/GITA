@@ -2,7 +2,13 @@ from pathlib import Path
 
 import pytest
 
-from local_account_manager import archive_paths, resolve_project_path, update_env_text
+from local_account_manager import (
+    WORKER_MENU,
+    archive_paths,
+    resolve_project_path,
+    update_env_text,
+    worker_status,
+)
 
 
 def test_update_env_text_replaces_and_appends_without_touching_other_values():
@@ -42,3 +48,24 @@ def test_archive_paths_moves_existing_file(tmp_path: Path):
     assert destination is not None
     assert not source.exists()
     assert (destination / "session.json").read_text(encoding="utf-8") == "session"
+
+
+def test_worker_menu_controls_both_kpro_and_ffg():
+    assert WORKER_MENU == {
+        "3": ("1", "start"),
+        "4": ("1", "stop"),
+        "5": ("2", "start"),
+        "6": ("2", "stop"),
+    }
+
+
+def test_worker_status_reports_process_and_scheduled_task(monkeypatch):
+    monkeypatch.setattr("local_account_manager.running_worker_pids", lambda script: [101, 102])
+    monkeypatch.setattr("local_account_manager.scheduled_task_state", lambda task: "Running")
+
+    status = worker_status("1")
+
+    assert status["name"] == "KPRO"
+    assert status["running"] is True
+    assert status["pids"] == [101, 102]
+    assert status["task_state"] == "Running"
