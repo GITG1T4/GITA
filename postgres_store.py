@@ -3362,7 +3362,10 @@ def claim_integration_job(
                           and available_at <= now()
                           and attempts < max_attempts
                           and job_type = any(%s)
-                        order by priority asc, created_at asc, id asc
+                        order by priority asc,
+                                 case when job_type = 'FFG_MEASURE'
+                                      then coalesce(payload->>'as_of', '') end desc nulls last,
+                                 created_at asc, id asc
                         for update skip locked
                         limit 1
                     )
@@ -9096,6 +9099,13 @@ def fetch_ffg_measurement_control(
                 scope_params,
             )
             last_result_at = cur.fetchone()[0]
+            cur.execute(
+                f"""select max(heartbeat_at)
+                    from {schema}.integration_job_queue
+                    where job_type='FFG_MEASURE' and status='RUNNING'
+                      and heartbeat_at >= now() - interval '90 seconds'"""
+            )
+            active_worker_heartbeat = cur.fetchone()[0]
 
     valid_count = int(valid or 0)
     measured_count = int(measured_today or 0)
@@ -9109,6 +9119,8 @@ def fetch_ffg_measurement_control(
     if "PAUSED_AUTH" in statuses:
         worker_status = "AUTH_REQUIRED"
     elif "RUNNING" in statuses:
+        worker_status = "RUNNING"
+    elif "PENDING" in statuses and active_worker_heartbeat is not None:
         worker_status = "RUNNING"
     elif "PENDING" in statuses:
         worker_status = "WAITING_WORKER"
@@ -9130,7 +9142,14 @@ def fetch_ffg_measurement_control(
         "cycle_progress": round(completed_count / queued_count * 100, 1) if queued_count else 0.0,
         "cycle_results": result_counts,
         "worker_status": worker_status,
-        "last_heartbeat_at": max((job.get("heartbeat_at") for job in jobs if job.get("heartbeat_at")), default=None),
+        "last_heartbeat_at": max(
+            [job.get("heartbeat_at") for job in jobs if job.get("heartbeat_at")]
+            + ([active_worker_heartbeat] if active_worker_heartbeat else []),
+            default=None,
+        ),
+        "worker_busy_other_cycle": bool(
+            active_worker_heartbeat is not None and "RUNNING" not in statuses
+        ),
         "last_result_at": last_result_at,
         "cycle_active": bool(statuses & {"PENDING", "RUNNING", "PAUSED_AUTH"}),
         "filter_scope": scope,

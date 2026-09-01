@@ -61,6 +61,16 @@ class FfgContinuousMonitoringTests(unittest.TestCase):
         source = inspect.getsource(postgres_store.enqueue_ffg_cycle_report_if_complete)
         self.assertIn('payload.get("report_on_complete") is False', source)
 
+    def test_ffg_claim_prioritizes_newest_measurement_date(self):
+        source = inspect.getsource(postgres_store.claim_integration_job)
+        self.assertIn("job_type = 'FFG_MEASURE'", source)
+        self.assertIn("payload->>'as_of'", source)
+
+    def test_dashboard_recognizes_worker_busy_on_another_cycle(self):
+        source = inspect.getsource(postgres_store.fetch_ffg_measurement_control)
+        self.assertIn("active_worker_heartbeat", source)
+        self.assertIn('"worker_busy_other_cycle"', source)
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -48,7 +48,7 @@
    {% for key,label in [('ONLINE_SPEC','Online spec'),('ONLINE_UNDERSPEC','Underspec'),('LOS','LOS'),('OFFLINE','Offline'),('DYING_GASP','Dying Gasp'),('INVALID_NULL','Invalid'),('MEASURE_ERROR','Error ukur')] %}<div class="ffg-cycle-result"><span>{{ label }}</span><strong>{{ cycle[key] or 0 }}</strong></div>{% endfor %}
   </div>
   {% for job in measurement_control.jobs or [] %}<div class="ffg-job"><b>Batch #{{ job.id }}</b><span>{{ job.status }}</span><span>{{ job.completed_items or 0 }}/{{ job.item_count }} nomor</span><div class="ffg-job-progress"><i style="width:{{ job.progress_percent or 0 }}%"></i></div><span>{{ job.progress_percent or 0 }}%</span>{% if job.worker_id %}<span>{{ job.worker_id }}</span>{% endif %}{% if job.last_error %}<span>{{ job.last_error }}</span>{% endif %}</div>{% endfor %}
-  <div class="ffg-worker-message" id="ffg-worker-message">Heartbeat: {{ measurement_heartbeat_label }}. Pengukuran hanya berjalan saat worker laptop, VPN, dan sesi login aktif.</div>
+  <div class="ffg-worker-message" id="ffg-worker-message">{% if measurement_control.worker_busy_other_cycle %}Worker aktif dan sedang menyelesaikan siklus sebelumnya. Siklus ini akan diproses berikutnya. {% endif %}Heartbeat: {{ measurement_heartbeat_label }}. Pengukuran hanya berjalan saat worker laptop, VPN, dan sesi login aktif.</div>
  </section>
  <div class="ffg-latest-note"><span><strong>Hasil terakhir tersimpan</strong> tetap ditampilkan pada ringkasan karantina di bawah sampai digantikan hasil baru.</span><span>Terakhir diukur: <strong>{{ measurement_last_label }}</strong></span></div>
  <section class="ffg-kpis">
