@@ -115,7 +115,12 @@
   }
  });
  if ({{ (measurement_control.cycle_active or false)|tojson }}) {
-  window.setTimeout(() => { if (!document.hidden && document.getElementById('ffg-detail-modal')?.hidden) window.location.reload(); }, 15000);
+  window.setTimeout(() => {
+   if (!document.getElementById('ffg-detail-modal')?.hidden) return;
+   const refreshUrl = new URL(window.location.href);
+   refreshUrl.searchParams.set('_ffg_live', Date.now().toString());
+   window.location.replace(refreshUrl.toString());
+  }, 10000);
  }
  const modal = document.getElementById('ffg-detail-modal');
  const modalCard = modal && modal.querySelector('.ffg-modal-card');
