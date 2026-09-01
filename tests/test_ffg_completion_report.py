@@ -172,14 +172,14 @@ class FfgCompletionReportTests(unittest.TestCase):
             patch("bot.postgres_store", Store()),
             patch("bot.get_primary_owner_chat_id", return_value="123"),
             patch("bot.FFG_LOS_ALERT_GROUP_CHAT_ID", "-1003652585127"),
-            patch("bot.FFG_LOS_ALERT_GROUP_THREAD_ID", 1),
+            patch("bot.FFG_LOS_ALERT_GROUP_THREAD_ID", 0),
         ):
             asyncio.run(process_ffg_cycle_report_jobs(context))
         self.assertEqual(telegram.send_photo.await_count, 2)
         self.assertEqual(telegram.send_document.await_count, 2)
         group_photo = telegram.send_photo.await_args_list[1].kwargs
         self.assertEqual(group_photo["chat_id"], "-1003652585127")
-        self.assertEqual(group_photo["message_thread_id"], 1)
+        self.assertIsNone(group_photo["message_thread_id"])
 
     def test_group_only_resend_does_not_duplicate_owner_report(self):
         class Store:
@@ -206,7 +206,7 @@ class FfgCompletionReportTests(unittest.TestCase):
             patch("bot.postgres_store", Store()),
             patch("bot.get_primary_owner_chat_id", return_value="123"),
             patch("bot.FFG_LOS_ALERT_GROUP_CHAT_ID", "-1003652585127"),
-            patch("bot.FFG_LOS_ALERT_GROUP_THREAD_ID", 1),
+            patch("bot.FFG_LOS_ALERT_GROUP_THREAD_ID", 0),
         ):
             asyncio.run(process_ffg_cycle_report_jobs(SimpleNamespace(bot=telegram)))
         telegram.send_photo.assert_awaited_once()
