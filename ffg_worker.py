@@ -6,6 +6,7 @@ import logging
 import math
 import os
 import socket
+import time
 from datetime import datetime
 from pathlib import Path
 from typing import Any
@@ -64,6 +65,9 @@ AUTO_LOGIN_TIMEOUT_MS = max(10, env_int("FFG_AUTO_LOGIN_TIMEOUT_SECONDS", 45)) *
 AUTO_LOGIN_RETRY_SECONDS = max(1, env_int("FFG_AUTO_LOGIN_RETRY_SECONDS", 5))
 AUTO_LOGIN_CHECK_SECONDS = max(10, env_int("FFG_AUTO_LOGIN_CHECK_SECONDS", 30))
 AUTO_LOGIN_FAILURE_COOLDOWN_SECONDS = max(60, env_int("FFG_AUTO_LOGIN_FAILURE_COOLDOWN_SECONDS", 300))
+API_REQUEST_RETRIES = max(1, min(env_int("FFG_API_REQUEST_RETRIES", 5), 10))
+API_RETRY_SECONDS = max(1, env_int("FFG_API_RETRY_SECONDS", 5))
+WORKER_RESTART_SECONDS = max(5, env_int("FFG_WORKER_RESTART_SECONDS", 15))
 LOCK_HANDLE: Any = None
 
 
@@ -164,15 +168,32 @@ async def auth_recovery_required() -> bool:
 def api_request(path: str, payload: dict[str, Any]) -> dict[str, Any]:
     if not API_BASE_URL or not API_TOKEN:
         raise RuntimeError("FFG_WORKER_API_BASE_URL/FFG_WORKER_API_TOKEN belum dikonfigurasi")
-    response = requests.post(
-        f"{API_BASE_URL}{path}", json=payload,
-        headers={"Authorization": f"Bearer {API_TOKEN}"}, timeout=180,
-    )
-    response.raise_for_status()
-    result = response.json()
-    if not isinstance(result, dict) or result.get("ok") is not True:
-        raise RuntimeError(str(result.get("error") if isinstance(result, dict) else "invalid API response"))
-    return result
+    last_error: Exception | None = None
+    for attempt in range(1, API_REQUEST_RETRIES + 1):
+        try:
+            response = requests.post(
+                f"{API_BASE_URL}{path}", json=payload,
+                headers={"Authorization": f"Bearer {API_TOKEN}"}, timeout=180,
+            )
+            response.raise_for_status()
+            result = response.json()
+            if not isinstance(result, dict) or result.get("ok") is not True:
+                raise RuntimeError(
+                    str(result.get("error") if isinstance(result, dict) else "invalid API response")
+                )
+            return result
+        except (requests.RequestException, ValueError) as exc:
+            last_error = exc
+            if attempt >= API_REQUEST_RETRIES:
+                break
+            logger.warning(
+                "API FFG %s gagal (%s/%s); mencoba kembali dalam %s detik",
+                path, attempt, API_REQUEST_RETRIES, API_RETRY_SECONDS,
+            )
+            time.sleep(API_RETRY_SECONDS)
+    raise RuntimeError(
+        f"API FFG {path} tidak terhubung setelah {API_REQUEST_RETRIES} percobaan: {last_error}"
+    ) from last_error
 
 
 def acquire_singleton_lock() -> None:
@@ -462,13 +483,17 @@ async def run_worker() -> None:
 
 def main() -> None:
     acquire_singleton_lock()
-    try:
-        asyncio.run(run_worker())
-    except FfgAuthExpiredError as exc:
-        print(f"FFG WORKER DIHENTIKAN: {exc}")
-        raise SystemExit(2)
-    except KeyboardInterrupt:
-        raise SystemExit(130)
+    while True:
+        try:
+            asyncio.run(run_worker())
+        except KeyboardInterrupt:
+            raise SystemExit(130)
+        except Exception:
+            logger.exception(
+                "Worker FFG mengalami kendala; proses dipulihkan otomatis dalam %s detik",
+                WORKER_RESTART_SECONDS,
+            )
+            time.sleep(WORKER_RESTART_SECONDS)
 
 
 if __name__ == "__main__":

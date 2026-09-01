@@ -1,7 +1,11 @@
 import os
+import inspect
 import unittest
 from pathlib import Path
+from types import SimpleNamespace
 from unittest.mock import patch
+
+import requests
 
 import ffg_worker
 
@@ -105,6 +109,30 @@ class FfgWorkerAutoLoginTests(unittest.IsolatedAsyncioTestCase):
                 )
         self.assertTrue(result)
         self.assertTrue(context.cookies_cleared)
+
+    async def test_worker_main_has_self_recovery_supervisor(self):
+        source = inspect.getsource(ffg_worker.main)
+        self.assertIn("while True", source)
+        self.assertIn("WORKER_RESTART_SECONDS", source)
+
+    async def test_api_request_retries_transient_network_failure(self):
+        response = SimpleNamespace(
+            raise_for_status=lambda: None,
+            json=lambda: {"ok": True, "job": None},
+        )
+        with (
+            patch.object(ffg_worker, "API_BASE_URL", "https://example.test"),
+            patch.object(ffg_worker, "API_TOKEN", "token"),
+            patch.object(ffg_worker, "API_REQUEST_RETRIES", 2),
+            patch.object(ffg_worker.time, "sleep"),
+            patch.object(
+                ffg_worker.requests, "post",
+                side_effect=[requests.ConnectionError("dns"), response],
+            ) as post,
+        ):
+            result = ffg_worker.api_request("/claim", {})
+        self.assertTrue(result["ok"])
+        self.assertEqual(post.call_count, 2)
 
 
 if __name__ == "__main__":
