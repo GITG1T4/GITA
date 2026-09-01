@@ -133,7 +133,11 @@ class FfgCompletionReportTests(unittest.TestCase):
             send_document=AsyncMock(),
         )
         context = SimpleNamespace(bot=telegram)
-        with patch("bot.postgres_store", store), patch("bot.get_primary_owner_chat_id", return_value="123"):
+        with (
+            patch("bot.postgres_store", store),
+            patch("bot.get_primary_owner_chat_id", return_value="123"),
+            patch("bot.FFG_LOS_ALERT_GROUP_CHAT_ID", ""),
+        ):
             asyncio.run(process_ffg_cycle_report_jobs(context))
         telegram.send_photo.assert_awaited_once()
         telegram.send_document.assert_awaited_once()
@@ -142,7 +146,7 @@ class FfgCompletionReportTests(unittest.TestCase):
         self.assertTrue(document_call["filename"].endswith(".xlsx"))
         self.assertTrue(store.completed[0]["excel_filename"].endswith(".xlsx"))
 
-    def test_report_with_los_also_sends_capture_and_excel_to_group_topic(self):
+    def test_report_without_los_also_sends_capture_and_excel_to_group_topic(self):
         class Store:
             def is_write_enabled(self):
                 return True
@@ -151,9 +155,7 @@ class FfgCompletionReportTests(unittest.TestCase):
                 return {"id": 92, "payload": {"cycle_id": "cycle-los"}}
 
             def fetch_ffg_cycle_report(self, cycle_id):
-                report = sample_report()
-                report["summary"]["los"] = 1
-                return report
+                return sample_report()
 
             def complete_integration_job(self, *args):
                 return True
@@ -178,6 +180,37 @@ class FfgCompletionReportTests(unittest.TestCase):
         group_photo = telegram.send_photo.await_args_list[1].kwargs
         self.assertEqual(group_photo["chat_id"], "-1003652585127")
         self.assertEqual(group_photo["message_thread_id"], 1)
+
+    def test_group_only_resend_does_not_duplicate_owner_report(self):
+        class Store:
+            def is_write_enabled(self):
+                return True
+
+            def claim_integration_job(self, worker_id, job_types):
+                return {"id": 93, "payload": {"cycle_id": "cycle-resend", "group_only": True}}
+
+            def fetch_ffg_cycle_report(self, cycle_id):
+                return sample_report()
+
+            def complete_integration_job(self, *args):
+                return True
+
+            def fail_integration_job(self, *args, **kwargs):
+                raise AssertionError("report job should not fail")
+
+        telegram = SimpleNamespace(
+            send_photo=AsyncMock(return_value=SimpleNamespace(message_id=88)),
+            send_document=AsyncMock(),
+        )
+        with (
+            patch("bot.postgres_store", Store()),
+            patch("bot.get_primary_owner_chat_id", return_value="123"),
+            patch("bot.FFG_LOS_ALERT_GROUP_CHAT_ID", "-1003652585127"),
+            patch("bot.FFG_LOS_ALERT_GROUP_THREAD_ID", 1),
+        ):
+            asyncio.run(process_ffg_cycle_report_jobs(SimpleNamespace(bot=telegram)))
+        telegram.send_photo.assert_awaited_once()
+        self.assertEqual(telegram.send_photo.await_args.kwargs["chat_id"], "-1003652585127")
 
     def test_worker_complete_queues_report_only_after_successful_update(self):
         class Store:

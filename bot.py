@@ -19627,9 +19627,9 @@ async def process_ffg_cycle_report_jobs(context: ContextTypes.DEFAULT_TYPE) -> N
                 "🌐 Buka Dashboard FFG",
                 url=f"{WEB_PUBLIC_BASE_URL}/ffg-warranty?date={report_date}",
             )]])
-        targets: list[tuple[str, int | None]] = [(str(owner_chat_id), None)]
-        summary = report.get("summary") if isinstance(report.get("summary"), dict) else {}
-        if int(summary.get("los") or 0) > 0 and FFG_LOS_ALERT_GROUP_CHAT_ID:
+        group_only = bool(payload.get("group_only"))
+        targets: list[tuple[str, int | None]] = [] if group_only else [(str(owner_chat_id), None)]
+        if FFG_LOS_ALERT_GROUP_CHAT_ID:
             group_target = (
                 FFG_LOS_ALERT_GROUP_CHAT_ID,
                 FFG_LOS_ALERT_GROUP_THREAD_ID or None,
