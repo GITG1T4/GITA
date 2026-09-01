@@ -36,7 +36,7 @@ ACCOUNT_CONFIG = {
         ),
         "worker_script": "ffg_worker.py",
         "login_script": "ffg_local_login.py",
-        "task_name": "",
+        "task_name": "SA Palangkaraya FFG VPN Worker",
     },
 }
 
