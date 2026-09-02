@@ -7654,6 +7654,11 @@ def assign_work_order_notification(
                 raise ValueError("Notifikasi order tidak ditemukan")
             notification = dict(zip([desc.name for desc in cur.description], notification_row))
 
+            cur.execute(
+                sql.SQL("select id from {}.work_orders where id = %s for update").format(sql.Identifier(schema)),
+                (int(notification["work_order_id"]),),
+            )
+
             if notification.get("assignment_id"):
                 assignment_id = int(notification["assignment_id"])
                 already_assigned = True
@@ -7791,7 +7796,7 @@ def create_work_order_assignment(
     target = _parse_optional_date(target_date)
     with _connect() as conn:
         with conn.cursor() as cur:
-            cur.execute(sql.SQL("select id from {}.work_orders where id = %s").format(sql.Identifier(schema)), (int(work_order_id),))
+            cur.execute(sql.SQL("select id from {}.work_orders where id = %s for update").format(sql.Identifier(schema)), (int(work_order_id),))
             if cur.fetchone() is None:
                 raise ValueError("Work order tidak ditemukan")
             cur.execute(
@@ -7893,6 +7898,57 @@ def create_work_order_assignment(
             return assignment
 
 
+def release_work_order_assignment(
+    work_order_id: int, *, assignment_id: int, reason: str, actor: str,
+) -> dict[str, Any]:
+    """Soft-release the expected team; retain all history and source statuses."""
+    reason = str(reason or "").strip()
+    if not reason or len(reason) > 1000:
+        raise ValueError("Alasan pelepasan wajib diisi, maksimal 1000 karakter")
+    if not is_write_enabled():
+        raise RuntimeError("DB_WRITE_ENABLED belum aktif")
+    schema = sql.Identifier(_schema_name())
+    with _connect() as conn:
+        with conn.cursor() as cur:
+            cur.execute(sql.SQL("select * from {}.work_orders where id = %s for update").format(schema), (int(work_order_id),))
+            row = cur.fetchone()
+            if not row:
+                raise ValueError("Work order tidak ditemukan")
+            order = dict(zip([d.name for d in cur.description], row))
+            if order.get("latest_assignment_id") != int(assignment_id):
+                raise ValueError("Assignment sudah berubah atau dilepas. Muat ulang halaman.")
+            cur.execute(sql.SQL("select * from {}.work_order_assignments where id = %s and work_order_id = %s for update").format(schema), (int(assignment_id), int(work_order_id)))
+            row = cur.fetchone()
+            assignment = dict(zip([d.name for d in cur.description], row)) if row else {}
+            if not assignment.get("active"):
+                raise ValueError("Assignment sudah tidak aktif")
+            terminal = {"PS", "COMPWORK", "COMPLETE", "COMPLETED", "DONE", "CANCELLED", "CANCLWORK"}
+            cur.execute(sql.SQL("""
+                select final_status, ps_at from {}.reporting_canonical_orders
+                where canonical_order_id = %s or canonical_order_id = %s
+                   or (work_order_no = %s and nullif(%s, '') is not null)
+            """).format(schema), (order.get("order_code"), order.get("sc_order"), order.get("wonum"), order.get("wonum")))
+            canonical = cur.fetchall()
+            if (str(assignment.get("status") or "").upper() in terminal
+                    or str(order.get("kpro_status") or "").upper() in terminal
+                    or any(str(status or "").upper() in terminal or ps_at for status, ps_at in canonical)):
+                raise ValueError("Order selesai/PS atau dibatalkan tidak dapat dilepas")
+            cur.execute(sql.SQL("""
+                update {}.work_order_assignments
+                set active = false, status = 'RELEASED', closed_at = now(), updated_at = now()
+                where id = %s
+            """).format(schema), (int(assignment_id),))
+            cur.execute(sql.SQL("update {}.work_orders set latest_assignment_id = null, updated_at = now() where id = %s").format(schema), (int(work_order_id),))
+            cur.execute(sql.SQL("""
+                insert into {}.work_order_events
+                    (work_order_id, assignment_id, event_type, actor, detail, raw_payload)
+                values (%s, %s, 'RELEASED', %s, %s, %s::jsonb)
+            """).format(schema), (int(work_order_id), int(assignment_id), actor, reason,
+                _json_dump({"previous_status": assignment.get("status"), "main_technician_id": assignment.get("main_technician_id"), "partner_technician_id": assignment.get("partner_technician_id")})))
+            return {**assignment, "active": False, "status": "RELEASED", "release_reason": reason,
+                    "wonum": order.get("wonum"), "sc_order": order.get("sc_order"), "released_by": actor}
+
+
 def mark_work_order_assignment_sent(assignment_id: int) -> bool:
     if not is_write_enabled():
         return False
@@ -7926,11 +7982,22 @@ def insert_work_order_update(
     label = _work_order_status_label(status)
     with _connect() as conn:
         with conn.cursor() as cur:
-            cur.execute(sql.SQL("select * from {}.work_order_assignments where id = %s").format(sql.Identifier(schema)), (int(assignment_id),))
+            # Same lock order as assignment/release: work order, then assignment.
+            cur.execute(sql.SQL("""
+                select wo.latest_assignment_id from {}.work_orders wo
+                where wo.id = (select work_order_id from {}.work_order_assignments where id = %s)
+                for update
+            """).format(sql.Identifier(schema), sql.Identifier(schema)), (int(assignment_id),))
+            latest = cur.fetchone()
+            if not latest or latest[0] != int(assignment_id):
+                raise ValueError("Assignment sudah dilepas/diganti. Gunakan pesan assignment terbaru.")
+            cur.execute(sql.SQL("select * from {}.work_order_assignments where id = %s for update").format(sql.Identifier(schema)), (int(assignment_id),))
             assignment_row = cur.fetchone()
             if not assignment_row:
                 raise ValueError("Assignment tidak ditemukan")
             assignment = dict(zip([desc.name for desc in cur.description], assignment_row))
+            if not assignment.get("active"):
+                raise ValueError("Assignment sudah tidak aktif")
             cur.execute(
                 sql.SQL(
                     """

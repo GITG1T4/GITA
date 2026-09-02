@@ -6113,11 +6113,13 @@ def work_order_detail_page(work_order_id: int) -> str:
     if not detail:
         abort(404)
     technicians = postgres_store.fetch_active_technicians()
+    session.setdefault("release_assignment_csrf", secrets.token_urlsafe(32))
     return render_template(
         "work_order_detail.html",
         **page,
         work_order=detail,
         technicians=technicians,
+        release_assignment_csrf=session["release_assignment_csrf"],
         data_warnings=[],
     )
 
@@ -6170,6 +6172,70 @@ def work_order_assign(work_order_id: int) -> Any:
         app.logger.exception("Assign work order gagal")
         flash(f"Assign WO gagal: {str(exc)[:300]}", "error")
         log_web_action("WORK_ORDER_ASSIGN", "ERROR", str(exc)[:500])
+    return redirect(url_for("work_order_detail_page", work_order_id=work_order_id))
+
+
+def send_work_order_release_notification(assignment: dict[str, Any]) -> dict[str, Any]:
+    recipients = list(dict.fromkeys(str(assignment.get(key) or "").strip() for key in (
+        "main_technician_chat_id", "partner_technician_chat_id")))
+    recipients = [chat for chat in recipients if chat]
+    result = {"sent": 0, "failed": 0, "recipients": len(recipients)}
+    message = (
+        "🔓 <b>ASSIGNMENT DILEPAS</b>\n"
+        f"<pre>WO : {html.escape(str(assignment.get('wonum') or '-'))}\n"
+        f"AO : {html.escape(str(assignment.get('sc_order') or '-'))}</pre>\n"
+        f"Teknisi: {html.escape(str(assignment.get('main_technician_name') or '-'))}\n"
+        f"Partner: {html.escape(str(assignment.get('partner_technician_name') or '-'))}\n"
+        f"Alasan: {html.escape(assignment['release_reason'])}\n"
+        f"Oleh: {html.escape(assignment['released_by'])}\n\n"
+        "Penugasan tim dibatalkan. Order kembali ke antrean belum di-assign. "
+        "Tombol progres pada pesan assignment lama tidak berlaku. Status BIMA/KPRO tidak berubah."
+    )
+
+    async def notify(telegram_bot: TelegramBot) -> None:
+        for chat_id in recipients:
+            try:
+                await telegram_bot.send_message(chat_id=chat_id, text=message, parse_mode="HTML")
+                result["sent"] += 1
+            except Exception:
+                result["failed"] += 1
+                app.logger.exception("Notifikasi release assignment %s gagal", assignment["id"])
+
+    run_telegram_task(notify)
+    return result
+
+
+@app.route("/work-orders/<int:work_order_id>/release", methods=["POST"])
+def work_order_release(work_order_id: int) -> Any:
+    # This panel uses one shared Admin/Korlap login; never allow anonymous release,
+    # including installations where the general web login switch is disabled.
+    if session.get("web_authenticated") is not True or session.get("web_username") != WEB_LOGIN_USERNAME:
+        abort(403)
+    token = str(session.get("release_assignment_csrf") or "")
+    if not token or not secrets.compare_digest(token, request.form.get("csrf_token", "")):
+        abort(403)
+    assignment_id = request.form.get("assignment_id", "")
+    if not assignment_id.isdigit() or request.form.get("confirm_release") != "1":
+        flash("Konfirmasi pelepasan assignment diperlukan.", "error")
+        return redirect(url_for("work_order_detail_page", work_order_id=work_order_id))
+    try:
+        assignment = postgres_store.release_work_order_assignment(
+            work_order_id, assignment_id=int(assignment_id),
+            reason=request.form.get("reason", ""), actor=str(session["web_username"]),
+        )
+    except (ValueError, RuntimeError) as exc:
+        flash(str(exc), "error")
+    else:
+        # Notification errors must not imply that a committed release failed.
+        try:
+            result = send_work_order_release_notification(assignment)
+        except Exception:
+            app.logger.exception("Telegram release assignment gagal")
+            result = {"sent": 0, "failed": 1, "recipients": 0}
+        flash(f"Assignment tim dilepas; order kembali belum di-assign. Notifikasi Telegram: {result['sent']} akun.", "success")
+        if result["failed"] or not assignment.get("main_technician_chat_id") or (assignment.get("partner_technician_id") and not assignment.get("partner_technician_chat_id")):
+            flash("Sebagian teknisi belum menerima notifikasi Telegram. Periksa chat ID/koneksi dan informasikan pelepasan kepada tim.", "warn")
+        log_web_action("WORK_ORDER_RELEASE", "SUCCESS", f"work_order_id={work_order_id}; assignment_id={assignment_id}; notify={result}")
     return redirect(url_for("work_order_detail_page", work_order_id=work_order_id))
 
 

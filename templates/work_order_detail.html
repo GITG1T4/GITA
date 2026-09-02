@@ -116,6 +116,20 @@
             <label class="notify-choice"><span class="notify-copy"><strong>Kirim ke Telegram teknisi</strong><small>Matikan untuk menyimpan assignment hanya di Admin/Korlap.</small></span><span class="notify-switch"><input type="checkbox" name="notify_telegram" value="1" checked><span class="notify-slider"></span></span></label>
             <button type="submit" class="primary-btn">{% if assignment %}Simpan Reassignment{% else %}Simpan Assignment{% endif %}</button>
         </form>
+        {% if assignment %}
+        <details style="margin-top:18px">
+            <summary class="ghost-btn" style="color:#fca5a5;cursor:pointer">Lepas Assignment</summary>
+            <form method="post" action="{{ url_for('work_order_release', work_order_id=work_order.id) }}" class="stack-form" style="margin-top:12px"
+                  onsubmit="return confirm('Lepas teknisi utama dan partner? Tombol progres lama akan dinonaktifkan.');">
+                <input type="hidden" name="assignment_id" value="{{ assignment.id }}">
+                <input type="hidden" name="csrf_token" value="{{ release_assignment_csrf }}">
+                <p class="support-copy">Kedua teknisi dilepas dan order kembali belum di-assign. Riwayat serta status BIMA/KPRO tetap tersimpan. Order selesai/PS tidak dapat dilepas.</p>
+                <label><span>Alasan pelepasan (wajib)</span><textarea name="reason" rows="3" maxlength="1000" required></textarea></label>
+                <label><span><input type="checkbox" name="confirm_release" value="1" required> Saya mengonfirmasi pelepasan teknisi utama dan partner.</span></label>
+                <button type="submit" class="ghost-btn" style="color:#fca5a5">Konfirmasi Lepas Assignment</button>
+            </form>
+        </details>
+        {% endif %}
     </article>
 </section>
 

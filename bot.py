@@ -21500,6 +21500,11 @@ async def work_order_update_callback(update: Update, context: ContextTypes.DEFAU
             await query.message.reply_text("❌ Assignment WO tidak ditemukan.")
         return ConversationHandler.END
 
+    if not assignment.get("active"):
+        if query.message:
+            await query.message.reply_text("🔓 Assignment sudah dilepas/diganti. Gunakan pesan assignment terbaru.")
+        return ConversationHandler.END
+
     context.user_data["pending_work_order_update"] = {
         "assignment_id": int(assignment_id_text),
         "status_code": status_code.upper(),
@@ -21546,6 +21551,9 @@ async def work_order_update_note(update: Update, context: ContextTypes.DEFAULT_T
             f"Catatan: {escape(note)}",
             parse_mode="HTML",
         )
+    except ValueError as exc:
+        context.user_data.pop("pending_work_order_update", None)
+        await update.message.reply_text(f"⚠️ {exc}")
     except Exception as exc:
         logger.exception("Gagal menyimpan update WO", exc_info=exc)
         await update.message.reply_text("❌ Update WO gagal disimpan. Coba lagi sebentar.")
