@@ -19603,6 +19603,11 @@ async def process_ffg_cycle_report_jobs(context: ContextTypes.DEFAULT_TYPE) -> N
         return
     try:
         payload = job.get("payload") if isinstance(job.get("payload"), dict) else {}
+        allowed = await asyncio.to_thread(postgres_store.ffg_daily_report_delivery_allowed, int(job["id"]))
+        if not allowed:
+            await asyncio.to_thread(postgres_store.complete_integration_job, int(job["id"]), worker_id,
+                {"status": "SKIPPED_DAILY_POLICY", "cycle_id": str(payload.get("cycle_id") or "")})
+            return
         report = await asyncio.to_thread(
             postgres_store.fetch_ffg_cycle_report,
             str(payload.get("cycle_id") or ""),
@@ -19636,19 +19641,29 @@ async def process_ffg_cycle_report_jobs(context: ContextTypes.DEFAULT_TYPE) -> N
             )
             if group_target not in targets:
                 targets.append(group_target)
+        saved_result = job.get("result") if isinstance(job.get("result"), dict) else {}
+        delivery = dict(saved_result.get("delivery") or {})
         for chat_id, thread_id in targets:
+            target_key = f"{chat_id}:{thread_id or 0}"
+            delivered = dict(delivery.get(target_key) or {})
+            if delivered.get("document_sent"):
+                continue
             photo = io.BytesIO(capture_bytes)
             photo.name = capture_name
             document = io.BytesIO(excel_bytes)
             document.name = excel_name
-            photo_message = await context.bot.send_photo(
-                chat_id=chat_id,
-                message_thread_id=thread_id,
-                photo=photo,
-                caption=build_ffg_completion_caption(report),
-                parse_mode="HTML",
-                reply_markup=keyboard,
-            )
+            if not delivered.get("photo_message_id"):
+                photo_message = await context.bot.send_photo(
+                    chat_id=chat_id,
+                    message_thread_id=thread_id,
+                    photo=photo,
+                    caption=build_ffg_completion_caption(report),
+                    parse_mode="HTML",
+                    reply_markup=keyboard,
+                )
+                delivered["photo_message_id"] = getattr(photo_message, "message_id", None)
+                delivery[target_key] = delivered
+                await asyncio.to_thread(postgres_store.checkpoint_ffg_report_delivery, int(job["id"]), worker_id, delivery)
             await context.bot.send_document(
                 chat_id=chat_id,
                 message_thread_id=thread_id,
@@ -19660,12 +19675,15 @@ async def process_ffg_cycle_report_jobs(context: ContextTypes.DEFAULT_TYPE) -> N
                     "• Detail per nomor internet\n"
                     "• Status signal berdasarkan ONU RX"
                 ),
-                reply_to_message_id=getattr(photo_message, "message_id", None),
+                reply_to_message_id=delivered.get("photo_message_id"),
                 connect_timeout=30,
                 read_timeout=180,
                 write_timeout=300,
                 pool_timeout=60,
             )
+            delivered["document_sent"] = True
+            delivery[target_key] = delivered
+            await asyncio.to_thread(postgres_store.checkpoint_ffg_report_delivery, int(job["id"]), worker_id, delivery)
         await asyncio.to_thread(
             postgres_store.complete_integration_job,
             int(job["id"]),
@@ -19676,6 +19694,8 @@ async def process_ffg_cycle_report_jobs(context: ContextTypes.DEFAULT_TYPE) -> N
                 "chat_ids": [target[0] for target in targets],
                 "excel_filename": excel_name,
                 "sent_at": datetime.now(LOCAL_TIMEZONE).isoformat(),
+                "report_date": payload.get("report_date"),
+                "delivery": delivery,
             },
         )
     except Exception as exc:

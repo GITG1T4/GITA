@@ -9316,6 +9316,7 @@ def enqueue_ffg_measurement_jobs(
                 "as_of": as_of.isoformat(), "cycle_id": cycle_id, "scope": scope,
                 "batch_number": len(jobs) + 1, "batch_size": len(batch), "items": batch,
                 "report_on_complete": bool(report_on_complete),
+                "full_measurement": not only_unmeasured and not clean_measurement_statuses,
             },
         })
         if job:
@@ -9399,7 +9400,7 @@ def ffg_auth_recovery_status() -> dict[str, Any]:
 
 
 def enqueue_ffg_cycle_report_if_complete(job_id: int) -> dict[str, Any] | None:
-    """Queue one owner report only after every measurement batch in the cycle succeeds."""
+    """Reserve one routine report per WIB completion day, only for a full cycle."""
     if not is_write_enabled():
         return None
     schema = _schema_name()
@@ -9416,19 +9417,25 @@ def enqueue_ffg_cycle_report_if_complete(job_id: int) -> dict[str, Any] | None:
             payload = row[0] if row and isinstance(row[0], dict) else {}
             if payload.get("report_on_complete") is False:
                 return None
+            if payload.get("full_measurement") is False:
+                return None
             cycle_id = str(payload.get("cycle_id") or "").strip()
             if not cycle_id:
                 return None
             cur.execute(
                 sql.SQL(
-                    """select count(*), count(*) filter(where status='SUCCESS')
+                    """select count(*), count(*) filter(where status='SUCCESS'),
+                              (max(completed_at) at time zone 'Asia/Jakarta')::date,
+                              (now() at time zone 'Asia/Jakarta')::date
                        from {}.integration_job_queue
                        where job_type='FFG_MEASURE' and payload->>'cycle_id'=%s"""
                 ).format(sql.Identifier(schema)),
                 (cycle_id,),
             )
-            total_jobs, successful_jobs = cur.fetchone()
+            total_jobs, successful_jobs, report_date, today = cur.fetchone()
             if int(total_jobs or 0) == 0 or int(successful_jobs or 0) != int(total_jobs or 0):
+                return None
+            if report_date != today:
                 return None
             cur.execute(
                 sql.SQL(
@@ -9457,15 +9464,64 @@ def enqueue_ffg_cycle_report_if_complete(job_id: int) -> dict[str, Any] | None:
                 "cycle_id": cycle_id,
                 "as_of": str(payload.get("as_of") or ""),
                 "scope": scope,
+                "report_date": report_date.isoformat(),
             }
-    return enqueue_integration_job({
-        "job_type": "FFG_CYCLE_REPORT",
-        "priority": 70,
-        "dedupe_key": f"FFG_CYCLE_REPORT:{cycle_id}",
-        "requested_by": "FFG_WORKER",
-        "max_attempts": 3,
-        "payload": report_payload,
-    })
+            # Serialize the short reservation transaction, including after restarts.
+            cur.execute("select pg_advisory_xact_lock(hashtext(%s))", (f"{schema}:FFG_DAILY_REPORT",))
+            cur.execute(sql.SQL("""
+                select id from {}.integration_job_queue
+                where job_type='FFG_CYCLE_REPORT' and (
+                    payload->>'report_date'=%s
+                    or (status='SUCCESS' and result->>'status'='SENT'
+                        and (completed_at at time zone 'Asia/Jakarta')::date=%s))
+                limit 1
+            """).format(sql.Identifier(schema)), (report_date.isoformat(), report_date))
+            if cur.fetchone():
+                return None
+            cur.execute(sql.SQL("""
+                insert into {}.integration_job_queue
+                    (job_type,status,priority,dedupe_key,requested_by,max_attempts,payload)
+                values ('FFG_CYCLE_REPORT','PENDING',70,%s,'FFG_WORKER',3,%s::jsonb)
+                returning id,status,created_at
+            """).format(sql.Identifier(schema)),
+                (f"FFG_DAILY_REPORT:{report_date.isoformat()}", _json_dump(report_payload)))
+            row = cur.fetchone()
+            return {"id": int(row[0]), "status": row[1], "created_at": row[2], "existing": False}
+
+
+def ffg_daily_report_delivery_allowed(job_id: int) -> bool:
+    """Suppress legacy backlog, stale reports, and duplicate daily jobs at send time."""
+    schema = sql.Identifier(_schema_name())
+    with _connect() as conn:
+        with conn.cursor() as cur:
+            cur.execute(sql.SQL("""
+                select exists (
+                    select 1 from {s}.integration_job_queue job
+                    where job.id=%s and job.job_type='FFG_CYCLE_REPORT'
+                      and job.payload->>'report_date'=to_char(now() at time zone 'Asia/Jakarta','YYYY-MM-DD')
+                      and not exists (
+                        select 1 from {s}.integration_job_queue previous
+                        where previous.job_type='FFG_CYCLE_REPORT' and previous.id<>job.id
+                          and ((previous.payload->>'report_date'=job.payload->>'report_date' and previous.id<job.id)
+                            or (previous.status='SUCCESS' and previous.result->>'status'='SENT'
+                                and (previous.completed_at at time zone 'Asia/Jakarta')::date=(now() at time zone 'Asia/Jakarta')::date))
+                      )
+                )
+            """).format(s=schema), (int(job_id),))
+            return bool(cur.fetchone()[0])
+
+
+def checkpoint_ffg_report_delivery(job_id: int, worker_id: str, delivery: dict[str, Any]) -> None:
+    """Persist sent attachments so a document retry does not repeat the capture."""
+    with _connect() as conn:
+        with conn.cursor() as cur:
+            cur.execute(sql.SQL("""
+                update {}.integration_job_queue set result=%s::jsonb, heartbeat_at=now(),updated_at=now()
+                where id=%s and job_type='FFG_CYCLE_REPORT' and status='RUNNING' and worker_id=%s
+            """).format(sql.Identifier(_schema_name())),
+                (_json_dump({"delivery": delivery}), int(job_id), worker_id))
+            if not cur.rowcount:
+                raise RuntimeError("Kepemilikan job laporan FFG berubah")
 
 
 def fetch_ffg_cycle_report(cycle_id: str) -> dict[str, Any]:

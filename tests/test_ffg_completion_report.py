@@ -55,6 +55,14 @@ def sample_report():
     return report
 
 
+class DeliveryStore:
+    def ffg_daily_report_delivery_allowed(self, job_id):
+        return True
+
+    def checkpoint_ffg_report_delivery(self, job_id, worker_id, delivery):
+        pass
+
+
 class FfgCompletionReportTests(unittest.TestCase):
     def test_resume_auth_resets_exhausted_attempts(self):
         source = inspect.getsource(postgres_store.resume_ffg_measurement_jobs)
@@ -108,7 +116,7 @@ class FfgCompletionReportTests(unittest.TestCase):
         self.assertEqual(detail.auto_filter.ref, f"A1:AC{detail.max_row}")
 
     def test_report_job_sends_capture_and_excel_to_owner(self):
-        class Store:
+        class Store(DeliveryStore):
             def __init__(self):
                 self.completed = []
 
@@ -147,7 +155,7 @@ class FfgCompletionReportTests(unittest.TestCase):
         self.assertTrue(store.completed[0]["excel_filename"].endswith(".xlsx"))
 
     def test_report_without_los_also_sends_capture_and_excel_to_group_topic(self):
-        class Store:
+        class Store(DeliveryStore):
             def is_write_enabled(self):
                 return True
 
@@ -182,7 +190,7 @@ class FfgCompletionReportTests(unittest.TestCase):
         self.assertIsNone(group_photo["message_thread_id"])
 
     def test_group_only_resend_does_not_duplicate_owner_report(self):
-        class Store:
+        class Store(DeliveryStore):
             def is_write_enabled(self):
                 return True
 
