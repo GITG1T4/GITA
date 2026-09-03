@@ -6862,16 +6862,22 @@ def claim_pending_new_order_notifications(limit: int = 10) -> list[dict[str, Any
                 sql.SQL(
                     """
                     with claimed as (
-                        select id from {schema}.work_order_new_notifications
-                        where notification_state = 'PENDING'
+                        select n.id from {schema}.work_order_new_notifications n
+                        cross join {schema}.work_order_notification_settings settings
+                        where settings.id=1 and n.created_at >= settings.activated_at
+                          and (notification_state = 'PENDING'
                            or (notification_state = 'WAITING_DATA'
-                               and claimed_at < now() - interval '45 seconds')
-                           or (notification_state = 'PROCESSING' and claimed_at < now() - interval '5 minutes')
-                        order by id for update skip locked limit %s
+                               and claimed_at < now() - interval '5 minutes')
+                           or (notification_state = 'PROCESSING' and claimed_at < now() - interval '5 minutes'))
+                        order by case when notification_state='PENDING' and claimed_at is null then 0
+                                      when notification_state='PENDING' then 1 else 2 end,
+                                 coalesce(claimed_at,n.created_at),n.id
+                        for update of n skip locked limit %s
                     )
                     update {schema}.work_order_new_notifications n
                     set notification_state = 'PROCESSING', claimed_at = now(),
-                        attempt_count = n.attempt_count + 1, updated_at = now()
+                        attempt_count = n.attempt_count + case when n.notification_state='WAITING_DATA' then 0 else 1 end,
+                        updated_at = now()
                     from claimed where n.id = claimed.id returning n.*
                     """
                 ).format(schema=sql.Identifier(schema)),
@@ -6900,7 +6906,7 @@ def wait_for_work_order_notification_data(
                     """
                     update {}.work_order_new_notifications
                     set notification_state = 'WAITING_DATA',
-                        payload_snapshot = coalesce(payload_snapshot, '{}'::jsonb)
+                        payload_snapshot = coalesce(payload_snapshot, '{{}}'::jsonb)
                                            || jsonb_build_object('completeness', %s::jsonb),
                         last_error = nullif(%s, ''), updated_at = now()
                     where id = %s
@@ -6912,6 +6918,59 @@ def wait_for_work_order_notification_data(
                     int(notification_id),
                 ),
             )
+
+
+def reset_new_order_notification_queue(*, reset_id: str, actor: str) -> dict[str, Any]:
+    """Soft-cancel old unsent notifications and move discovery's activation watermark."""
+    if not is_write_enabled():
+        raise RuntimeError("Database write belum aktif")
+    if not reset_id.strip() or not actor.strip():
+        raise ValueError("Reset ID dan actor wajib diisi")
+    marker = f"RESET:{reset_id}"
+    schema = sql.Identifier(_schema_name())
+    with _connect() as conn:
+        with conn.cursor() as cur:
+            cur.execute(sql.SQL("select activated_at,updated_by from {}.work_order_notification_settings where id=1 for update").format(schema))
+            settings = cur.fetchone()
+            if not settings:
+                raise ValueError("Pengaturan notifikasi tidak ditemukan")
+            if settings[1] == marker:
+                return {"existing": True, "reset_at": settings[0], "cancelled": 0}
+            cur.execute(sql.SQL("""
+                update {}.work_order_new_notifications
+                set payload_snapshot=coalesce(payload_snapshot,'{{}}'::jsonb) || jsonb_build_object(
+                        'queue_reset',jsonb_build_object('id',%s::text,'actor',%s::text,'at',now(),
+                            'previous_state',notification_state,'previous_activated_at',%s::timestamptz,
+                            'previous_last_error',last_error,'previous_claimed_at',claimed_at)),
+                    notification_state='SUPPRESSED',claimed_at=null,updated_at=now(),
+                    last_error='Antrean lama dibatalkan atas permintaan pengguna: ' || %s
+                where notification_state not in ('SENT','ASSIGNED','SUPPRESSED')
+                  and assignment_id is null
+            """).format(schema), (reset_id,actor,settings[0],reset_id))
+            cancelled = cur.rowcount
+            cur.execute(sql.SQL("""
+                update {}.work_order_notification_settings
+                set activated_at=now(),updated_at=now(),updated_by=%s where id=1 returning activated_at
+            """).format(schema), (marker,))
+            return {"existing": False,"cancelled": cancelled,"reset_at": cur.fetchone()[0],
+                    "previous_activated_at": settings[0]}
+
+
+def new_order_notification_delivery_eligible(notification_id: int) -> bool:
+    """Recheck current business status and reset boundary before sending stale work."""
+    with _connect() as conn:
+        with conn.cursor() as cur:
+            cur.execute(sql.SQL("""
+                select exists (
+                    select 1 from {s}.work_order_new_notifications n
+                    join {s}.reporting_canonical_orders co on co.canonical_order_id=n.canonical_order_id
+                    cross join {s}.work_order_notification_settings settings
+                    where n.id=%s and n.notification_state='PROCESSING'
+                      and settings.id=1 and n.created_at>=settings.activated_at
+                      and upper(trim(co.final_status))='STARTWORK'
+                )
+            """).format(s=sql.Identifier(_schema_name())), (int(notification_id),))
+            return bool(cur.fetchone()[0])
 
 
 def requeue_work_order_notification(notification_id: int) -> bool:

@@ -20838,7 +20838,26 @@ async def send_new_work_order_notifications(context: ContextTypes.DEFAULT_TYPE) 
         return
 
     for notification in notifications:
+        try:
+            await _deliver_new_work_order_notifications(context, [notification], settings)
+        except Exception as exc:
+            logger.exception("Notifikasi order %s gagal; lanjut ke order berikutnya", notification["id"])
+            try:
+                await asyncio.to_thread(postgres_store.finish_work_order_new_notification,
+                    int(notification["id"]), error_detail=f"Proses notifikasi gagal: {str(exc)[:500]}")
+            except Exception:
+                logger.exception("Gagal mencatat kegagalan notifikasi %s", notification["id"])
+
+
+async def _deliver_new_work_order_notifications(
+    context: ContextTypes.DEFAULT_TYPE, notifications: list[dict[str, Any]], settings: dict[str, Any],
+) -> None:
+    for notification in notifications:
         notification_id = int(notification["id"])
+        if not await asyncio.to_thread(postgres_store.new_order_notification_delivery_eligible, notification_id):
+            await asyncio.to_thread(postgres_store.finish_work_order_new_notification,
+                notification_id, suppressed=True, error_detail="Order bukan STARTWORK atau termasuk antrean sebelum reset")
+            continue
         personal_enabled = bool(settings.get("personal_enabled"))
         group_enabled = bool(settings.get("group_enabled"))
         if not personal_enabled and not group_enabled:
