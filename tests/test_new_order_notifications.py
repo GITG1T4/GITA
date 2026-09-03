@@ -141,7 +141,7 @@ class NewOrderNotificationTests(unittest.TestCase):
         self.assertIn("wo:notif:toggle:personal", callbacks)
         self.assertIn("wo:notif:toggle:group", callbacks)
 
-    def test_only_ao_indihome_create_uses_completeness_gate(self):
+    def test_ao_indihome_create_classification(self):
         notification = {"canonical_order_id": "AOi426082600000001"}
         self.assertTrue(
             bot.is_ao_indihome_create_order(
@@ -262,7 +262,8 @@ class NewOrderNotificationTests(unittest.TestCase):
         group_source = inspect.getsource(bot.send_assigned_order_to_group)
 
         for source in (start_source, select_source, partner_source, group_source):
-            self.assertIn("evaluate_ao_indihome_create_completeness", source)
+            self.assertIn("evaluate_work_order_dispatch_completeness", source)
+            self.assertNotIn("if is_ao_indihome_create_order", source)
         self.assertIn("assignment_start", start_source)
         self.assertIn("assignment_select", select_source)
         self.assertIn("assignment_partner_select", partner_source)

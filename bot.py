@@ -20368,7 +20368,7 @@ def evaluate_ao_indihome_create_completeness(order: dict[str, Any]) -> dict[str,
         return (
             len(value) >= minimum
             and value.upper() not in placeholder_values
-            and "*" not in value
+            and not any(marker in value for marker in ("*", "＊", "✱", "•", "●"))
         )
 
     odp = clean("odp")
@@ -20389,18 +20389,37 @@ def evaluate_ao_indihome_create_completeness(order: dict[str, Any]) -> dict[str,
         pass
 
     checks = {
-        "ODP": bool(odp.upper().startswith("ODP-") and odp.upper() not in placeholder_values),
+        "ODP": bool(odp.upper().startswith("ODP-") and usable_text("odp")),
         "Koordinat": coordinates_valid,
         "Paket": bool(
             package_name.upper() not in placeholder_values
             and not package_name.upper().startswith("FAILED")
+            and usable_text("package_name")
         ),
         "Nama pelanggan": usable_text("customer_name", 3),
-        "Nomor kontak": bool(9 <= len(phone_digits) <= 15 and "*" not in clean("contact_phone")),
+        "Nomor kontak": bool(9 <= len(phone_digits) <= 15 and usable_text("contact_phone")
+                             and re.fullmatch(r"\+?[0-9 ()-]+", clean("contact_phone"))),
         "Alamat": usable_text("customer_address", 10),
     }
     missing_fields = [label for label, valid in checks.items() if not valid]
     return {"complete": not missing_fields, "checks": checks, "missing_fields": missing_fields}
+
+
+def evaluate_work_order_dispatch_completeness(notification: dict[str, Any], order: dict[str, Any]) -> dict[str, Any]:
+    """Require readable customer data for every category, including missing CRM type."""
+    checks = evaluate_ao_indihome_create_completeness(order)["checks"]
+    canonical = str(notification.get("canonical_order_id") or order.get("order_code") or order.get("sc_order") or "").strip().upper()
+    product = str(order.get("product") or "").strip().upper()
+    crm = str(order.get("crm_type") or "").strip().upper()
+    # Missing classification must not bypass the stricter AO requirements.
+    full_checks = canonical.startswith("AO") and product in {"", "-", "INDIHOME"} and crm in {"", "-", "CREATE"}
+    if not full_checks:
+        checks = {label: valid for label, valid in checks.items() if label in {"Nama pelanggan", "Nomor kontak", "Alamat"}}
+        for key, label in (("odp", "ODP"), ("package_name", "Paket"), ("latitude", "Koordinat"), ("longitude", "Koordinat")):
+            if any(marker in str(order.get(key) or "") for marker in ("*", "＊", "✱", "•", "●")):
+                checks[label] = False
+    missing = [label for label, valid in checks.items() if not valid]
+    return {"complete": not missing, "checks": checks, "missing_fields": missing}
 
 
 def build_incomplete_order_message(
@@ -20409,7 +20428,7 @@ def build_incomplete_order_message(
     canonical_ao = str(notification.get("canonical_order_id") or order.get("order_code") or "-").strip()
     lines = [
         "⚠️ <b>ORDER BARU · DATA BELUM LENGKAP</b>",
-        "<b>Kategori</b> : AO · INDIHOME · CREATE",
+        f"<b>Produk / CRM</b> : {escape(_work_order_value(order, 'product'))} · {escape(_work_order_value(order, 'crm_type'))}",
         "",
         f"<b>AO</b>       : <code>{escape(canonical_ao)}</code>",
         f"<b>WONUM</b>    : <code>{escape(_work_order_value(order, 'wonum'))}</code>",
@@ -20744,10 +20763,9 @@ async def send_assigned_order_to_group(
     )
     if not order:
         return False, "Detail work order tidak ditemukan"
-    if is_ao_indihome_create_order(notification, order):
-        completeness = evaluate_ao_indihome_create_completeness(order)
-        if not completeness["complete"]:
-            return False, "Data belum lengkap: " + ", ".join(completeness["missing_fields"])
+    completeness = evaluate_work_order_dispatch_completeness(notification, order)
+    if not completeness["complete"]:
+        return False, "Data belum lengkap: " + ", ".join(completeness["missing_fields"])
     thread_id, topic_label = route_work_order_topic(order)
     if thread_id is None:
         return False, "Routing topik STO/Area belum tersedia"
@@ -20873,9 +20891,8 @@ async def _deliver_new_work_order_notifications(
                 notification_id, error_detail="Detail work order tidak ditemukan",
             )
             continue
-        completeness = evaluate_ao_indihome_create_completeness(order)
-        completeness_gated = is_ao_indihome_create_order(notification, order)
-        if completeness_gated and not completeness["complete"]:
+        completeness = evaluate_work_order_dispatch_completeness(notification, order)
+        if not completeness["complete"]:
             warning_error = ""
             if personal_enabled:
                 _warning_count, warning_error = await send_or_update_incomplete_order_warning(
@@ -20895,8 +20912,7 @@ async def _deliver_new_work_order_notifications(
             if warning_error:
                 logger.warning("Peringatan data WO %s gagal: %s", order.get("wonum"), warning_error)
             continue
-        if completeness_gated:
-            await promote_owner_warning_to_complete_order(context, notification, order)
+        await promote_owner_warning_to_complete_order(context, notification, order)
         message = build_new_order_admin_message(notification, order)
         keyboard = build_new_order_admin_keyboard(notification_id, int(notification["work_order_id"]))
         deliveries = await asyncio.to_thread(postgres_store.fetch_work_order_notification_deliveries, notification_id)
@@ -21046,28 +21062,27 @@ async def work_order_admin_assign_start(update: Update, context: ContextTypes.DE
     if not order:
         await query.message.reply_text("❌ Detail work order tidak ditemukan.")
         return ConversationHandler.END
-    if is_ao_indihome_create_order(notification, order):
-        completeness = evaluate_ao_indihome_create_completeness(order)
-        if not completeness["complete"]:
-            await asyncio.to_thread(
-                postgres_store.wait_for_work_order_notification_data,
-                int(notification_id_text),
-                missing_fields=completeness["missing_fields"],
-                completeness_snapshot={
-                    "complete": False,
-                    "checks": completeness["checks"],
-                    "checked_at": datetime.now(LOCAL_TIMEZONE).isoformat(),
-                    "blocked_at": "assignment_start",
-                },
-            )
-            await query.message.reply_text(
-                build_incomplete_order_message(notification, order, completeness["missing_fields"]),
-                parse_mode="HTML",
-                reply_markup=build_incomplete_order_keyboard(
-                    int(notification_id_text), int(notification["work_order_id"])
-                ),
-            )
-            return ConversationHandler.END
+    completeness = evaluate_work_order_dispatch_completeness(notification, order)
+    if not completeness["complete"]:
+        await asyncio.to_thread(
+            postgres_store.wait_for_work_order_notification_data,
+            int(notification_id_text),
+            missing_fields=completeness["missing_fields"],
+            completeness_snapshot={
+                "complete": False,
+                "checks": completeness["checks"],
+                "checked_at": datetime.now(LOCAL_TIMEZONE).isoformat(),
+                "blocked_at": "assignment_start",
+            },
+        )
+        await query.message.reply_text(
+            build_incomplete_order_message(notification, order, completeness["missing_fields"]),
+            parse_mode="HTML",
+            reply_markup=build_incomplete_order_keyboard(
+                int(notification_id_text), int(notification["work_order_id"])
+            ),
+        )
+        return ConversationHandler.END
     technicians = await asyncio.to_thread(postgres_store.fetch_active_technicians)
     candidates = filter_work_order_assignment_technicians(order, technicians)
     if not candidates:
@@ -21289,26 +21304,25 @@ async def work_order_admin_assign_select(update: Update, context: ContextTypes.D
     if not notification or not order:
         await query.message.reply_text("❌ Detail notifikasi order tidak ditemukan.")
         return ConversationHandler.END
-    if is_ao_indihome_create_order(notification, order):
-        completeness = evaluate_ao_indihome_create_completeness(order)
-        if not completeness["complete"]:
-            await asyncio.to_thread(
-                postgres_store.wait_for_work_order_notification_data,
-                notification_id,
-                missing_fields=completeness["missing_fields"],
-                completeness_snapshot={
-                    "complete": False,
-                    "checks": completeness["checks"],
-                    "checked_at": datetime.now(LOCAL_TIMEZONE).isoformat(),
-                    "blocked_at": "assignment_select",
-                },
-            )
-            context.user_data.pop("pending_new_order_assignment", None)
-            await query.message.reply_text(
-                "⛔ Assignment dibatalkan karena data order belum lengkap:\n"
-                + "\n".join(f"❌ {field}" for field in completeness["missing_fields"])
-            )
-            return ConversationHandler.END
+    completeness = evaluate_work_order_dispatch_completeness(notification, order)
+    if not completeness["complete"]:
+        await asyncio.to_thread(
+            postgres_store.wait_for_work_order_notification_data,
+            notification_id,
+            missing_fields=completeness["missing_fields"],
+            completeness_snapshot={
+                "complete": False,
+                "checks": completeness["checks"],
+                "checked_at": datetime.now(LOCAL_TIMEZONE).isoformat(),
+                "blocked_at": "assignment_select",
+            },
+        )
+        context.user_data.pop("pending_new_order_assignment", None)
+        await query.message.reply_text(
+            "⛔ Assignment dibatalkan karena data order belum lengkap:\n"
+            + "\n".join(f"❌ {field}" for field in completeness["missing_fields"])
+        )
+        return ConversationHandler.END
     technicians = await asyncio.to_thread(postgres_store.fetch_active_technicians)
     main_technician = next(
         (item for item in technicians if int(item.get("id") or 0) == technician_id), None
@@ -21383,26 +21397,25 @@ async def work_order_admin_assign_partner_select(
     if not notification or not order:
         await query.message.reply_text("❌ Detail notifikasi order tidak ditemukan.")
         return ConversationHandler.END
-    if is_ao_indihome_create_order(notification, order):
-        completeness = evaluate_ao_indihome_create_completeness(order)
-        if not completeness["complete"]:
-            await asyncio.to_thread(
-                postgres_store.wait_for_work_order_notification_data,
-                notification_id,
-                missing_fields=completeness["missing_fields"],
-                completeness_snapshot={
-                    "complete": False,
-                    "checks": completeness["checks"],
-                    "checked_at": datetime.now(LOCAL_TIMEZONE).isoformat(),
-                    "blocked_at": "assignment_partner_select",
-                },
-            )
-            context.user_data.pop("pending_new_order_assignment", None)
-            await query.message.reply_text(
-                "⛔ Assignment dibatalkan karena data order belum lengkap:\n"
-                + "\n".join(f"❌ {field}" for field in completeness["missing_fields"])
-            )
-            return ConversationHandler.END
+    completeness = evaluate_work_order_dispatch_completeness(notification, order)
+    if not completeness["complete"]:
+        await asyncio.to_thread(
+            postgres_store.wait_for_work_order_notification_data,
+            notification_id,
+            missing_fields=completeness["missing_fields"],
+            completeness_snapshot={
+                "complete": False,
+                "checks": completeness["checks"],
+                "checked_at": datetime.now(LOCAL_TIMEZONE).isoformat(),
+                "blocked_at": "assignment_partner_select",
+            },
+        )
+        context.user_data.pop("pending_new_order_assignment", None)
+        await query.message.reply_text(
+            "⛔ Assignment dibatalkan karena data order belum lengkap:\n"
+            + "\n".join(f"❌ {field}" for field in completeness["missing_fields"])
+        )
+        return ConversationHandler.END
     actor_name = update.effective_user.full_name if update.effective_user else "BOT ADMIN"
     try:
         result = await asyncio.to_thread(

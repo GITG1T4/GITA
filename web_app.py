@@ -6126,6 +6126,13 @@ def work_order_detail_page(work_order_id: int) -> str:
 
 @app.route("/work-orders/<int:work_order_id>/assign", methods=["POST"])
 def work_order_assign(work_order_id: int) -> Any:
+    detail = postgres_store.get_work_order_detail(work_order_id)
+    if not detail:
+        abort(404)
+    completeness = bot.evaluate_work_order_dispatch_completeness({}, detail)
+    if not completeness["complete"]:
+        flash("Assignment ditahan: data belum valid/lengkap — " + ", ".join(completeness["missing_fields"]), "error")
+        return redirect(url_for("work_order_detail_page", work_order_id=work_order_id))
     main_technician_id = request.form.get("main_technician_id", "").strip()
     partner_technician_id = request.form.get("partner_technician_id", "").strip()
     notify_telegram = request.form.get("notify_telegram", "").strip() == "1"
