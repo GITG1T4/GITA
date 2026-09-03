@@ -7929,9 +7929,11 @@ def release_work_order_assignment(
                    or (work_order_no = %s and nullif(%s, '') is not null)
             """).format(schema), (order.get("order_code"), order.get("sc_order"), order.get("wonum"), order.get("wonum")))
             canonical = cur.fetchall()
-            if (str(assignment.get("status") or "").upper() in terminal
-                    or str(order.get("kpro_status") or "").upper() in terminal
-                    or any(str(status or "").upper() in terminal or ps_at for status, ps_at in canonical)):
+            # Non-COMPWORK canonical rows can carry modified/re_at in ps_at.
+            # A populated timestamp is therefore not evidence of completion.
+            if (str(assignment.get("status") or "").strip().upper() in terminal
+                    or str(order.get("kpro_status") or "").strip().upper() in terminal
+                    or any(str(status or "").strip().upper() in terminal for status, _ps_at in canonical)):
                 raise ValueError("Order selesai/PS atau dibatalkan tidak dapat dilepas")
             cur.execute(sql.SQL("""
                 update {}.work_order_assignments

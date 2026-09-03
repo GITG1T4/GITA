@@ -19,13 +19,19 @@ class ReleaseSQLTest(unittest.TestCase):
                 cur.execute("create temporary table work_order_events (work_order_id bigint, assignment_id bigint, event_type text, actor text, detail text, raw_payload jsonb)")
                 cur.execute("insert into pg_temp.work_orders values (1,2,'TEST-WO','TEST-AO','TEST-AO','STARTWORK',now())")
                 cur.execute("insert into pg_temp.work_order_assignments values (2,1,true,'OTW',null,now())")
-                cur.execute("insert into pg_temp.reporting_canonical_orders values ('TEST-AO','TEST-WO','STARTWORK',null)")
+                cur.execute("insert into pg_temp.reporting_canonical_orders values ('TEST-AO','TEST-WO','STARTWORK','2026-08-08 11:43:32')")
 
             @contextmanager
             def borrowed():
                 yield conn
 
             with patch.object(store, "_schema_name", return_value="pg_temp"), patch.object(store, "_connect", borrowed), patch.object(store, "is_write_enabled", return_value=True):
+                with conn.cursor() as cur:
+                    cur.execute("update pg_temp.reporting_canonical_orders set final_status='COMPWORK'")
+                with self.assertRaises(ValueError):
+                    store.release_work_order_assignment(1, assignment_id=2, reason="MUST REJECT PS", actor="TEST")
+                with conn.cursor() as cur:
+                    cur.execute("update pg_temp.reporting_canonical_orders set final_status='STARTWORK'")
                 result = store.release_work_order_assignment(1, assignment_id=2, reason="SQL TEST", actor="TEST")
                 self.assertFalse(result["active"])
                 with self.assertRaises(ValueError):

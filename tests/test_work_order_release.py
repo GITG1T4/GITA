@@ -66,9 +66,19 @@ class ReleaseTests(unittest.TestCase):
             self.release()
 
     def test_canonical_ps_rejected_even_when_local_order_stale(self):
-        for row in [("COMPWORK", None), ("STARTWORK", "2026-09-02")]:
+        for row in [("COMPWORK", None), ("COMPWORK", "2026-09-02"), ("PS", None), ("CANCELLED", None), (" compwork ", None)]:
             with self.assertRaises(ValueError):
                 self.release([row])
+
+    def test_startwork_with_fallback_ps_date_can_be_released(self):
+        # WO061250327: both sources STARTWORK; ps_at holds Date Modified.
+        result, _ = self.release([("STARTWORK", "2026-08-08 11:43:32")])
+        self.assertEqual(result["status"], "RELEASED")
+        self.assertFalse(result["active"])
+
+    def test_terminal_match_still_blocks_when_another_match_is_startwork(self):
+        with self.assertRaises(ValueError):
+            self.release([("STARTWORK", "2026-08-08"), ("COMPWORK", None)])
 
     def test_old_progress_rejected_before_insert(self):
         conn, cur = self.database()
