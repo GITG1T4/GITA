@@ -78,10 +78,12 @@ class NewOrderNotificationTests(unittest.TestCase):
         self.assertEqual(message.count("<pre>"), 4)
         self.assertIn("WONUM         : WO-STARTWORK", message)
 
-    def test_muara_teweh_personal_destination_is_owner_only(self):
+    def test_personal_destinations_add_decky_only_for_selected_sto(self):
         with unittest.mock.patch.object(bot, "OWNER_CHAT_ID", "OWNER"), unittest.mock.patch.object(
             bot, "WORK_ORDER_NEW_ADMIN_CHAT_IDS", ("FACHRY", "ALRASYID")
-        ), unittest.mock.patch.object(bot, "WORK_ORDER_NEW_ADMIN_LABELS", ("Owner", "Fachry", "Alrasyid")):
+        ), unittest.mock.patch.object(bot, "WORK_ORDER_NEW_ADMIN_LABELS", ("Owner", "Fachry", "Alrasyid")), unittest.mock.patch.object(
+            bot, "WORK_ORDER_DECKY_CHAT_ID", "178398311"
+        ):
             self.assertEqual(
                 bot.build_work_order_personal_destinations(
                     {"service_area": "SA MUARA TEWEH", "sto2": "MTW"}
@@ -89,11 +91,30 @@ class NewOrderNotificationTests(unittest.TestCase):
                 (("OWNER", "Owner"),),
             )
             self.assertEqual(
-                len(bot.build_work_order_personal_destinations(
+                bot.build_work_order_personal_destinations(
                     {"service_area": "SA PALANGKARAYA", "sto2": "PLK"}
-                )),
-                3,
+                ),
+                (("OWNER", "Owner"), ("FACHRY", "Fachry"), ("ALRASYID", "Alrasyid"), ("178398311", "Decky")),
             )
+            for sto in ("PYM", "KKN", "KSO", "KRI", "KKP", "PPS"):
+                with self.subTest(sto=sto):
+                    self.assertIn(
+                        ("178398311", "Decky"),
+                        bot.build_work_order_personal_destinations({"sto2": sto}),
+                    )
+            self.assertNotIn(
+                ("178398311", "Decky"),
+                bot.build_work_order_personal_destinations({"sto2": "MTW"}),
+            )
+
+    def test_decky_destination_is_not_duplicated_when_already_admin(self):
+        with unittest.mock.patch.object(bot, "OWNER_CHAT_ID", "OWNER"), unittest.mock.patch.object(
+            bot, "WORK_ORDER_NEW_ADMIN_CHAT_IDS", ("178398311",)
+        ), unittest.mock.patch.object(bot, "WORK_ORDER_NEW_ADMIN_LABELS", ("Owner", "Decky")), unittest.mock.patch.object(
+            bot, "WORK_ORDER_DECKY_CHAT_ID", "178398311"
+        ):
+            destinations = bot.build_work_order_personal_destinations({"sto2": "PLK"})
+            self.assertEqual(sum(chat_id == "178398311" for chat_id, _label in destinations), 1)
 
     def test_assignment_picker_shows_direct_scoped_technician_names(self):
         technicians = [

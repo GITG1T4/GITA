@@ -273,6 +273,8 @@ WORK_ORDER_NEW_ADMIN_LABELS = tuple(
     for label in os.getenv("WORK_ORDER_NEW_ADMIN_LABELS", "Owner,Fachry,Alrasyid").split(",")
     if label.strip()
 )
+WORK_ORDER_DECKY_CHAT_ID = os.getenv("WORK_ORDER_DECKY_CHAT_ID", "178398311").strip()
+WORK_ORDER_DECKY_STO_CODES = {"PLK", "PYM", "KKN", "KSO", "KRI", "KKP", "PPS"}
 WORK_ORDER_NEW_GROUP_CHAT_ID = os.getenv("WORK_ORDER_NEW_GROUP_CHAT_ID", "").strip()
 WORK_ORDER_TOPIC_PLK_PYM = parse_env_int("WORK_ORDER_TOPIC_PLK_PYM", 2)
 WORK_ORDER_TOPIC_KKN = parse_env_int("WORK_ORDER_TOPIC_KKN", 3)
@@ -20315,10 +20317,28 @@ def is_muara_teweh_order(order: dict[str, Any]) -> bool:
 
 def build_work_order_personal_destinations(order: dict[str, Any]) -> tuple[tuple[str, str], ...]:
     destinations = build_work_order_admin_destinations()
-    if not is_muara_teweh_order(order):
-        return destinations
-    owner_chat_id = normalize_text(str(OWNER_CHAT_ID or ""))
-    return tuple((chat_id, label) for chat_id, label in destinations if chat_id == owner_chat_id)
+    if is_muara_teweh_order(order):
+        owner_chat_id = normalize_text(str(OWNER_CHAT_ID or ""))
+        destinations = tuple((chat_id, label) for chat_id, label in destinations if chat_id == owner_chat_id)
+
+    sto_codes = {
+        value
+        for value in re.split(
+            r"[,;/|\s]+",
+            normalize_text(str(order.get("sto2") or order.get("workzone") or order.get("sto") or "")).upper(),
+        )
+        if value
+    }
+    decky_chat_id = normalize_text(WORK_ORDER_DECKY_CHAT_ID)
+    if decky_chat_id and sto_codes & WORK_ORDER_DECKY_STO_CODES:
+        destinations = (*destinations, (decky_chat_id, "Decky"))
+
+    seen: set[str] = set()
+    return tuple(
+        (chat_id, label)
+        for chat_id, label in destinations
+        if chat_id and not (chat_id in seen or seen.add(chat_id))
+    )
 
 
 def build_new_order_admin_keyboard(notification_id: int, work_order_id: int) -> InlineKeyboardMarkup:
