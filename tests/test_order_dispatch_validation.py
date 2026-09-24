@@ -44,6 +44,15 @@ class DispatchValidationTests(unittest.TestCase):
                 order = dict(self.order, product=product, crm_type=crm, odp="-")
                 self.assertIn("ODP", bot.evaluate_work_order_dispatch_completeness({}, order)["missing_fields"])
 
+    def test_ao_indihome_create_without_odp_is_assignable(self):
+        """KPRO can legitimately omit ODP from an otherwise usable order."""
+        for value in ("", None):
+            with self.subTest(odp=value):
+                order = dict(self.order, odp=value)
+                completeness = bot.evaluate_work_order_dispatch_completeness({}, order)
+                self.assertTrue(completeness["complete"])
+                self.assertNotIn("ODP", completeness["missing_fields"])
+
     def test_other_categories_do_not_require_optional_network_fields(self):
         self.order.update(order_code="MO-TEST", crm_type="MODIFY", odp="", package_name="", latitude="", longitude="")
         self.assertTrue(self.evaluate()["complete"])

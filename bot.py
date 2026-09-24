@@ -20409,7 +20409,10 @@ def evaluate_ao_indihome_create_completeness(order: dict[str, Any]) -> dict[str,
         pass
 
     checks = {
-        "ODP": bool(odp.upper().startswith("ODP-") and usable_text("odp")),
+        # KPRO occasionally supplies no ODP for a valid STARTWORK order.  An
+        # empty ODP must not prevent the operator from assigning the order,
+        # but a populated value still needs to be readable rather than masked.
+        "ODP": not odp or usable_text("odp"),
         "Koordinat": coordinates_valid,
         "Paket": bool(
             package_name.upper() not in placeholder_values
