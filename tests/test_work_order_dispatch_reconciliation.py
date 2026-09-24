@@ -101,10 +101,12 @@ class WorkOrderDispatchReconciliationTests(unittest.TestCase):
         page_source = inspect.getsource(web_app.work_orders_page)
         template = (Path(__file__).parents[1] / "templates" / "work_orders.html").read_text(encoding="utf-8")
 
-        self.assertIn('str(row.get("sto2") or "ZZZ").upper()', page_source)
+        self.assertIn("dispatch_sto_order", page_source)
+        self.assertIn('"sto_groups": sto_groups', page_source)
         self.assertIn('str(item.get("name") or "").upper()', page_source)
         self.assertIn('data-tech-key="{{ tech_key }}"', template)
         self.assertIn("matchingTechKeys", template)
+        self.assertIn("individual-sto-header", template)
         self.assertIn(".technician-row", template)
 
     def test_hierarchy_aggregates_canonical_orders_by_sa_and_sto(self):

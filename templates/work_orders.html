@@ -139,9 +139,11 @@
       <thead><tr><th>TEKNISI / ORDER</th><th>FLAG</th><th>STO / AREA</th><th>MANJA</th><th>STATUS REAL</th><th>FINAL STATUS</th><th>UPDATE / DURASI</th><th>PRIORITAS</th><th>AKSI</th></tr></thead>
       <tbody>
       {% for section in individual_sections %}{% set section_index=loop.index %}
-        <tr class="hierarchy-row individual-sa" data-sa="{{ section.service_area }}" data-section-index="{{ section_index }}"><td><button class="hierarchy-toggle" type="button" data-target="individual-sa-{{ section_index }}">⌄</button>▥ &nbsp; {{ section.service_area }}</td><td colspan="8"></td></tr>
-        {% for tech in section.technicians %}{% set tech_key='tech-' ~ section_index ~ '-' ~ loop.index %}{% set tech_open=loop.first %}
-          <tr class="technician-row individual-sa-{{ section_index }}" data-sa="{{ section.service_area }}" data-tech-key="{{ tech_key }}"><td><button class="hierarchy-toggle" type="button" data-target="{{ tech_key }}">{% if tech_open %}⌄{% else %}›{% endif %}</button>♙ &nbsp; {{ tech.name }}{% if tech.nik %} · NIK {{ tech.nik }}{% endif %} · {{ tech.active_count }} WO aktif{% if tech.partner_names %}<span class="partner-copy"> · Pendamping: {{ tech.partner_names|join(', ') }}</span>{% endif %} · <span class="metric-done">{{ tech.ps }} PS</span></td><td colspan="7"></td><td><button class="icon-action action-more" type="button">•••</button></td></tr>
+        <tr class="hierarchy-row individual-sa-header" data-sa="{{ section.service_area }}"><td><button class="hierarchy-toggle" type="button" data-target="individual-sa-{{ section_index }}">⌄</button>▥ &nbsp; {{ section.service_area }}</td><td colspan="8"></td></tr>
+        {% for sto_group in section.sto_groups %}{% set sto_index=loop.index %}
+          <tr class="sto-row individual-sto-header individual-sa-{{ section_index }}" data-sa="{{ section.service_area }}" data-sto="{{ sto_group.sto }}"><td colspan="9">STO {{ sto_group.sto }}</td></tr>
+          {% for tech in sto_group.technicians %}{% set tech_key='tech-' ~ section_index ~ '-' ~ sto_index ~ '-' ~ loop.index %}{% set tech_open=loop.first %}
+          <tr class="technician-row individual-sa-{{ section_index }}" data-sa="{{ section.service_area }}" data-sto="{{ sto_group.sto }}" data-tech-key="{{ tech_key }}"><td><button class="hierarchy-toggle" type="button" data-target="{{ tech_key }}">{% if tech_open %}⌄{% else %}›{% endif %}</button>♙ &nbsp; {{ tech.name }}{% if tech.nik %} · NIK {{ tech.nik }}{% endif %} · {{ tech.active_count }} WO aktif{% if tech.partner_names %}<span class="partner-copy"> · Pendamping: {{ tech.partner_names|join(', ') }}</span>{% endif %} · <span class="metric-done">{{ tech.ps }} PS</span></td><td colspan="7"></td><td><button class="icon-action action-more" type="button">•••</button></td></tr>
           {% for row in tech.orders %}
           <tr class="order-row individual-sa-{{ section_index }} {{ tech_key }}" data-tech-key="{{ tech_key }}" data-sa="{{ section.service_area }}" data-sto="{{ row.sto2 or '' }}" data-flag="{{ row.order_prefix or '' }}" data-status="{{ row.monitoring_status or '' }}" {% if not tech_open %}style="display:none"{% endif %}>
             <td><span class="order-primary">▣ &nbsp; {{ row.order_code or row.sc_order or row.order_key }}{% if row.wonum %} · WONUM {{ row.wonum }}{% endif %}</span>{% if row.customer_name %}<span class="order-secondary">{{ row.customer_name }}</span>{% endif %}{% if row.is_kendala %}<span class="order-kendala"><strong>Kendala:</strong> {{ row.kendala_note }}</span>{% endif %}</td>
@@ -153,6 +155,7 @@
             <td><span class="priority-tag {{ (row.priority or 'NORMAL')|lower }}">{{ row.priority or 'NORMAL' }}</span></td>
             <td><div class="row-actions"><a class="icon-action action-more" href="{{ url_for('work_order_detail_page', work_order_id=row.id) }}">•••</a><button type="button" class="icon-action assign-trigger" title="Assign teknisi" data-id="{{ row.id }}" data-order="{{ row.order_code or row.sc_order or row.wonum or row.order_key }}" data-customer="{{ row.customer_name or '-' }}" data-location="{{ row.area or row.customer_address or '-' }}" data-sto="{{ row.sto2 or '-' }}" data-manja="{{ row.booking_date or row.tgl_manja or '-' }}" data-main="{{ row.main_technician_id or '' }}" data-partner="{{ row.partner_technician_id or '' }}" data-priority="{{ row.priority or 'NORMAL' }}">✎</button></div></td>
           </tr>{% endfor %}
+          {% endfor %}
         {% endfor %}
       {% else %}<tr><td colspan="9">Belum ada data progres teknisi.</td></tr>{% endfor %}
       </tbody>
@@ -236,8 +239,12 @@
     document.querySelectorAll('.technician-row').forEach(row=>{
       row.style.display=matchingTechKeys.has(row.dataset.techKey)?'table-row':'none';
     });
-    document.querySelectorAll('.individual-sa').forEach(section=>{
-      const visible=[...document.querySelectorAll('.technician-row')].some(tech=>tech.dataset.sa===section.dataset.sa&&tech.style.display!=='none');
+    document.querySelectorAll('.individual-sto-header').forEach(stoHeader=>{
+      const visible=[...document.querySelectorAll('.technician-row')].some(tech=>tech.dataset.sa===stoHeader.dataset.sa&&tech.dataset.sto===stoHeader.dataset.sto&&tech.style.display!=='none');
+      stoHeader.style.display=visible?'table-row':'none';
+    });
+    document.querySelectorAll('.individual-sa-header').forEach(section=>{
+      const visible=[...document.querySelectorAll('.individual-sto-header')].some(stoHeader=>stoHeader.dataset.sa===section.dataset.sa&&stoHeader.style.display!=='none');
       section.style.display=visible?'table-row':'none';
     });
   }

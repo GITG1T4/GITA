@@ -6007,11 +6007,18 @@ def work_orders_page() -> str:
     )
 
     individual_sections: list[dict[str, Any]] = []
+    dispatch_sto_order = {
+        code: index
+        for index, code in enumerate((
+            "PLK", "PYM", "KKN", "KRI", "KSO", "AMP", "BNT", "MTW", "KKP", "PPS", "TML", "PRC",
+        ))
+    }
     for section_service_area in ("SA PALANGKARAYA", "SA MUARA TEWEH"):
-        groups: dict[str, dict[str, Any]] = {}
+        groups_by_sto: dict[str, dict[str, dict[str, Any]]] = {}
         for row in monitoring_rows:
             if row.get("service_area") != section_service_area:
                 continue
+            sto_label = str(row.get("sto2") or "BELUM TERDETEKSI").strip().upper() or "BELUM TERDETEKSI"
             nik = str(
                 (
                     row.get("canonical_technician_nik")
@@ -6034,65 +6041,55 @@ def work_orders_page() -> str:
                     name = "TEKNISI BELUM TERIDENTIFIKASI"
             else:
                 key = f"TECH:{nik}" if nik else "ACTIVE:UNASSIGNED"
+            groups = groups_by_sto.setdefault(sto_label, {})
             group = groups.setdefault(
                 key,
                 {
                     "nik": nik,
                     "name": name,
                     "orders": [],
-                    "ps": ps_lookup.get((section_service_area, nik), 0),
+                    "ps": 0,
                     "active_count": 0,
                     "partner_names": [],
                 },
             )
             group["orders"].append(row)
+            if row.get("is_ps_order"):
+                group["ps"] += 1
             if not row.get("is_ps_order"):
                 group["active_count"] += 1
             partner_name = str(row.get("partner_technician_name") or "").strip()
             if partner_name and partner_name not in group["partner_names"]:
                 group["partner_names"].append(partner_name)
-        for (ps_sa, nik), ps_count in ps_lookup.items():
-            ps_key = f"TECH:{nik}" if nik else "PS:UNIDENTIFIED"
-            if ps_sa != section_service_area or ps_key in groups:
-                continue
-            ps_row = next(
-                (
-                    item for item in ps_by_technician
-                    if item.get("service_area") == section_service_area and str(item.get("technician_nik") or "") == nik
-                ),
-                {},
-            )
-            groups[ps_key] = {
-                "nik": nik,
-                "name": str(ps_row.get("technician_name") or nik or "TEKNISI BELUM TERIDENTIFIKASI"),
-                "orders": [],
-                "ps": ps_count,
-                "active_count": 0,
-                "partner_names": [],
-            }
-        for group in groups.values():
-            group["orders"].sort(
-                key=lambda row: (
-                    str(row.get("sto2") or "ZZZ").upper(),
-                    str(row.get("area") or "ZZZ").upper(),
-                    str(row.get("order_prefix") or "ZZZ").upper(),
-                    str(row.get("order_code") or row.get("sc_order") or row.get("wonum") or "").upper(),
+        sto_groups: list[dict[str, Any]] = []
+        for sto_label, groups in groups_by_sto.items():
+            for group in groups.values():
+                group["orders"].sort(
+                    key=lambda row: (
+                        str(row.get("area") or "ZZZ").upper(),
+                        str(row.get("order_prefix") or "ZZZ").upper(),
+                        str(row.get("order_code") or row.get("sc_order") or row.get("wonum") or "").upper(),
+                    )
                 )
-            )
-        ordered_groups = sorted(
-            groups.values(),
-            key=lambda item: (
-                item["name"] in {"BELUM ASSIGN", "TEKNISI BELUM TERIDENTIFIKASI"},
-                str(item.get("name") or "").upper(),
-                str(item.get("nik") or ""),
-            ),
-        )
-        individual_sections.append({"service_area": section_service_area, "technicians": ordered_groups})
+            sto_groups.append({
+                "sto": sto_label,
+                "technicians": sorted(
+                    groups.values(),
+                    key=lambda item: (
+                        item["name"] in {"BELUM ASSIGN", "TEKNISI BELUM TERIDENTIFIKASI"},
+                        str(item.get("name") or "").upper(),
+                        str(item.get("nik") or ""),
+                    ),
+                ),
+            })
+        sto_groups.sort(key=lambda item: (dispatch_sto_order.get(item["sto"], 99), item["sto"]))
+        individual_sections.append({"service_area": section_service_area, "sto_groups": sto_groups})
 
     individual_ps_total = sum(
         int(tech.get("ps") or 0)
         for section in individual_sections
-        for tech in section.get("technicians", [])
+        for sto_group in section.get("sto_groups", [])
+        for tech in sto_group.get("technicians", [])
     )
     expected_ps_total = int(branch_total.get("ps") or 0)
 
