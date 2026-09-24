@@ -1331,6 +1331,45 @@ def send_work_order_assignment_notification(assignment_id: int) -> dict[str, Any
     return {"sent": sent, "skipped": skipped, "error": ""}
 
 
+def send_work_order_assignment_group_notification(assignment: dict[str, Any]) -> dict[str, Any]:
+    """Send a web-created assignment to the same STO topic used by the bot flow."""
+    if postgres_store is None:
+        return {"sent": False, "detail": "Postgres store tidak aktif"}
+    settings = postgres_store.get_work_order_notification_settings()
+    if not bool(settings.get("group_enabled")):
+        return {"sent": False, "detail": "Pengiriman grup dinonaktifkan"}
+    group_chat_id = str(bot.WORK_ORDER_NEW_GROUP_CHAT_ID or "").strip()
+    if not group_chat_id:
+        return {"sent": False, "detail": "Chat ID grup belum diatur"}
+
+    work_order_id = int(assignment.get("work_order_id") or 0)
+    order = postgres_store.get_work_order_detail(work_order_id) if work_order_id else None
+    if not order:
+        return {"sent": False, "detail": "Detail work order tidak ditemukan"}
+    thread_id, topic_label = bot.route_work_order_topic(order)
+    if thread_id is None:
+        return {"sent": False, "detail": "Routing topik STO/Area belum tersedia"}
+
+    result = {"sent": False, "detail": topic_label}
+    message = build_work_order_assignment_message(assignment)
+
+    async def notify(telegram_bot: TelegramBot) -> None:
+        try:
+            await telegram_bot.send_message(
+                chat_id=group_chat_id,
+                message_thread_id=int(thread_id),
+                text=message,
+                parse_mode="HTML",
+                disable_web_page_preview=True,
+            )
+            result["sent"] = True
+        except Exception as exc:
+            result["detail"] = f"{topic_label}: {str(exc)[:180]}"
+
+    run_telegram_task(notify)
+    return result
+
+
 def log_web_action(command_name: str, status: str = "SUCCESS", detail: str = "") -> None:
     def write_log() -> None:
         try:
@@ -6154,6 +6193,7 @@ def work_order_assign(work_order_id: int) -> Any:
             if notify_telegram
             else {"sent": 0, "skipped": True}
         )
+        group_result = send_work_order_assignment_group_notification(assignment)
         if not notify_telegram:
             flash(
                 "WO berhasil di-assign untuk kontrol Admin/Korlap tanpa notifikasi Telegram.",
@@ -6169,11 +6209,16 @@ def work_order_assign(work_order_id: int) -> Any:
                 "WO berhasil di-assign, tetapi chat ID teknisi belum tersedia atau Telegram belum bisa dikirimi pesan.",
                 "warn",
             )
+        if group_result.get("sent"):
+            flash(f"WO juga dikirim ke grup topik {group_result['detail']}.", "success")
+        elif group_result.get("detail") not in {"Pengiriman grup dinonaktifkan", "Routing topik STO/Area belum tersedia"}:
+            flash(f"Assignment tersimpan, tetapi pengiriman grup gagal: {group_result.get('detail')}", "warn")
         log_web_action(
             "WORK_ORDER_ASSIGN",
             "SUCCESS",
             f"work_order_id={work_order_id}; assignment_id={assignment['id']}; "
-            f"notify_telegram={int(notify_telegram)}; sent={notify_result.get('sent', 0)}",
+            f"notify_telegram={int(notify_telegram)}; sent={notify_result.get('sent', 0)}; "
+            f"group_sent={int(bool(group_result.get('sent')))}; group={group_result.get('detail', '')}",
         )
     except Exception as exc:
         app.logger.exception("Assign work order gagal")
