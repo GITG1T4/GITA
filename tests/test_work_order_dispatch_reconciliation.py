@@ -16,6 +16,8 @@ class WorkOrderDispatchReconciliationTests(unittest.TestCase):
         self.assertIn('"sa-palangkaraya-theme"', template)
         self.assertIn('document.documentElement.dataset.theme', template)
         self.assertIn(':root[data-theme="light"]', stylesheet)
+        for selector in (".multi-filter summary", ".hero-screen", ".hierarchy-row", ".technician-row"):
+            self.assertIn(selector, stylesheet)
     def test_active_queue_uses_reporting_canonical_population(self):
         source = inspect.getsource(postgres_store.fetch_work_orders)
 

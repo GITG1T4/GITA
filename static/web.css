@@ -96,6 +96,53 @@ body {
 :root[data-theme="light"] .monthly-matrix .sticky-col,
 :root[data-theme="light"] .monthly-matrix .status-total { background: #eef6fa; }
 
+/* Light theme overrides for page-local component styles.  These use the
+   document theme selector so they remain effective even when a page adds its
+   own compact, dark-first stylesheet after web.css. */
+:root[data-theme="light"] .hero-screen,
+:root[data-theme="light"] .compact-screen,
+:root[data-theme="light"] .report-detail-dialog,
+:root[data-theme="light"] .data-settings,
+:root[data-theme="light"] .advanced-analysis,
+:root[data-theme="light"] .column-picker-menu,
+:root[data-theme="light"] .multi-filter-menu,
+:root[data-theme="light"] .age-item,
+:root[data-theme="light"] .metric-part,
+:root[data-theme="light"] .tree-toggle { color: #102a43 !important; background: #ffffff !important; border-color: rgba(38, 83, 116, .26) !important; }
+:root[data-theme="light"] .hero-screen,
+:root[data-theme="light"] .compact-screen { background: linear-gradient(145deg, #edf8fb, #ffffff) !important; }
+:root[data-theme="light"] .hero-screen .screen-label,
+:root[data-theme="light"] .hero-screen strong,
+:root[data-theme="light"] .compact-screen .screen-label,
+:root[data-theme="light"] .compact-screen strong { color: #163b59 !important; }
+:root[data-theme="light"] .multi-filter summary { color: #102a43 !important; background: #ffffff !important; border-color: rgba(38, 83, 116, .28) !important; }
+:root[data-theme="light"] .multi-filter-menu label { color: #102a43 !important; }
+:root[data-theme="light"] .multi-filter-menu label:hover { background: #e6f6f9 !important; }
+:root[data-theme="light"] .metric-card.metric-danger { background: linear-gradient(135deg, #fff5f6, #ffffff) !important; }
+:root[data-theme="light"] .age-detail-card strong { color: #102a43 !important; text-shadow: none !important; }
+:root[data-theme="light"] .report-table .branch-total td { color: #14532d !important; background: #ecfdf3 !important; }
+:root[data-theme="light"] .report-table .section-row td,
+:root[data-theme="light"] .report-table .grand-total-row td,
+:root[data-theme="light"] .saldo-sa-row td { color: #075d73 !important; background: #e3f5f8 !important; }
+:root[data-theme="light"] .report-table .total-row td,
+:root[data-theme="light"] .saldo-sto-row td { background: #eff5f8 !important; }
+:root[data-theme="light"] .hierarchy-row,
+:root[data-theme="light"] .branch-row,
+:root[data-theme="light"] .subtotal-row,
+:root[data-theme="light"] .grand-row { color: #102a43 !important; background: #dcecf3 !important; }
+:root[data-theme="light"] .sto-row { background: #edf6fa !important; }
+:root[data-theme="light"] .technician-row { background: #f8fcfe !important; }
+:root[data-theme="light"] .category-row { background: #f2f8fb !important; }
+:root[data-theme="light"] .individual-table td,
+:root[data-theme="light"] .hierarchy-table td,
+:root[data-theme="light"] .report-table td { color: #102a43; }
+:root[data-theme="light"] .individual-table .order-secondary,
+:root[data-theme="light"] .hierarchy-table .order-secondary { color: #486581 !important; }
+:root[data-theme="light"] .dispatch-kpi,
+:root[data-theme="light"] .dispatch-page .surface-card { background: #ffffff !important; }
+:root[data-theme="light"] .dispatch-kpi small,
+:root[data-theme="light"] .dispatch-scope { color: #486581 !important; }
+
 .theme-toggle { display: inline-flex; align-items: center; gap: 7px; min-height: 38px; padding: 8px 11px; color: var(--ink); font: inherit; font-size: .74rem; font-weight: 800; border: 1px solid var(--line); border-radius: 10px; background: var(--surface-strong); cursor: pointer; }
 .theme-toggle:hover { border-color: rgba(34, 211, 238, .62); color: var(--accent); }
 .theme-toggle-icon { display: grid; place-items: center; width: 18px; height: 18px; color: #f59e0b; font-size: 1rem; }
