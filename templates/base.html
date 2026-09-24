@@ -4,6 +4,15 @@
     <meta charset="utf-8">
     <meta name="viewport" content="width=device-width, initial-scale=1">
     <title>{{ app_title }}</title>
+    <script>
+        (function () {
+            try {
+                document.documentElement.dataset.theme = window.localStorage.getItem("sa-palangkaraya-theme") || "dark";
+            } catch (_) {
+                document.documentElement.dataset.theme = "dark";
+            }
+        })();
+    </script>
     <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect width='64' height='64' rx='16' fill='%2322d3ee'/%3E%3Ctext x='32' y='41' text-anchor='middle' font-family='Arial' font-size='24' font-weight='700' fill='%2307111b'%3EBR%3C/text%3E%3C/svg%3E">
     <link rel="stylesheet" href="{{ url_for('static', filename='web.css', v='20260825-monthly-attendance') }}">
 </head>
@@ -94,6 +103,9 @@
                 </div>
                 <div class="topbar-meta">
                     <div class="refresh-controls">
+                        <button type="button" class="theme-toggle" id="themeToggle" aria-label="Ubah ke tema terang" title="Ubah tema">
+                            <span class="theme-toggle-icon" aria-hidden="true">☀</span><span class="theme-toggle-label">Tema terang</span>
+                        </button>
                         <button type="button" class="ghost-btn refresh-btn" id="manualRefreshBtn">Refresh</button>
                         <label class="refresh-select">
                             <span>Auto refresh</span>
@@ -159,6 +171,27 @@
             const refreshButton = document.getElementById("manualRefreshBtn");
             const refreshSelect = document.getElementById("autoRefreshMinutes");
             const toggleButton = document.getElementById("autoRefreshToggle");
+            const themeToggle = document.getElementById("themeToggle");
+            const themeStorageKey = "sa-palangkaraya-theme";
+            function applyTheme(theme) {
+                const nextTheme = theme === "light" ? "light" : "dark";
+                document.documentElement.dataset.theme = nextTheme;
+                if (themeToggle) {
+                    const icon = themeToggle.querySelector(".theme-toggle-icon");
+                    const label = themeToggle.querySelector(".theme-toggle-label");
+                    if (icon) icon.textContent = nextTheme === "light" ? "◐" : "☀";
+                    if (label) label.textContent = nextTheme === "light" ? "Tema gelap" : "Tema terang";
+                    themeToggle.setAttribute("aria-label", nextTheme === "light" ? "Ubah ke tema gelap" : "Ubah ke tema terang");
+                }
+            }
+            applyTheme(document.documentElement.dataset.theme);
+            if (themeToggle) {
+                themeToggle.addEventListener("click", () => {
+                    const nextTheme = document.documentElement.dataset.theme === "light" ? "dark" : "light";
+                    try { window.localStorage.setItem(themeStorageKey, nextTheme); } catch (_) {}
+                    applyTheme(nextTheme);
+                });
+            }
             if (!timeNode || !dateNode) return;
 
             const timeFormat = new Intl.DateTimeFormat("id-ID", {

@@ -14,6 +14,22 @@
     --sidebar-width: 290px;
 }
 
+:root[data-theme="light"] {
+    color-scheme: light;
+    --bg: #f4f8fc;
+    --surface: rgba(255, 255, 255, 0.96);
+    --surface-strong: rgba(248, 251, 255, 0.98);
+    --ink: #102a43;
+    --muted: #486581;
+    --line: rgba(38, 83, 116, 0.22);
+    --accent: #007c99;
+    --accent-2: #b45309;
+    --ok: #14804a;
+    --warn: #a85d00;
+    --danger: #be123c;
+    --shadow: 0 18px 48px rgba(35, 64, 92, 0.16);
+}
+
 * { box-sizing: border-box; }
 
 body {
@@ -27,6 +43,64 @@ body {
     position: relative;
     overflow-x: hidden;
 }
+
+:root[data-theme="light"] body {
+    background:
+        radial-gradient(circle at 8% 10%, rgba(14, 165, 195, 0.16), transparent 25%),
+        radial-gradient(circle at 94% 8%, rgba(245, 158, 11, 0.14), transparent 22%),
+        linear-gradient(180deg, #f8fbff 0%, #eef5fa 100%);
+}
+
+:root[data-theme="light"] .ambient-grid { opacity: .24; }
+:root[data-theme="light"] .sidebar { background: linear-gradient(180deg, #ffffff, #eef5fa); border-right-color: rgba(38, 83, 116, .18); }
+:root[data-theme="light"] .sidebar-card,
+:root[data-theme="light"] .surface-card,
+:root[data-theme="light"] .hero-panel,
+:root[data-theme="light"] .metric-card,
+:root[data-theme="light"] .group-card,
+:root[data-theme="light"] .nav-link,
+:root[data-theme="light"] .workspace-tabs,
+:root[data-theme="light"] .live-clock-card,
+:root[data-theme="light"] .area-card,
+:root[data-theme="light"] .truth-kpi,
+:root[data-theme="light"] .monthly-source-state,
+:root[data-theme="light"] .attendance-subnav,
+:root[data-theme="light"] .action-lane,
+:root[data-theme="light"] .quick-module-grid a,
+:root[data-theme="light"] .real-job-cards article,
+:root[data-theme="light"] .timeline-item { background: rgba(255, 255, 255, .92); box-shadow: 0 8px 22px rgba(35, 64, 92, .06); }
+:root[data-theme="light"] .nav-link:hover,
+:root[data-theme="light"] .nav-link.active,
+:root[data-theme="light"] .workspace-tabs a.active,
+:root[data-theme="light"] .sa-node:hover,
+:root[data-theme="light"] .sa-node.active { background: linear-gradient(135deg, rgba(8, 145, 178, .15), rgba(224, 247, 251, .84)); }
+:root[data-theme="light"] .workspace-tabs a:hover { background: rgba(38, 83, 116, .08); }
+:root[data-theme="light"] input,
+:root[data-theme="light"] select,
+:root[data-theme="light"] textarea,
+:root[data-theme="light"] .ghost-btn,
+:root[data-theme="light"] .icon-action { color: #102a43; border-color: rgba(38, 83, 116, .28); background: #ffffff; }
+:root[data-theme="light"] input::placeholder,
+:root[data-theme="light"] textarea::placeholder { color: #627d98; }
+:root[data-theme="light"] table thead th { color: #075d73; background: #e3f3f7; border-color: rgba(38, 83, 116, .24); }
+:root[data-theme="light"] table td { border-color: rgba(38, 83, 116, .16); }
+:root[data-theme="light"] .sidebar-list div,
+:root[data-theme="light"] .legacy-menu,
+:root[data-theme="light"] .secondary-menu,
+:root[data-theme="light"] .branch-tree { border-color: rgba(38, 83, 116, .18); }
+:root[data-theme="light"] .login-shell,
+:root[data-theme="light"] .login-brand-panel,
+:root[data-theme="light"] .personnel-detail-dialog,
+:root[data-theme="light"] .assign-dialog { color: #102a43; background: #ffffff; }
+:root[data-theme="light"] .monthly-matrix th { color: #075d73; background: #d9eff5; }
+:root[data-theme="light"] .monthly-matrix .sticky-col,
+:root[data-theme="light"] .monthly-matrix .status-total { background: #eef6fa; }
+
+.theme-toggle { display: inline-flex; align-items: center; gap: 7px; min-height: 38px; padding: 8px 11px; color: var(--ink); font: inherit; font-size: .74rem; font-weight: 800; border: 1px solid var(--line); border-radius: 10px; background: var(--surface-strong); cursor: pointer; }
+.theme-toggle:hover { border-color: rgba(34, 211, 238, .62); color: var(--accent); }
+.theme-toggle-icon { display: grid; place-items: center; width: 18px; height: 18px; color: #f59e0b; font-size: 1rem; }
+:root[data-theme="light"] .theme-toggle { background: #ffffff; }
+:root[data-theme="light"] .theme-toggle-icon { color: #475569; }
 
 .login-page {
     min-height: 100vh;

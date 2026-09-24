@@ -8,6 +8,14 @@ import web_app
 
 
 class WorkOrderDispatchReconciliationTests(unittest.TestCase):
+    def test_base_template_exposes_persistent_theme_toggle(self):
+        template = (Path(__file__).parents[1] / "templates" / "base.html").read_text(encoding="utf-8")
+        stylesheet = (Path(__file__).parents[1] / "static" / "web.css").read_text(encoding="utf-8")
+
+        self.assertIn('id="themeToggle"', template)
+        self.assertIn('"sa-palangkaraya-theme"', template)
+        self.assertIn('document.documentElement.dataset.theme', template)
+        self.assertIn(':root[data-theme="light"]', stylesheet)
     def test_active_queue_uses_reporting_canonical_population(self):
         source = inspect.getsource(postgres_store.fetch_work_orders)
 
