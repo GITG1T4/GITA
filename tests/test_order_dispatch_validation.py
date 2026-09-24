@@ -4,6 +4,7 @@ from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import bot
+import postgres_store
 import web_app as web
 
 
@@ -90,7 +91,7 @@ class DispatchValidationTests(unittest.TestCase):
             asyncio.run(task_factory(telegram))
 
         assignment = {"id": 11, "work_order_id": 9, "wonum": "WO-1", "main_technician_name": "Teknisi KKN"}
-        store.get_work_order_assignment.return_value = {**assignment, "sc_order": "AOk1", "customer_name": "Pelanggan Uji"}
+        store.get_work_order_assignment.return_value = {**assignment, "sc_order": "AOk1", "customer_name": "Pelanggan Uji", "main_technician_username": "teknisi_kkn"}
         with patch.object(web, "postgres_store", store), \
              patch.object(web.bot, "WORK_ORDER_NEW_GROUP_CHAT_ID", "-100123"), \
              patch.object(web, "run_telegram_task", side_effect=run_task):
@@ -102,6 +103,14 @@ class DispatchValidationTests(unittest.TestCase):
         self.assertEqual(telegram.send_message.call_args.kwargs["message_thread_id"], bot.WORK_ORDER_TOPIC_KKN)
         self.assertIn("AOk1", telegram.send_message.call_args.kwargs["text"])
         self.assertIn("Pelanggan Uji", telegram.send_message.call_args.kwargs["text"])
+        self.assertIn("@teknisi_kkn", telegram.send_message.call_args.kwargs["text"])
+        self.assertIsNotNone(telegram.send_message.call_args.kwargs["reply_markup"])
+
+    def test_group_button_authorizes_only_assigned_telegram_users(self):
+        assignment = {"main_technician_chat_id": "101", "partner_technician_chat_id": "202"}
+        self.assertTrue(postgres_store._work_order_update_actor(assignment, "101"))
+        self.assertTrue(postgres_store._work_order_update_actor(assignment, "202"))
+        self.assertFalse(postgres_store._work_order_update_actor(assignment, "303"))
 
     def test_web_assignment_group_skips_unrouted_sto(self):
         store = MagicMock()

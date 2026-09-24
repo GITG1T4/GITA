@@ -8025,12 +8025,31 @@ def mark_work_order_assignment_sent(assignment_id: int) -> bool:
             return cur.rowcount > 0
 
 
+def _work_order_update_actor(assignment: dict[str, Any], telegram_user_id: str) -> bool:
+    actor_id = str(telegram_user_id or "").strip()
+    if not actor_id.isdigit():
+        return False
+    allowed_ids = {
+        str(assignment.get(field) or "").strip()
+        for field in ("main_technician_chat_id", "partner_technician_chat_id")
+    }
+    return actor_id in allowed_ids
+
+
+def authorize_work_order_update(assignment_id: int, *, telegram_user_id: str) -> bool:
+    """Authorize a Telegram user against the active main/partner assignment."""
+    assignment = get_work_order_assignment(int(assignment_id))
+    return bool(assignment and assignment.get("active") and _work_order_update_actor(assignment, telegram_user_id))
+
+
 def insert_work_order_update(
     assignment_id: int,
     *,
     status_code: str,
     note: str = "",
     telegram_chat_id: str = "",
+    actor_telegram_user_id: str = "",
+    allow_admin_override: bool = False,
     telegram_message_id: str = "",
     raw_payload: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
@@ -8059,6 +8078,8 @@ def insert_work_order_update(
             assignment = dict(zip([desc.name for desc in cur.description], assignment_row))
             if not assignment.get("active"):
                 raise ValueError("Assignment sudah tidak aktif")
+            if not allow_admin_override and not _work_order_update_actor(assignment, actor_telegram_user_id):
+                raise ValueError("Hanya teknisi utama atau partner assignment aktif yang dapat memperbarui progres WO")
             cur.execute(
                 sql.SQL(
                     """

@@ -1272,6 +1272,13 @@ def build_work_order_assignment_message(assignment: dict[str, Any]) -> str:
     note = str(assignment.get("note") or "").strip()
     if note:
         lines.extend(["", detail_block([("Catatan Assign", note)])])
+    mentions: list[str] = []
+    if main_username:
+        mentions.append(f"Teknisi: @{main_username}")
+    if assignment.get("partner_technician_name") and partner_username:
+        mentions.append(f"Partner: @{partner_username}")
+    if mentions:
+        lines.extend(["", "🔔 NOTIFIKASI TEKNISI", *mentions])
     lines.extend(["", "Silakan terima pekerjaan dan perbarui progres melalui tombol di bawah."])
     return "\n".join(lines)
 
@@ -1356,6 +1363,7 @@ def send_work_order_assignment_group_notification(assignment: dict[str, Any]) ->
 
     result = {"sent": False, "detail": topic_label}
     message = build_work_order_assignment_message(full_assignment)
+    keyboard = build_work_order_update_keyboard(assignment_id)
 
     async def notify(telegram_bot: TelegramBot) -> None:
         try:
@@ -1364,6 +1372,7 @@ def send_work_order_assignment_group_notification(assignment: dict[str, Any]) ->
                 message_thread_id=int(thread_id),
                 text=message,
                 parse_mode="HTML",
+                reply_markup=keyboard,
                 disable_web_page_preview=True,
             )
             result["sent"] = True
@@ -6311,6 +6320,7 @@ def work_order_admin_update(work_order_id: int) -> Any:
                 int(assignment["id"]),
                 status_code=status_code,
                 note=request.form.get("note", ""),
+                allow_admin_override=True,
                 raw_payload={"source": "web_admin", "actor": WEB_APPROVAL_ACTOR},
             )
             flash(f"Status real teknisi diperbarui menjadi {status_code}.", "success")

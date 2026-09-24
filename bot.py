@@ -21576,11 +21576,21 @@ async def work_order_update_callback(update: Update, context: ContextTypes.DEFAU
         if query.message:
             await query.message.reply_text("🔓 Assignment sudah dilepas/diganti. Gunakan pesan assignment terbaru.")
         return ConversationHandler.END
+    actor_telegram_user_id = str(update.effective_user.id if update.effective_user else "")
+    if not postgres_store.authorize_work_order_update(
+        int(assignment_id_text), telegram_user_id=actor_telegram_user_id,
+    ):
+        if query.message:
+            await query.message.reply_text(
+                "⛔ Tombol ini hanya dapat digunakan oleh teknisi utama atau partner pada assignment aktif."
+            )
+        return ConversationHandler.END
 
     context.user_data["pending_work_order_update"] = {
         "assignment_id": int(assignment_id_text),
         "status_code": status_code.upper(),
         "wonum": assignment.get("wonum") or assignment.get("order_key") or "",
+        "actor_telegram_user_id": actor_telegram_user_id,
     }
     label = build_work_order_update_status_label(status_code)
     if query.message:
@@ -21597,6 +21607,7 @@ async def work_order_update_note(update: Update, context: ContextTypes.DEFAULT_T
     pending = context.user_data.get("pending_work_order_update") or {}
     assignment_id = pending.get("assignment_id")
     status_code = str(pending.get("status_code") or "").upper()
+    actor_telegram_user_id = str(pending.get("actor_telegram_user_id") or "")
     note = str(update.message.text or "").strip()
     if not assignment_id or not status_code:
         await update.message.reply_text("❌ Tidak ada update WO yang sedang menunggu. Klik tombol update dari pesan WO.")
@@ -21610,6 +21621,7 @@ async def work_order_update_note(update: Update, context: ContextTypes.DEFAULT_T
             status_code=status_code,
             note=note,
             telegram_chat_id=str(update.effective_chat.id if update.effective_chat else ""),
+            actor_telegram_user_id=actor_telegram_user_id,
             telegram_message_id=str(update.message.message_id),
             raw_payload={
                 "telegram_user_id": str(update.effective_user.id if update.effective_user else ""),
