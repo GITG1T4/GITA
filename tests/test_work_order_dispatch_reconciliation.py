@@ -90,6 +90,13 @@ class WorkOrderDispatchReconciliationTests(unittest.TestCase):
         for css_class in ("category-indihome", "category-indibiz", "category-ao", "category-mo", "category-pda"):
             self.assertIn(css_class, template)
 
+    def test_dispatch_order_prefix_badges_have_distinct_colors(self):
+        template = (Path(__file__).parents[1] / "templates" / "work_orders.html").read_text(encoding="utf-8")
+
+        for css_class in ("flag-ao", "flag-mo", "flag-pda", "flag-sc"):
+            self.assertIn(f".flag-badge.{css_class}", template)
+        self.assertIn("flag-{{ (row.order_prefix or 'other')|lower }}", template)
+
     def test_hierarchy_aggregates_canonical_orders_by_sa_and_sto(self):
         source = inspect.getsource(postgres_store.fetch_work_order_progress_by_sa_sto)
 
