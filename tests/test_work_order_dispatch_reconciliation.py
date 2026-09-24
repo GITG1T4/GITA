@@ -80,6 +80,16 @@ class WorkOrderDispatchReconciliationTests(unittest.TestCase):
         self.assertIn("Progress Tidak Bergerak", template)
         self.assertIn("Coverage Assignment", template)
 
+    def test_dispatch_kpis_include_filtered_order_composition(self):
+        source = inspect.getsource(postgres_store.fetch_work_orders)
+        template = (Path(__file__).parents[1] / "templates" / "work_orders.html").read_text(encoding="utf-8")
+
+        for summary_key in ("indihome_orders", "indibiz_orders", "ao_orders", "mo_orders", "pda_orders"):
+            self.assertIn(summary_key, source)
+            self.assertIn(f"summary.{summary_key}", template)
+        for css_class in ("category-indihome", "category-indibiz", "category-ao", "category-mo", "category-pda"):
+            self.assertIn(css_class, template)
+
     def test_hierarchy_aggregates_canonical_orders_by_sa_and_sto(self):
         source = inspect.getsource(postgres_store.fetch_work_order_progress_by_sa_sto)
 

@@ -7341,7 +7341,12 @@ def fetch_work_orders(
                         count(*) filter (where a.status in ('BLOCKED', 'QUEUE'))::int as needs_followup,
                         count(*) filter (where a.status = 'AHR_DONE')::int as ahr_done,
                         count(*) filter (where co.final_status = 'COMPWORK')::int as compwork,
-                        count(*) filter (where a.status = 'PS')::int as ps
+                        count(*) filter (where a.status = 'PS')::int as ps,
+                        count(*) filter (where upper(co.product) = 'INDIHOME')::int as indihome_orders,
+                        count(*) filter (where upper(co.product) = 'INDIBIZ' or upper(co.order_prefix) = 'SC')::int as indibiz_orders,
+                        count(*) filter (where upper(co.order_prefix) = 'AO')::int as ao_orders,
+                        count(*) filter (where upper(co.order_prefix) = 'MO')::int as mo_orders,
+                        count(*) filter (where upper(co.order_prefix) = 'PDA')::int as pda_orders
                     """
                 )
                 + base_query
