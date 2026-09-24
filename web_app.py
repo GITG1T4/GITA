@@ -6073,17 +6073,18 @@ def work_orders_page() -> str:
         for group in groups.values():
             group["orders"].sort(
                 key=lambda row: (
-                    not bool(row.get("is_ps_order")),
-                    str(row.get("update_display") or ""),
+                    str(row.get("sto2") or "ZZZ").upper(),
+                    str(row.get("area") or "ZZZ").upper(),
+                    str(row.get("order_prefix") or "ZZZ").upper(),
+                    str(row.get("order_code") or row.get("sc_order") or row.get("wonum") or "").upper(),
                 )
             )
         ordered_groups = sorted(
             groups.values(),
             key=lambda item: (
-                item["name"] == "BELUM ASSIGN",
-                -int(item.get("ps") or 0),
-                -int(item.get("active_count") or 0),
-                item["name"],
+                item["name"] in {"BELUM ASSIGN", "TEKNISI BELUM TERIDENTIFIKASI"},
+                str(item.get("name") or "").upper(),
+                str(item.get("nik") or ""),
             ),
         )
         individual_sections.append({"service_area": section_service_area, "technicians": ordered_groups})

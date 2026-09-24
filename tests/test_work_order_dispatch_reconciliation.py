@@ -97,6 +97,16 @@ class WorkOrderDispatchReconciliationTests(unittest.TestCase):
             self.assertIn(f".flag-badge.{css_class}", template)
         self.assertIn("flag-{{ (row.order_prefix or 'other')|lower }}", template)
 
+    def test_individual_monitoring_sorts_and_hides_nonmatching_technicians(self):
+        page_source = inspect.getsource(web_app.work_orders_page)
+        template = (Path(__file__).parents[1] / "templates" / "work_orders.html").read_text(encoding="utf-8")
+
+        self.assertIn('str(row.get("sto2") or "ZZZ").upper()', page_source)
+        self.assertIn('str(item.get("name") or "").upper()', page_source)
+        self.assertIn('data-tech-key="{{ tech_key }}"', template)
+        self.assertIn("matchingTechKeys", template)
+        self.assertIn(".technician-row", template)
+
     def test_hierarchy_aggregates_canonical_orders_by_sa_and_sto(self):
         source = inspect.getsource(postgres_store.fetch_work_order_progress_by_sa_sto)
 
@@ -113,7 +123,7 @@ class WorkOrderDispatchReconciliationTests(unittest.TestCase):
         self.assertIn("co.order_category", source)
         self.assertIn("group by 1,2,3,4", source)
 
-    def test_individual_monitoring_includes_daily_ps_orders_and_sorts_by_ps(self):
+    def test_individual_monitoring_includes_daily_ps_orders_and_sorts_by_name(self):
         fetch_source = inspect.getsource(postgres_store.fetch_work_orders)
         page_source = inspect.getsource(web_app.work_orders_page)
         template = (Path(__file__).parents[1] / "templates" / "work_orders.html").read_text(encoding="utf-8")
@@ -122,7 +132,7 @@ class WorkOrderDispatchReconciliationTests(unittest.TestCase):
         self.assertIn('final_status="COMPWORK"', page_source)
         self.assertIn('order_prefix=order_prefix or ["AO", "MO", "PDA", "SC"]', page_source)
         self.assertIn("ps_date=today_value", page_source)
-        self.assertIn("-int(item.get(\"ps\") or 0)", page_source)
+        self.assertIn('str(item.get("name") or "").upper()', page_source)
         self.assertIn("canonical_technician_nik", page_source)
         self.assertIn("tech.active_count", template)
         self.assertIn("row.is_ps_order", template)
