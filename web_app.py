@@ -1342,7 +1342,11 @@ def send_work_order_assignment_group_notification(assignment: dict[str, Any]) ->
     if not group_chat_id:
         return {"sent": False, "detail": "Chat ID grup belum diatur"}
 
-    work_order_id = int(assignment.get("work_order_id") or 0)
+    assignment_id = int(assignment.get("id") or 0)
+    full_assignment = postgres_store.get_work_order_assignment(assignment_id) if assignment_id else None
+    if not full_assignment:
+        return {"sent": False, "detail": "Detail assignment tidak ditemukan"}
+    work_order_id = int(full_assignment.get("work_order_id") or 0)
     order = postgres_store.get_work_order_detail(work_order_id) if work_order_id else None
     if not order:
         return {"sent": False, "detail": "Detail work order tidak ditemukan"}
@@ -1351,7 +1355,7 @@ def send_work_order_assignment_group_notification(assignment: dict[str, Any]) ->
         return {"sent": False, "detail": "Routing topik STO/Area belum tersedia"}
 
     result = {"sent": False, "detail": topic_label}
-    message = build_work_order_assignment_message(assignment)
+    message = build_work_order_assignment_message(full_assignment)
 
     async def notify(telegram_bot: TelegramBot) -> None:
         try:

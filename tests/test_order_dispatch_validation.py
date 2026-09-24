@@ -90,6 +90,7 @@ class DispatchValidationTests(unittest.TestCase):
             asyncio.run(task_factory(telegram))
 
         assignment = {"id": 11, "work_order_id": 9, "wonum": "WO-1", "main_technician_name": "Teknisi KKN"}
+        store.get_work_order_assignment.return_value = {**assignment, "sc_order": "AOk1", "customer_name": "Pelanggan Uji"}
         with patch.object(web, "postgres_store", store), \
              patch.object(web.bot, "WORK_ORDER_NEW_GROUP_CHAT_ID", "-100123"), \
              patch.object(web, "run_telegram_task", side_effect=run_task):
@@ -99,13 +100,16 @@ class DispatchValidationTests(unittest.TestCase):
         telegram.send_message.assert_awaited_once()
         self.assertEqual(telegram.send_message.call_args.kwargs["chat_id"], "-100123")
         self.assertEqual(telegram.send_message.call_args.kwargs["message_thread_id"], bot.WORK_ORDER_TOPIC_KKN)
+        self.assertIn("AOk1", telegram.send_message.call_args.kwargs["text"])
+        self.assertIn("Pelanggan Uji", telegram.send_message.call_args.kwargs["text"])
 
     def test_web_assignment_group_skips_unrouted_sto(self):
         store = MagicMock()
         store.get_work_order_notification_settings.return_value = {"group_enabled": True}
         store.get_work_order_detail.return_value = {"sto2": "MTW", "area": "MUARA TEWEH"}
+        store.get_work_order_assignment.return_value = {"id": 11, "work_order_id": 9}
         with patch.object(web, "postgres_store", store), patch.object(web.bot, "WORK_ORDER_NEW_GROUP_CHAT_ID", "-100123"), patch.object(web, "run_telegram_task") as run_task:
-            result = web.send_work_order_assignment_group_notification({"work_order_id": 9})
+            result = web.send_work_order_assignment_group_notification({"id": 11, "work_order_id": 9})
         self.assertEqual(result, {"sent": False, "detail": "Routing topik STO/Area belum tersedia"})
         run_task.assert_not_called()
 
