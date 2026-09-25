@@ -4606,7 +4606,21 @@ def performance_dashboard_page() -> str:
         target_rate = max(0.0, min(float(request.args.get("target_rate", "85") or "85") / 100, 1.0))
     except ValueError:
         target_rate = 0.85
-    if period == "year":
+    start_arg = parse_selected_date(request.args.get("start_date"))
+    end_arg = parse_selected_date(request.args.get("end_date"))
+    if start_arg or end_arg:
+        start_date = (start_arg or end_arg or selected).date()
+        end_date = (end_arg or start_arg or selected).date()
+        if end_date < start_date:
+            start_date, end_date = end_date, start_date
+        span_days = (end_date - start_date).days + 1
+        grain = "month" if span_days > 92 else "day"
+        period_label = (
+            start_date.strftime("%d %B %Y")
+            if start_date == end_date
+            else f"{start_date.strftime('%d %b %Y')} – {end_date.strftime('%d %b %Y')}"
+        )
+    elif period == "year":
         start_date = date(selected.year, 1, 1)
         end_date = date(selected.year, 12, 31)
         grain = "month"
@@ -4626,6 +4640,8 @@ def performance_dashboard_page() -> str:
         "summary": {},
         "areas": [],
         "top_technicians": [],
+        "ps_by_category": [],
+        "technician_rows": [],
         "trends": [],
         "target_rate": target_rate,
     }

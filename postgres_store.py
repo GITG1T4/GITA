@@ -10441,6 +10441,55 @@ def fetch_performance_dashboard(
             tech_columns = [desc.name for desc in cur.description]
             top_technicians = [dict(zip(tech_columns, row)) for row in cur.fetchall()]
 
+            cur.execute(
+                sql.SQL(
+                    """
+                    select
+                        coalesce(nullif(trim(order_category), ''), 'TANPA KATEGORI') as category,
+                        coalesce(nullif(trim(product), ''), 'LAINNYA') as product,
+                        count(distinct canonical_order_id)::int as ps_count
+                    from {schema}.reporting_canonical_orders
+                    where final_status = 'COMPWORK'
+                      and ps_at::date between %s and %s
+                      and {business_filter}
+                    group by 1, 2
+                    order by ps_count desc, category, product
+                    """
+                ).format(schema=sql.Identifier(schema), business_filter=business_filter),
+                (start_date, end_date, *business_params),
+            )
+            category_columns = [desc.name for desc in cur.description]
+            ps_by_category = [dict(zip(category_columns, row)) for row in cur.fetchall()]
+
+            cur.execute(
+                sql.SQL(
+                    """
+                    select
+                        technician_nik,
+                        max(nullif(trim(technician_name), '')) as technician_name,
+                        max(nullif(trim(service_area), '')) as service_area,
+                        max(nullif(trim(sto), '')) as sto,
+                        count(distinct canonical_order_id)::int as ps_count,
+                        count(distinct ps_at::date)::int as active_days,
+                        count(distinct canonical_order_id) filter (where upper(order_category) like 'AO %%')::int as ao_count,
+                        count(distinct canonical_order_id) filter (where upper(order_category) like 'MO %%')::int as mo_count,
+                        count(distinct canonical_order_id) filter (where upper(order_category) like 'PDA %%')::int as pda_count,
+                        count(distinct canonical_order_id) filter (where upper(order_category) like 'SC %%')::int as sc_count
+                    from {schema}.reporting_canonical_orders
+                    where final_status = 'COMPWORK'
+                      and ps_at::date between %s and %s
+                      and nullif(trim(technician_nik), '') is not null
+                      and {business_filter}
+                    group by technician_nik
+                    order by ps_count desc, technician_name, technician_nik
+                    limit 200
+                    """
+                ).format(schema=sql.Identifier(schema), business_filter=business_filter),
+                (start_date, end_date, *business_params),
+            )
+            technician_columns = [desc.name for desc in cur.description]
+            technician_rows = [dict(zip(technician_columns, row)) for row in cur.fetchall()]
+
             trend_by_period: dict[datetime, dict[str, Any]] = {}
             for timestamp_column, status_condition, value_key in (
                 ("re_at", "", "re_count"),
@@ -10504,6 +10553,8 @@ def fetch_performance_dashboard(
         "summary": summary,
         "areas": area_rows,
         "top_technicians": top_technicians,
+        "ps_by_category": ps_by_category,
+        "technician_rows": technician_rows,
         "trends": trends,
         "start_date": start_date,
         "end_date": end_date,
