@@ -52,6 +52,7 @@ class PerformanceDashboardTests(unittest.TestCase):
         self.assertIn('data-sa=', template)
         self.assertIn('selectedSa', template)
         self.assertIn("filterProductivityTable", template)
+        self.assertNotIn("})();\n  const productivitySearch", template)
         self.assertIn('class:"value-label"', template)
         self.assertIn('toLocaleString("id-ID"', template)
 
