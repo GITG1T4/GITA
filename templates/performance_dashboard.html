@@ -47,6 +47,7 @@
   .category-bars{display:grid;gap:10px}.category-bar{display:grid;grid-template-columns:minmax(135px,.8fr) minmax(110px,1.1fr) auto;gap:9px;align-items:center;font-size:.82rem}.category-bar strong{font-size:.78rem}.category-bar span{color:var(--muted);font-size:.72rem}.category-track{height:10px;border-radius:99px;background:color-mix(in srgb,var(--line) 80%,transparent);overflow:hidden}.category-track i{display:block;width:var(--share);height:100%;border-radius:inherit;background:linear-gradient(90deg,var(--accent),#8b5cf6)}
   .category-callout{display:grid;place-items:center;min-height:190px;padding:20px;border:1px solid var(--line);border-radius:16px;background:linear-gradient(145deg,color-mix(in srgb,var(--accent) 8%,transparent),transparent)}.category-callout strong{font-size:2.6rem;color:var(--ok)}.category-callout span{color:var(--muted);text-align:center;font-size:.82rem}
   .productivity-table{margin-top:4px}.productivity-table td,.productivity-table th{text-align:center;white-space:nowrap}.productivity-table td:nth-child(2),.productivity-table th:nth-child(2){text-align:left}.technician-subtitle{display:block;margin-top:3px;color:var(--muted);font-size:.7rem}.category-pill{display:inline-flex;min-width:30px;justify-content:center;padding:3px 7px;border:1px solid var(--line);border-radius:999px;font-size:.74rem;font-weight:800}.category-pill.ao{color:#14b8a6;border-color:color-mix(in srgb,#14b8a6 50%,var(--line))}.category-pill.mo{color:#f59e0b;border-color:color-mix(in srgb,#f59e0b 50%,var(--line))}.category-pill.pda{color:#ec4899;border-color:color-mix(in srgb,#ec4899 50%,var(--line))}.category-pill.sc{color:#8b5cf6;border-color:color-mix(in srgb,#8b5cf6 50%,var(--line))}
+  .productivity-table-filter{display:grid;grid-template-columns:minmax(220px,1.25fr) minmax(150px,.7fr) minmax(150px,.7fr) auto;gap:9px;align-items:end;margin:14px 0}.productivity-table-filter label{display:grid;gap:5px;color:var(--muted);font-size:.72rem;font-weight:800}.productivity-table-filter input,.productivity-table-filter select{min-height:40px}.productivity-empty[hidden]{display:none}.productivity-empty{text-align:center;color:var(--muted);padding:18px}.productivity-table tr[hidden]{display:none}
   .performance-chart{min-width:0}.performance-chart-head{display:flex;justify-content:space-between;gap:12px;align-items:flex-start;flex-wrap:wrap}
   .performance-chart-head h3,.ranking-head h3{margin:2px 0 4px}.chart-legend{display:flex;gap:12px;flex-wrap:wrap;color:var(--muted);font-size:.72rem}
   .chart-legend span{display:inline-flex;align-items:center;gap:5px}.chart-legend i{width:9px;height:9px;border-radius:50%;background:var(--dot)}
@@ -64,8 +65,8 @@
   .metric-good{color:var(--ok)}.metric-bad{color:var(--danger)}.metric-warn{color:var(--warn)}
   .performance-footnote{display:flex;gap:10px;align-items:flex-start;color:var(--muted);font-size:.76rem}.performance-footnote strong{color:var(--ink)}
   @media(max-width:1200px){.performance-hero{align-items:flex-start;flex-direction:column}.performance-filter{width:100%}.performance-grid,.category-panel{grid-template-columns:1fr}}
-  @media(max-width:820px){.performance-kpis{grid-template-columns:1fr}.performance-filter{grid-template-columns:1fr 1fr}.performance-filter button{width:100%}}
-  @media(max-width:520px){.performance-filter{grid-template-columns:1fr}}
+  @media(max-width:820px){.performance-kpis{grid-template-columns:1fr}.performance-filter,.productivity-table-filter{grid-template-columns:1fr 1fr}.performance-filter button{width:100%}}
+  @media(max-width:520px){.performance-filter,.productivity-table-filter{grid-template-columns:1fr}}
 </style>
 
 <div class="performance-page">
@@ -216,12 +217,18 @@
       <div><div class="eyebrow">COMPWORK · Rincian teknisi</div><h3>Produktivitas PS per kategori</h3></div>
       <span class="pill">{{ dashboard.technician_rows|length }} teknisi</span>
     </div>
+    <div class="productivity-table-filter" aria-label="Filter tabel produktivitas teknisi">
+      <label>Cari teknisi atau NIK<input id="productivitySearch" type="search" placeholder="Nama atau NIK teknisi"></label>
+      <label>STO<select id="productivitySto"><option value="">Semua STO</option></select></label>
+      <label>Kategori PS<select id="productivityCategory"><option value="">Semua kategori</option><option value="ao">AO</option><option value="mo">MO</option><option value="pda">PDA</option><option value="sc">SC</option></select></label>
+      <button id="productivityReset" class="secondary-btn" type="button">Reset filter</button>
+    </div>
     <div class="table-wrap">
-      <table class="dense-table productivity-table">
+      <table class="dense-table productivity-table" id="productivityTable">
         <thead><tr><th>Rank</th><th>Teknisi</th><th>STO</th><th>AO</th><th>MO</th><th>PDA</th><th>SC</th><th>Total PS</th><th>Hari aktif</th><th>PS / hari</th></tr></thead>
         <tbody>
           {% for tech in dashboard.technician_rows %}
-          <tr>
+          <tr data-productivity-row data-search="{{ (tech.technician_name or '')|lower }} {{ tech.technician_nik|lower }}" data-sto="{{ tech.sto or '' }}" data-ao="{{ tech.ao_count or 0 }}" data-mo="{{ tech.mo_count or 0 }}" data-pda="{{ tech.pda_count or 0 }}" data-sc="{{ tech.sc_count or 0 }}">
             <td>{{ loop.index }}</td>
             <td><strong>{{ tech.technician_name or tech.technician_nik }}</strong><span class="technician-subtitle">NIK {{ tech.technician_nik }} · {{ tech.service_area or 'Belum mapping' }}</span></td>
             <td>{{ tech.sto or '-' }}</td>
@@ -236,6 +243,7 @@
           {% else %}<tr><td colspan="10">Belum ada COMPWORK dengan NIK teknisi pada rentang terpilih.</td></tr>{% endfor %}
         </tbody>
       </table>
+      <div id="productivityEmpty" class="productivity-empty" hidden>Tidak ada teknisi yang sesuai dengan filter tabel.</div>
     </div>
   </section>
 
@@ -272,6 +280,32 @@
       if (!container.contains(event.target)) container.removeAttribute('open');
     });
   });
+})();
+  const productivitySearch = document.getElementById('productivitySearch');
+  const productivitySto = document.getElementById('productivitySto');
+  const productivityCategory = document.getElementById('productivityCategory');
+  const productivityReset = document.getElementById('productivityReset');
+  const productivityRows = [...document.querySelectorAll('[data-productivity-row]')];
+  const productivityEmpty = document.getElementById('productivityEmpty');
+  if (productivitySearch && productivitySto && productivityCategory) {
+    [...new Set(productivityRows.map(row => row.dataset.sto).filter(Boolean))].sort().forEach(sto => {
+      const option = document.createElement('option'); option.value = sto; option.textContent = sto; productivitySto.append(option);
+    });
+    const filterProductivityTable = () => {
+      const search = productivitySearch.value.trim().toLowerCase();
+      const sto = productivitySto.value;
+      const category = productivityCategory.value;
+      let visible = 0;
+      productivityRows.forEach(row => {
+        const matches = (!search || row.dataset.search.includes(search)) && (!sto || row.dataset.sto === sto) && (!category || Number(row.dataset[category] || 0) > 0);
+        row.hidden = !matches;
+        if (matches) visible += 1;
+      });
+      if (productivityEmpty) productivityEmpty.hidden = visible !== 0;
+    };
+    [productivitySearch, productivitySto, productivityCategory].forEach(element => element.addEventListener('input', filterProductivityTable));
+    productivityReset?.addEventListener('click', () => { productivitySearch.value = ''; productivitySto.value = ''; productivityCategory.value = ''; filterProductivityTable(); productivitySearch.focus(); });
+  }
 })();
 </script>
 

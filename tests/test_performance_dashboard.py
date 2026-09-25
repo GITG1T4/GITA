@@ -45,6 +45,10 @@ class PerformanceDashboardTests(unittest.TestCase):
         self.assertIn('name="start_date"', template)
         self.assertIn("PS per kategori order", template)
         self.assertIn("Produktivitas PS per kategori", template)
+        self.assertIn('id="productivitySearch"', template)
+        self.assertIn('id="productivitySto"', template)
+        self.assertIn('id="productivityCategory"', template)
+        self.assertIn("filterProductivityTable", template)
         self.assertIn('class:"value-label"', template)
         self.assertIn('toLocaleString("id-ID"', template)
 
