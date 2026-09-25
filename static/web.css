@@ -143,6 +143,44 @@ body {
 :root[data-theme="light"] .dispatch-kpi small,
 :root[data-theme="light"] .dispatch-scope { color: #486581 !important; }
 
+/* Remaining page-specific panels.  Keep this group at the end of the global
+   theme layer because these templates carry compact dark-first inline CSS. */
+:root[data-theme="light"] .personnel-hierarchy-table .hierarchy-level-0,
+:root[data-theme="light"] .hierarchy-table .hierarchy-row,
+:root[data-theme="light"] .individual-table .hierarchy-row,
+:root[data-theme="light"] .branch-row { color: #102a43 !important; background: #dcecf3 !important; }
+:root[data-theme="light"] .personnel-hierarchy-table .hierarchy-level-1,
+:root[data-theme="light"] .subtotal-row { color: #102a43 !important; background: #e8f3f7 !important; }
+:root[data-theme="light"] .personnel-hierarchy-table .hierarchy-level-2,
+:root[data-theme="light"] .grand-row,
+:root[data-theme="light"] .category-row { color: #102a43 !important; background: #f1f7fa !important; }
+:root[data-theme="light"] .personnel-matrix-table .matrix-subhead th { color: #294e6b !important; background: #eef6f9 !important; }
+:root[data-theme="light"] .personnel-matrix-table .matrix-subhead th:nth-child(2),
+:root[data-theme="light"] .personnel-matrix-table .matrix-subhead th:nth-child(3) { color: #7a4b00 !important; }
+:root[data-theme="light"] .hierarchy-table .hierarchy-toggle,
+:root[data-theme="light"] .individual-table .hierarchy-toggle { color: #075d73 !important; }
+:root[data-theme="light"] .metric-link { color: #075d73 !important; }
+:root[data-theme="light"] .metric-zero { color: #627d98 !important; }
+:root[data-theme="light"] .metric-warn { color: #9a6700 !important; }
+:root[data-theme="light"] .metric-danger { color: #b42318 !important; }
+:root[data-theme="light"] .metric-done { color: #18794e !important; }
+:root[data-theme="light"] .order-kendala { color: #9b1c1c !important; background: #fff1f2 !important; }
+:root[data-theme="light"] .assign-dialog,
+:root[data-theme="light"] .wo-status-card,
+:root[data-theme="light"] .notify-choice,
+:root[data-theme="light"] .cat-box,
+:root[data-theme="light"] .ffg-kpi,
+:root[data-theme="light"] .ffg-monitor-interval,
+:root[data-theme="light"] .ffg-cycle-result,
+:root[data-theme="light"] .ffg-modal-card { color: #102a43 !important; background: #ffffff !important; }
+:root[data-theme="light"] .ffg-sa-row { color: #102a43 !important; background: #e4f4f7 !important; }
+:root[data-theme="light"] .ffg-cycle-track { background: #dce8ef !important; }
+:root[data-theme="light"] .ffg-modal { background: rgba(15, 42, 67, .36) !important; }
+:root[data-theme="light"] .performance-multi summary { color: #102a43 !important; background: #ffffff !important; }
+:root[data-theme="light"] .performance-multi-menu { color: #102a43 !important; background: #ffffff !important; border-color: rgba(38, 83, 116, .26) !important; }
+:root[data-theme="light"] .performance-multi-menu label { color: #102a43 !important; }
+:root[data-theme="light"] .performance-multi-menu label:hover { background: #e6f6f9 !important; }
+
 .theme-toggle { display: inline-flex; align-items: center; gap: 7px; min-height: 38px; padding: 8px 11px; color: var(--ink); font: inherit; font-size: .74rem; font-weight: 800; border: 1px solid var(--line); border-radius: 10px; background: var(--surface-strong); cursor: pointer; }
 .theme-toggle:hover { border-color: rgba(34, 211, 238, .62); color: var(--accent); }
 .theme-toggle-icon { display: grid; place-items: center; width: 18px; height: 18px; color: #f59e0b; font-size: 1rem; }
