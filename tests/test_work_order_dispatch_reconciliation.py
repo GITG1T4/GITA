@@ -62,6 +62,20 @@ class WorkOrderDispatchReconciliationTests(unittest.TestCase):
         self.assertIn('id="dispatchFilterForm"', template)
         self.assertIn("restoreDispatchFiltersFromUrl", template)
 
+    def test_work_order_action_and_return_keep_dispatch_filters(self):
+        dispatch_template = (Path(__file__).parents[1] / "templates" / "work_orders.html").read_text(encoding="utf-8")
+        detail_template = (Path(__file__).parents[1] / "templates" / "work_order_detail.html").read_text(encoding="utf-8")
+
+        self.assertIn("return_to=dispatch_return_to", dispatch_template)
+        self.assertIn('href="{{ dispatch_return_url }}"', detail_template)
+        self.assertEqual(detail_template.count('name="return_to"'), 3)
+        with web_app.app.test_request_context("/"):
+            self.assertEqual(
+                web_app._dispatch_return_url("/dispatch?sto2=KRI&start_date=2026-09-01"),
+                "/dispatch?sto2=KRI&start_date=2026-09-01",
+            )
+            self.assertEqual(web_app._dispatch_return_url("https://example.test/dispatch"), "/dispatch")
+
     def test_every_live_final_status_has_a_distinct_dispatch_color_class(self):
         live_statuses = (
             "ACTCOMP", "CANCLWORK", "COMPLETE", "COMPWORK", "CONTWORK",

@@ -6115,6 +6115,11 @@ def work_orders_page() -> str:
             "queue_total": total,
             "is_aligned": roadmap_saldo == total,
         },
+        dispatch_return_to=(
+            request.full_path[:-1]
+            if request.full_path.endswith("?")
+            else request.full_path
+        ),
         technicians=technicians,
         data_warnings=warnings,
         filters={
@@ -6156,6 +6161,26 @@ def work_orders_sync() -> Any:
     return redirect(url_for("work_orders_page"))
 
 
+def _dispatch_return_url(raw_return_to: Any) -> str:
+    """Keep only an internal Dispatch URL when navigating back from a WO."""
+    raw = str(raw_return_to or "").strip()
+    if not raw:
+        return url_for("work_orders_page")
+    parsed = urlsplit(raw)
+    dispatch_path = url_for("work_orders_page")
+    if parsed.scheme or parsed.netloc or parsed.path != dispatch_path:
+        return dispatch_path
+    return f"{dispatch_path}?{parsed.query}" if parsed.query else dispatch_path
+
+
+def _work_order_detail_url(work_order_id: int, return_to: Any = "") -> str:
+    return url_for(
+        "work_order_detail_page",
+        work_order_id=work_order_id,
+        return_to=_dispatch_return_url(return_to),
+    )
+
+
 @app.route("/work-orders/<int:work_order_id>")
 def work_order_detail_page(work_order_id: int) -> str:
     page = build_page_context(parse_selected_date(request.args.get("date")))
@@ -6170,6 +6195,7 @@ def work_order_detail_page(work_order_id: int) -> str:
         work_order=detail,
         technicians=technicians,
         release_assignment_csrf=session["release_assignment_csrf"],
+        dispatch_return_url=_dispatch_return_url(request.args.get("return_to")),
         data_warnings=[],
     )
 
@@ -6182,13 +6208,13 @@ def work_order_assign(work_order_id: int) -> Any:
     completeness = bot.evaluate_work_order_dispatch_completeness({}, detail)
     if not completeness["complete"]:
         flash("Assignment ditahan: data belum valid/lengkap — " + ", ".join(completeness["missing_fields"]), "error")
-        return redirect(url_for("work_order_detail_page", work_order_id=work_order_id))
+        return redirect(_work_order_detail_url(work_order_id, request.form.get("return_to", "")))
     main_technician_id = request.form.get("main_technician_id", "").strip()
     partner_technician_id = request.form.get("partner_technician_id", "").strip()
     notify_telegram = request.form.get("notify_telegram", "").strip() == "1"
     if not main_technician_id.isdigit():
         flash("Pilih teknisi utama terlebih dahulu.", "error")
-        return redirect(url_for("work_order_detail_page", work_order_id=work_order_id))
+        return redirect(_work_order_detail_url(work_order_id, request.form.get("return_to", "")))
     try:
         assignment = postgres_store.create_work_order_assignment(
             work_order_id,
@@ -6235,7 +6261,7 @@ def work_order_assign(work_order_id: int) -> Any:
         app.logger.exception("Assign work order gagal")
         flash(f"Assign WO gagal: {str(exc)[:300]}", "error")
         log_web_action("WORK_ORDER_ASSIGN", "ERROR", str(exc)[:500])
-    return redirect(url_for("work_order_detail_page", work_order_id=work_order_id))
+    return redirect(_work_order_detail_url(work_order_id, request.form.get("return_to", "")))
 
 
 def send_work_order_release_notification(assignment: dict[str, Any]) -> dict[str, Any]:
@@ -6280,7 +6306,7 @@ def work_order_release(work_order_id: int) -> Any:
     assignment_id = request.form.get("assignment_id", "")
     if not assignment_id.isdigit() or request.form.get("confirm_release") != "1":
         flash("Konfirmasi pelepasan assignment diperlukan.", "error")
-        return redirect(url_for("work_order_detail_page", work_order_id=work_order_id))
+        return redirect(_work_order_detail_url(work_order_id, request.form.get("return_to", "")))
     try:
         assignment = postgres_store.release_work_order_assignment(
             work_order_id, assignment_id=int(assignment_id),
@@ -6299,7 +6325,7 @@ def work_order_release(work_order_id: int) -> Any:
         if result["failed"] or not assignment.get("main_technician_chat_id") or (assignment.get("partner_technician_id") and not assignment.get("partner_technician_chat_id")):
             flash("Sebagian teknisi belum menerima notifikasi Telegram. Periksa chat ID/koneksi dan informasikan pelepasan kepada tim.", "warn")
         log_web_action("WORK_ORDER_RELEASE", "SUCCESS", f"work_order_id={work_order_id}; assignment_id={assignment_id}; notify={result}")
-    return redirect(url_for("work_order_detail_page", work_order_id=work_order_id))
+    return redirect(_work_order_detail_url(work_order_id, request.form.get("return_to", "")))
 
 
 @app.route("/work-orders/<int:work_order_id>/update", methods=["POST"])
@@ -6330,7 +6356,7 @@ def work_order_admin_update(work_order_id: int) -> Any:
         except Exception as exc:
             app.logger.exception("Update status real WO gagal")
             flash(f"Update status gagal: {str(exc)[:300]}", "error")
-    return redirect(url_for("work_order_detail_page", work_order_id=work_order_id))
+    return redirect(_work_order_detail_url(work_order_id, request.form.get("return_to", "")))
 
 
 @app.route("/ai", methods=["GET", "POST"])

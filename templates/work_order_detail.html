@@ -28,7 +28,7 @@
         <p>{{ work_order.customer_name or "Nama pelanggan belum tersedia" }} - {{ work_order.customer_address or "Alamat belum tersedia" }}</p>
         <span class="pill">Identitas: {{ work_order.identity_source or "KPRO" }}</span>
         <div class="action-row">
-            <a href="{{ url_for('work_orders_page') }}" class="ghost-btn">Kembali ke Antrean</a>
+            <a href="{{ dispatch_return_url }}" class="ghost-btn">Kembali ke Antrean</a>
             <a href="{{ url_for('kpro_analysis_page', detail_q=work_order.wonum) }}" class="ghost-btn">Lihat di KPRO</a>
         </div>
     </div>
@@ -85,6 +85,7 @@
     <article class="surface-card assignment-panel">
         <div class="section-heading"><h3>Assign Tim</h3><span class="pill">{{ assignment.status or "READY" }}</span></div>
         <form method="post" action="{{ url_for('work_order_assign', work_order_id=work_order.id) }}" class="stack-form">
+            <input type="hidden" name="return_to" value="{{ dispatch_return_url }}">
             <label>
                 <span>Teknisi Utama</span>
                 <select name="main_technician_id" required>
@@ -121,6 +122,7 @@
             <summary class="ghost-btn" style="color:#fca5a5;cursor:pointer">Lepas Assignment</summary>
             <form method="post" action="{{ url_for('work_order_release', work_order_id=work_order.id) }}" class="stack-form" style="margin-top:12px"
                   onsubmit="return confirm('Lepas teknisi utama dan partner? Tombol progres lama akan dinonaktifkan.');">
+                <input type="hidden" name="return_to" value="{{ dispatch_return_url }}">
                 <input type="hidden" name="assignment_id" value="{{ assignment.id }}">
                 <input type="hidden" name="csrf_token" value="{{ release_assignment_csrf }}">
                 <p class="support-copy">Kedua teknisi dilepas dan order kembali belum di-assign. Riwayat serta status BIMA/KPRO tetap tersimpan. Order selesai/PS tidak dapat dilepas.</p>
@@ -137,6 +139,7 @@
 <section class="surface-card">
     <div class="section-heading"><div><div class="eyebrow">Admin / Korlap Control</div><h3>Update Status Real Teknisi</h3></div><span class="pill">Final Status: {{ work_order.kpro_status or "-" }}</span></div>
     <form method="post" action="{{ url_for('work_order_admin_update', work_order_id=work_order.id) }}" class="stack-form">
+        <input type="hidden" name="return_to" value="{{ dispatch_return_url }}">
         <div class="progress-actions">
             {% for code, label in [('ACCEPTED','Diterima'),('OTW','OTW'),('ON_SITE','Tiba di Lokasi'),('AHR_DONE','DONE AHR'),('BLOCKED','Kendala'),('QUEUE','Antrian')] %}
             <label><input type="radio" name="status_code" value="{{ code }}" required><span>{{ label }}</span></label>
