@@ -8980,6 +8980,7 @@ def fetch_bima_kpro_reporting_details(
                 sql.SQL(
                     """
                     select canonical_order_id as order_no, work_order_no, sc_order, track_order,
+                           coalesce(wo.id, 0) as work_order_id,
                            coalesce(nullif(source_status,''), source) as source,
                            service_area, sto, area, final_status, transaction_type as transaction,
                            product, crm_order_type, order_prefix, order_category,
@@ -8994,17 +8995,26 @@ def fetch_bima_kpro_reporting_details(
                                 else 'H+++ DAN SETERUSNYA' end as manja,
                            greatest(0, %s - schedule_at::date) as overdue_days,
                            technician_name as technician, technician_nik, customer,
+                           coalesce(nullif(wo.customer_address, ''), '') as customer_address,
+                           coalesce(nullif(wo.odp, ''), '') as odp_name,
                            kendala, suberrorcode, technician_note as catatan_teknisi,
                            measurement, activity, engineer_memo, evidence,
                            array_to_string(data_conflicts, ', ') as data_conflicts,
                            count(*) over()::int as _total
-                    from {}.reporting_canonical_orders
+                    from {}.reporting_canonical_orders co
+                    left join lateral (
+                        select id, customer_address, odp
+                        from {}.work_orders wo
+                        where wo.order_key in (co.work_order_no, co.sc_order, co.canonical_order_id)
+                        order by case when wo.order_key = co.work_order_no then 0 else 1 end, wo.updated_at desc nulls last
+                        limit 1
+                    ) wo on true
                     where {}
                     order by {} {} nulls last
                     limit %s offset %s
                     """
                 ).format(
-                    sql.Identifier(schema),
+                    sql.Identifier(schema), sql.Identifier(schema),
                     where_sql,
                     sql.Identifier(sort_column),
                     direction,

@@ -76,6 +76,19 @@ class WorkOrderDispatchReconciliationTests(unittest.TestCase):
             )
             self.assertEqual(web_app._dispatch_return_url("https://example.test/dispatch"), "/dispatch")
 
+    def test_bima_kpro_saldo_popup_supports_assignment_and_location_fields(self):
+        template = (Path(__file__).parents[1] / "templates" / "bima_kpro_report.html").read_text(encoding="utf-8")
+        detail_source = inspect.getsource(postgres_store.fetch_bima_kpro_reporting_details)
+        api_source = inspect.getsource(web_app.bima_kpro_report_assign_api)
+
+        self.assertIn('id="popupAssignDialog"', template)
+        self.assertIn('data-column="address"', template)
+        self.assertIn('data-column="odp"', template)
+        self.assertIn("popup-assign-trigger", template)
+        self.assertIn("customer_address", detail_source)
+        self.assertIn("odp_name", detail_source)
+        self.assertIn("send_work_order_assignment_group_notification", api_source)
+
     def test_every_live_final_status_has_a_distinct_dispatch_color_class(self):
         live_statuses = (
             "ACTCOMP", "CANCLWORK", "COMPLETE", "COMPWORK", "CONTWORK",

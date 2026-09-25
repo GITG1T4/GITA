@@ -4498,6 +4498,7 @@ def _build_bima_kpro_report_from_args() -> tuple[dict[str, Any], dict[str, Any],
 @app.route("/bima-kpro-report")
 def bima_kpro_report_page() -> str:
     report, page, data_warnings, bima_count, kpro_count = _build_bima_kpro_report_from_args()
+    technicians = postgres_store.fetch_active_technicians() if postgres_store else []
     reporting_periods = postgres_store.list_reporting_periods() if postgres_store else []
     latest_runs = postgres_store.fetch_latest_integration_runs() if postgres_store else {}
     successful_runs = postgres_store.fetch_integration_runs(status="SUCCESS", limit=200) if postgres_store else []
@@ -4562,6 +4563,7 @@ def bima_kpro_report_page() -> str:
         "bima_kpro_report.html",
         **page,
         report=report,
+        technicians=technicians,
         data_warnings=data_warnings,
         bima_count=bima_count,
         kpro_count=kpro_count,
@@ -5373,6 +5375,56 @@ def bima_kpro_report_details_api():
             "facets": facets,
         }
     )
+
+
+@app.route("/api/bima-kpro-report/work-orders/<int:work_order_id>/assign", methods=["POST"])
+def bima_kpro_report_assign_api(work_order_id: int):
+    """Assign an eligible SALDO order from the BIMA+KPRO detail popup."""
+    if postgres_store is None or not postgres_store.is_write_enabled():
+        return jsonify({"ok": False, "error": "Database belum siap untuk assignment."}), 503
+    detail = postgres_store.get_work_order_detail(work_order_id)
+    if not detail:
+        return jsonify({"ok": False, "error": "Order tidak ditemukan."}), 404
+    completeness = bot.evaluate_work_order_dispatch_completeness({}, detail)
+    if not completeness["complete"]:
+        return jsonify({"ok": False, "error": "Assignment ditahan: " + ", ".join(completeness["missing_fields"])}), 400
+    main_technician_id = str(request.form.get("main_technician_id") or "").strip()
+    partner_technician_id = str(request.form.get("partner_technician_id") or "").strip()
+    if not main_technician_id.isdigit():
+        return jsonify({"ok": False, "error": "Pilih teknisi utama terlebih dahulu."}), 400
+    try:
+        assignment = postgres_store.create_work_order_assignment(
+            work_order_id,
+            main_technician_id=int(main_technician_id),
+            partner_technician_id=int(partner_technician_id) if partner_technician_id.isdigit() else None,
+            assigned_by=WEB_APPROVAL_ACTOR,
+            priority=request.form.get("priority", "NORMAL"),
+            target_date=request.form.get("target_date", ""),
+            note=request.form.get("note", ""),
+        )
+        notify_telegram = str(request.form.get("notify_telegram") or "") == "1"
+        notify_result = (
+            send_work_order_assignment_notification(int(assignment["id"])) if notify_telegram
+            else {"sent": 0, "skipped": True}
+        )
+        group_result = send_work_order_assignment_group_notification(assignment)
+        log_web_action(
+            "BIMA_KPRO_POPUP_ASSIGN", "SUCCESS",
+            f"work_order_id={work_order_id}; assignment_id={assignment['id']}; "
+            f"notify_telegram={int(notify_telegram)}; sent={notify_result.get('sent', 0)}; "
+            f"group_sent={int(bool(group_result.get('sent')))}",
+        )
+        return jsonify({
+            "ok": True,
+            "assignment_id": assignment["id"],
+            "telegram_sent": int(notify_result.get("sent", 0)),
+            "group_sent": bool(group_result.get("sent")),
+            "group_detail": group_result.get("detail", ""),
+        })
+    except Exception as exc:
+        app.logger.exception("Assignment dari popup BIMA+KPRO gagal")
+        log_web_action("BIMA_KPRO_POPUP_ASSIGN", "ERROR", f"work_order_id={work_order_id}; {str(exc)[:400]}")
+        return jsonify({"ok": False, "error": str(exc)[:300]}), 400
 
 
 @app.route("/bima-kpro-report/details.xlsx")

@@ -431,20 +431,20 @@
         <div class="detail-modal-head"><div><div class="eyebrow">Detail order</div><h3 id="detailModalTitle">Detail</h3></div><div class="report-filter-actions"><a class="primary-btn" id="detailExcelLink" href="#">Download Excel</a><button type="button" class="ghost-btn detail-close" id="detailCloseButton">Tutup</button></div></div>
         <div class="detail-modal-tools"><label>Baris <select id="detailPerPage"><option>10</option><option>25</option><option>50</option><option>100</option></select></label><span class="pill" id="detailTotal">Siap</span><input class="detail-modal-search" id="detailSearch" type="search" placeholder="Cari nomor order, STO, status, teknisi...">
             <details class="column-picker" id="detailColumnPicker"><summary>Tampilkan Kolom</summary><div class="column-picker-menu">
-                {% set detail_columns = [('order','Order ID',true),('source','Sumber',true),('service_area','Service Area',true),('sto','STO',true),('area','Area',false),('status','Final Status',true),('crm','CRM Order Type',false),('created','Tanggal',true),('modified','Date Modified',false),('schedule','Booking/MANJA',false),('manja','MANJA',true),('age','Umur',false),('technician','Teknisi',true),('customer','Pelanggan',true),('measurement','Measurement',false),('activity','Aktivitas',false),('kendala','Kendala',true),('suberror','SUBERRORCODE',false),('memo','Engineer Memo',false),('note','Catatan Teknisi',false),('evidence','Evidence',false),('conflicts','Perbedaan Data',false)] %}
+                {% set detail_columns = [('order','Order ID',true),('source','Sumber',true),('service_area','Service Area',true),('sto','STO',true),('area','Area',false),('address','Alamat',true),('odp','ODP_NAME',true),('status','Final Status',true),('crm','CRM Order Type',false),('created','Tanggal',true),('modified','Date Modified',false),('schedule','Booking/MANJA',false),('manja','MANJA',true),('age','Umur',false),('technician','Teknisi',true),('customer','Pelanggan',true),('measurement','Measurement',false),('activity','Aktivitas',false),('kendala','Kendala',true),('suberror','SUBERRORCODE',false),('memo','Engineer Memo',false),('note','Catatan Teknisi',false),('evidence','Evidence',false),('conflicts','Perbedaan Data',false),('action','Aksi',true)] %}
                 {% for key,label,visible in detail_columns %}<label><input type="checkbox" data-column-key="{{ key }}" {% if visible %}checked{% endif %}>{{ label }}</label>{% endfor %}
             </div></details>
         </div>
         <div class="detail-modal-body">
             <table class="detail-order-table dense-table">
                 <thead>
-                    <tr><th data-column="order" data-sort="order_no">Canonical Order ID</th><th data-column="source" data-sort="source">Sumber</th><th data-column="service_area" data-sort="service_area">Service Area</th><th data-column="sto" data-sort="sto">STO2</th><th data-column="area" data-sort="area">Area</th><th data-column="status" data-sort="final_status">Final Status</th><th data-column="crm" data-sort="crm_order_type">CRM Order Type</th><th data-column="created" data-sort="date_created">Date Created</th><th data-column="modified" data-sort="date_modified">Date Modified</th><th data-column="schedule" data-sort="schedule_date">TGL_MANJA / Booking</th><th data-column="manja" data-sort="manja">MANJA</th><th data-column="age">Umur</th><th data-column="technician">Teknisi</th><th data-column="customer">Pelanggan</th><th data-column="measurement">Measurement</th><th data-column="activity">Description / Aktivitas</th><th data-column="kendala">Error / Kendala</th><th data-column="suberror">SUBERRORCODE</th><th data-column="memo">Engineer Memo</th><th data-column="note">CATATAN_TEKNISI</th><th data-column="evidence">Evidence</th><th data-column="conflicts" data-sort="data_conflicts">Perbedaan Data</th></tr>
+                    <tr><th data-column="order" data-sort="order_no">Canonical Order ID</th><th data-column="source" data-sort="source">Sumber</th><th data-column="service_area" data-sort="service_area">Service Area</th><th data-column="sto" data-sort="sto">STO2</th><th data-column="area" data-sort="area">Area</th><th data-column="address">Alamat</th><th data-column="odp">ODP_NAME</th><th data-column="status" data-sort="final_status">Final Status</th><th data-column="crm" data-sort="crm_order_type">CRM Order Type</th><th data-column="created" data-sort="date_created">Date Created</th><th data-column="modified" data-sort="date_modified">Date Modified</th><th data-column="schedule" data-sort="schedule_date">TGL_MANJA / Booking</th><th data-column="manja" data-sort="manja">MANJA</th><th data-column="age">Umur</th><th data-column="technician">Teknisi</th><th data-column="customer">Pelanggan</th><th data-column="measurement">Measurement</th><th data-column="activity">Description / Aktivitas</th><th data-column="kendala">Error / Kendala</th><th data-column="suberror">SUBERRORCODE</th><th data-column="memo">Engineer Memo</th><th data-column="note">CATATAN_TEKNISI</th><th data-column="evidence">Evidence</th><th data-column="conflicts" data-sort="data_conflicts">Perbedaan Data</th><th data-column="action">Aksi</th></tr>
                     <tr class="detail-filter-row">
                         <th data-column="order"><input class="detail-column-filter" data-filter="order_no" placeholder="Filter order"></th>
                         <th data-column="source"><select class="detail-column-filter" data-filter="source"><option value="">Semua</option></select></th>
                         <th data-column="service_area"><select class="detail-column-filter" data-filter="service_area"><option value="">Semua</option></select></th>
                         <th data-column="sto"><select class="detail-column-filter" data-filter="sto"><option value="">Semua</option></select></th>
-                        <th data-column="area"><input class="detail-column-filter" data-filter="area" placeholder="Area"></th>
+                        <th data-column="area"><input class="detail-column-filter" data-filter="area" placeholder="Area"></th><th data-column="address"></th><th data-column="odp"></th>
                         <th data-column="status"><select class="detail-column-filter" data-filter="final_status"><option value="">Semua</option></select></th>
                         <th data-column="crm"><select class="detail-column-filter" data-filter="crm_order_type"><option value="">Semua</option></select></th>
                         <th data-column="created"><input class="detail-column-filter" data-filter="date_created" placeholder="Tanggal/jam"></th>
@@ -461,7 +461,7 @@
                         <th data-column="memo"><input class="detail-column-filter" data-filter="engineer_memo" placeholder="Engineer memo"></th>
                         <th data-column="note"><input class="detail-column-filter" data-filter="catatan_teknisi" placeholder="Catatan"></th>
                         <th data-column="evidence"><input class="detail-column-filter" data-filter="evidence" placeholder="Evidence"></th>
-                        <th data-column="conflicts"><input class="detail-column-filter" data-filter="data_conflicts" placeholder="Kolom berbeda"></th>
+                        <th data-column="conflicts"><input class="detail-column-filter" data-filter="data_conflicts" placeholder="Kolom berbeda"></th><th data-column="action"></th>
                     </tr>
                 </thead>
                 <tbody id="detailTableBody"></tbody>
@@ -469,6 +469,19 @@
             <div class="detail-empty" id="detailEmpty" hidden>Tidak ada order pada filter ini.</div>
         </div>
         <div class="detail-modal-foot"><button type="button" class="ghost-btn detail-close" id="detailPrev">Sebelumnya</button><span id="detailPageInfo">Halaman 1 / 1</span><button type="button" class="ghost-btn detail-close" id="detailNext">Berikutnya</button></div>
+    </dialog>
+    <dialog class="report-detail-dialog" id="popupAssignDialog">
+        <div class="detail-modal-head"><div><div class="eyebrow">Dispatch Control</div><h3>Assign Teknisi</h3></div><button type="button" class="ghost-btn" id="popupAssignClose">Tutup</button></div>
+        <form class="stack-form detail-modal-body" id="popupAssignForm">
+            <div class="period-result" id="popupAssignOrder">-</div>
+            <label><span>Teknisi Utama</span><select name="main_technician_id" required><option value="">Pilih teknisi</option>{% for tech in technicians %}<option value="{{ tech.id }}">{{ tech.full_name }}{% if tech.nik %} · {{ tech.nik }}{% endif %}{% if tech.sto %} · STO {{ tech.sto }}{% endif %}</option>{% endfor %}</select></label>
+            <label><span>Teknisi Pendamping</span><select name="partner_technician_id"><option value="">Solo</option>{% for tech in technicians %}<option value="{{ tech.id }}">{{ tech.full_name }}{% if tech.nik %} · {{ tech.nik }}{% endif %}</option>{% endfor %}</select></label>
+            <label><span>Prioritas</span><select name="priority"><option>NORMAL</option><option>HIGH</option><option>URGENT</option></select></label>
+            <label><span>Target</span><input name="target_date" type="date" value="{{ report.date.isoformat() }}"></label>
+            <label><span>Catatan Korlap / Admin</span><textarea name="note" rows="3" placeholder="Akses lokasi, koordinasi, material"></textarea></label>
+            <label class="notify-choice"><span class="notify-copy"><strong>Kirim ke Telegram teknisi</strong><small>ON · Teknisi menerima order dan tombol progres.</small></span><span class="notify-switch"><input name="notify_telegram" value="1" type="checkbox" checked><span class="notify-slider"></span></span></label>
+            <div class="report-filter-actions"><button class="primary-btn" type="submit" id="popupAssignSubmit">Assign &amp; Kirim Telegram</button><span class="source-note" id="popupAssignResult"></span></div>
+        </form>
     </dialog>
 </div>
 
@@ -560,6 +573,12 @@
     const pageInfo = document.getElementById('detailPageInfo');
     const excel = document.getElementById('detailExcelLink');
     const columnPicker = document.getElementById('detailColumnPicker');
+    const popupAssignDialog = document.getElementById('popupAssignDialog');
+    const popupAssignForm = document.getElementById('popupAssignForm');
+    const popupAssignOrder = document.getElementById('popupAssignOrder');
+    const popupAssignResult = document.getElementById('popupAssignResult');
+    const popupAssignEndpoint = {{ url_for('bima_kpro_report_assign_api', work_order_id=0)|tojson }};
+    let popupAssignWorkOrderId = 0;
     const state = { metric: 'RE_HI', serviceArea: '', sto: '', area: '', manja: '', rePeriod: '', technicianNik: '', page: 1, pageCount: 1, sort: 'date_created', order: 'desc' };
     const apiUrl = {{ url_for('bima_kpro_report_details_api')|tojson }};
     const excelUrl = {{ url_for('bima_kpro_report_details_excel')|tojson }};
@@ -599,7 +618,7 @@
 
     async function loadRows() {
         total.textContent = 'Memuat data…';
-        body.innerHTML = '<tr><td colspan="22">⏳ Memuat detail order dari PostgreSQL…</td></tr>';
+        body.innerHTML = '<tr><td colspan="25">⏳ Memuat detail order dari PostgreSQL…</td></tr>';
         applyColumnVisibility();
         empty.hidden = true;
         const response = await fetch(`${apiUrl}?${params()}`, {headers:{'Accept':'application/json'}});
@@ -620,13 +639,13 @@
         });
         body.innerHTML = data.rows.map(row => `<tr>
             <td data-column="order" title="${esc(row.sc_order || row.track_order)}"><strong>${esc(row.order_no || '-')}</strong><br><small>WONUM: ${esc(row.work_order_no || '-')}</small></td>
-            <td data-column="source">${esc(row.source)}</td><td data-column="service_area">${esc(row.service_area)}</td><td data-column="sto">${esc(row.sto)}</td><td data-column="area">${esc(row.area || '-')}</td><td data-column="status"><span class="status-chip">${esc(row.final_status)}</span></td><td data-column="crm">${esc(row.crm_order_type || '-')}</td>
+            <td data-column="source">${esc(row.source)}</td><td data-column="service_area">${esc(row.service_area)}</td><td data-column="sto">${esc(row.sto)}</td><td data-column="area">${esc(row.area || '-')}</td><td data-column="address" title="${esc(row.customer_address)}">${esc(row.customer_address || '-')}</td><td data-column="odp">${esc(row.odp_name || '-')}</td><td data-column="status"><span class="status-chip">${esc(row.final_status)}</span></td><td data-column="crm">${esc(row.crm_order_type || '-')}</td>
             <td data-column="created">${esc(row.date_created)}</td><td data-column="modified">${esc(row.date_modified)}</td><td data-column="schedule">${esc(row.schedule_date)}</td><td data-column="manja">${esc(row.manja)}</td><td data-column="age">${esc(row.overdue_days || 0)} hari</td>
             <td data-column="technician" title="${esc(row.technician)}">${esc(row.technician || '-')}</td><td data-column="customer" title="${esc(row.customer)}">${esc(row.customer || '-')}</td>
             <td data-column="measurement" title="${esc(row.measurement)}">${esc(row.measurement || '-')}</td><td data-column="activity" title="${esc(row.activity)}">${esc(row.activity || '-')}</td>
             <td data-column="kendala" title="${esc(row.kendala)}">${esc(row.kendala || '-')}</td><td data-column="suberror" title="${esc(row.suberrorcode)}">${esc(row.suberrorcode || '-')}</td>
             <td data-column="memo" title="${esc(row.engineer_memo)}">${esc(row.engineer_memo || '-')}</td><td data-column="note" title="${esc(row.catatan_teknisi)}">${esc(row.catatan_teknisi || '-')}</td>
-            <td data-column="evidence" title="${esc(row.evidence)}">${row.evidence ? `<span class="status-chip">Lihat evidence</span>` : '-'}</td><td data-column="conflicts" title="${esc(row.data_conflicts)}">${esc(row.data_conflicts || '-')}</td>
+            <td data-column="evidence" title="${esc(row.evidence)}">${row.evidence ? `<span class="status-chip">Lihat evidence</span>` : '-'}</td><td data-column="conflicts" title="${esc(row.data_conflicts)}">${esc(row.data_conflicts || '-')}</td><td data-column="action">${state.metric.startsWith('SALDO_WO') && row.work_order_id && row.final_status === 'STARTWORK' ? `<button type="button" class="ghost-btn popup-assign-trigger" data-work-order-id="${esc(row.work_order_id)}" data-order="${esc(row.order_no || row.work_order_no)}" data-sto="${esc(row.sto)}" data-customer="${esc(row.customer)}" data-manja="${esc(row.schedule_date)}" data-address="${esc(row.customer_address)}" data-odp="${esc(row.odp_name)}">Assign</button>` : '-'}</td>
         </tr>`).join('');
         applyColumnVisibility();
         empty.hidden = data.rows.length !== 0;
@@ -645,7 +664,7 @@
         dialog.querySelectorAll('[data-filter]').forEach(control => { control.value = ''; });
         title.textContent = `${trigger.dataset.title || 'Detail Order'} — {{ report.date.isoformat() }}`;
         dialog.showModal();
-        try { await loadRows(); } catch (error) { total.textContent = 'Gagal memuat'; body.innerHTML = `<tr><td colspan="22">Gagal memuat detail: ${esc(error.message)}</td></tr>`; applyColumnVisibility(); }
+        try { await loadRows(); } catch (error) { total.textContent = 'Gagal memuat'; body.innerHTML = `<tr><td colspan="25">Gagal memuat detail: ${esc(error.message)}</td></tr>`; applyColumnVisibility(); }
     }
 
     document.addEventListener('click', event => {
@@ -670,6 +689,33 @@
         document.querySelectorAll('.report-tree-row').forEach(row => row.classList.toggle('branch-hidden', expanded));
     }));
     document.getElementById('detailCloseButton').addEventListener('click', () => dialog.close());
+    document.getElementById('popupAssignClose').addEventListener('click', () => popupAssignDialog.close());
+    body.addEventListener('click', event => {
+        const button = event.target.closest('.popup-assign-trigger');
+        if (!button) return;
+        popupAssignWorkOrderId = Number(button.dataset.workOrderId || 0);
+        popupAssignResult.textContent = '';
+        popupAssignForm.reset();
+        popupAssignForm.querySelector('[name="target_date"]').value = {{ report.date.isoformat()|tojson }};
+        popupAssignForm.querySelector('[name="notify_telegram"]').checked = true;
+        popupAssignOrder.innerHTML = `<strong>${esc(button.dataset.order || '-')}</strong><br>STO: ${esc(button.dataset.sto || '-')} · Pelanggan: ${esc(button.dataset.customer || '-')}<br>MANJA: ${esc(button.dataset.manja || '-')}<br>Alamat: ${esc(button.dataset.address || '-')}<br>ODP_NAME: ${esc(button.dataset.odp || '-')}`;
+        popupAssignDialog.showModal();
+    });
+    popupAssignForm.addEventListener('submit', async event => {
+        event.preventDefault();
+        if (!popupAssignWorkOrderId) return;
+        const submit = document.getElementById('popupAssignSubmit');
+        submit.disabled = true; popupAssignResult.textContent = 'Menyimpan assignment…';
+        try {
+            const response = await fetch(popupAssignEndpoint.replace('/0/assign', `/${popupAssignWorkOrderId}/assign`), {method:'POST', body:new FormData(popupAssignForm)});
+            const data = await response.json();
+            if (!response.ok || !data.ok) throw new Error(data.error || `HTTP ${response.status}`);
+            popupAssignResult.textContent = `Tersimpan. Telegram: ${data.telegram_sent || 0}; grup: ${data.group_sent ? data.group_detail : 'belum terkirim'}.`;
+            await loadRows();
+            setTimeout(() => popupAssignDialog.close(), 900);
+        } catch (error) { popupAssignResult.textContent = `Gagal: ${error.message}`; }
+        finally { submit.disabled = false; }
+    });
     document.getElementById('detailPrev').addEventListener('click', () => { if (state.page > 1) { state.page--; loadRows(); } });
     document.getElementById('detailNext').addEventListener('click', () => { if (state.page < state.pageCount) { state.page++; loadRows(); } });
     perPage.addEventListener('change', () => { state.page = 1; loadRows(); });
