@@ -872,6 +872,7 @@ def build_bima_kpro_report(
     product: str | list[str] = "INDIHOME",
     crm_order_type: str | list[str] = "ALL",
     order_category: str | list[str] = "ALL",
+    kpi_scope: str = "BRANCH PALANGKARAYA",
 ) -> dict[str, Any]:
     if isinstance(report_date, datetime):
         target = report_date.date()
@@ -1034,6 +1035,22 @@ def build_bima_kpro_report(
         for rec in filtered
         if rec["status"] in POTENSI_STATUS_MAP and _date_matches(rec.get("status_at"), target)
     ]
+
+    # Cakupan ini hanya untuk kartu KPI. Tabel laporan tetap menjadi rincian
+    # Branch agar operator dapat membandingkan kedua SA pada halaman yang sama.
+    requested_kpi_scope = _norm_text(kpi_scope)
+    kpi_scope_service_area = requested_kpi_scope if requested_kpi_scope in {"SA PALANGKARAYA", "SA MUARA TEWEH"} else ""
+    kpi_scope_label = kpi_scope_service_area or "BRANCH PALANGKARAYA"
+
+    def kpi_records(records: list[dict[str, Any]]) -> list[dict[str, Any]]:
+        if not kpi_scope_service_area:
+            return records
+        return [rec for rec in records if rec.get("service_area") == kpi_scope_service_area]
+
+    kpi_re_records = kpi_records(re_records)
+    kpi_ps_records = kpi_records(ps_records)
+    kpi_issue_records = kpi_records(issue_records)
+    kpi_potential_records = kpi_records(potential_records)
 
     progress_map: dict[tuple[str, str], dict[str, Any]] = {}
     for sto in STO_ORDER:
@@ -1255,7 +1272,7 @@ def build_bima_kpro_report(
     productivity_full = Counter()
     productivity_shared = Counter()
     productivity_names: dict[str, str] = {}
-    for rec in ps_records:
+    for rec in kpi_ps_records:
         technician_nik = str(rec.get("technician_nik") or "").strip()
         if not technician_nik:
             continue
@@ -1273,10 +1290,10 @@ def build_bima_kpro_report(
         for nik, count in productivity_full.most_common(20)
     ]
     dashboard = _build_dashboard_view(
-        re_records,
-        ps_records,
-        issue_records,
-        potential_records,
+        kpi_re_records,
+        kpi_ps_records,
+        kpi_issue_records,
+        kpi_potential_records,
         target=target,
         target_rate=target_rate,
     )
@@ -1355,7 +1372,8 @@ def build_bima_kpro_report(
             "manja_hi": sum(row["manja_hi"] for row in rows),
             "total": sum(row["total"] for row in rows),
         })
-    top_saldo_sto = saldo_by_sto.most_common(3)
+    kpi_saldo_wo_records = kpi_records(saldo_wo_records)
+    top_saldo_sto = Counter(rec.get("sto") or "UNKNOWN" for rec in kpi_saldo_wo_records).most_common(3)
     saldo_unmapped = sum(not str(rec.get("mapping_status") or "").startswith("TERMAPPING") for rec in saldo_wo_records)
     top_productivity = productivity_rows[:3]
     top_productivity_card = {
@@ -1384,7 +1402,7 @@ def build_bima_kpro_report(
     dashboard["cards"].append(
         {
             "title": "SALDO WO",
-            "value": len(saldo_wo_records),
+            "value": len(kpi_saldo_wo_records),
             "accent": "cyan",
             "subtitle": "STARTWORK · mengikuti filter aktif · lintas tanggal",
             "percent": 0.0,
@@ -1399,6 +1417,8 @@ def build_bima_kpro_report(
     return {
         "date": target,
         "target_rate": target_rate,
+        "kpi_scope": kpi_scope_label,
+        "kpi_scope_service_area": kpi_scope_service_area,
         "transaction": sorted(_filter_values(transaction)),
         "product": sorted(_filter_values(product)),
         "product_options": product_options,

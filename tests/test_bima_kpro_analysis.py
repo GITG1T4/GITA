@@ -748,6 +748,21 @@ class DailyReportTests(unittest.TestCase):
         self.assertEqual(len(details), 1)
         self.assertTrue(details[0]["source"].startswith("KPRO"))
 
+    def test_kpi_scope_only_changes_cards_and_keeps_branch_detail_rows(self):
+        rows = [
+            _row(WONUM="WO-PLK", SCORDERNO="X-AO-PLK_1", CRMORDERTYPE="CREATE", FINAL_STATUS="COMPWORK", PRODUCT="INDIHOME", STO="PLK", DATECREATED="15/07/2026", STATUSDATE="15/07/2026", NIK="PLK-1", TEKNISI="TEKNISI PLK"),
+            _row(WONUM="WO-MTW", SCORDERNO="X-AO-MTW_1", CRMORDERTYPE="CREATE", FINAL_STATUS="COMPWORK", PRODUCT="INDIHOME", STO="MTW", DATECREATED="15/07/2026", STATUSDATE="15/07/2026", NIK="MTW-1", TEKNISI="TEKNISI MTW"),
+            _row(WONUM="WO-SALDO-PLK", SCORDERNO="X-AO-SALDO-PLK_1", CRMORDERTYPE="CREATE", FINAL_STATUS="STARTWORK", PRODUCT="INDIHOME", STO="PLK", DATECREATED="15/07/2026"),
+            _row(WONUM="WO-SALDO-MTW", SCORDERNO="X-AO-SALDO-MTW_1", CRMORDERTYPE="CREATE", FINAL_STATUS="STARTWORK", PRODUCT="INDIHOME", STO="MTW", DATECREATED="15/07/2026"),
+        ]
+        report = build_bima_kpro_report([], rows, report_date="15/07/2026", kpi_scope="SA PALANGKARAYA")
+        cards = {card["title"]: card for card in report["dashboard_cards"]}
+
+        self.assertEqual(report["kpi_scope"], "SA PALANGKARAYA")
+        self.assertEqual(cards["PS HI"]["value"], 1)
+        self.assertEqual(cards["SALDO WO"]["value"], 1)
+        self.assertEqual(len(report["detail_records"]), 4)
+
     def test_manja_card_is_replaced_by_top_three_productivity_and_saldo_keeps_top_sto(self):
         kpro = [
             _row(WONUM=f"WO-{index}", SCORDERNO=f"X-AO-{index}_{index}", CRMORDERTYPE="CREATE", FINAL_STATUS="STARTWORK", PRODUCT="INDIHOME", STO=sto, DATECREATED="01/01/2026")

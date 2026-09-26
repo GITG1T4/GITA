@@ -196,6 +196,7 @@
         {{ multi_select('product', 'Produk', report.product_options, report.product) }}
         {{ multi_select('order_category', 'Kategori Order', report.order_category_options, report.order_category) }}
         {{ multi_select('crm_order_type', 'CRM Order Type', report.crm_order_type_options, report.crm_order_type) }}
+        <label><span class="filter-label">Cakupan KPI</span><select name="kpi_scope"><option value="BRANCH PALANGKARAYA" {% if report.kpi_scope == 'BRANCH PALANGKARAYA' %}selected{% endif %}>Branch Palangkaraya</option><option value="SA PALANGKARAYA" {% if report.kpi_scope == 'SA PALANGKARAYA' %}selected{% endif %}>SA Palangkaraya</option><option value="SA MUARA TEWEH" {% if report.kpi_scope == 'SA MUARA TEWEH' %}selected{% endif %}>SA Muara Teweh</option></select></label>
         <label><span class="filter-label">Target minimal</span><select name="target_rate"><option value="85" {% if report.target_rate == 0.85 %}selected{% endif %}>85%</option><option value="80" {% if report.target_rate == 0.8 %}selected{% endif %}>80%</option><option value="90" {% if report.target_rate == 0.9 %}selected{% endif %}>90%</option><option value="100" {% if report.target_rate == 1 %}selected{% endif %}>100%</option></select></label>
         <div class="report-filter-actions"><button class="primary-btn" type="submit">Terapkan</button><a class="ghost-btn" href="{{ url_for('bima_kpro_report_page') }}">Reset</a></div>
     </form>
@@ -232,7 +233,9 @@
       </div></div>
     </details>
 
-    <section class="card-grid report-kpis" id="kpiSection" style="margin-top:20px">
+    <section id="kpiSection" style="margin-top:20px">
+        <div class="section-heading"><div><div class="eyebrow">Ringkasan operasional</div><h3>KPI · {{ report.kpi_scope }}</h3></div><span class="pill">Cakupan kartu KPI</span></div>
+        <div class="card-grid report-kpis">
         {% set metric_map = {'RE HI':'RE_HI', 'TOP 3 PRODUKTIVITAS TEKNISI':'TECHNICIAN_PRODUCTIVITY', 'WFM KENDALA':'WFM', 'POTENSI':'POTENSI', 'PS HI':'PS_HI', 'ESTIMASI':'ESTIMASI', 'PS/RE':'PS_RE', 'SALDO WO':'SALDO_WO'} %}
         {% for card in report.dashboard_cards %}
             {% set clickable = card.value and metric_map.get(card.title) %}
@@ -244,13 +247,14 @@
                 {% elif card.title == 'PS/RE' %}metric-attention
                 {% elif card.title == 'ESTIMASI' %}metric-predict
                 {% elif card.title == 'SALDO WO' %}metric-attention
-                {% endif %}"{% if clickable %} role="button" tabindex="0" data-metric="{{ metric_map[card.title] }}" data-title="Detail {{ card.title }}"{% endif %}>
+                {% endif %}"{% if clickable %} role="button" tabindex="0" data-metric="{{ metric_map[card.title] }}" data-title="Detail {{ card.title }}"{% if report.kpi_scope_service_area %} data-service-area="{{ report.kpi_scope_service_area }}"{% endif %}{% endif %}>
                 <span class="metric-label">{{ card.title }}</span>
                 <strong>{{ pct(card.value) if card.value_suffix == '%' else num(card.value) }}</strong>
                 <span class="metric-context">{{ card.subtitle }}{% if not card.parts and not card.hide_percent %} · {{ pct(card.percent) }} dari RE{% endif %}</span>
-                {% if card.parts %}<div class="metric-parts">{% for part in card.parts %}{% if card.title == 'RE HI' %}{% set part_metric = 'RE_' ~ part.label|upper|replace(' ', '_') %}{% elif card.title == 'TOP 3 PRODUKTIVITAS TEKNISI' %}{% set part_metric = 'TECHNICIAN_PRODUCTIVITY' %}{% elif card.title == 'SALDO WO' %}{% set part_metric = 'SALDO_WO' %}{% elif part.label == 'H-' %}{% set part_metric = 'MANJA_HMINUS' %}{% elif part.label == 'HI' %}{% set part_metric = 'MANJA_HI' %}{% else %}{% set part_metric = 'MANJA_PLUS' %}{% endif %}{% if part.value %}<button type="button" class="metric-part report-detail-trigger" data-metric="{{ part_metric }}" data-title="Detail {{ card.title }} {{ part.label }}"{% if part.sto %} data-sto="{{ part.sto }}"{% endif %}{% if part.technician_nik %} data-technician-nik="{{ part.technician_nik }}"{% endif %}>{{ part.label }}: <b>{{ num(part.value) }}</b></button>{% else %}<span class="metric-part">{{ part.label }}: <b>0</b></span>{% endif %}{% endfor %}</div>{% endif %}
+                {% if card.parts %}<div class="metric-parts">{% for part in card.parts %}{% if card.title == 'RE HI' %}{% set part_metric = 'RE_' ~ part.label|upper|replace(' ', '_') %}{% elif card.title == 'TOP 3 PRODUKTIVITAS TEKNISI' %}{% set part_metric = 'TECHNICIAN_PRODUCTIVITY' %}{% elif card.title == 'SALDO WO' %}{% set part_metric = 'SALDO_WO' %}{% elif part.label == 'H-' %}{% set part_metric = 'MANJA_HMINUS' %}{% elif part.label == 'HI' %}{% set part_metric = 'MANJA_HI' %}{% else %}{% set part_metric = 'MANJA_PLUS' %}{% endif %}{% if part.value %}<button type="button" class="metric-part report-detail-trigger" data-metric="{{ part_metric }}" data-title="Detail {{ card.title }} {{ part.label }}"{% if part.sto %} data-sto="{{ part.sto }}"{% endif %}{% if part.technician_nik %} data-technician-nik="{{ part.technician_nik }}"{% endif %}{% if report.kpi_scope_service_area %} data-service-area="{{ report.kpi_scope_service_area }}"{% endif %}>{{ part.label }}: <b>{{ num(part.value) }}</b></button>{% else %}<span class="metric-part">{{ part.label }}: <b>0</b></span>{% endif %}{% endfor %}</div>{% endif %}
             </article>
         {% endfor %}
+        </div>
     </section>
 
     <section class="surface-card" id="saldoSection" style="margin-top:20px">

@@ -4412,6 +4412,9 @@ def _build_bima_kpro_report_from_args() -> tuple[dict[str, Any], dict[str, Any],
     product = multi_filter_arg("product", "INDIHOME")
     crm_order_type = multi_filter_arg("crm_order_type", "ALL")
     order_category = multi_filter_arg("order_category", "ALL")
+    kpi_scope = str(request.args.get("kpi_scope") or "BRANCH PALANGKARAYA").strip().upper()
+    if kpi_scope not in {"BRANCH PALANGKARAYA", "SA PALANGKARAYA", "SA MUARA TEWEH"}:
+        kpi_scope = "BRANCH PALANGKARAYA"
     try:
         target_rate_percent = float(request.args.get("target_rate", "85") or "85")
     except ValueError:
@@ -4428,6 +4431,7 @@ def _build_bima_kpro_report_from_args() -> tuple[dict[str, Any], dict[str, Any],
         tuple(product),
         tuple(crm_order_type),
         tuple(order_category),
+        kpi_scope,
         target_rate,
         limit,
     )
@@ -4487,6 +4491,7 @@ def _build_bima_kpro_report_from_args() -> tuple[dict[str, Any], dict[str, Any],
         product=product,
         crm_order_type=crm_order_type,
         order_category=order_category,
+        kpi_scope=kpi_scope,
     )
     _BIMA_KPRO_REPORT_CACHE[cache_key] = (time.monotonic(), report, list(data_warnings), len(bima_rows), len(kpro_rows))
     if len(_BIMA_KPRO_REPORT_CACHE) > 8:
