@@ -78,7 +78,7 @@ class FfgCompletionReportTests(unittest.TestCase):
         self.assertIn("Tidak ditemukan nomor internet berstatus LOS", caption)
         self.assertIn("tindak lanjut preventif", caption)
         self.assertIn("verifikasi atau pengukuran ulang", caption)
-        self.assertIn("CC: @AlrasyidS @De_ky @rezaliansyah", caption)
+        self.assertIn("CC: @De_ky @rezaliansyah", caption)
         self.assertNotIn("Capture dan Excel memakai hasil siklus", caption)
         image = render_ffg_completion_image(report)
         output = io.BytesIO()

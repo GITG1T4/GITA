@@ -254,7 +254,7 @@ OWNER_CHAT_ID = os.getenv("TELEGRAM_OWNER_CHAT_ID")
 FFG_COMPLETION_REPORT_ENABLED = parse_env_bool("FFG_COMPLETION_REPORT_ENABLED", True)
 FFG_COMPLETION_REPORT_CC = os.getenv(
     "FFG_COMPLETION_REPORT_CC",
-    "@AlrasyidS @De_ky @rezaliansyah",
+    "@De_ky @rezaliansyah",
 ).strip()
 FFG_LOS_ALERT_GROUP_CHAT_ID = os.getenv(
     "FFG_LOS_ALERT_GROUP_CHAT_ID", "-1003652585127"
@@ -270,7 +270,7 @@ WORK_ORDER_NEW_ADMIN_CHAT_IDS = tuple(
 )
 WORK_ORDER_NEW_ADMIN_LABELS = tuple(
     label.strip()
-    for label in os.getenv("WORK_ORDER_NEW_ADMIN_LABELS", "Owner,Fachry,Alrasyid").split(",")
+    for label in os.getenv("WORK_ORDER_NEW_ADMIN_LABELS", "Owner,Fachry").split(",")
     if label.strip()
 )
 WORK_ORDER_DECKY_CHAT_ID = os.getenv("WORK_ORDER_DECKY_CHAT_ID", "178398311").strip()
@@ -20462,7 +20462,7 @@ def build_incomplete_order_message(
         "<b>MENUNGGU DATA</b>",
         *[f"❌ {escape(field)}" for field in missing_fields],
         "",
-        "Order belum diteruskan ke Fachry, Alrasyid, atau grup.",
+        "Order belum diteruskan ke penerima admin atau grup.",
         "Sistem mengecek ulang otomatis setelah sinkronisasi data berikutnya.",
     ]
     return "\n".join(lines)
@@ -20993,7 +20993,7 @@ def build_work_order_notification_settings_message(settings: dict[str, Any]) -> 
     group = bool(settings.get("group_enabled"))
     text = (
         "⚙️ <b>NOTIFIKASI ORDER BARU</b>\n\n"
-        f"Personal Palangkaraya (Owner/Fachry/Alrasyid) : {'✅ AKTIF' if personal else '⛔ NONAKTIF'}\n"
+        f"Personal Palangkaraya (Owner/Fachry/Decky) : {'✅ AKTIF' if personal else '⛔ NONAKTIF'}\n"
         "Personal Muara Teweh: Owner saja\n"
         f"Grup setelah admin assign : {'✅ AKTIF' if group else '⛔ NONAKTIF'}\n\n"
         "AO yang masuk ketika kedua tujuan nonaktif tetap ditandai sudah diproses dan tidak dikirim ulang."
