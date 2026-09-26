@@ -61,6 +61,8 @@ class WorkOrderDispatchReconciliationTests(unittest.TestCase):
         self.assertIn('name="crm_order_type"', template)
         self.assertIn('id="dispatchFilterForm"', template)
         self.assertIn("restoreDispatchFiltersFromUrl", template)
+        self.assertIn('name="return_to" value="{{ dispatch_return_to }}"', template)
+        self.assertIn('name="return_to_dispatch" value="1"', template)
 
     def test_work_order_action_and_return_keep_dispatch_filters(self):
         dispatch_template = (Path(__file__).parents[1] / "templates" / "work_orders.html").read_text(encoding="utf-8")
@@ -69,6 +71,9 @@ class WorkOrderDispatchReconciliationTests(unittest.TestCase):
         self.assertIn("return_to=dispatch_return_to", dispatch_template)
         self.assertIn('href="{{ dispatch_return_url }}"', detail_template)
         self.assertEqual(detail_template.count('name="return_to"'), 3)
+        assign_source = inspect.getsource(web_app.work_order_assign)
+        self.assertIn('request.form.get("return_to_dispatch") == "1"', assign_source)
+        self.assertIn('redirect(_dispatch_return_url(request.form.get("return_to", "")))', assign_source)
         with web_app.app.test_request_context("/"):
             self.assertEqual(
                 web_app._dispatch_return_url("/dispatch?sto2=KRI&start_date=2026-09-01"),

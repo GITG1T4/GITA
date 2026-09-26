@@ -6334,6 +6334,12 @@ def work_order_assign(work_order_id: int) -> Any:
         app.logger.exception("Assign work order gagal")
         flash(f"Assign WO gagal: {str(exc)[:300]}", "error")
         log_web_action("WORK_ORDER_ASSIGN", "ERROR", str(exc)[:500])
+        return redirect(_work_order_detail_url(work_order_id, request.form.get("return_to", "")))
+
+    # Popup Dispatch harus kembali ke antrean yang sama setelah assignment.
+    # Form detail order tidak mengirim penanda ini dan tetap berada di detail.
+    if request.form.get("return_to_dispatch") == "1":
+        return redirect(_dispatch_return_url(request.form.get("return_to", "")))
     return redirect(_work_order_detail_url(work_order_id, request.form.get("return_to", "")))
 
 

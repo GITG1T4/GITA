@@ -168,6 +168,8 @@
   <div class="assign-body">
     <div class="assign-order"><div><span>Order</span><strong id="assignOrder">-</strong></div><div><span>STO</span><strong id="assignSto">-</strong></div><div><span>Pelanggan</span><strong id="assignCustomer">-</strong></div><div><span>MANJA</span><strong id="assignManja">-</strong></div><div style="grid-column:1/-1"><span>Lokasi</span><strong id="assignLocation">-</strong></div></div>
     <form method="post" class="assign-form" id="assignForm">
+      <input type="hidden" name="return_to" value="{{ dispatch_return_to }}">
+      <input type="hidden" name="return_to_dispatch" value="1">
       <label><span>Teknisi Utama</span><select name="main_technician_id" id="assignMain" required><option value="">Pilih teknisi</option>{% for tech in technicians %}<option value="{{ tech.id }}">{{ tech.full_name }}{% if tech.nik %} · {{ tech.nik }}{% endif %}{% if tech.sto %} · STO {{ tech.sto }}{% endif %}{% if not tech.telegram_chat_id and not tech.chat_id %} · tanpa Telegram{% endif %}</option>{% endfor %}</select></label>
       <label><span>Teknisi Pendamping</span><select name="partner_technician_id" id="assignPartner"><option value="">Solo</option>{% for tech in technicians %}<option value="{{ tech.id }}">{{ tech.full_name }}{% if tech.nik %} · {{ tech.nik }}{% endif %}</option>{% endfor %}</select></label>
       <label><span>Prioritas</span><select name="priority" id="assignPriority"><option>NORMAL</option><option>HIGH</option><option>URGENT</option></select></label>
