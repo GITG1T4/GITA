@@ -88,6 +88,10 @@ class WorkOrderDispatchReconciliationTests(unittest.TestCase):
         self.assertIn("customer_address", detail_source)
         self.assertIn("odp_name", detail_source)
         self.assertIn("send_work_order_assignment_group_notification", api_source)
+        self.assertIn("dispatchUrlWithReportFilters", template)
+        self.assertIn("window.location.assign(dispatchUrlWithReportFilters())", template)
+        self.assertIn("query.set('start_date', reportDate)", template)
+        self.assertIn("query.set('end_date', reportDate)", template)
 
     def test_every_live_final_status_has_a_distinct_dispatch_color_class(self):
         live_statuses = (

@@ -582,7 +582,20 @@
     const popupAssignOrder = document.getElementById('popupAssignOrder');
     const popupAssignResult = document.getElementById('popupAssignResult');
     const popupAssignEndpoint = {{ url_for('bima_kpro_report_assign_api', work_order_id=0)|tojson }};
+    const dispatchUrl = {{ url_for('work_orders_page')|tojson }};
     let popupAssignWorkOrderId = 0;
+
+    const dispatchUrlWithReportFilters = () => {
+        const query = new URLSearchParams(window.location.search);
+        const reportDate = query.get('date');
+        ['date', 'target_rate', 'kpi_scope', 'transaction', 'limit', 'page'].forEach(key => query.delete(key));
+        if (reportDate) {
+            query.set('start_date', reportDate);
+            query.set('end_date', reportDate);
+        }
+        const queryText = query.toString();
+        return queryText ? `${dispatchUrl}?${queryText}` : dispatchUrl;
+    };
     const state = { metric: 'RE_HI', serviceArea: '', sto: '', area: '', manja: '', rePeriod: '', technicianNik: '', page: 1, pageCount: 1, sort: 'date_created', order: 'desc' };
     const apiUrl = {{ url_for('bima_kpro_report_details_api')|tojson }};
     const excelUrl = {{ url_for('bima_kpro_report_details_excel')|tojson }};
@@ -714,9 +727,8 @@
             const response = await fetch(popupAssignEndpoint.replace('/0/assign', `/${popupAssignWorkOrderId}/assign`), {method:'POST', body:new FormData(popupAssignForm)});
             const data = await response.json();
             if (!response.ok || !data.ok) throw new Error(data.error || `HTTP ${response.status}`);
-            popupAssignResult.textContent = `Tersimpan. Telegram: ${data.telegram_sent || 0}; grup: ${data.group_sent ? data.group_detail : 'belum terkirim'}.`;
-            await loadRows();
-            setTimeout(() => popupAssignDialog.close(), 900);
+            popupAssignResult.textContent = `Tersimpan. Telegram: ${data.telegram_sent || 0}; grup: ${data.group_sent ? data.group_detail : 'belum terkirim'}. Membuka Dispatch…`;
+            window.location.assign(dispatchUrlWithReportFilters());
         } catch (error) { popupAssignResult.textContent = `Gagal: ${error.message}`; }
         finally { submit.disabled = false; }
     });
