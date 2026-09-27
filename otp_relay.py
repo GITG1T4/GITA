@@ -15,11 +15,19 @@ from telethon.errors import PasswordHashInvalidError
 
 
 ROOT_DIR = Path(__file__).resolve().parent
-OTP_PATTERN = re.compile(
+OTP_PATTERNS = (
+    re.compile(
     r"OTP\s+Code\s+untuk\s+NIK\s*:\s*(?P<nik>\d+)"
     r"\s+dengan\s+Aplikasi\s*:\s*(?P<app>[^\r\n]+?)"
     r"(?:\r?\n|\s)+(?P<otp>\d{4,8})\b",
     re.IGNORECASE,
+    ),
+    re.compile(
+        r"NIK\s*:\s*(?P<nik>\d+)\s*"
+        r"(?:\r?\n|\s)+Aplikasi\s*:\s*(?P<app>[^\r\n]+?)\s*"
+        r"(?:\r?\n|\s)+OTP\s*:\s*(?P<otp>\d{4,8})\b",
+        re.IGNORECASE,
+    ),
 )
 
 logging.basicConfig(
@@ -50,13 +58,18 @@ def _masked_nik(nik: str) -> str:
 
 
 @dataclass(frozen=True)
+class RelaySource:
+    username: str
+    user_id: int | None
+
+
+@dataclass(frozen=True)
 class RelayConfig:
     api_id: int
     api_hash: str
     phone: str
     session_path: Path
-    source_username: str
-    source_user_id: int | None
+    sources: tuple[RelaySource, ...]
     target_chat_ids: tuple[str, ...]
     target_thread_id: int | None
     allowed_niks: set[str]
@@ -74,13 +87,22 @@ def load_config() -> RelayConfig | None:
         "OTP_RELAY_API_ID": os.getenv("OTP_RELAY_API_ID", "").strip(),
         "OTP_RELAY_API_HASH": os.getenv("OTP_RELAY_API_HASH", "").strip(),
         "OTP_RELAY_PHONE": os.getenv("OTP_RELAY_PHONE", "").strip(),
-        "OTP_RELAY_SOURCE_USERNAME": os.getenv(
-            "OTP_RELAY_SOURCE_USERNAME", ""
-        ).strip(),
         "OTP_RELAY_TARGET_CHAT_ID": os.getenv(
             "OTP_RELAY_TARGET_CHAT_ID", ""
         ).strip(),
     }
+    source_usernames = tuple(
+        dict.fromkeys(
+            item.lstrip("@").lower()
+            for item in os.getenv(
+                "OTP_RELAY_SOURCE_USERNAMES",
+                os.getenv("OTP_RELAY_SOURCE_USERNAME", ""),
+            ).split(",")
+            if item.strip()
+        )
+    )
+    if not source_usernames:
+        required["OTP_RELAY_SOURCE_USERNAME"] = ""
     missing = [name for name, value in required.items() if not value]
     if missing:
         raise RuntimeError(
@@ -91,6 +113,26 @@ def load_config() -> RelayConfig | None:
         api_id = int(required["OTP_RELAY_API_ID"])
     except ValueError as exc:
         raise RuntimeError("OTP_RELAY_API_ID harus berupa angka.") from exc
+
+    source_user_ids_raw = os.getenv("OTP_RELAY_SOURCE_USER_IDS", "").strip()
+    if source_user_ids_raw:
+        source_user_ids = tuple(
+            _optional_int(item) for item in source_user_ids_raw.split(",")
+        )
+        if len(source_user_ids) != len(source_usernames) or any(
+            item is None for item in source_user_ids
+        ):
+            raise RuntimeError(
+                "OTP_RELAY_SOURCE_USER_IDS harus berpasangan dengan "
+                "OTP_RELAY_SOURCE_USERNAMES."
+            )
+    else:
+        legacy_source_id = _optional_int(os.getenv("OTP_RELAY_SOURCE_USER_ID"))
+        source_user_ids = (legacy_source_id,) + (None,) * (len(source_usernames) - 1)
+    sources = tuple(
+        RelaySource(username, source_user_ids[index])
+        for index, username in enumerate(source_usernames)
+    )
 
     allowed_niks = _csv_set(os.getenv("OTP_RELAY_ALLOWED_NIKS"))
     allowed_apps = _csv_set(os.getenv("OTP_RELAY_ALLOWED_APPS"), upper=True)
@@ -127,8 +169,7 @@ def load_config() -> RelayConfig | None:
         api_hash=required["OTP_RELAY_API_HASH"],
         phone=required["OTP_RELAY_PHONE"],
         session_path=session_path,
-        source_username=required["OTP_RELAY_SOURCE_USERNAME"].lstrip("@").lower(),
-        source_user_id=_optional_int(os.getenv("OTP_RELAY_SOURCE_USER_ID")),
+        sources=sources,
         target_chat_ids=target_chat_ids,
         target_thread_id=_optional_int(os.getenv("OTP_RELAY_TARGET_THREAD_ID")),
         allowed_niks=allowed_niks,
@@ -139,14 +180,15 @@ def load_config() -> RelayConfig | None:
 
 
 def parse_otp_message(text: str) -> tuple[str, str, str] | None:
-    match = OTP_PATTERN.search(text or "")
-    if not match:
-        return None
-    return (
-        match.group("nik").strip(),
-        match.group("app").strip().upper(),
-        match.group("otp").strip(),
-    )
+    for pattern in OTP_PATTERNS:
+        match = pattern.search(text or "")
+        if match:
+            return (
+                match.group("nik").strip(),
+                match.group("app").strip().upper(),
+                match.group("otp").strip(),
+            )
+    return None
 
 
 def _relay_text(nik: str, app: str, otp: str) -> str:
@@ -191,15 +233,15 @@ async def run_relay(config: RelayConfig) -> None:
     )
     await client.start(phone=config.phone)
 
-    source_entity = await client.get_entity(config.source_username)
-    resolved_source_id = int(source_entity.id)
-    if (
-        config.source_user_id is not None
-        and config.source_user_id != resolved_source_id
-    ):
-        raise RuntimeError(
-            "OTP_RELAY_SOURCE_USER_ID tidak cocok dengan username sumber."
-        )
+    resolved_sources: dict[int, str] = {}
+    for source in config.sources:
+        source_entity = await client.get_entity(source.username)
+        resolved_source_id = int(source_entity.id)
+        if source.user_id is not None and source.user_id != resolved_source_id:
+            raise RuntimeError(
+                f"OTP_RELAY_SOURCE_USER_ID tidak cocok dengan username @{source.username}."
+            )
+        resolved_sources[resolved_source_id] = source.username
 
     seen_order: deque[tuple[int, int]] = deque(maxlen=500)
     seen_keys: set[tuple[int, int]] = set()
@@ -207,7 +249,7 @@ async def run_relay(config: RelayConfig) -> None:
     @client.on(events.NewMessage(incoming=True))
     async def handle_message(event: events.NewMessage.Event) -> None:
         sender = await event.get_sender()
-        if sender is None or int(sender.id) != resolved_source_id:
+        if sender is None or int(sender.id) not in resolved_sources:
             return
 
         key = (int(event.chat_id or 0), int(event.id))
@@ -275,9 +317,11 @@ async def run_relay(config: RelayConfig) -> None:
         )
 
     LOGGER.info(
-        "OTP relay aktif. Sumber terverifikasi @%s (ID %s).",
-        config.source_username,
-        resolved_source_id,
+        "OTP relay aktif. Sumber terverifikasi: %s.",
+        ", ".join(
+            f"@{username} (ID {user_id})"
+            for user_id, username in resolved_sources.items()
+        ),
     )
     await client.run_until_disconnected()
 
