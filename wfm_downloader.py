@@ -909,13 +909,14 @@ def goto_best_effort(page, url: str, timeout_ms: int, label: str) -> None:
     if not url:
         return
     print(f"Membuka {label}: {url}")
+    page.goto(url, wait_until="domcontentloaded", timeout=timeout_ms)
     try:
-        page.goto(url, wait_until="networkidle", timeout=timeout_ms)
+        page.wait_for_load_state("networkidle", timeout=min(timeout_ms, 15_000))
     except Exception:
-        try:
-            page.goto(url, wait_until="domcontentloaded", timeout=timeout_ms)
-        except Exception:
-            pass
+        # WFM keeps long-running requests open.  DOM ready is enough for the
+        # subsequent login and Workorder checks; waiting the full timeout here
+        # turns a healthy session into a false login failure.
+        print(f"{label} masih memiliki koneksi aktif; lanjut setelah DOM siap.")
     page.wait_for_timeout(1500)
 
 
@@ -1605,8 +1606,7 @@ def download_workorders(args: argparse.Namespace) -> Path:
         try:
             page.set_default_timeout(timeout_ms)
             start_url = args.url if args.fail_if_login_required else (args.login_url or args.url)
-            print(f"Membuka halaman awal WFM/SSO: {start_url}")
-            page.goto(start_url, wait_until="networkidle", timeout=timeout_ms)
+            goto_best_effort(page, start_url, timeout_ms, "halaman awal WFM/SSO")
             ensure_logged_in(
                 page,
                 args.username,
