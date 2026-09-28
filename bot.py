@@ -83,7 +83,7 @@ try:
 except Exception:
     pytesseract = None
 
-from bima_client import BimaLoginSession
+from bima_client import BimaLoginSession, BimaAuthResult, generate_totp_code
 from kpro_client import KproEndstateClient, KproLoginSession
 from tactical_client import TacticalLoginSession, TacticalSummaryClient
 from tactical_monthly import parse_tactical_monthly_presence
@@ -451,6 +451,10 @@ WFM_HEADLESS = parse_env_bool("WFM_HEADLESS", False)
 WFM_LOGIN_HEADLESS = parse_env_bool("WFM_LOGIN_HEADLESS", False)
 WFM_PAGE_TIMEOUT_SECONDS = parse_env_int("WFM_PAGE_TIMEOUT_SECONDS", 120)
 WFM_LOGIN_SCREENSHOT_DIR = Path(os.getenv("WFM_LOGIN_SCREENSHOT_DIR", "downloads/wfm_login"))
+BIMA_AUTO_LOGIN_ENABLED = parse_env_bool("BIMA_AUTO_LOGIN_ENABLED", False)
+BIMA_TOTP_SECRET = os.getenv("BIMA_TOTP_SECRET", "").strip()
+BIMA_AUTO_LOGIN_COOLDOWN_SECONDS = max(60, parse_env_int("BIMA_AUTO_LOGIN_COOLDOWN_SECONDS", 300))
+BIMA_AUTO_LOGIN_LAST_ATTEMPT = 0.0
 WFM_SYNC_TO_GSHEET = parse_env_bool("WFM_SYNC_TO_GSHEET", True)
 WFM_GSHEET_ID = os.getenv("WFM_GSHEET_ID", "1ut7CkTnKN7gNe3oQv8nRlGFZG1mqFSLjgcEtMcZcM90")
 WFM_GSHEET_WORKSHEET = os.getenv("WFM_GSHEET_WORKSHEET", "DOWNLOAD BIMA")
@@ -6529,7 +6533,62 @@ async def run_wfm_download_exclusive(**kwargs: Any) -> tuple[Path, str]:
             "Otomasi browser lain masih berjalan. Tunggu proses sebelumnya selesai lalu coba lagi."
         )
     async with BROWSER_AUTOMATION_LOCK:
-        return await run_wfm_download(**kwargs)
+        try:
+            return await run_wfm_download(**kwargs)
+        except RuntimeError as exc:
+            if not _wfm_login_required_error(exc):
+                raise
+            login_result = await auto_login_bima_unlocked()
+            if login_result.status != "success":
+                raise RuntimeError(
+                    "Sesi B.I.M.A/WFM habis dan login otomatis gagal: "
+                    f"{login_result.message[:400]}"
+                ) from exc
+            return await run_wfm_download(**kwargs)
+
+
+def _wfm_login_required_error(exc: Exception) -> bool:
+    message = str(exc).lower()
+    return "sesi login wfm belum aktif" in message or "login manual diperlukan" in message
+
+
+async def auto_login_bima_unlocked() -> BimaAuthResult:
+    """Refresh a BIMA profile only after a downloader confirms that it is logged out."""
+    global BIMA_AUTO_LOGIN_LAST_ATTEMPT
+    if not BIMA_AUTO_LOGIN_ENABLED:
+        return BimaAuthResult("error", "BIMA_AUTO_LOGIN_ENABLED=false.")
+    if not BIMA_TOTP_SECRET:
+        return BimaAuthResult("error", "BIMA_TOTP_SECRET belum dikonfigurasi.")
+    now = time.monotonic()
+    if now - BIMA_AUTO_LOGIN_LAST_ATTEMPT < BIMA_AUTO_LOGIN_COOLDOWN_SECONDS:
+        remaining = int(BIMA_AUTO_LOGIN_COOLDOWN_SECONDS - (now - BIMA_AUTO_LOGIN_LAST_ATTEMPT))
+        return BimaAuthResult("error", f"Login otomatis masih cooldown {remaining} detik.")
+    BIMA_AUTO_LOGIN_LAST_ATTEMPT = now
+
+    session = BimaLoginSession(
+        login_url=WFM_LOGIN_URL,
+        workorder_url=WFM_WORKORDER_URL,
+        oss_welcome_url=WFM_OSS_WELCOME_URL,
+        wfm_welcome_url=WFM_WELCOME_URL,
+        username=WFM_USERNAME,
+        password=WFM_PASSWORD,
+        user_data_dir=WFM_USER_DATA_DIR,
+        screenshot_dir=WFM_LOGIN_SCREENSHOT_DIR,
+        browser_name=WFM_BROWSER,
+        headless=True,
+        timeout_ms=WFM_PAGE_TIMEOUT_SECONDS * 1000,
+    )
+    result = BimaAuthResult("error", "Login B.I.M.A belum dijalankan.")
+    try:
+        result = await session.start()
+        if result.status == "otp_required":
+            result = await session.submit_otp(generate_totp_code(BIMA_TOTP_SECRET))
+        return result
+    except Exception as exc:
+        logger.exception("Login otomatis B.I.M.A gagal", exc_info=exc)
+        return BimaAuthResult("error", str(exc)[:500])
+    finally:
+        await session.close(save_storage_state=result.status == "success")
 
 
 async def run_wfm_session_keepalive_exclusive() -> str:
