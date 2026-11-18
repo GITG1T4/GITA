@@ -1,5 +1,8 @@
 # Bukti uji lokal — 18 November 2026
 
+> Arsip tahap 1. Bukti terbaru: ONT_PHASE2_HANDOFF.md dan ONT_PHASE3_READINESS.md
+> (299 passed, 380 subtests). Pernyataan belum diuji di bawah hanya checkpoint tahap 1.
+
 - 71 test executions: 70 passed, 1 skipped (DB PostgreSQL disposable belum disediakan).
   Subset regresi existing: new_order_notifications, order_dispatch_validation,
   reporting_canonical_refresh. Tidak menjalankan seluruh test suite aplikasi.

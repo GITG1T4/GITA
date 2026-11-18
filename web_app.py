@@ -6541,7 +6541,7 @@ def health():
 if postgres_store is not None:
     WEB_PUBLIC_ENDPOINTS.update(init_kpro_worker_api(app, bot, postgres_store))
     WEB_PUBLIC_ENDPOINTS.update(init_ffg_worker_api(app, postgres_store))
-    from ont_mission.upload_portal import install as install_ont_upload_portal
+    from ont_mission.integration import install as install_ont_upload_portal
     try:
         install_ont_upload_portal(app, postgres_store, os.environ)
     except (ValueError, OSError):

@@ -1,7 +1,7 @@
 """Generate importable, inactive n8n drafts. Does not connect to n8n or any API."""
 import json
 from pathlib import Path
-from uuid import uuid4
+from uuid import uuid5, NAMESPACE_URL
 
 SPECS=[('01','Tactical Scheduled Fetch','tactical.fetch','ONT_TACTICAL_QUEUE_HMAC_KEY'),
        ('02','TSEL Drive Inbox','tsel.import','ONT_TSEL_QUEUE_HMAC_KEY'),
@@ -10,7 +10,12 @@ SPECS=[('01','Tactical Scheduled Fetch','tactical.fetch','ONT_TACTICAL_QUEUE_HMA
 
 
 def build(number,title,kind,key_name):
+    ids=[]
+    def uuid4():
+        ids.append(1)
+        return uuid5(NAMESPACE_URL,'ont-mission:'+kind+':'+str(len(ids)))
     code="""if ($env.ONT_PHASE2_RUNTIME_APPROVED !== 'true') throw new Error('ONT_RUNTIME_NOT_APPROVED');
+if (!/^https:\\/\\/[^\\s\\/?#@:]+(?::[0-9]+)?$/.test($env.ONT_API_BASE_URL || '')) throw new Error('ONT_HTTPS_API_REQUIRED');
 const crypto=require('crypto');
 const key=$env.KEY_NAME;
 if (!key || key.length<32) throw new Error('ONT_SCOPED_KEY_REQUIRED');
@@ -28,7 +33,7 @@ return [{json:{body,timestamp,nonce,signature}}];""".replace('KEY_NAME',key_name
               'sendHeaders':True,'headerParameters':{'parameters':[{'name':'Content-Type','value':'application/json'},
                 {'name':'X-ONT-Timestamp','value':'={{ $json.timestamp }}'},{'name':'X-ONT-Nonce','value':'={{ $json.nonce }}'},
                 {'name':'X-ONT-Signature','value':'={{ $json.signature }}'}]},
-              'sendBody':True,'contentType':'raw','rawContentType':'application/json','body':'={{ $json.body }}','options':{'timeout':30000}}},
+              'sendBody':True,'contentType':'raw','rawContentType':'application/json','body':'={{ $json.body }}','options':{'timeout':30000,'redirect':{'redirect':{'followRedirects':False}}}}},
            {'id':str(uuid4()),'name':'Approval and dependencies','type':'n8n-nodes-base.stickyNote','typeVersion':1,'position':[0,230],
             'parameters':{'content':'DRAFT / DO NOT ACTIVATE. No schedule approved. HTTP node intentionally disabled. Requires scoped HMAC key, persistent nonce/job dedupe API, approved dedicated worker/Drive Inbox, and report sender via existing Bot SA. Never put workbook binaries or PII in execution data. Endpoint not deployed.','width':760,'height':190}}]
     return {'name':'ONT - '+number+' '+title,'active':False,'nodes':nodes,

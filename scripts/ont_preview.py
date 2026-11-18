@@ -14,7 +14,7 @@ def create_app():
     app=Flask(__name__,template_folder=str(Path(__file__).resolve().parents[1]/'templates'));app.secret_key='local-synthetic-preview-only'
     @app.before_request
     def demo_identity():session.update(web_authenticated=True,web_username='synthetic-preview')
-    app.register_blueprint(blueprint(DemoRepository(),{'synthetic-preview'}))
+    app.register_blueprint(blueprint(DemoRepository(),{'synthetic-preview'},allow_insecure_local=True))
     return app
 
 if __name__=='__main__':create_app().run(host='127.0.0.1',port=8891,debug=False)

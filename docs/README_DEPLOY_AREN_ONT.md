@@ -2,6 +2,11 @@
 
 Tidak ada deployment dalam tahap ini. Semua flag `.env.example` OFF.
 
+Checkpoint terbaru: ONT_PHASE3_READINESS.md dan RUNBOOK_ONT.md. Portal64MiB dan integrasi
+Flask sudah disiapkan lokal; tujuh formula sudah diperbaiki. Aren baru diaudit read-only.
+Staging belum disediakan; PG Aren13.23 berbeda dari PG lokal17.11. Jangan memakai DB
+produksi sebagai staging atau menyalin checkout branch di atas runtime existing.
+
 Urutan setelah persetujuan:
 1. Bandingkan branch dengan runtime aktual; jangan men-deploy checkout lama menimpa fitur live.
 2. Tutup risiko sharing: workbook Restricted, allowlist teruji, Drive Inbox restricted.

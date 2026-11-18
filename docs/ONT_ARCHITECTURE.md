@@ -13,7 +13,7 @@ flowchart LR
  C --> Q[Satu query summary]
  E --> Q
  A --> Q
- Q --> S[3 dashboard native / patch belum diterapkan]
+ Q -. connector belum tersambung .-> S[3 dashboard native / 7 formula diperbaiki tahap 3]
  Q --> U[Web companion lokal]
  Q --> O[Notification outbox]
  O -. sender belum aktif .-> B
@@ -28,7 +28,7 @@ sequenceDiagram
  Admin->>Bot: /ontupload (private, allowlist, admin)
  Bot->>Bot: feature/access review gates
  alt File >20 MB
- Bot-->>Admin: Portal privat / Drive restricted (belum siap)
+ Bot-->>Admin: Portal privat 64MiB teruji lokal / hosting belum aktif
  else XLSX <=20 MB
  Bot->>Parser: temporary private file, SHA256, validation
  Parser->>DB: master ONT key membership

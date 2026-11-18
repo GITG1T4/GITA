@@ -67,6 +67,7 @@ def register(app, store, authorized, settings=None):
         raise ApplicationHandlerStop(ConversationHandler.END)
 
     async def progress(update, context):
+        if not settings.reports_enabled: raise ApplicationHandlerStop()
         if not allowed(update): raise ApplicationHandlerStop()
         try:
             rows=await asyncio.to_thread(store.snapshot)

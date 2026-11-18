@@ -67,4 +67,9 @@ class Worker:
                 self.state.write_text(json.dumps({'state':'NEEDS_INTERACTIVE_AUTH','retry_after':time.time()+self.cooldown}))
                 self.state.chmod(0o600)
                 return {'state':'NEEDS_INTERACTIVE_AUTH'}
+            downloaded=Path(result)
+            if downloaded.is_symlink() or not downloaded.resolve().is_relative_to((self.root/'downloads').resolve()):
+                raise ValueError('ONT_DOWNLOAD_PATH_ESCAPE')
+            if not downloaded.is_file() or downloaded.suffix.lower()!='.xlsx':
+                raise ValueError('ONT_DOWNLOAD_XLSX_REQUIRED')
             return {'state':'DOWNLOADED_PENDING_VALIDATION','path':result}

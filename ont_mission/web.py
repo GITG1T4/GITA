@@ -4,11 +4,13 @@ from .reporting import summary
 from .tsel import SA_BY_STO
 
 
-def blueprint(repository,allowed_usernames):
+def blueprint(repository,allowed_usernames, *, allow_insecure_local=False):
     bp=Blueprint('ont_mission',__name__)
 
     @bp.get('/ont-control-center')
     def dashboard():
+        if not request.is_secure and not (allow_insecure_local and request.remote_addr in {'127.0.0.1','::1'}):
+            abort(403)
         if session.get('web_authenticated') is not True or session.get('web_username') not in allowed_usernames:
             abort(403)
         sa=request.args.get('sa') or None;sto=request.args.get('sto') or None
@@ -21,5 +23,8 @@ def blueprint(repository,allowed_usernames):
         from flask import make_response
         response=make_response(render_template('ont_mission.html',data=data,rows=masked,sa=sa or '',sto=sto or '',stos=SA_BY_STO))
         response.headers['Cache-Control']='private, no-store'
+        response.headers['X-Content-Type-Options']='nosniff'
+        response.headers['Referrer-Policy']='no-referrer'
+        response.headers['Content-Security-Policy']="default-src 'self'; img-src 'self' data:; style-src 'self' 'unsafe-inline'; frame-ancestors 'none'; base-uri 'none'"
         return response
     return bp

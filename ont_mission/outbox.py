@@ -1,4 +1,4 @@
-"""Prepare aggregate reports atomically. Sending/scheduling remains OFF in phase one."""
+"""Prepare aggregate reports atomically. Sending/scheduling is not installed."""
 import json
 from .reporting import report,report_key
 

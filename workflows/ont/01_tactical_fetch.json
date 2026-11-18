@@ -3,7 +3,7 @@
   "active": false,
   "nodes": [
     {
-      "id": "2e777269-2d8a-40e6-a2bc-db73b24ba272",
+      "id": "21f60e51-3037-5fee-86d1-06b51a93aef3",
       "name": "Manual Review Only",
       "type": "n8n-nodes-base.manualTrigger",
       "typeVersion": 1,
@@ -14,7 +14,7 @@
       "parameters": {}
     },
     {
-      "id": "3066577a-2151-4602-b4cf-f001fdd5d1fe",
+      "id": "ee63eaf2-2ace-5fb8-ab31-bf02f3a11ba1",
       "name": "Sign metadata only",
       "type": "n8n-nodes-base.code",
       "typeVersion": 2,
@@ -23,11 +23,11 @@
         0
       ],
       "parameters": {
-        "jsCode": "if ($env.ONT_PHASE2_RUNTIME_APPROVED !== 'true') throw new Error('ONT_RUNTIME_NOT_APPROVED');\nconst crypto=require('crypto');\nconst key=$env.ONT_TACTICAL_QUEUE_HMAC_KEY;\nif (!key || key.length<32) throw new Error('ONT_SCOPED_KEY_REQUIRED');\nconst input=$input.first()?.json||{};\nconst job={kind:'tactical.fetch',scope:'Branch',request_id:String($execution.id)};\nif (job.kind==='tsel.import') {if (!/^[A-Za-z0-9_-]{16,200}$/.test(input.file_id||'')) throw new Error('PRIVATE_FILE_ID_REQUIRED');job.file_id=input.file_id;}\nconst body=JSON.stringify(job),timestamp=String(Math.floor(Date.now()/1000)),nonce=crypto.randomUUID();\nconst digest=crypto.createHash('sha256').update(body).digest('hex');\nconst signature=crypto.createHmac('sha256',key).update(['POST','/api/ont/jobs',timestamp,nonce,digest].join('\\n')).digest('hex');\nreturn [{json:{body,timestamp,nonce,signature}}];"
+        "jsCode": "if ($env.ONT_PHASE2_RUNTIME_APPROVED !== 'true') throw new Error('ONT_RUNTIME_NOT_APPROVED');\nif (!/^https:\\/\\/[^\\s\\/?#@:]+(?::[0-9]+)?$/.test($env.ONT_API_BASE_URL || '')) throw new Error('ONT_HTTPS_API_REQUIRED');\nconst crypto=require('crypto');\nconst key=$env.ONT_TACTICAL_QUEUE_HMAC_KEY;\nif (!key || key.length<32) throw new Error('ONT_SCOPED_KEY_REQUIRED');\nconst input=$input.first()?.json||{};\nconst job={kind:'tactical.fetch',scope:'Branch',request_id:String($execution.id)};\nif (job.kind==='tsel.import') {if (!/^[A-Za-z0-9_-]{16,200}$/.test(input.file_id||'')) throw new Error('PRIVATE_FILE_ID_REQUIRED');job.file_id=input.file_id;}\nconst body=JSON.stringify(job),timestamp=String(Math.floor(Date.now()/1000)),nonce=crypto.randomUUID();\nconst digest=crypto.createHash('sha256').update(body).digest('hex');\nconst signature=crypto.createHmac('sha256',key).update(['POST','/api/ont/jobs',timestamp,nonce,digest].join('\\n')).digest('hex');\nreturn [{json:{body,timestamp,nonce,signature}}];"
       }
     },
     {
-      "id": "edaa2f75-11c6-455c-9dc5-ab8abfe05270",
+      "id": "bc5d30f9-a4ea-5069-9ac5-6f5d15be13e0",
       "name": "Queue API - DISABLED",
       "type": "n8n-nodes-base.httpRequest",
       "typeVersion": 4.2,
@@ -66,12 +66,17 @@
         "rawContentType": "application/json",
         "body": "={{ $json.body }}",
         "options": {
-          "timeout": 30000
+          "timeout": 30000,
+          "redirect": {
+            "redirect": {
+              "followRedirects": false
+            }
+          }
         }
       }
     },
     {
-      "id": "d791752c-950d-4b45-b873-730691e655a1",
+      "id": "824e85c9-c05e-5549-959c-f81f9c2e0905",
       "name": "Approval and dependencies",
       "type": "n8n-nodes-base.stickyNote",
       "typeVersion": 1,
