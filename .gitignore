@@ -25,3 +25,6 @@ backups/
 cache/
 logs/
 .codex-login-preview.pid
+
+# Local ONT browser QA artifacts
+.playwright-cli/

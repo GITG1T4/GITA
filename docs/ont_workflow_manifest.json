@@ -1,0 +1,13 @@
+{
+  "state": "DESIGN_ONLY_NOT_IMPORTABLE_WORKFLOWS",
+  "active": false,
+  "reason": "n8n runtime and scoped credentials not audited; signed queue endpoints not implemented",
+  "workflows": [
+    {"name":"ONT - 01 Tactical Scheduled Fetch","schedule":null,"requires":["approved ONT account","dedicated worker/VPN","verified export selectors","signed queue endpoint"]},
+    {"name":"ONT - 02 TSEL Drive Inbox","schedule":null,"requires":["restricted Inbox","limited OAuth","private file storage","commit verification before archive"]},
+    {"name":"ONT - 03 Telegram Progress Reporter","schedule":null,"requires":["approved chat/scope/times WIB","existing bot sender","outbox receipt and ambiguous timeout policy"]},
+    {"name":"ONT - 04 Exceptions & Escalation","schedule":null,"requires":["severity rules","admin/TL role routing","dedupe resolution tracking"]}
+  ],
+  "binary_policy":"Never retain regional workbook binary in n8n execution history. Metadata only.",
+  "legacy_workflows":"Do not read/change/run KPRO, BIMA, OTP or old Tactical sessions."
+}
