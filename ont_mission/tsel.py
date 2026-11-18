@@ -52,20 +52,23 @@ def normalized(value):
 
 
 ALIASES = {
-    "number": {"nointernet", "nomorinternet", "internetnumber", "serviceid", "ndinternet"},
+    "number": {"nointernet", "nomorinternet", "internetnumber", "serviceid", "ndinternet", "nd"},
     "call": {"hasilcall", "hasilcalling", "callresult", "statuscall"},
-    "decision": {"keputusan", "decision", "keputusanpelanggan"},
+    "decision": {"keputusan", "decision", "keputusanpelanggan", "hasilcaring"},
     "updated": {"updatedat", "updated", "lastupdate", "tanggalupdate", "waktuupdate"},
-    "contact": {"cp", "contactnumber", "nomorhp", "nohp", "nomortelepon"},
-    "address": {"alamat", "address", "alamatfa"},
+    "contact": {"cp", "contactnumber", "nomorhp", "nohp", "nomortelepon", "msisdn", "msisdnrecommendation"},
+    "address": {"alamat", "address", "alamatfa", "faaddress"},
     "reason": {"alasan", "reason"}, "note": {"keterangan", "catatan", "note"},
-    "pic": {"pic", "agent"}, "insera": {"ticketinsera", "tiketinsera", "insera"},
-    "dsc": {"ticketdsc", "tiketdsc", "dsc"},
+    "pic": {"pic"}, "agent_name": {"namaagent"}, "insera": {"ticketinsera", "tiketinsera", "insera", "notiketinsera"},
+    "dsc": {"ticketdsc", "tiketdsc", "dsc", "notiketdsc"},
+    "coordinates": {"latlong"}, "speed_mbps": {"speedupdatembps"},
+    "ont_type": {"onttypeupdate"}, "recommended_address": {"alamatrecommendation"},
 }
 
 
 def calling(call, decision):
     call, decision = normalized(call), normalized(decision)
+    if decision in {'pilihsalahsatu','null','none'}:decision=''
     if call == "notcontacted":
         return "Belum Berhasil Dihubungi", bool(decision)
     if call == "contacted":
@@ -127,7 +130,9 @@ def records(sheet, required):
     for index, row in enumerate(iterator, 1):
         if index > 300000: raise InvalidWorkbook("ROW_LIMIT")
         if not any(x is not None and x != "" for x in row): continue
-        if any(isinstance(x, str) and x.lstrip().startswith("=") for x in row):
+        # The real regional workbook contains helper formulas outside import columns.
+        # Never evaluate those; formulas in imported fields remain forbidden.
+        if any(i<len(row) and isinstance(row[i], str) and row[i].lstrip().startswith("=") for i in columns.values()):
             raise InvalidWorkbook("FORMULA_IN_SOURCE")
         yield {key: row[i] if i < len(row) else None for key, i in columns.items()}
 

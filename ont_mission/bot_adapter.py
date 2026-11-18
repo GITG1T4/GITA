@@ -2,6 +2,7 @@
 import asyncio
 import tempfile
 from pathlib import Path
+from telegram import InlineKeyboardButton,InlineKeyboardMarkup
 from telegram.ext import (ApplicationHandlerStop, CommandHandler, ConversationHandler,
                           MessageHandler, filters)
 from .config import Settings
@@ -24,7 +25,9 @@ def register(app, store, authorized, settings=None):
         if not allowed(update):
             await update.effective_message.reply_text('Akses ONT belum diaktifkan atau belum diizinkan.')
             raise ApplicationHandlerStop(ConversationHandler.END)
-        await update.effective_message.reply_text('Kirim Excel Telkomsel .xlsx maksimal 20 MB. /ontcancel untuk batal. File besar: gunakan portal privat yang telah disetujui.')
+        portal=settings.safe_portal()
+        keyboard=InlineKeyboardMarkup([[InlineKeyboardButton('Upload Excel besar · portal privat',url=portal)]]) if portal else None
+        await update.effective_message.reply_text('Kirim Excel Telkomsel .xlsx maksimal 20 MB. /ontcancel untuk batal. File besar: gunakan portal privat yang telah disetujui.',reply_markup=keyboard)
         raise ApplicationHandlerStop(WAIT_DOCUMENT)
 
     async def cancel(update, context):
@@ -72,7 +75,7 @@ def register(app, store, authorized, settings=None):
             await update.effective_message.reply_text('Snapshot ONT belum tersedia.')
         raise ApplicationHandlerStop()
 
-    handler=ConversationHandler(entry_points=[CommandHandler(['ontupload','ontimport'],start)],
+    handler=ConversationHandler(entry_points=[CommandHandler(['ontupload','ontimport','ontportal'],start)],
         states={WAIT_DOCUMENT:[MessageHandler(filters.Document.ALL & filters.ChatType.PRIVATE,document)]},
         fallbacks=[CommandHandler('ontcancel',cancel)],allow_reentry=True,
         per_chat=True,per_user=True,name='ont_upload_isolated')

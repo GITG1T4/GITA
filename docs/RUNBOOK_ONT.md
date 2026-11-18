@@ -1,5 +1,9 @@
 # Runbook tahap lokal
 
+> Tahap 2 tersedia di `ONT_PHASE2_HANDOFF.md`: portal privat sudah dibuat dan diuji lokal,
+> begitu juga export JSON n8n nonaktif. Bagian di bawah adalah checkpoint tahap 1;
+> deployment/aktivasi Aren dan login Tactical tetap belum diizinkan.
+
 ## Perintah aman
 
 ```

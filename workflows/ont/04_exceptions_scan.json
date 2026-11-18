@@ -1,0 +1,123 @@
+{
+  "name": "ONT - 04 Exceptions & Escalation",
+  "active": false,
+  "nodes": [
+    {
+      "id": "e2db3817-5c6c-4d01-b7fb-d2a63614c285",
+      "name": "Manual Review Only",
+      "type": "n8n-nodes-base.manualTrigger",
+      "typeVersion": 1,
+      "position": [
+        0,
+        0
+      ],
+      "parameters": {}
+    },
+    {
+      "id": "4dce0a4f-189f-48e2-8606-de61ca8820a0",
+      "name": "Sign metadata only",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        260,
+        0
+      ],
+      "parameters": {
+        "jsCode": "if ($env.ONT_PHASE2_RUNTIME_APPROVED !== 'true') throw new Error('ONT_RUNTIME_NOT_APPROVED');\nconst crypto=require('crypto');\nconst key=$env.ONT_EXCEPTION_QUEUE_HMAC_KEY;\nif (!key || key.length<32) throw new Error('ONT_SCOPED_KEY_REQUIRED');\nconst input=$input.first()?.json||{};\nconst job={kind:'exceptions.scan',scope:'Branch',request_id:String($execution.id)};\nif (job.kind==='tsel.import') {if (!/^[A-Za-z0-9_-]{16,200}$/.test(input.file_id||'')) throw new Error('PRIVATE_FILE_ID_REQUIRED');job.file_id=input.file_id;}\nconst body=JSON.stringify(job),timestamp=String(Math.floor(Date.now()/1000)),nonce=crypto.randomUUID();\nconst digest=crypto.createHash('sha256').update(body).digest('hex');\nconst signature=crypto.createHmac('sha256',key).update(['POST','/api/ont/jobs',timestamp,nonce,digest].join('\\n')).digest('hex');\nreturn [{json:{body,timestamp,nonce,signature}}];"
+      }
+    },
+    {
+      "id": "b5cbd8dc-05bc-40d2-9a14-be3eba2ab589",
+      "name": "Queue API - DISABLED",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        520,
+        0
+      ],
+      "disabled": true,
+      "retryOnFail": false,
+      "parameters": {
+        "method": "POST",
+        "url": "={{ $env.ONT_API_BASE_URL + \"/api/ont/jobs\" }}",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Content-Type",
+              "value": "application/json"
+            },
+            {
+              "name": "X-ONT-Timestamp",
+              "value": "={{ $json.timestamp }}"
+            },
+            {
+              "name": "X-ONT-Nonce",
+              "value": "={{ $json.nonce }}"
+            },
+            {
+              "name": "X-ONT-Signature",
+              "value": "={{ $json.signature }}"
+            }
+          ]
+        },
+        "sendBody": true,
+        "contentType": "raw",
+        "rawContentType": "application/json",
+        "body": "={{ $json.body }}",
+        "options": {
+          "timeout": 30000
+        }
+      }
+    },
+    {
+      "id": "65df3ad5-9bad-404d-b9ff-dc3cea6e3ee1",
+      "name": "Approval and dependencies",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        0,
+        230
+      ],
+      "parameters": {
+        "content": "DRAFT / DO NOT ACTIVATE. No schedule approved. HTTP node intentionally disabled. Requires scoped HMAC key, persistent nonce/job dedupe API, approved dedicated worker/Drive Inbox, and report sender via existing Bot SA. Never put workbook binaries or PII in execution data. Endpoint not deployed.",
+        "width": 760,
+        "height": 190
+      }
+    }
+  ],
+  "connections": {
+    "Manual Review Only": {
+      "main": [
+        [
+          {
+            "node": "Sign metadata only",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Sign metadata only": {
+      "main": [
+        [
+          {
+            "node": "Queue API - DISABLED",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "settings": {
+    "executionOrder": "v1",
+    "timezone": "Asia/Jakarta",
+    "saveDataErrorExecution": "none",
+    "saveDataSuccessExecution": "none",
+    "saveExecutionProgress": false,
+    "saveManualExecutions": false
+  },
+  "pinData": {},
+  "tags": []
+}

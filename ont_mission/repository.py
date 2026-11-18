@@ -18,6 +18,21 @@ class Repository:
             cur.execute("select no_internet,sto from bot_sa.ont_wo_current")
             return {key: {'sto': sto} for key, sto in cur.fetchall()}
 
+    def audit_upload(self,actor,action,code,file_sha256=None):
+        with self.transaction() as cur:
+            metadata={'code':code}
+            if file_sha256:metadata['file_sha256']=file_sha256
+            cur.execute('insert into bot_sa.ont_audit_events(actor_id,action,metadata) values(%s,%s,%s::jsonb)',
+                        (actor,action,json.dumps(metadata)))
+
+    def reserve_upload_attempt(self,actor,limit):
+        with self.transaction() as cur:
+            cur.execute('select pg_advisory_xact_lock(hashtext(%s))',('ont:upload:'+str(actor),))
+            cur.execute("select count(*) from bot_sa.ont_audit_events where actor_id=%s and action='UPLOAD_ATTEMPT' and created_at>now()-interval '10 minutes'",(actor,))
+            if cur.fetchone()[0]>=limit:return False
+            cur.execute("insert into bot_sa.ont_audit_events(actor_id,action) values(%s,'UPLOAD_ATTEMPT')",(actor,))
+            return True
+
     def commit_tactical(self, file_sha256, rows, actor_id):
         """Only an approved Tactical adapter may supply these validated records."""
         from .tsel import number,timestamp,SA_BY_STO,InvalidWorkbook
@@ -71,7 +86,9 @@ class Repository:
             for event in parsed.events:
                 cur.execute("""select e.event_key,e.source_updated_at from bot_sa.ont_tsel_call_events e
                     join bot_sa.ont_import_jobs j on j.id=e.job_id and j.state='COMMITTED'
-                    where e.no_internet=%s order by e.source_updated_at desc,e.id desc limit 1""", (event['no_internet'],))
+                    where e.no_internet=%s
+                    order by (e.source_updated_at=%s::timestamptz) desc,e.source_updated_at desc,e.id desc limit 1""",
+                            (event['no_internet'],event['source_updated_at']))
                 previous=cur.fetchone()
                 if previous:
                     from .tsel import timestamp
