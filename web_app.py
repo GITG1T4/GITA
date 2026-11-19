@@ -6541,10 +6541,11 @@ def health():
 if postgres_store is not None:
     WEB_PUBLIC_ENDPOINTS.update(init_kpro_worker_api(app, bot, postgres_store))
     WEB_PUBLIC_ENDPOINTS.update(init_ffg_worker_api(app, postgres_store))
-    from ont_mission.integration import install as install_ont_upload_portal
     try:
+        from ont_mission.integration import install as install_ont_upload_portal
         install_ont_upload_portal(app, postgres_store, os.environ)
-    except (ValueError, OSError):
+        WEB_PUBLIC_ENDPOINTS.update(app.extensions.get('ont_existing_integration',{}).get('public_endpoints',()))
+    except (ValueError, OSError, ImportError):
         app.logger.warning('ONT upload portal disabled: invalid ONT configuration')
 
 

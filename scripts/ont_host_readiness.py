@@ -53,6 +53,9 @@ try:
    result['postgres']={'reachable':True,'version':row[0],'transaction_read_only':row[1],'public_schema_usage':row[2]}
    role=conn.execute('select rolcreatedb,rolcreaterole,rolsuper from pg_roles where rolname=current_user').fetchone()
    result['postgres']['role_capabilities']=dict(zip(['createdb','createrole','superuser'],role))
+   has_schema=conn.execute("select exists(select 1 from pg_namespace where nspname='bot_sa')").fetchone()[0]
+   result['postgres']['existing_bot_schema_present']=has_schema
+   result['postgres']['existing_bot_schema_create']=conn.execute("select has_schema_privilege(current_user,'bot_sa','CREATE')").fetchone()[0] if has_schema else False
    result['postgres']['staging_database_exists']=conn.execute("select exists(select 1 from pg_database where datname='ont_mission_staging')").fetchone()[0]
  else:result['postgres']={'reachable':False,'reason':'DATABASE_URL_ABSENT'}
 except Exception as e:result['postgres']={'reachable':False,'error_type':type(e).__name__}

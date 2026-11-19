@@ -1,6 +1,8 @@
 # ONT Mission Control — Runbook tahap 4
 
-Checkpoint terbaru: ONT_PHASE4_READINESS.md dan ONT_STAGING_E2E_PLAN.md.
+Keputusan terbaru: ONT_EXISTING_SITE_READY.md — gunakan website/login/database existing.
+Website/database Aren baru tidak lagi menjadi prasyarat. Dokumen tahap4 di bawah adalah
+catatan rencana staging sebelumnya; pengujian lokal terisolasi tetap dipertahankan.
 Semua fitur OFF. Tidak ada deploy, restart, login Tactical,
 migrasi produksi, aktivasi n8n, pengiriman Telegram atau perubahan permission Drive.
 

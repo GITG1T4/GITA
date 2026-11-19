@@ -1,0 +1,3 @@
+{% if ont_navigation %}
+<a href="{{ url_for('ont_mission.dashboard') if ont_navigation.dashboard else url_for('ont_upload.form') }}" class="nav-link {% if request.blueprint in ['ont_mission','ont_upload'] %}active{% endif %}"><span class="nav-icon">◉</span><span>ONT Mission Control<small>Replacement · Calling · Quality</small></span></a>
+{% endif %}

@@ -33,6 +33,7 @@
 
             <nav class="nav unified-sidebar-nav">
                 <div class="nav-section-label">Workspace Utama</div>
+                {% include 'ont_site_navigation.html' %}
                 <a href="{{ url_for('dashboard', date=selected_date_value) }}" class="nav-link unified-entry {% if request.endpoint in ['dashboard', 'master_teknisi_page', 'teknisi_edit', 'teknisi_detail_by_id', 'teknisi_list', 'jadwal_kehadiran_page', 'tactical_monthly_attendance_page', 'work_orders_page', 'work_order_detail_page', 'ops_page', 'ops_detail_page', 'ops_capture_page', 'surat_tugas_page', 'surat_tugas_detail_page'] %}active{% endif %}"><span class="nav-icon">⌁</span><span>Operasi Terpadu<small>Ringkasan · Personel · Kehadiran · Pekerjaan · Dokumen</small></span></a>
 
                 <div class="branch-tree" aria-label="Hirarki wilayah operasional">
