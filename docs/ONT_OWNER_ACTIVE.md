@@ -12,9 +12,14 @@ send atau perubahan permission Google; batas khusus tersebut tetap dipertahankan
 - Pemetaan web username ke actor memakai WEB_LOGIN_USERNAME dan TELEGRAM_OWNER_CHAT_ID
   existing. Tidak membuat/mengubah password atau membocorkan nilai credential.
 - Portal/upload,worker,queue API,Tactical,n8n,report/send dan native Sheets sync tetapOFF.
-- Master/calling/manual/histori produksi masih0. Tidak mengimpor data simulasi, dan angka0
-  diberi peringatan jelas bahwa master belum diimpor, bukan pencapaian operasional.
-- Audit OWNER_DASHBOARD_ACTIVATED tercatat satu kali. Data bisnis lama tidak ditulis.
+- Master terkini sudah diimpor dari `DATA BRANCH` setelah validasi read-only. Tabel master
+  berisi 956 WO dan snapshots 956; calling/manual/progress history masih 0. Lihat
+  `ONT_MASTER_SOURCE_VALIDATION_20261119.md` untuk provenance, backup, dan agregat.
+- Source time yang tersimpan adalah waktu modifikasi snapshot Google, bukan waktu update
+  individual WO. Per-area export MTW sebelumnya stale; perubahan statusnya tidak dipakai.
+- Audit OWNER_DASHBOARD_ACTIVATED tercatat satu kali saat aktivasi awal; saat itu tidak ada
+  data bisnis yang ditulis. Impor master pertama dilakukan kemudian dan dicatat di laporan
+  validasi sumber.
 
 ## Bukti pengujian
 
@@ -49,8 +54,8 @@ menimpa credential/config pihak lain atau menghapus audit/data. Tidak menjalanka
 
 ## Batas berikutnya
 
-Halaman sudah dapat dipakai untuk melihat kesiapan, belum menampilkan956WO atau hasil
-calling produksi. Langkah operasional selanjutnya adalah validasi provenance/timestamp
-master, import sumber yang sah, lalu uji upload/worker terpisah. Tidak menyebut snapshot
-lama sebagai data live atau memakai waktu copy sebagai tanggal update bisnis Tactical.
+Halaman kini membaca master 956 WO dari PostgreSQL. Calling, dispatch manual, QC,
+upload/worker dan histori progres belum berisi data. Langkah berikutnya adalah verifikasi
+tampilan dengan sesi owner, lalu uji upload/worker secara terpisah. Jangan memakai waktu
+copy atau snapshot workbook sebagai tanggal update individual WO Tactical.
 Login Tactical tetap belum dilakukan; Google sharing/permission tidak berubah.

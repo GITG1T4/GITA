@@ -1,20 +1,16 @@
 # ONT Mission Control — Runbook website existing
 
-Checkpoint terbaru: ONT_OWNER_ACTIVE.md. Dashboard/histori kini aktif khusus owner;
-master belum diimpor, upload/worker/Tactical/n8n/Telegram tetapOFF.
+Checkpoint terbaru: `ONT_OWNER_ACTIVE.md` dan `ONT_MASTER_SOURCE_VALIDATION_20261119.md`.
+Dashboard owner-only aktif; master 956 WO telah diimpor ke ONT PostgreSQL dari Branch
+`DATA BRANCH` yang terakhir dimodifikasi 19 Nov 2026 pukul 18:48 WIB. Per-area MTW export
+masih stale (23 Okt) dan memiliki 76 perbedaan status terhadap Branch master; jangan
+reimport file lama sebagai sumber terkini. Source timestamp di ONT adalah modifiedTime
+snapshot, bukan update time per WO.
 
-Data-source checkpoint 19 November 2026: `ONT_MASTER_SOURCE_VALIDATION_20261119.md`.
-PLK export passes local structure/uniqueness/STO checks (619 IDs, successful source log
-19 Nov 17:23 WIB). MTW export has 337 unique IDs but its last successful source log is
-23 Oct 18:23 WIB (~27 days old). Combined files have 956 unique IDs and no cross-source
-duplicates, but the combined snapshot is NOT ready for import until MTW is refreshed.
-The current authoritative Branch DATA BRANCH could not be read in this run, so exports
-have not been compared to that live master. Do not present the stale snapshot as current.
-
-Repeat local aggregate validation after refreshing MTW:
-`python -m scripts.ont_master_snapshot_audit --palangkaraya artifacts/ont_master_sources/plk.xlsx --muara-teweh artifacts/ont_master_sources/mtw.xlsx`.
-This does not import data. Keep the existing owner dashboard's empty-master notice until
-both sources and current Branch master have been reconciled.
+Upload/worker/Tactical login/n8n/Telegram tetap OFF. Import memakai tabel ONT yang sudah
+ada, backup data ONT dahulu, tidak menjalankan migrasi/deploy/restart, serta meninggalkan
+dispatch manual, calling, QC, dan histori progres tanpa perubahan. Backup path, hash,
+agregat dan readback tercatat pada `ONT_MASTER_SOURCE_VALIDATION_20261119.md`.
 
 Checkpoint pemasangan OFF di bawah tetap disimpan sebagai riwayat release sebelumnya.
 
