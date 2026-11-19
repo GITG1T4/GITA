@@ -53,6 +53,14 @@ class ExistingConfigTests(unittest.TestCase):
         self.assertEqual(response.status_code,503);self.assertNotIn('sensitive',response.text)
         self.assertIn('no-store',response.headers['Cache-Control'])
 
+    def test_empty_master_is_not_presented_as_operational_zero(self):
+        app=self.app();install(app,Mock(),self.env());client=app.test_client()
+        with client.session_transaction() as s:s.update(web_authenticated=True,web_username='reviewer')
+        with patch('ont_mission.repository.Repository.snapshot',return_value=[]):
+            page=client.get('/ont-control-center',base_url='https://localhost')
+        self.assertEqual(page.status_code,200)
+        self.assertIn('Master ONT belum diimpor',page.text)
+
     def test_only_hmac_endpoint_exempt_from_existing_login(self):
         env=self.env();env.update(ONT_QUEUE_API_ENABLED='true',ONT_SERVICE_KEYS_JSON=json.dumps(
             {k:secrets.token_urlsafe(40) for k in ('tactical.fetch','tsel.import','report.progress','exceptions.scan')}))

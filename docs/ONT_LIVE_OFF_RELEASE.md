@@ -1,5 +1,8 @@
 # ONT terpasang di website existing — fitur OFF
 
+> Update berikutnya: dashboard owner sudah diaktifkan setelah persetujuan user.
+> Lihat ONT_OWNER_ACTIVE.md. Isi di bawah adalah bukti tahap pemasangan OFF sebelumnya.
+
 Release: ont_off_20261119T055129Z,19November2026 sekitar12:51WIB.
 Target: website Aren existing dan PostgreSQL existing. Tidak membuat website/database baru.
 

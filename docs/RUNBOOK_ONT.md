@@ -1,5 +1,9 @@
 # ONT Mission Control — Runbook website existing
 
+Checkpoint terbaru: ONT_OWNER_ACTIVE.md. Dashboard/histori kini aktif khusus owner;
+master belum diimpor, upload/worker/Tactical/n8n/Telegram tetapOFF.
+Checkpoint pemasangan OFF di bawah tetap disimpan sebagai riwayat release sebelumnya.
+
 Checkpoint terbaru: ONT_LIVE_OFF_RELEASE.md. Paket sudah dipasang pada19November2026
 dengan seluruh flag OFF;11tabel ONT kosong,website sehat,Bot SA tidak direstart.
 Pernyataan belum deploy pada laporan tahap sebelumnya adalah catatan historis.

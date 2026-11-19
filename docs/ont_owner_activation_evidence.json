@@ -1,0 +1,58 @@
+{
+  "activation": {
+    "release": "ont_owner_20261119T094040Z",
+    "backup_path": "/home/telkomak/ont_release_backups/ont_owner_20261119T094040Z",
+    "health": 200,
+    "owner_accounts": 1,
+    "enabled": [
+      "dashboard",
+      "history"
+    ],
+    "portal": false,
+    "tactical": false,
+    "n8n": false,
+    "telegram": false,
+    "worker": false,
+    "source_imported": false,
+    "legacy_config_preserved": true,
+    "bot_process_unchanged": true
+  },
+  "checks": {
+    "guest_http": {
+      "/health": 200,
+      "/ont-control-center": 302,
+      "/ont/upload": 302,
+      "/api/ont/jobs": 302
+    },
+    "owner_mapping_exact": true,
+    "flags": {
+      "ONT_ENABLED": "true",
+      "ONT_DASHBOARD_ENABLED": "true",
+      "ONT_HISTORY_ENABLED": "true",
+      "ONT_PORTAL_ENABLED": "false",
+      "ONT_IMPORT_WORKER_ENABLED": "false",
+      "ONT_QUEUE_API_ENABLED": "false",
+      "ONT_TACTICAL_ENABLED": "false",
+      "ONT_REPORTS_ENABLED": "false",
+      "ONT_SEND_ENABLED": "false"
+    },
+    "data_counts": {
+      "ont_wo_current": 0,
+      "ont_tsel_call_events": 0,
+      "ont_dispatch": 0,
+      "ont_progress_history": 0
+    },
+    "activation_audit_rows": 1
+  },
+  "browser_owner_session_verified": true,
+  "three_panels_verified": true,
+  "sa_sto_filters_verified": true,
+  "existing_menu_verified": true,
+  "tests": {
+    "passed": 335,
+    "subtests_passed": 380,
+    "failed": 0,
+    "skipped": 0
+  },
+  "standing_authorization": "ONT existing-site work in the same scope; Tactical login, Google permissions, n8n activation and Telegram send remain separately restricted"
+}

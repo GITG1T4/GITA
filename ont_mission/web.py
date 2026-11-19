@@ -31,7 +31,7 @@ def blueprint(repository,allowed_usernames, *, allow_insecure_local=False, inclu
         from flask import current_app,url_for
         home=url_for('dashboard') if existing_site and 'dashboard' in current_app.view_functions else None
         response=make_response(render_template('ont_mission.html',data=data,rows=masked,sa=sa or '',sto=sto or '',stos=SA_BY_STO,observations=observations,
-            existing_home=home,upload_available='ont_upload.form' in current_app.view_functions))
+            existing_home=home,upload_available='ont_upload.form' in current_app.view_functions,master_available=bool(rows)))
         response.headers['Cache-Control']='private, no-store'
         response.headers['X-Content-Type-Options']='nosniff'
         response.headers['Referrer-Policy']='no-referrer'
