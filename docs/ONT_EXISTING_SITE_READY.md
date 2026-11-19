@@ -1,5 +1,8 @@
 # ONT pada website Aren existing — checkpoint implementasi
 
+> Update: pemasangan OFF sudah dijalankan dan diverifikasi. Lihat ONT_LIVE_OFF_RELEASE.md.
+> Isi di bawah merekam tahap persiapan sebelum pemasangan tersebut.
+
 Keputusan terbaru: gunakan website, login dan PostgreSQL Bot SA yang sudah ada.
 Tidak mensyaratkan website/subdomain/database staging Aren baru. Persyaratan pemisahan
 website/database pada laporan tahap4 adalah rencana lama yang digantikan keputusan ini.

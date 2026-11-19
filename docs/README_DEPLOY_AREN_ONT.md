@@ -1,5 +1,9 @@
 # ONT deployment — DRAFT / BELUM DISETUJUI
 
+> Catatan historis. Pemasangan terbatas dengan semua fitur OFF telah disetujui melalui
+> percakapan dan dijalankan; status terbaru ada di ONT_LIVE_OFF_RELEASE.md. Aktivasi
+> portal/dashboard/worker, Tactical login, n8n dan Telegram belum termasuk izin tersebut.
+
 Tidak ada deployment dalam tahap ini. Semua flag `.env.example` OFF.
 
 Checkpoint terbaru: ONT_PHASE3_READINESS.md dan RUNBOOK_ONT.md. Portal64MiB dan integrasi

@@ -1,4 +1,8 @@
-# ONT Mission Control — Runbook tahap 4
+# ONT Mission Control — Runbook website existing
+
+Checkpoint terbaru: ONT_LIVE_OFF_RELEASE.md. Paket sudah dipasang pada19November2026
+dengan seluruh flag OFF;11tabel ONT kosong,website sehat,Bot SA tidak direstart.
+Pernyataan belum deploy pada laporan tahap sebelumnya adalah catatan historis.
 
 Keputusan terbaru: ONT_EXISTING_SITE_READY.md — gunakan website/login/database existing.
 Website/database Aren baru tidak lagi menjadi prasyarat. Dokumen tahap4 di bawah adalah
