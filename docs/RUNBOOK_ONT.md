@@ -2,6 +2,20 @@
 
 Checkpoint terbaru: ONT_OWNER_ACTIVE.md. Dashboard/histori kini aktif khusus owner;
 master belum diimpor, upload/worker/Tactical/n8n/Telegram tetapOFF.
+
+Data-source checkpoint 19 November 2026: `ONT_MASTER_SOURCE_VALIDATION_20261119.md`.
+PLK export passes local structure/uniqueness/STO checks (619 IDs, successful source log
+19 Nov 17:23 WIB). MTW export has 337 unique IDs but its last successful source log is
+23 Oct 18:23 WIB (~27 days old). Combined files have 956 unique IDs and no cross-source
+duplicates, but the combined snapshot is NOT ready for import until MTW is refreshed.
+The current authoritative Branch DATA BRANCH could not be read in this run, so exports
+have not been compared to that live master. Do not present the stale snapshot as current.
+
+Repeat local aggregate validation after refreshing MTW:
+`python -m scripts.ont_master_snapshot_audit --palangkaraya artifacts/ont_master_sources/plk.xlsx --muara-teweh artifacts/ont_master_sources/mtw.xlsx`.
+This does not import data. Keep the existing owner dashboard's empty-master notice until
+both sources and current Branch master have been reconciled.
+
 Checkpoint pemasangan OFF di bawah tetap disimpan sebagai riwayat release sebelumnya.
 
 Checkpoint terbaru: ONT_LIVE_OFF_RELEASE.md. Paket sudah dipasang pada19November2026
