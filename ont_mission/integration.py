@@ -22,6 +22,7 @@ def install(app, store, environ):
         install_portal(app, store, environ)
     if dashboard:
         from .repository import Repository
+        from .runtime_repository import select_repository
         from .web import blueprint
-        app.register_blueprint(blueprint(Repository(store._connect), frozenset(users)))
+        app.register_blueprint(blueprint(select_repository(Repository(store._connect),environ), frozenset(users)))
     return True

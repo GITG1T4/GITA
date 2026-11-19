@@ -50,14 +50,22 @@ sequenceDiagram
 - `summary()` dipakai web/report, scopes Branch/SA/STO. Tidak membuat histori palsu.
 - `outbox.enqueue()` menyiapkan pesan agregat; tidak mengirim, tidak menjadwalkan.
 
-## Kontrak API tahap berikut (BELUM ADA endpoint)
+## API staging tahap 4 (implementasi OFF, belum deploy)
 
-`POST /api/ont/jobs` scope `ont:import:enqueue`: job metadata+private storage ref+hash,
-request-id, timestamp, HMAC atas method/path/timestamp/bodyhash. Nonce persistent unique,
-TTL 5 menit, TLS, body kecil tanpa binary/PII. Ditolak sebelum auth bila feature OFF.
+`POST /api/ont/jobs`: metadata kind/scope/request_id dan file_id privat untuk Drive.
+HMAC atas method/path/timestamp/nonce/bodyhash, window 120 detik, nonce PostgreSQL unique,
+TLS, body maksimal4096byte. Hanya ada di standalone staging bila flag queue ON.
+Signature menggunakan scoped key terpisah untuk empat kind. Tidak ada webhook Telegram baru.
 
-`POST /api/ont/reports` scope `ont:report:enqueue`: scope+date+revision. Sender menggunakan
-Bot SA existing. Tidak memasukkan token Telegram ke n8n.
+`report.progress` masuk endpoint antrean yang sama; tidak ada /api/ont/reports terpisah.
+Sender disiapkan dengan injection Application.bot existing, tidak ada token dalam n8n.
 
-Belum ada portal file besar, HTTP auth/replay verifier, endpoint n8n, sender retry atau
-Google Sheets write connector. Semua merupakan prasyarat tahap berikut, bukan endpoint siap pakai.
+Portal64MiB async, receipt owner-only, queue worker dan adapter sender sudah diuji lokal.
+Tidak ada sender/scheduler yang dipasang. Native Sheets projection hanya gateway contract
+teruji dengan fixture: DATA BRANCH A:D key-based, tidak menghapus ID hilang atau menulis L:O.
+Gateway Google nyata, role/hosting Aren staging dan source Tactical asli belum terhubung.
+Histori web berasal dari ont_progress_history observasi nyata; bukan rekonstruksi masa lalu.
+
+Migrasi ONT032/033/034 dipisahkan ke migrations/ont_staging, di luar discovery migrasi
+umum Bot SA. ONT_ENVIRONMENT=staging wajib memakai ONT_STAGING_DATABASE_URL tersendiri;
+tidak ada fallback koneksi produksi. Semua feature flag pada konfigurasi tersimpan tetap OFF.

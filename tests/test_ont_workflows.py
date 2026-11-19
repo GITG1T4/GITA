@@ -25,7 +25,7 @@ class WorkflowTests(unittest.TestCase):
         key='synthetic-test-key-only-32-characters-long'
         for file in self.files():
             workflow=json.loads(file.read_text());code=next(n['parameters']['jsCode'] for n in workflow['nodes'] if n['type']=='n8n-nodes-base.code')
-            harness="const $env=new Proxy({ONT_PHASE2_RUNTIME_APPROVED:'true',ONT_API_BASE_URL:'https://staging.invalid'},{get:(o,k)=>o[k]||'"+key+"'});const $execution={id:'test-1'},$input={first:()=>({json:{file_id:'SYNTHETIC_PRIVATE_FILE_ID'}})};const fn=new Function('$env','$execution','$input','require',"+json.dumps(code)+");console.log(JSON.stringify(fn($env,$execution,$input,require)[0].json));"
+            harness="const $env=new Proxy({ONT_STAGING_RUNTIME_APPROVED:'true',ONT_ENVIRONMENT:'staging',ONT_API_BASE_URL:'https://staging.invalid'},{get:(o,k)=>o[k]||'"+key+"'});const $execution={id:'test-1'},$input={first:()=>({json:{file_id:'SYNTHETIC_PRIVATE_FILE_ID'}})};const fn=new Function('$env','$execution','$input','require',"+json.dumps(code)+");console.log(JSON.stringify(fn($env,$execution,$input,require)[0].json));"
             output=json.loads(subprocess.run(['node','-e',harness],capture_output=True,text=True,check=True).stdout)
             body=output['body'].encode();kind=json.loads(body)['kind'];seen=set()
             def claim(nonce,stamp):
@@ -43,7 +43,7 @@ class WorkflowTests(unittest.TestCase):
             self.assertEqual(build(*spec),build(*spec))
         code=next(n['parameters']['jsCode'] for n in build(*SPECS[0])['nodes'] if n['type']=='n8n-nodes-base.code')
         for url in ['http://staging.invalid','https://user:password@staging.invalid','https://staging.invalid/path']:
-            harness="new Function('$env',"+json.dumps(code)+")({ONT_PHASE2_RUNTIME_APPROVED:'true',ONT_API_BASE_URL:"+json.dumps(url)+"});"
+            harness="new Function('$env',"+json.dumps(code)+")({ONT_STAGING_RUNTIME_APPROVED:'true',ONT_ENVIRONMENT:'staging',ONT_API_BASE_URL:"+json.dumps(url)+"});"
             run=subprocess.run(['node','-e',harness],capture_output=True,text=True)
             self.assertNotEqual(run.returncode,0)
             self.assertIn('ONT_HTTPS_API_REQUIRED',run.stderr)

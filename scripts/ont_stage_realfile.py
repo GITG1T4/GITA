@@ -23,7 +23,7 @@ def main():
     p.add_argument('--local-config',default='artifacts/pg_local/test_connection.json');args=p.parse_args();started=time.monotonic()
     cfg=new_database(args.local_config)
     with psycopg.connect(**cfg) as conn:
-        conn.execute('create schema bot_sa');conn.execute(Path('migrations/supabase/032_ont_mission_control.sql').read_text())
+        conn.execute('create schema bot_sa');conn.execute(Path('migrations/ont_staging/032_ont_mission_control.sql').read_text())
     repo=Repository(lambda:psycopg.connect(**cfg))
     # A read-only snapshot clone. Timestamp below is LOCAL test-copy time, not a Tactical business timestamp.
     rows=connect(args.google_config_root).worksheet('DATA BRANCH').get('A6:D5005')

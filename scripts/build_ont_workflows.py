@@ -14,7 +14,7 @@ def build(number,title,kind,key_name):
     def uuid4():
         ids.append(1)
         return uuid5(NAMESPACE_URL,'ont-mission:'+kind+':'+str(len(ids)))
-    code="""if ($env.ONT_PHASE2_RUNTIME_APPROVED !== 'true') throw new Error('ONT_RUNTIME_NOT_APPROVED');
+    code="""if ($env.ONT_STAGING_RUNTIME_APPROVED !== 'true' || $env.ONT_ENVIRONMENT !== 'staging') throw new Error('ONT_RUNTIME_NOT_APPROVED');
 if (!/^https:\\/\\/[^\\s\\/?#@:]+(?::[0-9]+)?$/.test($env.ONT_API_BASE_URL || '')) throw new Error('ONT_HTTPS_API_REQUIRED');
 const crypto=require('crypto');
 const key=$env.KEY_NAME;

@@ -12,7 +12,7 @@ class LocalPostgresTests(unittest.TestCase):
         self.assertIn(parsed.hostname,{'localhost','127.0.0.1','::1'})
         self.assertTrue(parsed.path.lstrip('/').startswith('ont_test_'))
         # Deliberately do not create/drop databases. Test owner provides a disposable one.
-        sql=Path('migrations/supabase/032_ont_mission_control.sql').read_text()
+        sql=Path('migrations/ont_staging/032_ont_mission_control.sql').read_text()
         with psycopg.connect(url) as conn:
             conn.execute('create schema if not exists bot_sa')
             conn.execute(sql);conn.execute(sql)

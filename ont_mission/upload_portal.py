@@ -24,9 +24,10 @@ class PortalSettings:
     max_attempts: int = 5
     csrf_ttl: int = 1200
     allow_insecure_local: bool = False
+    async_imports: bool = False
 
 
-def blueprint(repository,settings,authorize):
+def blueprint(repository,settings,authorize,queue=None):
     """authorize(session) -> trusted actor ID or None, using existing web login + allowlist."""
     bp=Blueprint('ont_upload',__name__)
 
@@ -52,6 +53,14 @@ def blueprint(repository,settings,authorize):
     def form():
         session['ont_upload_csrf']=secrets.token_urlsafe(32);session['ont_upload_csrf_at']=int(time.time())
         return render_template('ont_upload.html',csrf=session['ont_upload_csrf'],limit_mb=settings.max_file_bytes//(1024*1024))
+
+    @bp.get('/ont/jobs/<int:job_id>')
+    def receipt(job_id):
+        from flask import g
+        if queue is None or not 0<job_id<2**63:abort(404)
+        result=queue.receipt(job_id,g.ont_actor)
+        if result is None:abort(404)
+        return jsonify(ok=True,**result)
 
     def reject(actor,code,status):
         repository.audit_upload(actor,'UPLOAD_REJECTED',code)
@@ -98,6 +107,10 @@ def blueprint(repository,settings,authorize):
                         if size>settings.max_file_bytes:raise RequestEntityTooLarge()
                         output.write(chunk)
                 if size==0:return reject(actor,'EMPTY_UPLOAD',400)
+                if settings.async_imports:
+                    if queue is None:return reject(actor,'ASYNC_QUEUE_REQUIRED',503)
+                    from .private_files import stage_file
+                    return jsonify(ok=True,**stage_file(path,root,actor,queue)),202
                 parsed=parse(path,repository.master())
                 result=repository.commit_tsel(parsed,actor)
             repository.audit_upload(actor,'UPLOAD_ACCEPTED','COMMITTED',parsed.file_sha256)
@@ -132,6 +145,10 @@ def install(app,store,environ):
     if not isinstance(users,dict) or not users or any(not isinstance(k,str) or type(v) is not int or v<=0 for k,v in users.items()):
         raise ValueError('ONT_WEB_ALLOWLIST_REQUIRED')
     settings=PortalSettings(enabled=True,access_reviewed=environ.get('ONT_PII_ACCESS_REVIEWED','false').lower()=='true',
-                          private_root=Path(environ.get('ONT_PRIVATE_ROOT','instance/ont_mission')))
-    app.register_blueprint(blueprint(Repository(store._connect),settings,existing_web_authorizer(users)))
+                          private_root=Path(environ.get('ONT_PRIVATE_ROOT','instance/ont_mission')),
+                          async_imports=environ.get('ONT_ASYNC_IMPORTS','false').lower()=='true')
+    from .runtime_repository import select_repository
+    repository=select_repository(Repository(store._connect),environ)
+    from .job_queue import WorkQueue
+    app.register_blueprint(blueprint(repository,settings,existing_web_authorizer(users),WorkQueue(repository) if settings.async_imports else None))
     return True

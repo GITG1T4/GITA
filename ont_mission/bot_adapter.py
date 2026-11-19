@@ -16,6 +16,9 @@ def register(app, store, authorized, settings=None):
     settings = settings or Settings.from_env()
     if not settings.enabled:
         return False  # No handlers, jobs, directories or DB reads when disabled.
+    import os
+    from .runtime_repository import select_repository
+    store=select_repository(store,os.environ)
 
     def allowed(update):
         return settings.authorize_upload(update.effective_user.id,
@@ -47,18 +50,26 @@ def register(app, store, authorized, settings=None):
             await update.effective_message.reply_text('Hanya workbook .xlsx asli yang diterima.')
             raise ApplicationHandlerStop(WAIT_DOCUMENT)
         # Controlled path, never use the user-supplied filename. Temporary files are deleted even on failure.
-        root=settings.private_root.resolve();root.mkdir(parents=True, exist_ok=True, mode=0o700)
         try:
+            from .private_files import private_root,stage_file
+            root=private_root(settings.private_root);root.mkdir(parents=True, exist_ok=True, mode=0o700)
             with tempfile.TemporaryDirectory(prefix='upload-',dir=root) as temporary:
                 path=Path(temporary)/'source.xlsx'
                 file=await doc.get_file()
                 await file.download_to_drive(custom_path=path)
                 if path.stat().st_size != doc.file_size: raise InvalidWorkbook('PARTIAL_UPLOAD')
                 path.chmod(0o600)
+                if settings.async_imports:
+                    from .job_queue import WorkQueue
+                    result=await asyncio.to_thread(stage_file,path,root,update.effective_user.id,WorkQueue(store))
+                    await update.effective_message.reply_text(f"Upload ONT diterima · job {result['job_id']} · {result['state']}. Diproses worker terpisah.")
+                    raise ApplicationHandlerStop(ConversationHandler.END)
                 master=await asyncio.to_thread(store.master)
                 parsed=await asyncio.to_thread(parse,path,master)
                 result=await asyncio.to_thread(store.commit_tsel,parsed,update.effective_user.id)
             await update.effective_message.reply_text(f"Import ONT {result['state']} · job {result['job_id']} · {parsed.stats['matched_events']} event cocok. SHA256 {parsed.file_sha256[:12]}.")
+        except ApplicationHandlerStop:
+            raise
         except InvalidWorkbook as exc:
             await update.effective_message.reply_text('File ditolak: '+str(exc))
         except Exception:

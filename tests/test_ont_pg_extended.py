@@ -22,9 +22,9 @@ class PostgreSQLTests(unittest.TestCase):
             raise ValueError('LOCAL_POSTGRESQL_ONLY')
         with psycopg.connect(cls.url) as conn:
             conn.execute('create schema if not exists bot_sa')
-            conn.execute(Path('migrations/supabase/032_ont_mission_control.sql').read_text())
-            conn.execute(Path('migrations/supabase/033_ont_upload_audit_index.sql').read_text())
-            conn.execute(Path('migrations/supabase/033_ont_upload_audit_index.sql').read_text())
+            conn.execute(Path('migrations/ont_staging/032_ont_mission_control.sql').read_text())
+            conn.execute(Path('migrations/ont_staging/033_ont_upload_audit_index.sql').read_text())
+            conn.execute(Path('migrations/ont_staging/033_ont_upload_audit_index.sql').read_text())
         cls.repo=Repository(lambda:psycopg.connect(cls.url))
         cls.repo.commit_tactical('f'*64,[dict(no_internet='001234567890',sto='PLK',status='open',source_updated_at='2026-11-01T01:00:00+07:00'),
                                           dict(no_internet='162400000002',sto='KKP',status='assign',source_updated_at='2026-11-01T01:00:00+07:00')],1)

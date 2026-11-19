@@ -4,7 +4,7 @@ from .reporting import summary
 from .tsel import SA_BY_STO
 
 
-def blueprint(repository,allowed_usernames, *, allow_insecure_local=False):
+def blueprint(repository,allowed_usernames, *, allow_insecure_local=False, include_history=False):
     bp=Blueprint('ont_mission',__name__)
 
     @bp.get('/ont-control-center')
@@ -21,7 +21,11 @@ def blueprint(repository,allowed_usernames, *, allow_insecure_local=False):
         masked=[dict(sto=r['sto'],status=r['status'],number=r['no_internet'][:3]+'••••'+r['no_internet'][-3:],
                      call=r.get('result') or 'Belum diproses',anomaly=bool(r.get('anomaly'))) for r in selected]
         from flask import make_response
-        response=make_response(render_template('ont_mission.html',data=data,rows=masked,sa=sa or '',sto=sto or '',stos=SA_BY_STO))
+        observations=[]
+        if include_history:
+            from .dashboard_data import history
+            observations=history(repository,data['scope'])
+        response=make_response(render_template('ont_mission.html',data=data,rows=masked,sa=sa or '',sto=sto or '',stos=SA_BY_STO,observations=observations))
         response.headers['Cache-Control']='private, no-store'
         response.headers['X-Content-Type-Options']='nosniff'
         response.headers['Referrer-Policy']='no-referrer'

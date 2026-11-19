@@ -9,6 +9,7 @@ def summary(rows, sa=None, sto=None, now=None):
     now=now or datetime.now(TZ)
     if sa and sa not in {'Palangkaraya','Muara Teweh'}: raise ValueError('INVALID_SA')
     if sto and sto not in SA_BY_STO: raise ValueError('INVALID_STO')
+    if sa and sto and SA_BY_STO[sto]!=sa:raise ValueError('SA_STO_MISMATCH')
     rows=[r for r in rows if (not sa or SA_BY_STO.get(r['sto'])==sa) and (not sto or r['sto']==sto)]
     if any(r['status'] not in {'open','assign','kendala','complete','close'} for r in rows):
         raise ValueError('UNKNOWN_TACTICAL_STATUS')

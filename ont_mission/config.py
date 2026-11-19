@@ -13,6 +13,7 @@ class Settings:
     portal_url: str = ""
     tactical_enabled: bool = False
     reports_enabled: bool = False
+    async_imports: bool = False
 
     @classmethod
     def from_env(cls):
@@ -22,7 +23,7 @@ class Settings:
         return cls(yes("ONT_ENABLED"), yes("ONT_PII_ACCESS_REVIEWED"),
                    frozenset(int(x.strip()) for x in os.getenv("ONT_ALLOWED_USER_IDS", "").split(",") if x.strip()),
                    Path(os.getenv("ONT_PRIVATE_ROOT", "instance/ont_mission")),
-                   os.getenv("ONT_UPLOAD_PORTAL_URL", ""), yes("ONT_TACTICAL_ENABLED"), yes("ONT_REPORTS_ENABLED"))
+                   os.getenv("ONT_UPLOAD_PORTAL_URL", ""), yes("ONT_TACTICAL_ENABLED"), yes("ONT_REPORTS_ENABLED"),yes('ONT_ASYNC_IMPORTS'))
 
     def authorize_upload(self, user_id, private, existing_authorized):
         return bool(self.enabled and self.access_reviewed and private and existing_authorized and user_id in self.allowed_users)

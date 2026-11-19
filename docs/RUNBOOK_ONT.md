@@ -1,6 +1,7 @@
-# ONT Mission Control — Runbook tahap 3
+# ONT Mission Control — Runbook tahap 4
 
-Checkpoint 19 November 2026. Semua fitur OFF. Tidak ada deploy, restart, login Tactical,
+Checkpoint terbaru: ONT_PHASE4_READINESS.md dan ONT_STAGING_E2E_PLAN.md.
+Semua fitur OFF. Tidak ada deploy, restart, login Tactical,
 migrasi produksi, aktivasi n8n, pengiriman Telegram atau perubahan permission Drive.
 
 ## Status yang benar
@@ -15,10 +16,13 @@ Dashboard mensyaratkan HTTPS, auth existing, allowlist. Script tab eksternal ses
 Adapter Tactical khusus tersedia tetapi BELUM wired atau dijalankan: selector/account
 review wajib, proses browser baru, hanya storage state ONT; tanpa login/save sesi/attach
 browser lama. CLI masih health-only. Export asli dan parser Tactical masih harus diuji.
-Laporan aggregate dari Repository.snapshot ke outbox disiapkan; sender/scheduler belum ada.
+Laporan aggregate dari Repository.snapshot ke outbox disiapkan. Adapter sender menggunakan
+Application.bot existing sudah diuji dengan transport tiruan; tidak dipasang/dijadwalkan.
 /ontreport manual juga memerlukan reports flag + private chat + otorisasi existing.
 Empat draft n8n inactive, HTTP disabled, metadata HMAC, no redirects/retries, no Telegram
-Trigger. Queue API/nonce persisten/consumer/Drive archive belum terhubung.
+Trigger. Queue API/nonce persisten/consumer sudah diimplementasikan dan diuji lokal.
+Drive adapter memverifikasi metadata/archive setelah commit melalui gateway tiruan;
+gateway Google nyata dan n8n runtime belum terhubung.
 
 ## Uji lokal
 
@@ -40,7 +44,8 @@ scripts.ont_host_readiness; read-only, connect8s/statement5s, metadata tanpa PII
 3. Proxy minimal65MiB multipart untuk file64MiB; uji upload HTTPS dan timeout request/worker.
    Jangan mengubah limit/timeout global Bot SA hanya untuk ONT.
 4. Role/allowlist web dan Telegram serta secret/session staging sendiri.
-5. Backup lalu migrasi032/033 hanya DB staging; cek collision/idempotency/concurrency/
+5. Backup lalu migrasi032/033/034 dari migrations/ont_staging hanya DB staging;
+   folder ini tidak dipindai migration runner Bot SA. Cek collision/idempotency/concurrency/
    transaksi/restore. PG lokal17.11 berbeda dari Aren13.23, perlu uji versi setara.
 6. Akun Tactical khusus, selector export dan identitas; login perlu persetujuan terpisah.
 7. Tujuan/scope/jadwal laporan dan sender existing, rekonsiliasi UNCERTAIN tanpa auto-retry.
@@ -60,5 +65,9 @@ Rollback kode: revert patch tahap3/pertahankan semua flags false. Produksi belum
 Rollback Sheets: ont_dashboard_formula_rollback.json, compare current dengan expected
 sebelum menulis hanya tujuh sel/userEnteredValue. Jangan restore seluruh workbook di atas
 input TL terbaru. Backup ID tercatat dalam ont_phase3_evidence.json.
-Rollback TSEL soft; event/audit dipertahankan, Tactical perlu replay snapshot sah. Jangan
-DROP/CASCADE atau hapus sheet/data lama. Arsip Drive/retensi belum diimplementasikan.
+Queue receipt job_id berbeda dari import job_id (ada pada receipt.result.job_id).
+Rollback TSEL memakai import job_id, bukan nomor antrean. Rollback bersifat soft;
+event/audit dipertahankan, Tactical perlu replay snapshot sah. Jangan
+DROP/CASCADE atau hapus sheet/data lama. Sumber FAILED/UNCERTAIN dan sumber dengan
+hasil commit ambigu tetap privat untuk rekonsiliasi; tidak dihapus otomatis.
+Role/quota/retensi dan gateway arsip Drive nyata masih harus disiapkan sebelum aktif.

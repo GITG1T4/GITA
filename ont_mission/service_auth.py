@@ -19,7 +19,7 @@ def verify(body,headers,key,expected_kind,claim_nonce,now=None):
     if not isinstance(data,dict) or set(data)-{'kind','scope','request_id','file_id'} or data.get('kind')!=expected_kind:
         raise ValueError('AUTH_SCOPE')
     if data.get('scope') not in {'Branch','Palangkaraya','Muara Teweh'}:raise ValueError('AUTH_SCOPE')
-    if not isinstance(data.get('request_id'),str) or len(data['request_id'])>100:raise ValueError('AUTH_REQUEST_ID')
+    if not isinstance(data.get('request_id'),str) or not 1<=len(data['request_id'])<=100:raise ValueError('AUTH_REQUEST_ID')
     if expected_kind=='tsel.import' and not re.fullmatch(r'[A-Za-z0-9_-]{16,200}',data.get('file_id','')):
         raise ValueError('AUTH_PRIVATE_FILE_ID_REQUIRED')
     if not claim_nonce(nonce,int(stamp)):raise ValueError('AUTH_REPLAY')
