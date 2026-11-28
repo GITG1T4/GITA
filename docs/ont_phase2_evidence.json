@@ -1,0 +1,591 @@
+{
+  "audit_window": "18-19 November 2026 WIB",
+  "production_writes": false,
+  "tactical_login": false,
+  "xlsx_sha256": "bb6b7b911e0643f562b6839f3ab98c87b5c9f6cf2f444cc65c4a6fa449f1d857",
+  "real_file_portal_staging": {
+    "mode": "REAL_XLSX_LOCAL_POSTGRESQL_PORTAL",
+    "bytes": 48418124,
+    "master_count": 956,
+    "matched_events": 75,
+    "stats": {
+      "anomalies": 2,
+      "matched_events": 75,
+      "matched_references": 952,
+      "outside_branch_call": 14805,
+      "outside_branch_reference": 18087
+    },
+    "same_file_idempotent": true,
+    "tactical_unchanged": true,
+    "manual_tl_unchanged": true,
+    "temp_removed": true,
+    "audit_events": 6,
+    "elapsed_seconds": 26.5,
+    "source_time_semantics": "Local test-copy timestamp only; not a Tactical business event"
+  },
+  "dashboard_read_only": {
+    "mode": "READ_ONLY_NO_SHEET_WRITES",
+    "sheet_count": 22,
+    "formulas_scanned": 33619,
+    "formula_counts": {
+      "01 COMMAND CENTER 360": 94,
+      "02 ACTION CENTER": 85,
+      "03 QUALITY INTELLIGENCE": 100,
+      "DASHBOARD VISUAL V2": 333,
+      "DAPROS CALLING TELKOMSEL": 20083,
+      "ALOKASI TL": 10523,
+      "TSEL SYNC CONTROL": 5,
+      "TSEL IMPORT SNAPSHOT": 0,
+      "TSEL CALLING HISTORY": 0,
+      "LAPORAN OTOMATIS": 43,
+      "DASHBOARD BRANCH": 17,
+      "MONITORING SA": 26,
+      "MONITORING STO": 156,
+      "DORONG CLOSED": 0,
+      "FOLLOW UP": 0,
+      "TARGET HARIAN": 913,
+      "HISTORI HARIAN": 0,
+      "DATA BRANCH": 0,
+      "LEDGER WO": 0,
+      "PANDUAN": 0,
+      "KONTROL DATA": 0,
+      "DATA GRAFIK V2": 1241
+    },
+    "dependencies": {
+      "01 COMMAND CENTER 360": [
+        "02 ACTION CENTER",
+        "DATA BRANCH",
+        "DATA GRAFIK V2",
+        "KONTROL DATA",
+        "MONITORING SA",
+        "MONITORING STO"
+      ],
+      "02 ACTION CENTER": [
+        "01 COMMAND CENTER 360",
+        "ALOKASI TL",
+        "DAPROS CALLING TELKOMSEL"
+      ],
+      "03 QUALITY INTELLIGENCE": [
+        "01 COMMAND CENTER 360",
+        "02 ACTION CENTER",
+        "DORONG CLOSED",
+        "KONTROL DATA",
+        "MONITORING STO",
+        "TSEL IMPORT SNAPSHOT",
+        "TSEL SYNC CONTROL"
+      ],
+      "DASHBOARD VISUAL V2": [
+        "DATA GRAFIK V2",
+        "KONTROL DATA",
+        "LAPORAN OTOMATIS",
+        "MONITORING SA",
+        "MONITORING STO"
+      ],
+      "DAPROS CALLING TELKOMSEL": [
+        "DATA BRANCH",
+        "TSEL IMPORT SNAPSHOT"
+      ],
+      "ALOKASI TL": [
+        "DAPROS CALLING TELKOMSEL",
+        "TSEL IMPORT SNAPSHOT"
+      ],
+      "TSEL SYNC CONTROL": [
+        "DATA BRANCH",
+        "TSEL CALLING HISTORY"
+      ],
+      "TSEL IMPORT SNAPSHOT": [],
+      "TSEL CALLING HISTORY": [],
+      "LAPORAN OTOMATIS": [
+        "DASHBOARD VISUAL V2",
+        "DATA GRAFIK V2",
+        "KONTROL DATA",
+        "MONITORING SA",
+        "MONITORING STO"
+      ],
+      "DASHBOARD BRANCH": [
+        "DATA BRANCH",
+        "KONTROL DATA",
+        "TARGET HARIAN"
+      ],
+      "MONITORING SA": [
+        "DATA BRANCH"
+      ],
+      "MONITORING STO": [
+        "DATA BRANCH"
+      ],
+      "DORONG CLOSED": [],
+      "FOLLOW UP": [],
+      "TARGET HARIAN": [
+        "DASHBOARD BRANCH",
+        "DATA BRANCH",
+        "HISTORI HARIAN",
+        "KONTROL DATA",
+        "MONITORING STO"
+      ],
+      "HISTORI HARIAN": [],
+      "DATA BRANCH": [],
+      "LEDGER WO": [],
+      "PANDUAN": [],
+      "KONTROL DATA": [],
+      "DATA GRAFIK V2": [
+        "DASHBOARD VISUAL V2",
+        "DATA BRANCH",
+        "KONTROL DATA",
+        "MONITORING SA",
+        "MONITORING STO",
+        "TARGET HARIAN"
+      ]
+    },
+    "findings": [
+      {
+        "sheet": "02 ACTION CENTER",
+        "cell": "G9",
+        "code": "FIXED_BASELINE_ROW_BOUND"
+      },
+      {
+        "sheet": "02 ACTION CENTER",
+        "cell": "M9",
+        "code": "FIXED_BASELINE_ROW_BOUND"
+      },
+      {
+        "sheet": "02 ACTION CENTER",
+        "cell": "S9",
+        "code": "FIXED_BASELINE_ROW_BOUND"
+      },
+      {
+        "sheet": "02 ACTION CENTER",
+        "cell": "Y9",
+        "code": "FIXED_BASELINE_ROW_BOUND"
+      },
+      {
+        "sheet": "02 ACTION CENTER",
+        "cell": "AG18",
+        "code": "FIXED_BASELINE_ROW_BOUND"
+      },
+      {
+        "sheet": "03 QUALITY INTELLIGENCE",
+        "cell": "S9",
+        "code": "FIXED_BASELINE_ROW_BOUND"
+      },
+      {
+        "sheet": "03 QUALITY INTELLIGENCE",
+        "cell": "Y9",
+        "code": "FIXED_BASELINE_ROW_BOUND"
+      }
+    ],
+    "effective_errors": [],
+    "dashboard_validation_rules": 2,
+    "scope_arithmetic": {
+      "Branch": {
+        "total": 956,
+        "active": 830,
+        "handled": 126,
+        "invariant_ok": true
+      },
+      "Palangkaraya": {
+        "total": 619,
+        "active": 512,
+        "handled": 107,
+        "invariant_ok": true
+      },
+      "Muara Teweh": {
+        "total": 337,
+        "active": 318,
+        "handled": 19,
+        "invariant_ok": true
+      },
+      "AMP": {
+        "total": 11,
+        "active": 6,
+        "handled": 5,
+        "invariant_ok": true
+      },
+      "BNT": {
+        "total": 48,
+        "active": 47,
+        "handled": 1,
+        "invariant_ok": true
+      },
+      "KKN": {
+        "total": 24,
+        "active": 22,
+        "handled": 2,
+        "invariant_ok": true
+      },
+      "KKP": {
+        "total": 27,
+        "active": 26,
+        "handled": 1,
+        "invariant_ok": true
+      },
+      "KRI": {
+        "total": 10,
+        "active": 10,
+        "handled": 0,
+        "invariant_ok": true
+      },
+      "KSO": {
+        "total": 32,
+        "active": 29,
+        "handled": 3,
+        "invariant_ok": true
+      },
+      "MTW": {
+        "total": 62,
+        "active": 60,
+        "handled": 2,
+        "invariant_ok": true
+      },
+      "PLK": {
+        "total": 474,
+        "active": 386,
+        "handled": 88,
+        "invariant_ok": true
+      },
+      "PPS": {
+        "total": 43,
+        "active": 38,
+        "handled": 5,
+        "invariant_ok": true
+      },
+      "PRC": {
+        "total": 97,
+        "active": 93,
+        "handled": 4,
+        "invariant_ok": true
+      },
+      "PYM": {
+        "total": 79,
+        "active": 65,
+        "handled": 14,
+        "invariant_ok": true
+      },
+      "TML": {
+        "total": 49,
+        "active": 48,
+        "handled": 1,
+        "invariant_ok": true
+      }
+    },
+    "dashboards": {
+      "01 COMMAND CENTER 360": {
+        "id": 1468886799,
+        "hidden": true,
+        "charts": 0,
+        "conditional_formats": 0
+      },
+      "02 ACTION CENTER": {
+        "id": 1500417163,
+        "hidden": true,
+        "charts": 0,
+        "conditional_formats": 0
+      },
+      "03 QUALITY INTELLIGENCE": {
+        "id": 633040944,
+        "hidden": true,
+        "charts": 0,
+        "conditional_formats": 3
+      }
+    },
+    "limitations": [
+      "Filter scenarios calculated read-only against master; live filter cells not changed.",
+      "Apps Script runtime/triggers and n8n not executed; chart visual rendering not proven by formula audit."
+    ]
+  },
+  "script_copies_read_only": [
+    {
+      "archive": "ONT_Control_Center_Automation.gs",
+      "script": "ONT_Control_Center_Automation.gs",
+      "lines": 142,
+      "operations": [
+        {
+          "line": 109,
+          "method": "setValues"
+        }
+      ],
+      "mentions_status_AH": true,
+      "mentions_worklog_AI": false
+    },
+    {
+      "archive": "ONT_Muara_Teweh_AppsScript_Audit_V3_1.zip",
+      "script": "Code.gs",
+      "lines": 639,
+      "operations": [
+        {
+          "line": 368,
+          "method": "clearContent"
+        },
+        {
+          "line": 373,
+          "method": "setValues"
+        },
+        {
+          "line": 394,
+          "method": "clearContent"
+        },
+        {
+          "line": 395,
+          "method": "setValues"
+        },
+        {
+          "line": 396,
+          "method": "setValues"
+        },
+        {
+          "line": 409,
+          "method": "setValues"
+        },
+        {
+          "line": 433,
+          "method": "setValues"
+        },
+        {
+          "line": 465,
+          "method": "setValues"
+        }
+      ],
+      "mentions_status_AH": true,
+      "mentions_worklog_AI": false
+    },
+    {
+      "archive": "ONT_Muara_Teweh_Audit_V3_2.zip",
+      "script": "production/Code.gs",
+      "lines": 608,
+      "operations": [
+        {
+          "line": 353,
+          "method": "clearContent"
+        },
+        {
+          "line": 358,
+          "method": "setValues"
+        },
+        {
+          "line": 379,
+          "method": "clearContent"
+        },
+        {
+          "line": 380,
+          "method": "setValues"
+        },
+        {
+          "line": 381,
+          "method": "setValues"
+        },
+        {
+          "line": 394,
+          "method": "setValues"
+        },
+        {
+          "line": 434,
+          "method": "setValues"
+        },
+        {
+          "line": 502,
+          "method": "setValues"
+        },
+        {
+          "line": 503,
+          "method": "setValues"
+        },
+        {
+          "line": 515,
+          "method": "setValues"
+        },
+        {
+          "line": 516,
+          "method": "setValues"
+        },
+        {
+          "line": 532,
+          "method": "clearContents"
+        },
+        {
+          "line": 538,
+          "method": "clearContent"
+        },
+        {
+          "line": 539,
+          "method": "setValues"
+        }
+      ],
+      "mentions_status_AH": true,
+      "mentions_worklog_AI": false
+    },
+    {
+      "archive": "ONT_Muara_Teweh_Audit_V3_2.zip",
+      "script": "backup/Code.gs",
+      "lines": 481,
+      "operations": [
+        {
+          "line": 344,
+          "method": "clearContent"
+        },
+        {
+          "line": 349,
+          "method": "setValues"
+        },
+        {
+          "line": 370,
+          "method": "clearContent"
+        },
+        {
+          "line": 371,
+          "method": "setValues"
+        },
+        {
+          "line": 372,
+          "method": "setValues"
+        },
+        {
+          "line": 385,
+          "method": "setValues"
+        },
+        {
+          "line": 408,
+          "method": "setValues"
+        },
+        {
+          "line": 440,
+          "method": "setValues"
+        }
+      ],
+      "mentions_status_AH": true,
+      "mentions_worklog_AI": false
+    },
+    {
+      "archive": "ONT_Muara_Teweh_Audit_V3_2.zip",
+      "script": "qa/Code.gs",
+      "lines": 637,
+      "operations": [
+        {
+          "line": 355,
+          "method": "clearContent"
+        },
+        {
+          "line": 360,
+          "method": "setValues"
+        },
+        {
+          "line": 381,
+          "method": "clearContent"
+        },
+        {
+          "line": 382,
+          "method": "setValues"
+        },
+        {
+          "line": 383,
+          "method": "setValues"
+        },
+        {
+          "line": 396,
+          "method": "setValues"
+        },
+        {
+          "line": 436,
+          "method": "setValues"
+        },
+        {
+          "line": 504,
+          "method": "setValues"
+        },
+        {
+          "line": 505,
+          "method": "setValues"
+        },
+        {
+          "line": 517,
+          "method": "setValues"
+        },
+        {
+          "line": 518,
+          "method": "setValues"
+        },
+        {
+          "line": 534,
+          "method": "clearContents"
+        },
+        {
+          "line": 540,
+          "method": "clearContent"
+        },
+        {
+          "line": 541,
+          "method": "setValues"
+        },
+        {
+          "line": 617,
+          "method": "clearContents"
+        },
+        {
+          "line": 618,
+          "method": "setValues"
+        }
+      ],
+      "mentions_status_AH": true,
+      "mentions_worklog_AI": false
+    },
+    {
+      "archive": "ONT_Replacement_Auto_Importer_V2.zip",
+      "script": "ONT_Control_Center_V2.gs",
+      "lines": 451,
+      "operations": [
+        {
+          "line": 314,
+          "method": "clearContent"
+        },
+        {
+          "line": 319,
+          "method": "setValues"
+        },
+        {
+          "line": 340,
+          "method": "clearContent"
+        },
+        {
+          "line": 341,
+          "method": "setValues"
+        },
+        {
+          "line": 342,
+          "method": "setValues"
+        },
+        {
+          "line": 355,
+          "method": "setValues"
+        },
+        {
+          "line": 378,
+          "method": "setValues"
+        },
+        {
+          "line": 410,
+          "method": "setValues"
+        }
+      ],
+      "mentions_status_AH": true,
+      "mentions_worklog_AI": false
+    }
+  ],
+  "regression": {
+    "passed": 288,
+    "subtests_passed": 380,
+    "skipped": 0,
+    "failed": 0,
+    "warnings": 1,
+    "warning_source": "anyio pytest plugin deprecation"
+  },
+  "browser_local_synthetic": {
+    "upload_receipt": true,
+    "mobile_overflow": false,
+    "console_errors_after_fix": 0
+  },
+  "n8n": {
+    "json_exports": 4,
+    "active": false,
+    "http_nodes_disabled": true,
+    "runtime_import_tested": false,
+    "hmac_contract_tested_locally": true
+  }
+}

@@ -22330,6 +22330,14 @@ def main() -> None:
     app.add_handler(bima_login_handler)
     app.add_handler(tactical_login_handler)
     app.add_handler(kpro_login_handler)
+    # ONT is opt-in, isolated and OFF by default; never starts a second poller.
+    from ont_mission.bot_adapter import register as register_ont_handlers
+    from ont_mission.repository import Repository as ONTRepository
+    if postgres_store is not None:
+        try:
+            register_ont_handlers(app, ONTRepository(postgres_store._connect), is_work_order_admin_user)
+        except (ValueError, OSError):
+            logger.warning("ONT handlers disabled: invalid ONT configuration; legacy bot continues")
     app.add_error_handler(handle_error)
     register_reminder_jobs(app)
 

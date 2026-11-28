@@ -1,0 +1,218 @@
+{
+  "production_release": {
+    "release": "ont_off_20261119T055129Z",
+    "backup": {
+      "backup_path": "/home/telkomak/ont_release_backups/ont_off_20261119T055129Z",
+      "schema_backup_bytes": 208007,
+      "files_backed_up": 3
+    },
+    "preflight": {
+      "live_hashes": {
+        "web_app.py": "6a9530642011b6176bc8d182ee2e4fbdcaf597140e4ebc7dd33b9da3ba4a76a4",
+        "templates/base.html": "0f049506f00c7ddba3999e93740bf77f083bbe1f13e164166591c941fbccecda"
+      },
+      "bot_processes": [
+        {
+          "pid": 1651612,
+          "start_ticks": "11914154",
+          "unsafe_ont_flags": []
+        },
+        {
+          "pid": 1651620,
+          "start_ticks": "11914156",
+          "unsafe_ont_flags": []
+        }
+      ],
+      "health": {
+        "status": 200,
+        "bytes": 738
+      },
+      "ont_tables": [],
+      "legacy_table_names_sha256": "cddfae4fb9b9c25859974ac26fbb6a0ff9d19097876f04785ec52213bafed695",
+      "schema_create": true,
+      "ont_flags_true": []
+    },
+    "applied": {
+      "installed_files": 37,
+      "migrations": [
+        "032_ont_mission_control.sql",
+        "033_ont_upload_audit_index.sql",
+        "034_ont_staging_queue.sql"
+      ],
+      "private_root": "/home/telkomak/ont_private/ont_mission",
+      "flags": "OFF",
+      "bot_restart": false,
+      "web_reload_requested": true
+    },
+    "verified": {
+      "checks": {
+        "file_hashes": true,
+        "health_200": true,
+        "tables_complete": true,
+        "legacy_table_set_unchanged": true,
+        "bot_pid_and_start_unchanged": true,
+        "flags_off": true,
+        "ont_tables_empty": true,
+        "no_public_ont_page": true
+      },
+      "negative_http": {
+        "/ont-control-center": 302,
+        "/ont/upload": 302,
+        "/api/ont/jobs": 302
+      },
+      "after": {
+        "live_hashes": {
+          "web_app.py": "8d6461cb3e9d5f9db4942ce27fb4c8b361685e98139aa1f36e4eb9f6112f242c",
+          "templates/base.html": "e2de16220af9643af18a9e85191b7f23db480d2971d3c1b723e21c0ffcf11aa5"
+        },
+        "bot_processes": [
+          {
+            "pid": 1651612,
+            "start_ticks": "11914154",
+            "unsafe_ont_flags": []
+          },
+          {
+            "pid": 1651620,
+            "start_ticks": "11914156",
+            "unsafe_ont_flags": []
+          }
+        ],
+        "health": {
+          "status": 200,
+          "bytes": 738
+        },
+        "ont_tables": [
+          "ont_audit_events",
+          "ont_dispatch",
+          "ont_import_jobs",
+          "ont_job_queue",
+          "ont_notification_outbox",
+          "ont_progress_history",
+          "ont_qc_reviews",
+          "ont_service_nonces",
+          "ont_tsel_call_events",
+          "ont_wo_current",
+          "ont_wo_snapshots"
+        ],
+        "legacy_table_names_sha256": "cddfae4fb9b9c25859974ac26fbb6a0ff9d19097876f04785ec52213bafed695",
+        "schema_create": true,
+        "ont_flags_true": []
+      },
+      "ont_row_counts": {
+        "ont_import_jobs": 0,
+        "ont_wo_snapshots": 0,
+        "ont_wo_current": 0,
+        "ont_tsel_call_events": 0,
+        "ont_dispatch": 0,
+        "ont_qc_reviews": 0,
+        "ont_notification_outbox": 0,
+        "ont_audit_events": 0,
+        "ont_job_queue": 0,
+        "ont_service_nonces": 0,
+        "ont_progress_history": 0
+      }
+    }
+  },
+  "runtime_smoke": {
+    "python311_compile_modules": 28,
+    "off_registration_return": false,
+    "off_route_map_unchanged": true,
+    "database_calls": 0
+  },
+  "tests": {
+    "passed": 331,
+    "subtests_passed": 380,
+    "failed": 0,
+    "skipped": 0
+  },
+  "release_scope": "existing website OFF only; additive ONT schema; no legacy DML",
+  "tactical_login": false,
+  "telegram_send": false,
+  "n8n_activation": false,
+  "google_write": false,
+  "permission_change": false,
+  "process_environment_check": {
+    "application_process_environments": [
+      {
+        "pid": 32284,
+        "external_ont_flags_true": []
+      },
+      {
+        "pid": 32293,
+        "external_ont_flags_true": []
+      },
+      {
+        "pid": 2954253,
+        "external_ont_flags_true": []
+      },
+      {
+        "pid": 2990391,
+        "external_ont_flags_true": []
+      },
+      {
+        "pid": 3498921,
+        "external_ont_flags_true": []
+      },
+      {
+        "pid": 3498928,
+        "external_ont_flags_true": []
+      },
+      {
+        "pid": 4010904,
+        "external_ont_flags_true": []
+      },
+      {
+        "pid": 4013239,
+        "external_ont_flags_true": []
+      }
+    ],
+    "htaccess_ont_directives_present": false,
+    "external_ont_flags_true": false
+  },
+  "later_bot_timeline": {
+    "now_utc": "2026-11-19T09:26:59.751132+00:00",
+    "bot_processes": [
+      {
+        "pid": 3498921,
+        "parent_pid": 1,
+        "started_utc": "2026-11-19T06:58:05.060000+00:00"
+      },
+      {
+        "pid": 3498928,
+        "parent_pid": 3498921,
+        "started_utc": "2026-11-19T06:58:05.070000+00:00"
+      }
+    ],
+    "file_mtimes": {
+      "bot.py": "2026-11-14T04:53:43.665500+00:00",
+      "web_app.py": "2026-11-19T05:51:46.681624+00:00",
+      ".env": "2026-11-19T05:51:46.454622+00:00",
+      "scripts/cpanel_service.sh": "2026-09-24T17:20:24.688932+00:00"
+    },
+    "control_script_markers": {
+      "restart": true,
+      "mtime": false,
+      "watchdog": false,
+      "start_bot": false,
+      "stop_bot": false,
+      "inotify": false
+    },
+    "logs": [
+      "logs/bot.log.1",
+      "logs/mysql_migration.log",
+      "logs/download_retention.log",
+      "logs/bot.log",
+      "logs/otp.log",
+      "logs/watchdog.log",
+      "logs/report_prewarm.log",
+      "logs/ffg_worker.log",
+      "logs/postgres-final-sync-20260614-064746.log"
+    ]
+  },
+  "current_bot_service_status": {
+    "service_status_exit_code": 0,
+    "service_status_running": true,
+    "bot_log_age_seconds": 0.4
+  },
+  "later_bot_restart_cause": "Not established. Immediate post-release PID checks passed; current process started about one hour later. No bot.py modification or bot restart command by this release."
+}

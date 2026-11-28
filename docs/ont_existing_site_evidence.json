@@ -1,0 +1,183 @@
+{
+  "target": "EXISTING_AREN_WEBSITE_AND_DATABASE",
+  "production_deploy": false,
+  "production_migration": false,
+  "new_website_required": false,
+  "new_database_required": false,
+  "tests": {
+    "passed": 327,
+    "subtests_passed": 380,
+    "failed": 0,
+    "skipped": 0
+  },
+  "real_file": {
+    "mode": "EXISTING_SITE_REAL_FILE_LOCAL_TEST",
+    "file_bytes": 48418124,
+    "file_sha256": "bb6b7b911e0643f562b6839f3ab98c87b5c9f6cf2f444cc65c4a6fa449f1d857",
+    "master_count": 956,
+    "stats": {
+      "anomalies": 2,
+      "matched_events": 75,
+      "matched_references": 952,
+      "outside_branch_call": 14805,
+      "outside_branch_reference": 18087
+    },
+    "queue_receipts_idempotent": true,
+    "no_parsing_in_upload_request": true,
+    "manual_tl_unchanged": true,
+    "tactical_unchanged": true,
+    "persisted_flags_off": true,
+    "upload_twice_seconds": 0.61,
+    "worker_seconds": 5.92,
+    "total_seconds": 6.6,
+    "worker_processed_new_job": true,
+    "pending_source_removed": true,
+    "timestamp_semantics": "Local master copy timestamp; not verified Tactical business time"
+  },
+  "hosting_readonly": {
+    "mode": "READ_ONLY_NO_SERVICE_CHANGE",
+    "packages": {
+      "Flask": "3.1.3",
+      "Werkzeug": "3.1.8",
+      "psycopg": "3.3.4",
+      "openpyxl": "3.1.5",
+      "playwright": "1.60.0",
+      "python-telegram-bot": "22.8"
+    },
+    "env_presence": {
+      "DATABASE_URL": {
+        "present": true
+      },
+      "SECRET_KEY": {
+        "present": false
+      },
+      "WEB_SECRET_KEY": {
+        "present": true
+      },
+      "ONT_ENABLED": {
+        "present": false,
+        "enabled": false
+      },
+      "ONT_PORTAL_ENABLED": {
+        "present": false,
+        "enabled": false
+      },
+      "ONT_TACTICAL_ENABLED": {
+        "present": false,
+        "enabled": false
+      },
+      "ONT_REPORTS_ENABLED": {
+        "present": false,
+        "enabled": false
+      }
+    },
+    "source_checks": {
+      "web_app.py": {
+        "MAX_CONTENT_LENGTH": false,
+        "ProxyFix": false,
+        "web_authenticated": true,
+        "SESSION_COOKIE_SECURE": true,
+        "Passenger": false,
+        "timeout": true,
+        "ont_mission": false
+      },
+      "passenger_wsgi.py": {
+        "MAX_CONTENT_LENGTH": false,
+        "ProxyFix": false,
+        "web_authenticated": false,
+        "SESSION_COOKIE_SECURE": false,
+        "Passenger": false,
+        "timeout": false,
+        "ont_mission": false
+      },
+      ".htaccess": {
+        "MAX_CONTENT_LENGTH": false,
+        "ProxyFix": false,
+        "web_authenticated": false,
+        "SESSION_COOKIE_SECURE": false,
+        "Passenger": true,
+        "timeout": false,
+        "ont_mission": false
+      }
+    },
+    "private_root_exists": false,
+    "disk_available_bytes": 42938916864,
+    "disk_used_percent": 97.7,
+    "inode_free": 78146509,
+    "cpanel_uapi_available": true,
+    "quota_tool_available": false,
+    "account_quota": {
+      "status": "UNAVAILABLE"
+    },
+    "cgroup_memory": "UNAVAILABLE",
+    "cgroup_cpu": "UNAVAILABLE",
+    "postgres": {
+      "reachable": true,
+      "version": "13.23",
+      "transaction_read_only": "on",
+      "public_schema_usage": true,
+      "role_capabilities": {
+        "createdb": false,
+        "createrole": false,
+        "superuser": false
+      },
+      "existing_bot_schema_present": true,
+      "existing_bot_schema_create": true,
+      "staging_database_exists": false
+    }
+  },
+  "review_bundle": {
+    "mode": "REVIEW_ONLY_NOT_DEPLOYED",
+    "production_changed": false,
+    "flags": "OFF",
+    "live_before_sha256": {
+      "web_app.py": "6a9530642011b6176bc8d182ee2e4fbdcaf597140e4ebc7dd33b9da3ba4a76a4",
+      "templates/base.html": "0f049506f00c7ddba3999e93740bf77f083bbe1f13e164166591c941fbccecda"
+    },
+    "overlay_sha256": {
+      "ont_existing_worker.py": "2aeb0f21ec962d4c894ebe8a3390619698055e4b3c8aff1896fdbf5775558d9a",
+      "ont_mission/__init__.py": "7205b194ebf42424efaae076552c0da6ab3c68394aed3aee39040bce940dc276",
+      "ont_mission/bot_adapter.py": "8293c3d8f939a0d9db08cf6c80b3d1d2f30a7a3a3680b5b50398f7ed8936926c",
+      "ont_mission/config.py": "46e2732e4d2146314957c1d0c0d3a3a792fa6cf1feccbbe85e52e5b828399add",
+      "ont_mission/dashboard_data.py": "8ec58d6a994b09e9f01d201413258410f1e557128eb1a37b713af9de95f15e1c",
+      "ont_mission/delivery.py": "e244dbc0dd083a467aa94785eba1506d69146b033ba4a0a44d0537fcf6bfff77",
+      "ont_mission/drive_source.py": "c6fbdf616a6f24b5a475ccb51d2befa1dd19813228cc04912322ff7a15d27edb",
+      "ont_mission/existing_worker.py": "3ea5c47ccb3b8436d13f33ae5bfb694aafa4107b3b481ee39c8ca0c964cbc94e",
+      "ont_mission/import_worker.py": "3eebe9c99785edc3d737533bfcbe963d9e99719e9db887fb227471bf4ab71412",
+      "ont_mission/integration.py": "e230364655f3fef6cd58adc92a9ecddbe82ef6fafcd928c8eff05a999ef344bd",
+      "ont_mission/job_queue.py": "5968f0e144b19c342d3cfcdaa4e8ce7927589c4c104c0dea00721313cd3c0381",
+      "ont_mission/monitoring.py": "7feadd4d5d5c1bac1d7b0f0fce7c1fc7e7d51bbf2ad6297e71dbb2c71eded68a",
+      "ont_mission/outbox.py": "5443342a75dbc7dcc9e06b2253f2736b79723713191f2f322fc35bb81a621da4",
+      "ont_mission/private_files.py": "ba6184b203042dad3eb8e433cd90a9bd21ef71d5c91f482ea5abb8f0481fec84",
+      "ont_mission/progress_service.py": "bd39db5393885e93b8097be6dc68824a086ff7c1eaaa3586e92967f9615bbf33",
+      "ont_mission/reporting.py": "3a6f395337e803984e4c904aa4849110dc65dd103b59372d3ba64a9b6ca3336d",
+      "ont_mission/repository.py": "73f8588cd77011bdb8a5e51ffb6acee9e5f79dd999aadd80deadda0698e1909a",
+      "ont_mission/runtime_repository.py": "54655a4bc39d4283d418372c9b8fa4c9b225f7e7ec983a67fde8468d31178fab",
+      "ont_mission/service_api.py": "924d30b97bcde55881c87087e6f72004c50bae93a817c9fc03dc803565741bd1",
+      "ont_mission/service_auth.py": "fc5845c5b70f91f364932e5e4ee15f97ea1dce81d920aebec9fbb62995b0d0e9",
+      "ont_mission/sheets_guard.py": "afbb6ee8849cc156a575f88bca3806ea27c41ef322209f2ef114a49f3983e027",
+      "ont_mission/sheets_projection.py": "b6d784271a4d3d8b5ee23b6a3325aa8d103c089476da83709692c44602e4661c",
+      "ont_mission/staging_app.py": "b87ecf8b95238dfa6c13fc6061ab83bb173e290208bd41f8f89d92e8a213eed9",
+      "ont_mission/staging_worker.py": "faedecd94a90ba135a7b155eae5106e7adaba8d36b83aab7e33de1f063e05a49",
+      "ont_mission/tactical_export.py": "fb31f89f20051da318ef88fb66ece2f0bc2566b6db9f4900ae568f804ec9312b",
+      "ont_mission/tactical_worker.py": "e3e9597cb7ab6b6126daf17f9d53945590b7f7508b32033b57337dab63de38e3",
+      "ont_mission/tsel.py": "9e3e81e9eefb1cd294695cecc1ea9486170d54a6a7b29efa99bc1e0bfd9e15d5",
+      "ont_mission/upload_portal.py": "e08720303f9b0b999f64fb7af42a503002d9a161c135bc3b1c885fe211d2845a",
+      "ont_mission/web.py": "f369d2c83579cdec4bec729a2fddf23b50cc320b258e9e4f8ce1d77eac549cae",
+      "static/ont_mission.js": "5139ca56fc690def0e4207906fb3d69c899a86a4b4d1513ccc0153a19188b493",
+      "static/ont_upload.js": "1c40d7939daf032f0e4d0a1ebfacc49d69e1ac12a258682b878c5d73bd35e3db",
+      "templates/base.html": "e2de16220af9643af18a9e85191b7f23db480d2971d3c1b723e21c0ffcf11aa5",
+      "templates/ont_mission.html": "94365003124c749eaf28ff22f110b080f8552345328a1ffd4f2b84133da321c1",
+      "templates/ont_site_navigation.html": "ce0463a53ab577e3eef88c371bffd83b30ec755b9b5cdef4ca543d7ca8b0bdcf",
+      "templates/ont_unavailable.html": "2354d208a1601a73640f112222d3b68c84a9f1d2d4cda15f1c2ca5d3486aaf4c",
+      "templates/ont_upload.html": "7fc3ef0d20b15a3b23b00e59e4149a7d8785c732fb7dfa35a463488e83e61ee2",
+      "web_app.py": "8d6461cb3e9d5f9db4942ce27fb4c8b361685e98139aa1f36e4eb9f6112f242c"
+    },
+    "deployment_rule": "Abort if live_before hashes changed. Backup first. Migrations/flags require separate approval."
+  },
+  "flags": "OFF",
+  "tactical_login": false,
+  "telegram_send": false,
+  "n8n_activation": false,
+  "google_write": false
+}

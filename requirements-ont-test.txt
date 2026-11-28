@@ -1,0 +1,3 @@
+# Optional LOCAL test tools only; not included in production requirements.
+pytest>=9,<10
+pglast>=7,<9

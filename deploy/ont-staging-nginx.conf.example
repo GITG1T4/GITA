@@ -1,0 +1,14 @@
+# Proposal for an isolated staging vhost ONLY. Not installed/reloaded by this project.
+# Upstream is a separate staging WSGI process, never the existing Bot SA socket.
+location / {
+    client_max_body_size 65m;
+    client_body_timeout 120s;
+    proxy_read_timeout 60s;
+    proxy_send_timeout 120s;
+    proxy_request_buffering on;
+    proxy_pass http://127.0.0.1:8894;
+    proxy_set_header Host $host;
+    proxy_set_header X-Forwarded-Proto https;
+}
+# Passenger/Apache hosting may not use nginx; admin must supply the equivalent per-vhost
+# request/body limits and trusted HTTPS WSGI mapping. Never trust arbitrary proxy headers.
