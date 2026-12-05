@@ -1195,6 +1195,10 @@ def parse_selected_date(raw_value: str | None) -> datetime | None:
     return parsed.replace(tzinfo=bot.LOCAL_TIMEZONE)
 
 
+def today_report_date() -> datetime:
+    return datetime.now(bot.LOCAL_TIMEZONE).replace(hour=0, minute=0, second=0, microsecond=0)
+
+
 def parse_selected_month(raw_value: str | None) -> datetime:
     if raw_value:
         try:
@@ -5645,7 +5649,7 @@ def bima_kpro_report_details_api():
     try:
         if request.args.get('report_snapshot'):
             raise LookupError('Pinned snapshot uses immutable report details')
-        selected_date = parse_selected_date(request.args.get("date"))
+        selected_date = parse_selected_date(request.args.get("date")) or today_report_date()
         page_number = max(1, int(request.args.get("page", "1") or "1"))
         per_page = max(10, min(100, int(request.args.get("per_page", "10") or "10")))
         canonical_page = postgres_store.fetch_bima_kpro_reporting_details(
@@ -5719,7 +5723,7 @@ def bima_kpro_report_details_excel():
         values = [value.strip() for value in request.args.getlist(name) if value.strip()]
         return values or [default]
 
-    selected_date = parse_selected_date(request.args.get("date"))
+    selected_date = parse_selected_date(request.args.get("date")) or today_report_date()
     canonical_page = None
     try:
         if request.args.get('report_snapshot'):
