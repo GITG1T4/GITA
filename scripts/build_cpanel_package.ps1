@@ -21,10 +21,14 @@ New-Item -ItemType Directory -Path $stageRoot -Force | Out-Null
 $files = @(
     "passenger_wsgi.py",
     "web_app.py",
+    "report_snapshot_cache.py",
     "bot.py",
     "postgres_store.py",
     "bima_client.py",
     "kpro_client.py",
+    "kpro_otp_relay.py",
+    "kpro_n8n_bot.py",
+    "kpro_n8n_sync.py",
     "tactical_client.py",
     "requirements-cpanel.txt",
     ".env.cpanel.example",
@@ -67,4 +71,3 @@ finally {
         Remove-Item -LiteralPath $stageRoot -Recurse -Force
     }
 }
-

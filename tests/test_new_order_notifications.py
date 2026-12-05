@@ -39,7 +39,7 @@ class NewOrderNotificationTests(unittest.TestCase):
         )
         self.assertEqual(
             bot.route_work_order_topic({"sto2": "KRI", "area": "KRI"}),
-            (bot.WORK_ORDER_TOPIC_KRI_KSO, "WO KRI & KSO"),
+            (bot.WORK_ORDER_TOPIC_KERENG_PANGI, "WO KRI / KERENG PANGI"),
         )
         self.assertEqual(
             bot.route_work_order_topic({"sto2": "KKN", "area": "KKN"}),
@@ -74,9 +74,9 @@ class NewOrderNotificationTests(unittest.TestCase):
         self.assertIn("LOKASI PEKERJAAN", message)
         self.assertIn("DATA PELANGGAN", message)
         self.assertIn("DETAIL PEKERJAAN", message)
-        self.assertIn("Description   : Pull Drop Core", message)
-        self.assertEqual(message.count("<pre>"), 4)
-        self.assertIn("WONUM         : WO-STARTWORK", message)
+        self.assertRegex(message, r"Description\s+: Pull Drop Core")
+        self.assertEqual(message.count("<pre>"), 1)
+        self.assertRegex(message, r"WONUM\s+: WO-STARTWORK")
 
     def test_personal_destinations_add_decky_only_for_selected_sto(self):
         with unittest.mock.patch.object(bot, "OWNER_CHAT_ID", "OWNER"), unittest.mock.patch.object(
@@ -248,7 +248,7 @@ class NewOrderNotificationTests(unittest.TestCase):
         self.assertIn("send_assigned_order_to_group", assignment_source)
         self.assertIn('notification.get("assignment_id")', group_source)
         self.assertIn('destination_type="GROUP_TOPIC"', group_source)
-        self.assertIn("reply_markup=None", group_source)
+        self.assertIn("reply_markup=reassign_markup", group_source)
 
     def test_settings_explains_group_is_post_assignment(self):
         text, _keyboard = bot.build_work_order_notification_settings_message(
@@ -276,18 +276,11 @@ class NewOrderNotificationTests(unittest.TestCase):
         self.assertIn("Partner    : DODI SETIAWAN", message)
         self.assertIn("<pre>Teknisi    : BOBI PRATAMA", message)
 
-    def test_assignment_and_group_revalidate_completeness(self):
-        start_source = inspect.getsource(bot.work_order_admin_assign_start)
-        select_source = inspect.getsource(bot.work_order_admin_assign_select)
-        partner_source = inspect.getsource(bot.work_order_admin_assign_partner_select)
-        group_source = inspect.getsource(bot.send_assigned_order_to_group)
-
-        for source in (start_source, select_source, partner_source, group_source):
-            self.assertIn("evaluate_work_order_dispatch_completeness", source)
-            self.assertNotIn("if is_ao_indihome_create_order", source)
-        self.assertIn("assignment_start", start_source)
-        self.assertIn("assignment_select", select_source)
-        self.assertIn("assignment_partner_select", partner_source)
+    def test_assignment_and_group_allow_incomplete_data(self):
+        for handler in (bot.work_order_admin_assign_start, bot.work_order_admin_assign_select,
+                        bot.work_order_admin_assign_partner_select, bot.send_assigned_order_to_group):
+            self.assertNotIn('wait_for_work_order_notification_data', inspect.getsource(handler))
+            self.assertNotIn('evaluate_work_order_dispatch_completeness', inspect.getsource(handler))
 
     def test_kpro_snapshot_duplicate_keys_keep_last_row(self):
         rows = [

@@ -140,8 +140,8 @@ class TacticalLoginSession:
         if self.page is None:
             return TacticalAuthResult("error", "Session Tactical belum dimulai.")
         otp_text = "".join(ch for ch in (otp_text or "") if ch.isdigit())
-        if len(otp_text) < 4:
-            return TacticalAuthResult("otp_required", "OTP terlalu pendek. Kirim kode OTP yang benar.")
+        if len(otp_text) != 6:
+            return TacticalAuthResult("otp_required", "OTP Tactical harus tepat 6 digit.")
 
         try:
             await self._fill_otp(otp_text)
@@ -274,6 +274,8 @@ class TacticalLoginSession:
         self.screenshot_dir.mkdir(parents=True, exist_ok=True)
         path = self.screenshot_dir / f"tactical_captcha_{int(time.time())}.png"
         selectors = [
+            "img#CaptchaDiv",
+            "img[src*='captcha' i]",
             "img[src*='captcha']",
             "canvas",
             ".captcha",
@@ -292,6 +294,21 @@ class TacticalLoginSession:
         return path
 
     async def _fill_login_form(self) -> None:
+        # Explicitly select SSO rather than depending on the site's default.
+        selected = await self.page.evaluate("""() => {
+            for (const select of document.querySelectorAll('select')) {
+                const option = [...select.options].find(o =>
+                    (o.textContent || '').trim().toUpperCase() === 'SSO TELKOM AKSES');
+                if (option) {
+                    select.value = option.value;
+                    select.dispatchEvent(new Event('change', {bubbles: true}));
+                    return true;
+                }
+            }
+            return false;
+        }""")
+        if not selected:
+            raise RuntimeError('Pilihan SSO TELKOM AKSES tidak ditemukan; login dihentikan.')
         await self._fill_first(
             [
                 "input[name='username']",
@@ -314,6 +331,7 @@ class TacticalLoginSession:
     async def _fill_captcha(self, value: str) -> None:
         if await self._fill_first(
             [
+                "input#CaptchaInput",
                 "input[name*='captcha']",
                 "input[id*='captcha']",
                 "input[placeholder*='captcha']",
@@ -350,6 +368,14 @@ class TacticalLoginSession:
             raise RuntimeError("Field captcha Tactical tidak ditemukan.")
 
     async def _fill_otp(self, value: str) -> None:
+        if not re.fullmatch(r"\d{6}", value):
+            raise ValueError("OTP Tactical harus tepat 6 digit.")
+        # Check split inputs before generic OTP selectors: each box accepts one digit.
+        boxes = self.page.locator("input[maxlength='1']:visible")
+        if await boxes.count() == 6:
+            for index, digit in enumerate(value):
+                await boxes.nth(index).fill(digit)
+            return
         if await self._fill_first(
             [
                 "input[name*='otp']",

@@ -1,6 +1,7 @@
 import inspect
 import unittest
-from datetime import datetime
+from datetime import date, datetime
+from zoneinfo import ZoneInfo
 from pathlib import Path
 
 import postgres_store
@@ -78,7 +79,8 @@ class WorkOrderDispatchReconciliationTests(unittest.TestCase):
         self.assertIn('service_area=service_area', page_source)
         self.assertIn("Perlu Assign HI / Terlambat", template)
         self.assertIn("Progress Tidak Bergerak", template)
-        self.assertIn("Coverage Assignment", template)
+        self.assertIn("MASUK · Tanpa WO aktif", template)
+        self.assertIn("MASUK · Belum ada PS", template)
 
     def test_hierarchy_aggregates_canonical_orders_by_sa_and_sto(self):
         source = inspect.getsource(postgres_store.fetch_work_order_progress_by_sa_sto)
@@ -104,7 +106,7 @@ class WorkOrderDispatchReconciliationTests(unittest.TestCase):
         self.assertIn("co.ps_at::date = %s", fetch_source)
         self.assertIn('final_status="COMPWORK"', page_source)
         self.assertIn('order_prefix=order_prefix or ["AO", "MO", "PDA", "SC"]', page_source)
-        self.assertIn("ps_date=today_value", page_source)
+        self.assertIn("ps_date=None if start_date or end_date else selected_ps_date", page_source)
         self.assertIn("-int(item.get(\"ps\") or 0)", page_source)
         self.assertIn("canonical_technician_nik", page_source)
         self.assertIn("tech.active_count", template)
@@ -160,6 +162,9 @@ class WorkOrderDispatchReconciliationTests(unittest.TestCase):
         source = inspect.getsource(postgres_store.fetch_bima_kpro_reporting_details)
 
         self.assertIn("report_date = _parse_optional_date(report_date) or date.today()", source)
+        selected = datetime(2026, 10, 3, tzinfo=ZoneInfo('Asia/Jakarta'))
+        self.assertEqual(postgres_store._parse_optional_date(selected), date(2026, 10, 3))
+        self.assertEqual(postgres_store._parse_optional_date(date(2026, 10, 3)), date(2026, 10, 3))
 
     def test_assignment_notification_can_be_disabled(self):
         source = inspect.getsource(web_app.work_order_assign)

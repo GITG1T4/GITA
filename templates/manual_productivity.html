@@ -1,0 +1,17 @@
+<!doctype html><html lang="id"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Pekerjaan manual</title>
+<script src="https://telegram.org/js/telegram-web-app.js"></script>
+<style>[hidden]{display:none!important}body{background:#071620;color:#e6eff9;font:15px system-ui;margin:24px auto;padding:16px;max-width:1000px}input,select,textarea,button{font:inherit;background:#102636;color:inherit;border:1px solid #315568;border-radius:8px;padding:10px;box-sizing:border-box}label{display:grid;gap:6px}form{display:grid;gap:12px;padding:20px;border:1px solid #315568;border-radius:12px}button{cursor:pointer}button:disabled{opacity:.5;cursor:default}.tools{display:flex;gap:12px;flex-wrap:wrap;margin:18px 0}table{width:100%;border-collapse:collapse}td,th{text-align:left;padding:12px;border-bottom:1px solid #315568}.wrap{overflow:auto}#message{color:#fbbf24}a{color:#22d3ee}</style></head><body>
+<a href="/performance">← Produktivitas</a> · <a href="/siklus-provisioning">Siklus Provisioning</a><h1>Pekerjaan manual</h1>
+<p>1 pekerjaan selesai yang disahkan = 1 poin produktivitas. PS BIMA/KPRO tetap terpisah. Referensi WO yang sudah PS tidak dihitung dua kali.</p>
+<p id="message" role="status"></p>
+<form id="manualForm" hidden><h2>Tambah & sahkan pekerjaan selesai</h2>
+<label>Teknisi<input id="technicianSearch" placeholder="Ketik nama atau NIK teknisi" list="technicianOptions" autocomplete="off" required><datalist id="technicianOptions"></datalist><input type="hidden" name="technician_id"></label>
+<label>Tanggal selesai<input name="work_date" type="date" required></label>
+<label>Jenis pekerjaan<input name="kind" minlength="3" maxlength="80" placeholder="Contoh: perbaikan jaringan / pekerjaan khusus" required></label>
+<label>Referensi unik pekerjaan<input name="reference" minlength="3" maxlength="128" placeholder="Nomor tugas atau identitas pekerjaan" required></label>
+<label>Keterangan hasil pekerjaan<textarea name="description" minlength="3" maxlength="2000" required></textarea></label>
+<label><span><input type="checkbox" required> Saya mengesahkan pekerjaan ini sudah selesai dan belum dihitung dua kali.</span></label>
+<button type="submit">Simpan & sahkan · 1 poin</button></form>
+<div class="tools"><label>Dari<input id="start" type="date"></label><label>Sampai<input id="end" type="date"></label><button id="show">Tampilkan</button></div>
+<div class="wrap"><table><thead><tr><th>Tanggal</th><th>Teknisi</th><th>Pekerjaan / referensi</th><th>Keterangan</th><th>Poin / status</th><th>Aksi</th></tr></thead><tbody id="jobs"></tbody></table></div>
+<script src="{{ url_for('static',filename='manual_productivity.js',v='20261104-v2') }}"></script></body></html>

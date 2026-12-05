@@ -139,6 +139,23 @@ class ReleaseTests(unittest.TestCase):
             with client.session_transaction() as session:
                 self.assertTrue(any("Assignment tim dilepas" in msg for _, msg in session["_flashes"]))
 
+    def test_api_release_uses_existing_service_and_requires_confirmation(self):
+        payload=dict(csrf_token='test-token',assignment_id='2',confirm_release='1',reason='Rotasi')
+        with patch.object(web,'WEB_AUTH_ENABLED',False),patch.object(store,'release_work_order_assignment',return_value=self.assignment) as release,patch.object(web,'send_work_order_release_notification',return_value=dict(sent=2,failed=0,recipients=2)),patch.object(web,'log_web_action'):
+            response=self.client().post('/api/bima-kpro-report/1/release',data=payload)
+            self.assertEqual(response.status_code,200);self.assertTrue(response.json['ok'])
+            release.assert_called_once_with(1,assignment_id=2,reason='Rotasi',actor=web.WEB_LOGIN_USERNAME)
+        with patch.object(web,'WEB_AUTH_ENABLED',False),patch.object(store,'release_work_order_assignment') as release:
+            self.assertEqual(self.client().post('/api/bima-kpro-report/1/release',data={**payload,'confirm_release':'0'}).status_code,400)
+            self.assertEqual(self.client().post('/api/bima-kpro-report/1/release',data={**payload,'csrf_token':'wrong'}).status_code,403)
+            self.assertEqual(self.client(False).post('/api/bima-kpro-report/1/release',data=payload).status_code,403)
+            release.assert_not_called()
+
+    def test_api_stale_or_terminal_release_is_conflict(self):
+        with patch.object(web,'WEB_AUTH_ENABLED',False),patch.object(store,'release_work_order_assignment',side_effect=ValueError('Assignment berubah')),patch.object(web,'send_work_order_release_notification') as notify:
+            response=self.client().post('/api/bima-kpro-report/1/release',data=dict(csrf_token='test-token',assignment_id='2',confirm_release='1',reason='Rotasi'))
+            self.assertEqual(response.status_code,409);self.assertFalse(response.json['ok']);notify.assert_not_called()
+
 
 if __name__ == "__main__":
     unittest.main()

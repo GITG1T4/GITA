@@ -25,9 +25,9 @@
     </div>
 {%- endmacro %}
 
-{% macro saldo_detail(value, title, service_area='', sto='', area='', manja='') -%}
+{% macro saldo_detail(value, title, service_area='', sto='', area='', manja='', re_period='') -%}
     {% if value %}
-    <button type="button" class="detail-number report-detail-trigger" data-metric="SALDO_WO" data-title="{{ title }}"{% if service_area %} data-service-area="{{ service_area }}"{% endif %}{% if sto %} data-sto="{{ sto }}"{% endif %}{% if area %} data-area="{{ area }}"{% endif %}{% if manja %} data-manja="{{ manja }}"{% endif %}>{{ num(value) }}</button>
+    <button type="button" class="detail-number report-detail-trigger" data-metric="SALDO_WO" data-title="{{ title }}"{% if service_area %} data-service-area="{{ service_area }}"{% endif %}{% if sto %} data-sto="{{ sto }}"{% endif %}{% if area %} data-area="{{ area }}"{% endif %}{% if manja %} data-manja="{{ manja }}"{% endif %}{% if re_period %} data-re-period="{{ re_period }}"{% endif %}>{{ num(value) }}</button>
     {% else %}<span class="detail-zero">0</span>{% endif %}
 {%- endmacro %}
 {% macro trend_detail(value, title, period, service_area='', sto='') -%}
@@ -42,6 +42,24 @@
 {%- endmacro %}
 
 {% block content %}
+<div id="reportReadMount">
+{% if report.read_snapshot is defined %}
+<section id="reportSnapshotBanner" class="surface-card" role="status"
+ data-token="{{ report.read_snapshot.token }}" data-published="{{ report.read_snapshot.published_at }}">
+ <strong>Snapshot lengkap terakhir</strong> · <span data-snapshot-time></span>
+ <span data-snapshot-state>Memeriksa pembaruan…</span>
+ <button type="button" class="ghost-btn" data-snapshot-retry>Periksa pembaruan</button>
+</section>
+{% endif %}
+
+{% if hybrid_health is defined and hybrid_health.enabled %}
+<section class="surface-card" aria-label="Sumber BIMA gabungan"><h3>BIMA unduhan + inject · {{ hybrid_health.status }}</h3>
+<p>{% if hybrid_health.primary_source == 'INJECT' %}Inject menjadi sumber pembaruan utama. Jadwal unduhan dikendalikan dari bot.{% else %}Unduhan lama tetap berjalan. Inject melengkapi data.{% endif %} Histori dan nilai lengkap dipertahankan.</p>
+<p>Snapshot unduhan: {{ hybrid_health.download_at.strftime('%d/%m/%Y %H:%M WIB') if hybrid_health.download_at else 'Belum tersedia' }} · Batch inject: {{ hybrid_health.inject_at.strftime('%d/%m/%Y %H:%M WIB') if hybrid_health.inject_at else 'Belum tersedia' }} · {{ hybrid_health.order_count or '—' }} order.</p>
+{% if hybrid_health.status == 'READY' %}<a class="ghost-btn" href="{{ url_for('bima_hybrid_raw_export',source_generation=hybrid_health.version) }}">Unduh master BIMA gabungan</a>{% endif %}
+{% if hybrid_health.last_error %}<p>Sumber belum sepenuhnya sehat; snapshot valid terakhir dipertahankan.</p>{% endif %}
+</section>
+{% endif %}
 <style>
     .daily-report-page { min-width: 0; }
     .report-filter { position:relative; z-index:100; overflow:visible; grid-template-columns: repeat(6, minmax(135px, 1fr)); align-items: end; }
@@ -153,7 +171,12 @@
     .column-picker { position:relative; }
     .column-picker summary { min-height:40px; padding:9px 13px; border:1px solid var(--line); border-radius:12px; cursor:pointer; list-style:none; font-weight:800; }
     .column-picker-menu { position:absolute; z-index:20; right:0; top:calc(100% + 6px); width:min(620px,88vw); display:grid; grid-template-columns:repeat(3,minmax(150px,1fr)); gap:7px; padding:14px; border:1px solid var(--line); border-radius:15px; background:#101d2a; box-shadow:var(--shadow); }
-    .column-picker-menu label { display:flex; gap:7px; align-items:center; font-size:.78rem; }
+    .column-picker-menu label { display:flex; gap:9px; align-items:center; font-size:.78rem; padding:8px; border-radius:7px; min-height:38px; cursor:pointer; }
+    .column-picker-menu label:hover { background:rgba(90,170,200,.1); }
+    body .report-detail-dialog .column-picker-menu input[type="checkbox"] { width:17px!important; height:17px!important; min-height:17px!important; min-width:17px!important; padding:0!important; margin:0!important; flex:0 0 17px; accent-color:#17c3db; }
+    .column-picker-menu { max-height:min(65vh,520px); overflow:auto; grid-template-columns:repeat(2,minmax(0,1fr)); width:min(440px,85vw); gap:2px 10px; }
+    .column-picker-note { grid-column:1/-1; color:var(--muted); font-size:12px; padding:2px 8px 8px; }
+    @media(max-width:500px){.column-picker-menu{grid-template-columns:1fr;width:min(300px,80vw)}}
     .detail-order-table [data-column].column-hidden { display:none; }
     @media (max-width: 1280px) { .report-kpis { grid-template-columns: repeat(2, minmax(0, 1fr)); } .report-filter { grid-template-columns: repeat(2, minmax(150px, 1fr)); } }
     @media (max-width: 1100px) { .distribution-grid { grid-template-columns:1fr; } }
@@ -196,6 +219,7 @@
         {{ multi_select('product', 'Produk', report.product_options, report.product) }}
         {{ multi_select('order_category', 'Kategori Order', report.order_category_options, report.order_category) }}
         {{ multi_select('crm_order_type', 'CRM Order Type', report.crm_order_type_options, report.crm_order_type) }}
+        <label><span class="filter-label">Cakupan KPI</span><select name="kpi_scope"><option value="BRANCH PALANGKARAYA" {% if report.kpi_scope == 'BRANCH PALANGKARAYA' %}selected{% endif %}>Branch Palangkaraya</option><option value="SA PALANGKARAYA" {% if report.kpi_scope == 'SA PALANGKARAYA' %}selected{% endif %}>SA Palangkaraya</option><option value="SA MUARA TEWEH" {% if report.kpi_scope == 'SA MUARA TEWEH' %}selected{% endif %}>SA Muara Teweh</option></select></label>
         <label><span class="filter-label">Target minimal</span><select name="target_rate"><option value="85" {% if report.target_rate == 0.85 %}selected{% endif %}>85%</option><option value="80" {% if report.target_rate == 0.8 %}selected{% endif %}>80%</option><option value="90" {% if report.target_rate == 0.9 %}selected{% endif %}>90%</option><option value="100" {% if report.target_rate == 1 %}selected{% endif %}>100%</option></select></label>
         <div class="report-filter-actions"><button class="primary-btn" type="submit">Terapkan</button><a class="ghost-btn" href="{{ url_for('bima_kpro_report_page') }}">Reset</a></div>
     </form>
@@ -204,13 +228,14 @@
       <summary><span>Pengaturan Data</span><span class="pill">Sinkronisasi · ACTIVE/FIXED</span></summary>
       <div class="settings-body"><div class="sync-control-grid">
         <section class="surface-card">
-            <div class="section-heading"><div><div class="eyebrow">Near real-time</div><h3>Sinkronisasi data</h3></div><span class="pill">Otomatis 30 menit</span></div>
-            <p class="source-note">{% if auto_chain_enabled %}BIMA berjalan menit :05 dan :35. Setelah BIMA selesai atau gagal, KPRO langsung dijalankan. Setiap sumber tetap independen dan data lama tidak dianggap sebagai data baru.{% else %}BIMA berjalan menit :05 dan :35. KPRO menit :15 dan :45.{% endif %} Capture Telegram hanya pada siklus satu jam.</p>
+            <div class="section-heading"><div><div class="eyebrow">Near real-time</div><h3>Sinkronisasi data</h3></div><span class="pill">{% if hybrid_health is defined and hybrid_health.primary_source == 'INJECT' %}BIMA inject · cek 1 menit{% else %}Unduhan terjadwal{% endif %}</span></div>
+            <p class="source-note">{% if hybrid_health is defined and hybrid_health.primary_source == 'INJECT' %}BIMA menggabungkan snapshot unduhan dengan inject; nilai terbaru yang tervalidasi dipertahankan.{% else %}BIMA mengikuti jadwal unduhan aktif.{% endif %} {% if hybrid_health is defined and hybrid_health.primary_source == 'INJECT' %}KPRO tetap mengikuti jadwal semula secara independen.{% elif auto_chain_enabled %}KPRO tetap mengikuti slot sinkronisasi semula; pada slot BIMA, KPRO dijalankan setelah BIMA selesai atau gagal.{% else %}KPRO tetap pada menit :15 dan :45.{% endif %} Data lama tidak dianggap sebagai data baru.</p>
             <div class="period-result">
                 Status gabungan: <strong>{{ sync_health.combined }}</strong> · Siklus {{ sync_health.cycle_id }}<br>
                 BIMA: {{ sync_health.bima_status }}{% if sync_health.bima_age is not none %} ({{ sync_health.bima_age }} menit){% endif %} · KPRO: {{ sync_health.kpro_status }}{% if sync_health.kpro_age is not none %} ({{ sync_health.kpro_age }} menit){% endif %}
                 {% if sync_health.kpro_error %}<br><span class="danger-text">KPRO: {{ sync_health.kpro_error[:180] }}</span>{% endif %}
             </div>
+            <div class="period-result" id="bimaDownloadStatus" aria-live="polite">Memeriksa status unduhan BIMA…</div>
             <div class="sync-buttons">
                 <button type="button" class="ghost-btn manual-sync" data-source="BIMA">Sinkronkan BIMA</button>
                 <button type="button" class="ghost-btn manual-sync" data-source="KPRO">Sinkronkan KPRO</button>
@@ -232,7 +257,9 @@
       </div></div>
     </details>
 
-    <section class="card-grid report-kpis" id="kpiSection" style="margin-top:20px">
+    <section id="kpiSection" style="margin-top:20px">
+        <div class="section-heading"><div><div class="eyebrow">Ringkasan operasional</div><h3>KPI · {{ report.kpi_scope }}</h3></div><span class="pill">Cakupan kartu KPI</span></div>
+        <div class="card-grid report-kpis">
         {% set metric_map = {'RE HI':'RE_HI', 'TOP 3 PRODUKTIVITAS TEKNISI':'TECHNICIAN_PRODUCTIVITY', 'WFM KENDALA':'WFM', 'POTENSI':'POTENSI', 'PS HI':'PS_HI', 'ESTIMASI':'ESTIMASI', 'PS/RE':'PS_RE', 'SALDO WO':'SALDO_WO'} %}
         {% for card in report.dashboard_cards %}
             {% set clickable = card.value and metric_map.get(card.title) %}
@@ -244,66 +271,39 @@
                 {% elif card.title == 'PS/RE' %}metric-attention
                 {% elif card.title == 'ESTIMASI' %}metric-predict
                 {% elif card.title == 'SALDO WO' %}metric-attention
-                {% endif %}"{% if clickable %} role="button" tabindex="0" data-metric="{{ metric_map[card.title] }}" data-title="Detail {{ card.title }}"{% endif %}>
+                {% endif %}"{% if clickable %} role="button" tabindex="0" data-metric="{{ metric_map[card.title] }}" data-title="Detail {{ card.title }}"{% if report.kpi_scope_service_area %} data-service-area="{{ report.kpi_scope_service_area }}"{% endif %}{% endif %}>
                 <span class="metric-label">{{ card.title }}</span>
                 <strong>{{ pct(card.value) if card.value_suffix == '%' else num(card.value) }}</strong>
                 <span class="metric-context">{{ card.subtitle }}{% if not card.parts and not card.hide_percent %} · {{ pct(card.percent) }} dari RE{% endif %}</span>
-                {% if card.parts %}<div class="metric-parts">{% for part in card.parts %}{% if card.title == 'RE HI' %}{% set part_metric = 'RE_' ~ part.label|upper|replace(' ', '_') %}{% elif card.title == 'TOP 3 PRODUKTIVITAS TEKNISI' %}{% set part_metric = 'TECHNICIAN_PRODUCTIVITY' %}{% elif card.title == 'SALDO WO' %}{% set part_metric = 'SALDO_WO' %}{% elif part.label == 'H-' %}{% set part_metric = 'MANJA_HMINUS' %}{% elif part.label == 'HI' %}{% set part_metric = 'MANJA_HI' %}{% else %}{% set part_metric = 'MANJA_PLUS' %}{% endif %}{% if part.value %}<button type="button" class="metric-part report-detail-trigger" data-metric="{{ part_metric }}" data-title="Detail {{ card.title }} {{ part.label }}"{% if part.sto %} data-sto="{{ part.sto }}"{% endif %}{% if part.technician_nik %} data-technician-nik="{{ part.technician_nik }}"{% endif %}>{{ part.label }}: <b>{{ num(part.value) }}</b></button>{% else %}<span class="metric-part">{{ part.label }}: <b>0</b></span>{% endif %}{% endfor %}</div>{% endif %}
+                {% if card.parts %}<div class="metric-parts">{% for part in card.parts %}{% if card.title == 'RE HI' %}{% set part_metric = 'RE_' ~ part.label|upper|replace(' ', '_') %}{% elif card.title == 'TOP 3 PRODUKTIVITAS TEKNISI' %}{% set part_metric = 'TECHNICIAN_PRODUCTIVITY' %}{% elif card.title == 'SALDO WO' %}{% set part_metric = 'SALDO_WO' %}{% elif part.label == 'H-' %}{% set part_metric = 'MANJA_HMINUS' %}{% elif part.label == 'HI' %}{% set part_metric = 'MANJA_HI' %}{% else %}{% set part_metric = 'MANJA_PLUS' %}{% endif %}{% if part.value %}<button type="button" class="metric-part report-detail-trigger" data-metric="{{ part_metric }}" data-title="Detail {{ card.title }} {{ part.label }}"{% if part.sto %} data-sto="{{ part.sto }}"{% endif %}{% if part.technician_nik %} data-technician-nik="{{ part.technician_nik }}"{% endif %}{% if report.kpi_scope_service_area %} data-service-area="{{ report.kpi_scope_service_area }}"{% endif %}>{{ part.label }}: <b>{{ num(part.value) }}</b></button>{% else %}<span class="metric-part">{{ part.label }}: <b>0</b></span>{% endif %}{% endfor %}</div>{% endif %}
             </article>
         {% endfor %}
+        </div>
     </section>
 
     <section class="surface-card" id="saldoSection" style="margin-top:20px">
-        <div class="section-heading"><div><div class="eyebrow">Saldo lintas tanggal · gabungan BIMA+KPRO</div><h3>Breakdown SALDO WO per STO &amp; Area</h3></div><span class="pill">Grand Total {{ num(report.saldo_mapping_audit.total) }} · Belum mapping {{ num(report.saldo_mapping_audit.unmapped) }}</span></div>
-        <div class="table-wrap">
-            <table class="dense-table report-table">
-                <thead><tr><th>Service Area</th><th>STO2</th><th>Area</th><th>Lewat MANJA</th><th>MANJA HI</th><th>MANJA +</th><th>MANJA ++</th><th>MANJA +++</th><th>Grand Total</th></tr></thead>
-                <tbody>
-                    {% if report.saldo_area_sections %}
-                    <tr class="grand-total-row"><td colspan="3"><button type="button" class="tree-toggle" aria-expanded="true" data-tree-toggle="SALDO_BRANCH">▼</button>BRANCH PALANGKARAYA</td>
-                        <td>{{ saldo_detail(report.saldo_mapping_audit.manja_hminus, 'Grand Total Lewat MANJA', manja='H-') }}</td>
-                        <td>{{ saldo_detail(report.saldo_mapping_audit.manja_hi, 'Grand Total MANJA HI', manja='HI') }}</td>
-                        <td>{{ saldo_detail(report.saldo_mapping_audit.manja_plus, 'Grand Total MANJA +', manja='H+') }}</td>
-                        <td>{{ saldo_detail(report.saldo_mapping_audit.manja_plusplus, 'Grand Total MANJA ++', manja='H++') }}</td>
-                        <td>{{ saldo_detail(report.saldo_mapping_audit.manja_plusplusplus, 'Grand Total MANJA +++', manja='H+++ DAN SETERUSNYA') }}</td>
-                        <td>{{ saldo_detail(report.saldo_mapping_audit.total, 'Grand Total SALDO WO BRANCH PALANGKARAYA') }}</td></tr>
-                    {% endif %}
-                    {% for section in report.saldo_area_sections %}
-                        {% set sa_key = 'SALDO_SA_' ~ loop.index %}
-                        <tr class="saldo-sa-row" data-tree-parent="SALDO_BRANCH"><td colspan="3"><button type="button" class="tree-toggle" aria-expanded="true" data-tree-toggle="{{ sa_key }}">▼</button>{{ section.service_area }}</td>
-                            <td>{{ saldo_detail(section.manja_hminus, 'Total Lewat MANJA ' ~ section.service_area, section.service_area, manja='H-') }}</td>
-                            <td>{{ saldo_detail(section.manja_hi, 'Total MANJA HI ' ~ section.service_area, section.service_area, manja='HI') }}</td>
-                            <td>{{ saldo_detail(section.manja_plus, 'Total MANJA + ' ~ section.service_area, section.service_area, manja='H+') }}</td>
-                            <td>{{ saldo_detail(section.manja_plusplus, 'Total MANJA ++ ' ~ section.service_area, section.service_area, manja='H++') }}</td>
-                            <td>{{ saldo_detail(section.manja_plusplusplus, 'Total MANJA +++ ' ~ section.service_area, section.service_area, manja='H+++ DAN SETERUSNYA') }}</td>
-                            <td>{{ saldo_detail(section.total, 'Total SALDO WO ' ~ section.service_area, section.service_area) }}</td></tr>
-                        {% set section_index = loop.index %}
-                        {% for group in section.sto_groups %}
-                            {% set sto_key = 'SALDO_STO_' ~ section_index ~ '_' ~ loop.index %}
-                            <tr class="saldo-sto-row" data-tree-parent="{{ sa_key }}"><td>{{ section.service_area }}</td><td class="saldo-sto-label"><button type="button" class="tree-toggle" aria-expanded="false" data-tree-toggle="{{ sto_key }}">▼</button>{{ group.sto }}</td><td>Semua Area</td>
-                                <td>{{ saldo_detail(group.manja_hminus, 'Lewat MANJA ' ~ group.sto, section.service_area, group.sto, manja='H-') }}</td>
-                                <td>{{ saldo_detail(group.manja_hi, 'MANJA HI ' ~ group.sto, section.service_area, group.sto, manja='HI') }}</td>
-                                <td>{{ saldo_detail(group.manja_plus, 'MANJA + ' ~ group.sto, section.service_area, group.sto, manja='H+') }}</td>
-                                <td>{{ saldo_detail(group.manja_plusplus, 'MANJA ++ ' ~ group.sto, section.service_area, group.sto, manja='H++') }}</td>
-                                <td>{{ saldo_detail(group.manja_plusplusplus, 'MANJA +++ ' ~ group.sto, section.service_area, group.sto, manja='H+++ DAN SETERUSNYA') }}</td>
-                                <td>{{ saldo_detail(group.total, 'SALDO WO ' ~ group.sto, section.service_area, group.sto) }}</td></tr>
-                            {% for row in group.rows %}
-                            <tr class="tree-child" hidden data-tree-parent="{{ sto_key }}"><td></td><td>{{ row.sto }}</td><td class="saldo-area-label">{{ row.area }}</td>
-                                <td>{{ saldo_detail(row.manja_hminus, 'Lewat MANJA ' ~ row.sto ~ ' · ' ~ row.area, row.service_area, row.sto, row.area, 'H-') }}</td>
-                                <td>{{ saldo_detail(row.manja_hi, 'MANJA HI ' ~ row.sto ~ ' · ' ~ row.area, row.service_area, row.sto, row.area, 'HI') }}</td>
-                                <td>{{ saldo_detail(row.manja_plus, 'MANJA + ' ~ row.sto ~ ' · ' ~ row.area, row.service_area, row.sto, row.area, 'H+') }}</td>
-                                <td>{{ saldo_detail(row.manja_plusplus, 'MANJA ++ ' ~ row.sto ~ ' · ' ~ row.area, row.service_area, row.sto, row.area, 'H++') }}</td>
-                                <td>{{ saldo_detail(row.manja_plusplusplus, 'MANJA +++ ' ~ row.sto ~ ' · ' ~ row.area, row.service_area, row.sto, row.area, 'H+++ DAN SETERUSNYA') }}</td>
-                                <td>{{ saldo_detail(row.total, 'SALDO WO ' ~ row.sto ~ ' · ' ~ row.area, row.service_area, row.sto, row.area) }}</td></tr>
-                            {% endfor %}
-                        {% endfor %}
-                    {% else %}
-                        <tr><td colspan="9">Belum ada order SALDO WO pada data gabungan saat ini.</td></tr>
-                    {% endfor %}
-                </tbody>
-            </table>
-        </div>
-    </section>
+    {% macro saldo_cells(item, sa='', sto='', area='') -%}
+<td>{{ saldo_detail(item.re_old, 'RE H−', sa, sto, area, re_period='SALDO_RE_OLD') }}</td>
+<td>{{ saldo_detail(item.re_today, 'RE HI', sa, sto, area, re_period='SALDO_RE_TODAY') }}</td>
+{% if report.saldo_mapping_audit.re_unknown %}<td>{{ saldo_detail(item.re_unknown, 'RE belum valid', sa, sto, area, re_period='SALDO_RE_UNKNOWN') }}</td>{% endif %}
+<td>{{ saldo_detail(item.total, 'Total Saldo', sa, sto, area) }}</td>
+<td>{{ saldo_detail(item.manja_hminus, 'Lewat MANJA', sa, sto, area, 'H-') }}</td>
+<td>{{ saldo_detail(item.manja_hi, 'MANJA HI', sa, sto, area, 'HI') }}</td>
+<td>{{ saldo_detail(item.manja_future, 'MANJA H+', sa, sto, area, 'FUTURE') }}</td>
+<td>{{ saldo_detail(item.manja_missing, 'Belum MANJA', sa, sto, area, 'EMPTY') }}</td>
+{%- endmacro %}
+
+    <div class="section-heading"><div><div class="eyebrow">Saldo lintas tanggal · gabungan BIMA+KPRO</div><h3>Breakdown SALDO WO per STO &amp; Area</h3><p>RE berdasarkan Date Created. MANJA berdasarkan janji pengerjaan; kedua kelompok merinci saldo yang sama.</p></div><span class="pill">Total Saldo {{ num(report.saldo_mapping_audit.total) }}</span></div>
+    <div class="table-wrap"><table class="dense-table report-table"><thead><tr><th>Service Area</th><th>STO2</th><th>Area</th><th>RE H−</th><th>RE HI</th>{% if report.saldo_mapping_audit.re_unknown %}<th>RE belum valid</th>{% endif %}<th>Total Saldo</th><th>Lewat MANJA</th><th>MANJA HI</th><th>MANJA H+</th><th>Belum MANJA</th></tr></thead><tbody>
+    {% for section in report.saldo_area_sections %}
+    {% set sa_key = 'SALDO_SA_' ~ loop.index %}{% set section_index = loop.index %}
+    <tr class="saldo-sa-row"><td colspan="3"><button type="button" class="tree-toggle" aria-expanded="true" data-tree-toggle="{{ sa_key }}">▼</button>{{ section.service_area }}</td>{{ saldo_cells(section,section.service_area) }}</tr>
+    {% for group in section.sto_groups %}{% set sto_key='SALDO_STO_' ~ section_index ~ '_' ~ loop.index %}
+    <tr class="saldo-sto-row" data-tree-parent="{{ sa_key }}"><td>{{ section.service_area }}</td><td class="saldo-sto-label"><button type="button" class="tree-toggle" aria-expanded="false" data-tree-toggle="{{ sto_key }}">▼</button>{{ group.sto }}</td><td>Semua Area</td>{{ saldo_cells(group,section.service_area,group.sto) }}</tr>
+    {% for row in group.rows %}<tr class="tree-child" hidden data-tree-parent="{{ sto_key }}"><td></td><td>{{ row.sto }}</td><td class="saldo-area-label">{{ row.area }}</td>{{ saldo_cells(row,row.service_area,row.sto,row.area) }}</tr>{% endfor %}
+    {% endfor %}{% else %}<tr><td colspan="11">Belum ada SALDO WO.</td></tr>{% endfor %}
+    <tr class="grand-total-row"><td colspan="3">BRANCH PALANGKARAYA</td>{{ saldo_cells(report.saldo_mapping_audit) }}</tr>
+    </tbody></table></div></section>
 
     <section class="surface-card" id="psreSection">
         <div class="section-heading"><div><div class="eyebrow">Rekap operasional</div><h3>PS/RE per STO</h3></div><span class="pill">BRANCH PALANGKARAYA</span></div>
@@ -430,21 +430,21 @@
     <dialog class="report-detail-dialog" id="reportDetailDialog">
         <div class="detail-modal-head"><div><div class="eyebrow">Detail order</div><h3 id="detailModalTitle">Detail</h3></div><div class="report-filter-actions"><a class="primary-btn" id="detailExcelLink" href="#">Download Excel</a><button type="button" class="ghost-btn detail-close" id="detailCloseButton">Tutup</button></div></div>
         <div class="detail-modal-tools"><label>Baris <select id="detailPerPage"><option>10</option><option>25</option><option>50</option><option>100</option></select></label><span class="pill" id="detailTotal">Siap</span><input class="detail-modal-search" id="detailSearch" type="search" placeholder="Cari nomor order, STO, status, teknisi...">
-            <details class="column-picker" id="detailColumnPicker"><summary>Tampilkan Kolom</summary><div class="column-picker-menu">
-                {% set detail_columns = [('order','Order ID',true),('source','Sumber',true),('service_area','Service Area',true),('sto','STO',true),('area','Area',false),('status','Final Status',true),('crm','CRM Order Type',false),('created','Tanggal',true),('modified','Date Modified',false),('schedule','Booking/MANJA',false),('manja','MANJA',true),('age','Umur',false),('technician','Teknisi',true),('customer','Pelanggan',true),('measurement','Measurement',false),('activity','Aktivitas',false),('kendala','Kendala',true),('suberror','SUBERRORCODE',false),('memo','Engineer Memo',false),('note','Catatan Teknisi',false),('evidence','Evidence',false),('conflicts','Perbedaan Data',false)] %}
+            <details class="column-picker" id="detailColumnPicker"><summary>Tampilkan Kolom</summary><div class="column-picker-menu"><span class="column-picker-note">Pilihan tersimpan otomatis di browser ini.</span>
+                {% set detail_columns = [('order','Order ID',true),('source','Sumber',true),('service_area','Service Area',true),('sto','STO',true),('area','Area',false),('address','Alamat',true),('odp','ODP_NAME',true),('status','Final Status',true),('crm','CRM Order Type',false),('created','Tanggal',true),('modified','Date Modified',false),('schedule','Booking/MANJA',false),('manja','MANJA',true),('age','Umur',false),('technician','Teknisi',true),('field_status','STATUS LAPANGAN',true),('customer','Pelanggan',true),('measurement','Measurement',false),('activity','Aktivitas',false),('kendala','Kendala',true),('suberror','SUBERRORCODE',false),('memo','Engineer Memo',false),('note','Catatan Teknisi',false),('evidence','Evidence',false),('conflicts','Perbedaan Data',false),('action','Aksi',true)] %}
                 {% for key,label,visible in detail_columns %}<label><input type="checkbox" data-column-key="{{ key }}" {% if visible %}checked{% endif %}>{{ label }}</label>{% endfor %}
             </div></details>
         </div>
         <div class="detail-modal-body">
             <table class="detail-order-table dense-table">
                 <thead>
-                    <tr><th data-column="order" data-sort="order_no">Canonical Order ID</th><th data-column="source" data-sort="source">Sumber</th><th data-column="service_area" data-sort="service_area">Service Area</th><th data-column="sto" data-sort="sto">STO2</th><th data-column="area" data-sort="area">Area</th><th data-column="status" data-sort="final_status">Final Status</th><th data-column="crm" data-sort="crm_order_type">CRM Order Type</th><th data-column="created" data-sort="date_created">Date Created</th><th data-column="modified" data-sort="date_modified">Date Modified</th><th data-column="schedule" data-sort="schedule_date">TGL_MANJA / Booking</th><th data-column="manja" data-sort="manja">MANJA</th><th data-column="age">Umur</th><th data-column="technician">Teknisi</th><th data-column="customer">Pelanggan</th><th data-column="measurement">Measurement</th><th data-column="activity">Description / Aktivitas</th><th data-column="kendala">Error / Kendala</th><th data-column="suberror">SUBERRORCODE</th><th data-column="memo">Engineer Memo</th><th data-column="note">CATATAN_TEKNISI</th><th data-column="evidence">Evidence</th><th data-column="conflicts" data-sort="data_conflicts">Perbedaan Data</th></tr>
+                    <tr><th data-column="order" data-sort="order_no">Canonical Order ID</th><th data-column="source" data-sort="source">Sumber</th><th data-column="service_area" data-sort="service_area">Service Area</th><th data-column="sto" data-sort="sto">STO2</th><th data-column="area" data-sort="area">Area</th><th data-column="address">Alamat</th><th data-column="odp">ODP_NAME</th><th data-column="status" data-sort="final_status">Final Status</th><th data-column="crm" data-sort="crm_order_type">CRM Order Type</th><th data-column="created" data-sort="date_created">Date Created</th><th data-column="modified" data-sort="date_modified">Date Modified</th><th data-column="schedule" data-sort="schedule_date">TGL_MANJA / Booking</th><th data-column="manja" data-sort="manja">MANJA</th><th data-column="age">Umur</th><th data-column="technician">Teknisi</th><th data-column="field_status" data-sort="field_status">STATUS LAPANGAN</th><th data-column="customer">Pelanggan</th><th data-column="measurement">Measurement</th><th data-column="activity">Description / Aktivitas</th><th data-column="kendala">Error / Kendala</th><th data-column="suberror">SUBERRORCODE</th><th data-column="memo">Engineer Memo</th><th data-column="note">CATATAN_TEKNISI</th><th data-column="evidence">Evidence</th><th data-column="conflicts" data-sort="data_conflicts">Perbedaan Data</th><th data-column="action">Aksi</th></tr>
                     <tr class="detail-filter-row">
                         <th data-column="order"><input class="detail-column-filter" data-filter="order_no" placeholder="Filter order"></th>
                         <th data-column="source"><select class="detail-column-filter" data-filter="source"><option value="">Semua</option></select></th>
                         <th data-column="service_area"><select class="detail-column-filter" data-filter="service_area"><option value="">Semua</option></select></th>
                         <th data-column="sto"><select class="detail-column-filter" data-filter="sto"><option value="">Semua</option></select></th>
-                        <th data-column="area"><input class="detail-column-filter" data-filter="area" placeholder="Area"></th>
+                        <th data-column="area"><input class="detail-column-filter" data-filter="area" placeholder="Area"></th><th data-column="address"></th><th data-column="odp"></th>
                         <th data-column="status"><select class="detail-column-filter" data-filter="final_status"><option value="">Semua</option></select></th>
                         <th data-column="crm"><select class="detail-column-filter" data-filter="crm_order_type"><option value="">Semua</option></select></th>
                         <th data-column="created"><input class="detail-column-filter" data-filter="date_created" placeholder="Tanggal/jam"></th>
@@ -453,6 +453,7 @@
                         <th data-column="manja"><select class="detail-column-filter" data-filter="manja"><option value="">Semua</option></select></th>
                         <th data-column="age"><input class="detail-column-filter" data-filter="overdue_days" placeholder="Hari"></th>
                         <th data-column="technician"><input class="detail-column-filter" data-filter="technician" placeholder="Teknisi"></th>
+                        <th data-column="field_status"><input class="detail-column-filter" data-filter="field_status" placeholder="Status / keterangan"></th>
                         <th data-column="customer"><input class="detail-column-filter" data-filter="customer" placeholder="Pelanggan"></th>
                         <th data-column="measurement"><input class="detail-column-filter" data-filter="measurement" placeholder="Measurement"></th>
                         <th data-column="activity"><input class="detail-column-filter" data-filter="activity" placeholder="Aktivitas"></th>
@@ -461,7 +462,7 @@
                         <th data-column="memo"><input class="detail-column-filter" data-filter="engineer_memo" placeholder="Engineer memo"></th>
                         <th data-column="note"><input class="detail-column-filter" data-filter="catatan_teknisi" placeholder="Catatan"></th>
                         <th data-column="evidence"><input class="detail-column-filter" data-filter="evidence" placeholder="Evidence"></th>
-                        <th data-column="conflicts"><input class="detail-column-filter" data-filter="data_conflicts" placeholder="Kolom berbeda"></th>
+                        <th data-column="conflicts"><input class="detail-column-filter" data-filter="data_conflicts" placeholder="Kolom berbeda"></th><th data-column="action"></th>
                     </tr>
                 </thead>
                 <tbody id="detailTableBody"></tbody>
@@ -470,10 +471,14 @@
         </div>
         <div class="detail-modal-foot"><button type="button" class="ghost-btn detail-close" id="detailPrev">Sebelumnya</button><span id="detailPageInfo">Halaman 1 / 1</span><button type="button" class="ghost-btn detail-close" id="detailNext">Berikutnya</button></div>
     </dialog>
+    {% include 'partials/popup_assign_compact.html' %}
 </div>
 
 <script>
-(() => {
+window.SAReportDetailInit = () => {
+    window.SAReportLifecycle ||= new AbortController();
+    const signal = window.SAReportLifecycle?.signal;
+    const onDocument = (type, callback) => document.addEventListener(type, callback, {signal});
     const reportPage = document.querySelector('.daily-report-page');
     const reportDialogAnchor = document.getElementById('reportDetailDialog');
     ['kpiSection','psreSection','wfmSection','ageSection','saldoSection','trendSection','advancedAnalysis','dataSettings']
@@ -504,7 +509,7 @@
         }));
         updateMultiFilter(container);
     });
-    document.addEventListener('click', event => {
+    onDocument('click', event => {
         document.querySelectorAll('.multi-filter[open]').forEach(container => {
             if (!container.contains(event.target)) container.removeAttribute('open');
         });
@@ -516,12 +521,41 @@
         if (!response.ok || !data.ok) throw new Error(data.error || `HTTP ${response.status}`);
         return data;
     };
+    const bimaStatus = document.getElementById('bimaDownloadStatus');
+    function loadBimaStatus() {
+        return fetch({{ url_for('bima_download_status_api')|tojson }}, {cache:'no-store'})
+            .then(response => {
+                if (!response.ok) throw new Error('Status tidak tersedia');
+                return response.json();
+            })
+            .then(info => {
+                bimaStatus.textContent = `Unduhan otomatis ${info.schedule} · Unduhan terakhir ${info.download_at} · Snapshot unduhan di laporan ${info.published_at} · Data dipublikasikan ${info.projected_at} · ${info.status}`;
+                return info.web_sync;
+            })
+            .catch(() => { bimaStatus.textContent = 'Status unduhan BIMA belum dapat diperiksa.'; });
+    }
+    if (bimaStatus) loadBimaStatus();
+    async function checkBimaSync(job, output) {
+        for (let attempt = 0; attempt < 24; attempt += 1) {
+            const latest = await loadBimaStatus();
+            if (latest?.id === job.id) {
+                if (latest.status === 'SUCCESS' || latest.status === 'ERROR') {
+                    output.textContent = latest.status === 'SUCCESS' ? 'Sinkronisasi BIMA selesai.' : 'Sinkronisasi BIMA gagal. Snapshot valid terakhir tetap tersedia.';
+                    return;
+                }
+                output.textContent = latest.status === 'RUNNING' ? 'Sinkronisasi BIMA sedang berjalan…' : 'Sinkronisasi BIMA dalam antrean.';
+            }
+            await new Promise(resolve => setTimeout(resolve, 5000));
+        }
+        output.textContent = 'Hasil sinkronisasi BIMA belum dapat dikonfirmasi.';
+    }
     document.querySelectorAll('.manual-sync').forEach(button => button.addEventListener('click', async () => {
         const output = document.getElementById('syncResult');
         button.disabled = true; output.textContent = `Memasukkan sinkronisasi ${button.dataset.source} ke antrean...`;
         try {
             const data = await postForm({{ url_for('enqueue_bima_kpro_manual_sync')|tojson }}, {source:button.dataset.source});
             output.textContent = `Berhasil masuk antrean. Rentang ${data.date_start} sampai ${data.date_end}. Tidak ada capture Telegram.`;
+            if (button.dataset.source === "BIMA" && data.jobs[0]) await checkBimaSync(data.jobs[0], output);
         } catch (error) { output.textContent = `Gagal: ${error.message}`; }
         finally { button.disabled = false; }
     }));
@@ -560,10 +594,58 @@
     const pageInfo = document.getElementById('detailPageInfo');
     const excel = document.getElementById('detailExcelLink');
     const columnPicker = document.getElementById('detailColumnPicker');
+    const popupAssignDialog = document.getElementById('popupAssignDialog');
+    const popupAssignForm = document.getElementById('popupAssignForm');
+    const popupAssignOrder = document.getElementById('popupAssignOrder');
+    const popupAssignResult = document.getElementById('popupAssignResult');
+    const popupAssignEndpoint = {{ url_for('bima_kpro_report_assign_api', work_order_id=0)|tojson }};
+    const dispatchUrl = {{ url_for('work_orders_page')|tojson }};
+    let popupAssignWorkOrderId = 0;
+
+    const dispatchUrlWithReportFilters = () => {
+        const query = new URLSearchParams(window.location.search);
+        const reportDate = query.get('date');
+        ['date', 'target_rate', 'kpi_scope', 'transaction', 'limit', 'page'].forEach(key => query.delete(key));
+        if (reportDate) {
+            query.set('start_date', reportDate);
+            query.set('end_date', reportDate);
+        }
+        const queryText = query.toString();
+        return queryText ? `${dispatchUrl}?${queryText}` : dispatchUrl;
+    };
     const state = { metric: 'RE_HI', serviceArea: '', sto: '', area: '', manja: '', rePeriod: '', technicianNik: '', page: 1, pageCount: 1, sort: 'date_created', order: 'desc' };
     const apiUrl = {{ url_for('bima_kpro_report_details_api')|tojson }};
     const excelUrl = {{ url_for('bima_kpro_report_details_excel')|tojson }};
     let searchTimer;
+    const tableViewport = dialog.querySelector('.detail-modal-body');
+    const storageKey = 'sa.report.detail.v1';
+    const readSaved = () => { try { const value = JSON.parse(localStorage.getItem(storageKey)); return value && value.version === 1 ? value : {}; } catch (_) { return {}; } };
+    let preferences = readSaved();
+    const contextKey = () => JSON.stringify([state.metric,state.serviceArea,state.sto,state.area,state.manja,state.rePeriod,state.technicianNik]);
+    const locationKey = location.pathname + location.search;
+    let currentTrigger = null, restoringViewport = null;
+    const storePreferences = () => {
+        preferences.version = 1;
+        preferences.columns = [...columnPicker.querySelectorAll('input[data-column-key]:checked')].map(input => input.dataset.columnKey);
+        preferences.perPage = perPage.value;
+        if (currentTrigger) {
+            preferences.contexts ||= {};
+            preferences.contexts[contextKey()] = {search:search.value, filters:Object.fromEntries([...dialog.querySelectorAll('[data-filter]')].map(c=>[c.dataset.filter,c.value])),sort:state.sort,order:state.order,page:state.page};
+            const keys = Object.keys(preferences.contexts); keys.slice(0,Math.max(0,keys.length-30)).forEach(key=>delete preferences.contexts[key]);
+        }
+        try { localStorage.setItem(storageKey,JSON.stringify(preferences)); } catch (_) {}
+    };
+    const savePosition = () => {
+        storePreferences();
+        try { sessionStorage.setItem('sa.report.position.v1',JSON.stringify({location:locationKey,open:dialog.open,trigger:currentTrigger,x:tableViewport.scrollLeft,y:tableViewport.scrollTop,windowY:window.scrollY,page:state.page})); } catch (_) {}
+    };
+    let previousPosition = null;
+    try { const saved = JSON.parse(sessionStorage.getItem('sa.report.position.v1')); if(saved?.location===locationKey)previousPosition=saved; } catch (_) {}
+    if (Array.isArray(preferences.columns)) columnPicker.querySelectorAll('input[data-column-key]').forEach(input=>input.checked=preferences.columns.includes(input.dataset.columnKey));
+    if (['10','25','50','100'].includes(preferences.perPage))perPage.value=preferences.perPage;
+    window.addEventListener('pagehide',savePosition,{signal});
+    let scrollSave;
+    tableViewport.addEventListener('scroll',()=>{clearTimeout(scrollSave);scrollSave=setTimeout(savePosition,150);},{signal});
 
     const visibleColumnKeys = () => new Set(
         [...columnPicker.querySelectorAll('input[data-column-key]:checked')]
@@ -579,6 +661,16 @@
     const esc = (value) => String(value ?? '').replace(/[&<>'"]/g, char => ({'&':'&amp;','<':'&lt;','>':'&gt;',"'":'&#39;','"':'&quot;'}[char]));
     const params = (includePage = true) => {
         const query = new URLSearchParams(window.location.search);
+        query.set('date', {{ report.date.isoformat()|tojson }});
+        for (const [key, values] of Object.entries({
+            transaction: {{ report.transaction|tojson }},
+            product: {{ report.product|tojson }},
+            order_category: {{ report.order_category|tojson }},
+            crm_order_type: {{ report.crm_order_type|tojson }}
+        })) {
+            query.delete(key);
+            for (const value of values) query.append(key, value);
+        }
         query.set('metric', state.metric);
         if (state.serviceArea) query.set('service_area', state.serviceArea); else query.delete('service_area');
         if (state.sto) query.set('sto', state.sto); else query.delete('sto');
@@ -592,19 +684,30 @@
             if (control.value.trim()) query.set(key, control.value.trim()); else query.delete(key);
         });
         query.set('sort', state.sort); query.set('order', state.order);
+        {% if report.read_snapshot is defined %}query.set('report_snapshot', window.SAReportSnapshot?.token || {{ report.read_snapshot.token|tojson }});query.delete('source_generation');
+        {% elif hybrid_health is defined and hybrid_health.version %}query.set('source_generation', {{ hybrid_health.version|tojson }});{% endif %}
         if (includePage) { query.set('page', state.page); query.set('per_page', perPage.value); }
         else { query.delete('page'); query.delete('per_page'); }
         return query;
     };
 
+    let detailRequest = null;
+    let detailGeneration = 0;
     async function loadRows() {
+        const generation = ++detailGeneration;
+        if (detailRequest) detailRequest.abort();
+        detailRequest = new AbortController();
+        try {
+        const viewport = restoringViewport || {x:tableViewport.scrollLeft,y:tableViewport.scrollTop};
+        storePreferences();
         total.textContent = 'Memuat data…';
-        body.innerHTML = '<tr><td colspan="22">⏳ Memuat detail order dari PostgreSQL…</td></tr>';
+        body.innerHTML = '<tr><td colspan="25">⏳ Memuat detail order dari PostgreSQL…</td></tr>';
         applyColumnVisibility();
         empty.hidden = true;
-        const response = await fetch(`${apiUrl}?${params()}`, {headers:{'Accept':'application/json'}});
+        const response = await fetch(`${apiUrl}?${params()}`, {headers:{'Accept':'application/json'}, signal:detailRequest.signal});
         if (!response.ok) throw new Error(`HTTP ${response.status}`);
         const data = await response.json();
+        if (generation !== detailGeneration || !dialog.open) return;
         state.page = data.page; state.pageCount = data.page_count;
         total.textContent = `${data.total} order`;
         pageInfo.textContent = `Halaman ${data.page} / ${data.page_count}`;
@@ -616,23 +719,36 @@
             if (!control) return;
             const selected = control.value;
             control.innerHTML = '<option value="">Semua</option>' + values.map(value => `<option value="${esc(value)}">${esc(value)}</option>`).join('');
+            if(selected && ![...control.options].some(o=>o.value===selected))control.add(new Option(selected,selected));
             control.value = selected;
         });
-        body.innerHTML = data.rows.map(row => `<tr>
+        body.innerHTML = data.rows.map(row => `<tr data-sa-product="${esc(row.product || '')}" data-sa-prefix="${esc(row.order_prefix || '')}">
             <td data-column="order" title="${esc(row.sc_order || row.track_order)}"><strong>${esc(row.order_no || '-')}</strong><br><small>WONUM: ${esc(row.work_order_no || '-')}</small></td>
-            <td data-column="source">${esc(row.source)}</td><td data-column="service_area">${esc(row.service_area)}</td><td data-column="sto">${esc(row.sto)}</td><td data-column="area">${esc(row.area || '-')}</td><td data-column="status"><span class="status-chip">${esc(row.final_status)}</span></td><td data-column="crm">${esc(row.crm_order_type || '-')}</td>
+            <td data-column="source">${esc(row.source)}</td><td data-column="service_area">${esc(row.service_area)}</td><td data-column="sto">${esc(row.sto)}</td><td data-column="area">${esc(row.area || '-')}</td><td data-column="address" title="${esc(row.customer_address)}">${esc(row.customer_address || '-')}</td><td data-column="odp">${esc(row.odp_name || '-')}</td><td data-column="status"><span class="status-chip">${esc(row.final_status)}</span></td><td data-column="crm">${esc(row.crm_order_type || '-')}</td>
             <td data-column="created">${esc(row.date_created)}</td><td data-column="modified">${esc(row.date_modified)}</td><td data-column="schedule">${esc(row.schedule_date)}</td><td data-column="manja">${esc(row.manja)}</td><td data-column="age">${esc(row.overdue_days || 0)} hari</td>
-            <td data-column="technician" title="${esc(row.technician)}">${esc(row.technician || '-')}</td><td data-column="customer" title="${esc(row.customer)}">${esc(row.customer || '-')}</td>
+            <td data-column="technician" title="${esc(row.technician)}">${esc(row.technician || '-')}</td><td data-column="field_status" title="${esc(row.field_status || 'UNASSIGNED')}">${esc(row.field_status || 'UNASSIGNED')}</td><td data-column="customer" title="${esc(row.customer)}">${esc(row.customer || '-')}</td>
             <td data-column="measurement" title="${esc(row.measurement)}">${esc(row.measurement || '-')}</td><td data-column="activity" title="${esc(row.activity)}">${esc(row.activity || '-')}</td>
             <td data-column="kendala" title="${esc(row.kendala)}">${esc(row.kendala || '-')}</td><td data-column="suberror" title="${esc(row.suberrorcode)}">${esc(row.suberrorcode || '-')}</td>
             <td data-column="memo" title="${esc(row.engineer_memo)}">${esc(row.engineer_memo || '-')}</td><td data-column="note" title="${esc(row.catatan_teknisi)}">${esc(row.catatan_teknisi || '-')}</td>
-            <td data-column="evidence" title="${esc(row.evidence)}">${row.evidence ? `<span class="status-chip">Lihat evidence</span>` : '-'}</td><td data-column="conflicts" title="${esc(row.data_conflicts)}">${esc(row.data_conflicts || '-')}</td>
+            <td data-column="evidence" title="${esc(row.evidence)}">${row.evidence ? `<span class="status-chip">Lihat evidence</span>` : '-'}</td><td data-column="conflicts" title="${esc(row.data_conflicts)}">${esc(row.data_conflicts || '-')}</td><td data-column="action">${state.metric.startsWith('SALDO_WO') && row.work_order_id && row.final_status === 'STARTWORK' ? `<button type="button" class="ghost-btn popup-assign-trigger" data-work-order-id="${esc(row.work_order_id)}" data-order="${esc(row.order_no || row.work_order_no)}" data-sto="${esc(row.sto)}" data-customer="${esc(row.customer)}" data-manja="${esc(row.schedule_date)}" data-address="${esc(row.customer_address)}" data-odp="${esc(row.odp_name)}">Assign</button>` : '-'}</td>
         </tr>`).join('');
         applyColumnVisibility();
         empty.hidden = data.rows.length !== 0;
+        tableViewport.scrollLeft=viewport.x||0; tableViewport.scrollTop=viewport.y||0; restoringViewport=null;
+        savePosition();
+        } catch (error) {
+            if (error.name === 'AbortError' || generation !== detailGeneration) return;
+            total.textContent = 'Gagal memuat';
+            body.innerHTML = `<tr><td colspan="25">Data belum dapat dimuat. <button type="button" class="ghost-btn" id="retryDetail">Coba lagi</button></td></tr>`;
+            body.querySelector('#retryDetail').addEventListener('click', loadRows);
+        }
     }
+    dialog.addEventListener('close', () => { savePosition(); detailGeneration++; if (detailRequest) detailRequest.abort(); });
+
 
     async function openDetail(trigger) {
+        if(currentTrigger)storePreferences();
+        currentTrigger = {...trigger.dataset};
         state.metric = trigger.dataset.metric || 'RE_HI';
         state.serviceArea = trigger.dataset.serviceArea || '';
         state.sto = trigger.dataset.sto || '';
@@ -643,16 +759,19 @@
         state.page = 1; search.value = '';
         total.textContent = 'Memuat data…';
         dialog.querySelectorAll('[data-filter]').forEach(control => { control.value = ''; });
+        const savedFilters=preferences.contexts?.[contextKey()];
+        state.sort=savedFilters?.sort||'date_created';state.order=savedFilters?.order==='asc'?'asc':'desc';
+        if(savedFilters){search.value=savedFilters.search||'';state.page=Math.max(1,Number(savedFilters.page)||1);dialog.querySelectorAll('[data-filter]').forEach(c=>{const value=savedFilters.filters?.[c.dataset.filter]||'';if(c.tagName==='SELECT'&&value&&![...c.options].some(o=>o.value===value))c.add(new Option(value,value));c.value=value;});}
         title.textContent = `${trigger.dataset.title || 'Detail Order'} — {{ report.date.isoformat() }}`;
-        dialog.showModal();
-        try { await loadRows(); } catch (error) { total.textContent = 'Gagal memuat'; body.innerHTML = `<tr><td colspan="22">Gagal memuat detail: ${esc(error.message)}</td></tr>`; applyColumnVisibility(); }
+        if(!dialog.matches(':modal')){dialog.removeAttribute('open');dialog.showModal();}
+        try { await loadRows(); } catch (error) { total.textContent = 'Gagal memuat'; body.innerHTML = `<tr><td colspan="25">Gagal memuat detail: ${esc(error.message)}</td></tr>`; applyColumnVisibility(); }
     }
 
-    document.addEventListener('click', event => {
+    onDocument('click', event => {
         const trigger = event.target.closest('.report-detail-trigger');
         if (trigger) { event.preventDefault(); event.stopPropagation(); openDetail(trigger); }
     });
-    document.addEventListener('keydown', event => {
+    onDocument('keydown', event => {
         if ((event.key === 'Enter' || event.key === ' ') && event.target.matches('[role="button"].report-detail-trigger')) { event.preventDefault(); openDetail(event.target); }
     });
     document.querySelectorAll('[data-tree-toggle]').forEach(button => button.addEventListener('click', event => {
@@ -670,14 +789,38 @@
         document.querySelectorAll('.report-tree-row').forEach(row => row.classList.toggle('branch-hidden', expanded));
     }));
     document.getElementById('detailCloseButton').addEventListener('click', () => dialog.close());
+    const compactAssign = window.SACompactAssign({
+        contextUrl: id => `/api/bima-kpro-report/${id}/assignment-context`,
+        assignUrl: id => popupAssignEndpoint.replace('/0/assign', `/${id}/assign`),
+        statusUrl: id => `/api/bima-kpro-report/${id}/field-update`,
+        reportDate: {{ report.date.isoformat()|tojson }},
+        onSaved: loadRows
+    });
+    body.addEventListener('click', event => {
+        const button = event.target.closest('.popup-assign-trigger');
+        if (button) compactAssign.open(button);
+    });
     document.getElementById('detailPrev').addEventListener('click', () => { if (state.page > 1) { state.page--; loadRows(); } });
     document.getElementById('detailNext').addEventListener('click', () => { if (state.page < state.pageCount) { state.page++; loadRows(); } });
     perPage.addEventListener('change', () => { state.page = 1; loadRows(); });
     search.addEventListener('input', () => { clearTimeout(searchTimer); searchTimer = setTimeout(() => { state.page = 1; loadRows(); }, 350); });
     dialog.querySelectorAll('[data-filter]').forEach(control => control.addEventListener(control.tagName === 'SELECT' ? 'change' : 'input', () => { clearTimeout(searchTimer); searchTimer = setTimeout(() => { state.page = 1; loadRows(); }, control.tagName === 'SELECT' ? 0 : 350); }));
     dialog.querySelectorAll('th[data-sort]').forEach(header => header.addEventListener('click', () => { const key = header.dataset.sort; state.order = state.sort === key && state.order === 'asc' ? 'desc' : 'asc'; state.sort = key; state.page = 1; loadRows(); }));
-    columnPicker.querySelectorAll('input[data-column-key]').forEach(input => input.addEventListener('change', applyColumnVisibility));
+    columnPicker.querySelectorAll('input[data-column-key]').forEach(input => input.addEventListener('change', () => {applyColumnVisibility();savePosition();}));
     applyColumnVisibility();
-})();
+    if(previousPosition?.open && previousPosition.trigger?.metric){
+        const restoreDetail = () => requestAnimationFrame(()=>{if(!signal.aborted){restoringViewport=previousPosition;openDetail({dataset:previousPosition.trigger});}});
+        if(document.readyState==='loading')document.addEventListener('DOMContentLoaded',restoreDetail,{once:true,signal});else restoreDetail();
+    }
+    if(previousPosition)requestAnimationFrame(()=>window.scrollTo(0,previousPosition.windowY||0));
+};
+window.SAReportDetailInit();
 </script>
+
+<link rel="stylesheet" href="{{ url_for('static', filename='psre_redesign.css', v='20261101-v2') }}">
+<script src="{{ url_for('static',filename='sa_order_palette.js',v='20261101-global-v1') }}"></script>
+<script src="{{ url_for('static', filename='psre_redesign.js', v='20261104-snapshot-v1') }}"></script>
+<script src="{{ url_for('static',filename='report_snapshot_live.js',v='20261104-snapshot-v1') }}"></script>
+</div>
+{% include 're_distribution.html' %}
 {% endblock %}

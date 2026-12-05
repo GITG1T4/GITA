@@ -1,0 +1,52 @@
+{% extends "base.html" %}
+{% block page_title %}Peta WO & Rute Teknisi{% endblock %}
+{% block content %}
+<link rel="stylesheet" href="{{ url_for('static',filename='vendor/leaflet/leaflet.css') }}">
+<link rel="stylesheet" href="{{ url_for('static',filename='vendor/leaflet/MarkerCluster.css') }}">
+<link rel="stylesheet" href="{{ url_for('static',filename='vendor/leaflet/MarkerCluster.Default.css') }}">
+<link rel="stylesheet" href="{{ url_for('static',filename='wo_map.css',v='20261102-1') }}">
+<section id="woMapApp" data-csrf="{{ map_csrf }}" data-edit="{{ '1' if map_can_edit else '0' }}">
+  <div class="wm-heading"><div><h2>Peta WO & Rute Teknisi</h2><p>Assignment SA · Jarak jalan · Estimasi perjalanan</p></div><a class="ghost-btn" href="{{ url_for('work_orders_page') }}">Pekerjaan ↗</a></div>
+  <form id="wmFilters" class="wm-filters">
+    <label>Tanggal<input id="wmDate" type="date" value="{{ selected_date_value }}" required></label>
+    <label>Service Area<select id="wmSA"><option value="">Semua SA</option><option>SA PALANGKARAYA</option><option>SA MUARA TEWEH</option></select></label>
+    <label>STO<select id="wmSTO"><option value="">Semua STO</option></select></label>
+    <label>Teknisi<select id="wmTech"><option value="">Semua teknisi</option><option value="unassigned">Belum di-assign</option></select></label>
+    <label>Status<select id="wmMode"><option value="active">WO aktif</option><option value="ps">PS tanggal pilihan</option></select></label>
+    <button class="primary-btn" type="submit">Tampilkan</button>
+  </form>
+  <p class="wm-note">WO aktif: status terkini, lintas tanggal RE sampai tanggal pilihan. Lokasi teknisi hanya berasal dari Live Location yang dibagikan sendiri lewat Telegram. Titik lebih dari 3 menit ditandai lokasi terakhir.</p>
+  <p id="wmLiveStatus" class="wm-note" role="status">Memeriksa Live Location Telegram…</p>
+  <div id="wmMessage" role="status" aria-live="polite">Memuat data peta…</div>
+  <div class="wm-layout">
+    <section class="wm-map-panel"><div id="wmMap" aria-label="Peta titik WO, basecamp dan STO"></div><div class="wm-legend" id="wmLegend"></div>
+      <div class="wm-foot"><span id="wmCount"></span><a href="https://www.openstreetmap.org/fixthemap" target="_blank" rel="noopener">Perbaiki peta ↗</a></div>
+    </section>
+    <aside class="wm-side">
+      <section class="wm-card" id="wmDetail"><h3>Detail WO</h3><p>Klik titik atau pilih WO dari daftar di bawah.</p></section>
+      <section class="wm-card"><h3>Asal rute</h3><label>Lokasi teknisi / Basecamp / STO<select id="wmOrigin"><option value="">Pilih titik asal</option></select></label>
+        <button id="wmCalculate" class="primary-btn" type="button" disabled>Hitung rute jalan</button>
+        <div id="wmRouteResult" role="status"></div><p class="wm-note">Profil mobil · tanpa kemacetan langsung. Estimasi dapat berbeda untuk sepeda motor dan kondisi lapangan.</p>
+        <p class="wm-note">Rute dari lokasi live teknisi dihitung otomatis saat WO dipilih, lalu diperbarui paling cepat 90 detik bila bergerak ≥100 m. Koordinat rute dikirim ke FOSSGIS; nama/NIK tidak dikirim.</p>
+        <div class="wm-links"><a href="https://routing.openstreetmap.de/about.html" target="_blank" rel="noopener">OSRM / FOSSGIS</a><a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noopener">© OpenStreetMap</a></div>
+      </section>
+      <section class="wm-card"><h3>Pembanding teknisi</h3><p class="wm-note">Pilih maksimal 5 basecamp dengan tombol Ctrl/⌘. Jarak dihitung satu per satu saat diminta.</p>
+        <select id="wmCompareOrigins" multiple size="3" aria-label="Basecamp pembanding"></select><button id="wmCompare" class="ghost-btn" type="button" disabled>Bandingkan rute</button>
+        <div class="wm-table-scroll"><table><thead><tr><th>Teknisi</th><th>Jalan</th><th>Waktu</th><th>WO aktif*</th></tr></thead><tbody id="wmCompareRows"></tbody></table></div><small>*Dalam data WO aktif yang dimuat, bukan hasil filter tampilan.</small>
+      </section>
+      <section class="wm-card"><h3>Koordinat basecamp / STO</h3><label>Titik<select id="wmEditOrigin"></select></label>
+        <form id="wmOriginForm"><div class="wm-coordinate-fields"><label>Latitude<input id="wmLatitude" type="number" step="any" required placeholder="-2.2096"></label><label>Longitude<input id="wmLongitude" type="number" step="any" required placeholder="113.9213"></label></div>
+          <div class="wm-actions"><button id="wmPick" class="ghost-btn" type="button">Pilih di peta</button><button id="wmSave" class="primary-btn" type="submit">Simpan</button></div>
+        </form><p class="wm-note">Lokasi basecamp/STO diisi manual. Titik ini bukan lokasi aktual perangkat teknisi. Perubahan tercatat dalam audit.</p><div id="wmSaveMessage" role="status"></div>
+      </section>
+    </aside>
+  </div>
+  <section class="wm-card wm-orders"><div class="wm-heading"><h3>Daftar WO</h3><label>Cari order / teknisi<input type="search" id="wmSearch" placeholder="Nomor WO atau nama"></label><label><input id="wmMissing" type="checkbox"> Hanya tanpa koordinat</label></div>
+    <div class="wm-table-scroll"><table><thead><tr><th>WO / Order</th><th>SA / STO</th><th>Teknisi assignment SA</th><th>Status lapangan</th><th>Koordinat</th><th>Aksi</th></tr></thead><tbody id="wmOrderRows"></tbody></table></div>
+  </section>
+</section>
+<script src="{{ url_for('static',filename='vendor/leaflet/leaflet.js') }}"></script>
+<script src="{{ url_for('static',filename='vendor/leaflet/leaflet.markercluster.js') }}"></script>
+<script defer src="{{ url_for('static',filename='wo_map.js',v='20261102-live-1') }}"></script>
+<script defer src="{{ url_for('static',filename='wo_map_live.js',v='20261102-1') }}"></script>
+{% endblock %}

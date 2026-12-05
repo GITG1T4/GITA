@@ -5,16 +5,46 @@
 {% block content %}
 <section class="unified-hero">
     <div class="unified-hero-copy">
-        <div class="hero-tags"><span class="tag-chip">OPERASI TERPADU</span><span class="tag-chip muted">POSTGRESQL + TACC</span></div>
+        <div class="hero-tags"><span class="tag-chip">OPERASI TERPADU</span><span class="tag-chip muted">PERSONEL & KEHADIRAN</span></div>
         <div class="eyebrow">Branch Palangkaraya · {{ stats.tanggal_absen }}</div>
-        <h3>Satu layar untuk melihat kondisi, menemukan selisih, dan membuka tindakan.</h3>
-        <p>Angka kehadiran mengikuti teknisi aktif Valid DB TACC. STO dan Real Job memakai master DB; status harian memakai Tactical.</p>
+        <h3>Kondisi operasional hari ini</h3>
+
     </div>
     <form class="unified-date-control" method="get">
         <label><span>Tanggal operasional</span><input type="date" name="date" value="{{ selected_date_value }}"></label>
         <button type="submit" class="primary-btn">Tampilkan</button>
     </form>
 </section>
+
+<section class="truth-kpi-grid {{ 'data-unavailable' if not briefing_overview.data_available else '' }}">
+    <article class="truth-kpi"><span>Valid DB TACC</span><strong>{{ briefing_overview.totals.scheduled if briefing_overview.data_available else '—' }}</strong><small>{{ 'Teknisi aktif dalam cakupan' if briefing_overview.data_available else 'Sumber belum tersedia' }}</small></article>
+    <article class="truth-kpi"><span>Status Tactical terisi</span><strong>{{ briefing_overview.totals.submitted if briefing_overview.data_available else '—' }}</strong><small>{{ 'MASUK dan status sah lainnya' if briefing_overview.data_available else 'Tidak diubah menjadi nol' }}</small></article>
+    <article class="truth-kpi success"><span>MASUK</span><strong>{{ briefing_overview.totals.masuk if briefing_overview.data_available else '—' }}</strong><small>{{ 'Status dipilih teknisi di TACC' if briefing_overview.data_available else 'Menunggu sumber Tactical' }}</small></article>
+    <article class="truth-kpi warn"><span>Belum ada status</span><strong>{{ briefing_overview.totals.missing if briefing_overview.data_available else '—' }}</strong><small>{{ 'Masih perlu tindak lanjut' if briefing_overview.data_available else 'Belum dapat dihitung' }}</small></article>
+    <article class="truth-kpi"><span>Briefing valid</span><strong>{{ briefing_overview.totals.briefing_valid if briefing_overview.data_available else '—' }}</strong><small>{{ 'Evidence lolos validasi' if briefing_overview.data_available else 'Sumber belum tersedia' }}</small></article>
+</section>
+
+<section class="command-grid">
+    <article class="surface-card command-panel command-panel-wide">
+        <div class="section-heading"><div><span class="eyebrow">Fokus Hari Ini</span><h3>Perlu tindak lanjut</h3></div><span class="pill">{% if briefing_overview.data_available %}{{ briefing_overview.totals.missing }} belum status · {{ briefing_overview.totals.no_briefing }} belum briefing{% else %}Data belum tersedia{% endif %}</span></div>
+        <div class="action-lanes">
+            <a href="{{ url_for('teknisi_list', date=selected_date_value, status='belum ada status') }}" class="action-lane"><span class="lane-icon danger">!</span><div><strong>Belum mengisi status Tactical</strong><small>{{ briefing_overview.totals.missing ~ ' teknisi sesuai Valid DB TACC' if briefing_overview.data_available else 'Belum dapat dihitung' }}</small></div><b>→</b></a>
+            <a href="#briefing-followup" class="action-lane"><span class="lane-icon warn">⌁</span><div><strong>Briefing belum valid</strong><small>{% if briefing_overview.data_available %}{{ briefing_overview.totals.no_briefing }} belum valid · {{ briefing_overview.totals.evidence_rejected }} ditolak{% else %}Belum dapat dihitung{% endif %}</small></div><b>→</b></a>
+            <a href="{{ url_for('approval_page', date=selected_date_value) }}" class="action-lane"><span class="lane-icon">✓</span><div><strong>Approval menunggu</strong><small>{{ approval_overview.total_pending ~ ' request dari sumber approval' if approval_overview.data_available else 'Sumber belum tersedia' }}</small></div><b>→</b></a>
+        </div>
+    </article>
+    <article class="surface-card command-panel">
+        <div class="section-heading"><div><span class="eyebrow">Akses Cepat</span><h3>Buka modul</h3></div></div>
+        <div class="quick-module-grid">
+            <a href="{{ url_for('master_teknisi_page', date=selected_date_value) }}"><span>01</span><b>Personel</b><small>Master & rekonsiliasi</small></a><a href="{{ url_for('teknisi_list', date=selected_date_value) }}"><span>02</span><b>Kehadiran</b><small>Status Tactical</small></a><a href="{{ url_for('work_orders_page', date=selected_date_value) }}"><span>03</span><b>Pekerjaan</b><small>WO Dispatch</small></a><a href="{{ url_for('ops_page', date=selected_date_value) }}"><span>04</span><b>OPS & BBM</b><small>{{ ops_overview.total_requests ~ ' request' if ops_overview.data_available else 'Belum tersedia' }}</small></a><a href="{{ url_for('surat_tugas_page', date=selected_date_value) }}"><span>05</span><b>Surat Tugas</b><small>{{ surat_tugas_overview.total_requests ~ ' request' if surat_tugas_overview.data_available else 'Belum tersedia' }}</small></a><a href="{{ url_for('jadwal_kehadiran_page', month=selected_month_value) }}"><span>06</span><b>Jadwal</b><small>Roster operasional</small></a>
+        </div>
+    </article>
+</section>
+
+<details class="surface-card source-health"><summary>Kesehatan sumber · {{ 'Tersedia' if briefing_overview.data_available else 'Belum tersedia' }}</summary>
+<p>Personel dan wilayah mengikuti master aktif; status harian mengikuti Tactical. Waktu operasional: {{ target_label }} WIB.</p>
+<p>Snapshot referensi Tactical: {{ briefing_overview.tactical_snapshot_date.strftime('%d/%m/%Y') if briefing_overview.tactical_snapshot_date else 'Belum tersedia' }}. Ini tanggal referensi, bukan waktu sinkronisasi aktual. Waktu sinkronisasi aktual belum tersedia pada ringkasan ini.</p>
+</details>
 
 <section class="branch-overview" aria-label="Hirarki Branch dan Service Area">
     <div class="branch-overview-head">
@@ -27,18 +57,10 @@
         </button>
         {% for area in briefing_overview.areas %}
         <button type="button" class="area-scope-button {{ 'is-live' if area.has_data else 'is-manual' }}" data-personnel-scope="{{ area.service_area }}">
-            <span>{{ area.source_label }}</span><strong>{{ area.service_area }}</strong><small>{{ 'Data tersedia' if area.has_data else 'Belum ada data · tanpa angka sementara' }}</small>
+            <span>Service Area</span><strong>{{ area.service_area }}</strong><small>{{ 'Data tersedia' if area.has_data else 'Belum ada data · tanpa angka sementara' }}</small>
         </button>
         {% endfor %}
     </div>
-</section>
-
-<section class="truth-kpi-grid {{ 'data-unavailable' if not briefing_overview.data_available else '' }}">
-    <article class="truth-kpi"><span>Valid DB TACC</span><strong>{{ briefing_overview.totals.scheduled if briefing_overview.data_available else '—' }}</strong><small>{{ 'Teknisi aktif dalam cakupan' if briefing_overview.data_available else 'Sumber belum tersedia' }}</small></article>
-    <article class="truth-kpi"><span>Status Tactical terisi</span><strong>{{ briefing_overview.totals.submitted if briefing_overview.data_available else '—' }}</strong><small>{{ 'MASUK dan status sah lainnya' if briefing_overview.data_available else 'Tidak diubah menjadi nol' }}</small></article>
-    <article class="truth-kpi success"><span>MASUK</span><strong>{{ briefing_overview.totals.masuk if briefing_overview.data_available else '—' }}</strong><small>{{ 'Status dipilih teknisi di TACC' if briefing_overview.data_available else 'Menunggu sumber Tactical' }}</small></article>
-    <article class="truth-kpi warn"><span>Belum ada status</span><strong>{{ briefing_overview.totals.missing if briefing_overview.data_available else '—' }}</strong><small>{{ 'Masih perlu tindak lanjut' if briefing_overview.data_available else 'Belum dapat dihitung' }}</small></article>
-    <article class="truth-kpi"><span>Briefing valid</span><strong>{{ briefing_overview.totals.briefing_valid if briefing_overview.data_available else '—' }}</strong><small>{{ 'Evidence lolos validasi' if briefing_overview.data_available else 'Sumber belum tersedia' }}</small></article>
 </section>
 
 <section class="surface-card personnel-hierarchy-card" aria-labelledby="personnelHierarchyTitle">
@@ -77,24 +99,7 @@
             </tbody>
         </table>
     </div>
-    <div class="hierarchy-source-note">TELKOM AKSES hanya masuk kolom TEKNISI_TA. WAHANA dipisahkan menjadi FREELANCE dan MITRA; kombinasi lain masuk Mitra Lain agar anomali tidak tersembunyi. Mitra memakai Master DB dengan fallback TACC, sedangkan Jenis Teknisi memakai snapshot TACC{% if briefing_overview.tactical_snapshot_date %} {{ briefing_overview.tactical_snapshot_date.strftime('%d/%m/%Y') }}{% endif %}. Total antarlevel tidak dijumlahkan karena teknisi yang sama ditampilkan kembali pada Branch, SA, dan STO.</div>
-</section>
-
-<section class="command-grid">
-    <article class="surface-card command-panel command-panel-wide">
-        <div class="section-heading"><div><span class="eyebrow">Fokus Hari Ini</span><h3>Perlu tindak lanjut</h3></div><span class="pill">{% if briefing_overview.data_available %}{{ briefing_overview.totals.missing }} belum status · {{ briefing_overview.totals.no_briefing }} belum briefing{% else %}Data belum tersedia{% endif %}</span></div>
-        <div class="action-lanes">
-            <a href="{{ url_for('teknisi_list', date=selected_date_value, status='belum ada status') }}" class="action-lane"><span class="lane-icon danger">!</span><div><strong>Belum mengisi status Tactical</strong><small>{{ briefing_overview.totals.missing ~ ' teknisi sesuai Valid DB TACC' if briefing_overview.data_available else 'Belum dapat dihitung' }}</small></div><b>→</b></a>
-            <a href="#briefing-followup" class="action-lane"><span class="lane-icon warn">⌁</span><div><strong>Briefing belum valid</strong><small>{% if briefing_overview.data_available %}{{ briefing_overview.totals.no_briefing }} belum valid · {{ briefing_overview.totals.evidence_rejected }} ditolak{% else %}Belum dapat dihitung{% endif %}</small></div><b>→</b></a>
-            <a href="{{ url_for('approval_page', date=selected_date_value) }}" class="action-lane"><span class="lane-icon">✓</span><div><strong>Approval menunggu</strong><small>{{ approval_overview.total_pending ~ ' request dari sumber approval' if approval_overview.data_available else 'Sumber belum tersedia' }}</small></div><b>→</b></a>
-        </div>
-    </article>
-    <article class="surface-card command-panel">
-        <div class="section-heading"><div><span class="eyebrow">Akses Cepat</span><h3>Buka modul</h3></div></div>
-        <div class="quick-module-grid">
-            <a href="{{ url_for('master_teknisi_page', date=selected_date_value) }}"><span>01</span><b>Personel</b><small>Master & rekonsiliasi</small></a><a href="{{ url_for('teknisi_list', date=selected_date_value) }}"><span>02</span><b>Kehadiran</b><small>Status Tactical</small></a><a href="{{ url_for('work_orders_page', date=selected_date_value) }}"><span>03</span><b>Pekerjaan</b><small>WO Dispatch</small></a><a href="{{ url_for('ops_page', date=selected_date_value) }}"><span>04</span><b>OPS & BBM</b><small>{{ ops_overview.total_requests ~ ' request' if ops_overview.data_available else 'Belum tersedia' }}</small></a><a href="{{ url_for('surat_tugas_page', date=selected_date_value) }}"><span>05</span><b>Surat Tugas</b><small>{{ surat_tugas_overview.total_requests ~ ' request' if surat_tugas_overview.data_available else 'Belum tersedia' }}</small></a><a href="{{ url_for('jadwal_kehadiran_page', month=selected_month_value) }}"><span>06</span><b>Jadwal</b><small>Roster operasional</small></a>
-        </div>
-    </article>
+    <div class="hierarchy-source-note">TELKOM AKSES hanya masuk kolom TEKNISI_TA. WAHANA dipisahkan menjadi FREELANCE dan MITRA; kombinasi lain masuk Mitra Lain agar anomali tidak tersembunyi. Mitra memakai Tactical terbaru dengan fallback Master DB, sedangkan Jenis Teknisi memakai snapshot TACC{% if briefing_overview.tactical_snapshot_date %} {{ briefing_overview.tactical_snapshot_date.strftime('%d/%m/%Y') }}{% endif %}. Total antarlevel tidak dijumlahkan karena teknisi yang sama ditampilkan kembali pada Branch, SA, dan STO.</div>
 </section>
 
 <details class="surface-card detail-drawer">
@@ -111,8 +116,9 @@
 
 <details class="surface-card detail-drawer" id="briefing-followup">
     <summary><span><span class="eyebrow">Tindak Lanjut Briefing</span><strong>Alasan dan evidence yang belum valid</strong></span><span class="drawer-meta">{{ briefing_overview.totals.no_briefing ~ ' teknisi' if briefing_overview.data_available else 'Belum tersedia' }}</span></summary>
+    <p class="subtle-meta">Wajib kegiatan: {{ briefing_overview.totals.briefing_required }} · Jadwal/status perlu verifikasi: {{ briefing_overview.totals.briefing_unknown }}. Evidence kosong tidak otomatis berarti pelanggaran.</p>
     <div class="drawer-content table-wrap dense-table"><table><thead><tr><th>Teknisi</th><th>SA / STO</th><th>Real Job</th><th>Kehadiran</th><th>Briefing</th><th>Alasan</th></tr></thead><tbody>
-        {% for row in briefing_overview.details if row.briefing_status != 'VALID' %}<tr><td><strong>{{ row.name }}</strong><div class="subtle-meta">{{ row.nik or '-' }}</div></td><td>{{ row.service_area }}<br>{{ row.sto }}</td><td>{{ row.real_job }}</td><td><span class="status-chip {{ 'success' if row.attendance_status == 'MASUK' else ('error' if row.attendance_status == 'BELUM ADA STATUS' else 'warn') }}">{{ row.attendance_status }}</span></td><td><span class="status-chip {{ 'error' if row.briefing_status == 'REJECTED' else 'warn' }}">{{ row.briefing_status }}</span></td><td><form method="post" action="{{ url_for('briefing_reason_update') }}" class="briefing-reason-form"><input type="hidden" name="technician_id" value="{{ row.technician_id }}"><input type="hidden" name="date" value="{{ selected_date_value }}"><select name="reason" required><option value="">Pilih alasan</option>{% for reason in briefing_absence_reasons %}<option value="{{ reason }}" {% if row.briefing_reason == reason %}selected{% endif %}>{{ reason }}</option>{% endfor %}</select><input name="note" value="{{ row.briefing_note or '' }}" placeholder="Catatan"><button class="ghost-btn slim-btn" type="submit">Simpan</button></form></td></tr>{% else %}<tr><td colspan="6">Tidak ada teknisi yang memerlukan tindak lanjut briefing.</td></tr>{% endfor %}
+        {% for row in briefing_overview.details if row.briefing_required == true and row.briefing_status != 'VALID' %}<tr><td><strong>{{ row.name }}</strong><div class="subtle-meta">{{ row.nik or '-' }}</div></td><td>{{ row.service_area }}<br>{{ row.sto }}</td><td>{{ row.real_job }}</td><td><span class="status-chip {{ 'success' if row.attendance_status == 'MASUK' else ('error' if row.attendance_status == 'BELUM ADA STATUS' else 'warn') }}">{{ row.attendance_status }}</span></td><td><span class="status-chip {{ 'error' if row.briefing_status == 'REJECTED' else 'warn' }}">{{ row.activity_label }}</span></td><td><form method="post" action="{{ url_for('briefing_reason_update') }}" class="briefing-reason-form"><input type="hidden" name="technician_id" value="{{ row.technician_id }}"><input type="hidden" name="date" value="{{ selected_date_value }}"><select name="reason" required><option value="">Pilih alasan</option>{% for reason in briefing_absence_reasons %}<option value="{{ reason }}" {% if row.briefing_reason == reason %}selected{% endif %}>{{ reason }}</option>{% endfor %}</select><input name="note" value="{{ row.briefing_note or '' }}" placeholder="Catatan"><button class="ghost-btn slim-btn" type="submit">Simpan</button></form></td></tr>{% else %}<tr><td colspan="6">Tidak ada teknisi yang memerlukan tindak lanjut briefing.</td></tr>{% endfor %}
     </tbody></table></div>
 </details>
 
@@ -124,7 +130,7 @@
 
 <dialog class="personnel-detail-dialog" id="personnelDetailDialog">
     <div class="personnel-dialog-head"><div><span class="eyebrow">Detail Teknisi</span><h3 id="personnelDetailTitle">Personel</h3><p id="personnelDetailMeta"></p></div><button type="button" class="ghost-btn" id="personnelDetailClose">Tutup</button></div>
-    <div class="personnel-dialog-body table-wrap"><table><thead><tr><th>Nama / NIK</th><th>SA / STO</th><th>Real Job</th><th>Mitra</th><th>Jenis TACC</th></tr></thead><tbody id="personnelDetailBody"></tbody></table></div>
+    <div class="personnel-dialog-body table-wrap"><table><thead><tr><th>Nama / NIK</th><th>SA / STO</th><th>Real Job</th><th>Job ID Tactical / Craft</th><th>Mitra</th><th>Jenis TACC</th></tr></thead><tbody id="personnelDetailBody"></tbody></table></div>
 </dialog>
 
 <script>
@@ -188,8 +194,8 @@
                 const technicianName = editUrl
                     ? `<a class="personnel-edit-link" href="${editUrl}" title="Edit ${escapeHtml(item.name)}"><strong>${escapeHtml(item.name)}</strong><span aria-hidden="true">↗</span></a>`
                     : `<strong>${escapeHtml(item.name)}</strong>`;
-                return `<tr><td>${technicianName}<div class="subtle-meta">${escapeHtml(item.nik || "-")}</div></td><td>${escapeHtml(item.service_area)}<br>${escapeHtml(item.sto || "-")}</td><td>${escapeHtml(item.real_job)}</td><td>${escapeHtml(item.mitra)}${item.mitra_conflict ? '<div class="mapping-warning">DB ≠ TACC</div>' : `<div class="subtle-meta">Sumber ${escapeHtml(item.mitra_source)}</div>`}</td><td>${escapeHtml(item.technician_type)}</td></tr>`;
-            }).join("") || '<tr><td colspan="5">Tidak ada teknisi.</td></tr>';
+                return `<tr><td>${technicianName}<div class="subtle-meta">${escapeHtml(item.nik || "-")}</div></td><td>${escapeHtml(item.service_area)}<br>${escapeHtml(item.sto || "-")}</td><td>${escapeHtml(item.real_job)}</td><td>${escapeHtml(item.job_tactical || "-")}</td><td>${escapeHtml(item.mitra)}${item.mitra_conflict ? '<div class="mapping-warning">DB ≠ TACC</div>' : `<div class="subtle-meta">Sumber ${escapeHtml(item.mitra_source)}</div>`}</td><td>${escapeHtml(item.technician_type)}</td></tr>`;
+            }).join("") || '<tr><td colspan="6">Tidak ada teknisi.</td></tr>';
             dialog.showModal();
         }));
         document.getElementById("personnelDetailClose")?.addEventListener("click", () => dialog.close());

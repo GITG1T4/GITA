@@ -14,6 +14,31 @@
     --sidebar-width: 290px;
 }
 
+:root[data-theme="light"] {
+    --bg: #edf4fa; --surface: rgba(255,255,255,.94); --surface-strong: rgba(248,252,255,.98);
+    --ink: #142235; --muted: #58708a; --line: rgba(49,83,114,.18); --accent: #087ea4;
+    --accent-2: #b36b00; --ok: #16803b; --warn: #a65f00; --danger: #bd3858;
+    --shadow: 0 18px 48px rgba(30,56,78,.13);
+}
+:root[data-theme="light"] body { background: linear-gradient(180deg,#f7fbff 0%,#e8f0f7 100%); }
+:root[data-theme="light"] .sidebar { background: linear-gradient(180deg,#f8fbff,#e9f2fa); }
+ :root[data-theme="light"] .sidebar-card,
+:root[data-theme="light"] .surface-card,
+:root[data-theme="light"] .hero-panel,
+:root[data-theme="light"] .metric-card,
+:root[data-theme="light"] .group-card { background: linear-gradient(180deg,rgba(255,255,255,.97),rgba(241,247,252,.98)); }
+:root[data-theme="light"] .nav-link,
+:root[data-theme="light"] .secondary-menu,
+:root[data-theme="light"] .legacy-menu,
+:root[data-theme="light"] .workspace-tabs { background: rgba(255,255,255,.76); }
+:root[data-theme="light"] input,
+:root[data-theme="light"] select,
+:root[data-theme="light"] textarea,
+:root[data-theme="light"] .tech-picker input { background:#fff; color:var(--ink); }
+:root[data-theme="light"] .tech-results { background:#fff; box-shadow:0 14px 32px rgba(23,51,74,.18); }
+:root[data-theme="light"] .tech-result { color:var(--ink); }
+:root[data-theme="light"] .individual-table td { background:rgba(255,255,255,.62); }
+
 * { box-sizing: border-box; }
 
 body {
@@ -363,12 +388,25 @@ body {
     z-index: 1;
 }
 
+.visually-hidden {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    padding: 0;
+    margin: -1px;
+    overflow: hidden;
+    clip: rect(0, 0, 0, 0);
+    white-space: nowrap;
+    border: 0;
+}
+
 .sidebar {
     padding: 28px 22px;
     border-right: 1px solid var(--line);
     background: linear-gradient(180deg, rgba(8, 17, 27, 0.98), rgba(9, 19, 31, 0.95));
     backdrop-filter: blur(18px);
     box-shadow: inset -1px 0 0 rgba(255, 255, 255, 0.04);
+    transition: padding .22s ease, opacity .22s ease;
 }
 
 .brand {
@@ -480,6 +518,107 @@ body {
     justify-content: space-between;
     gap: 18px;
     margin-bottom: 22px;
+}
+
+.topbar-navigation-controls { display:flex; align-items:center; gap:8px; flex:0 0 auto; }
+.sidebar-toggle, .theme-toggle {
+    flex: 0 0 auto;
+    width: 46px;
+    height: 46px;
+    display: inline-grid;
+    place-items: center;
+    padding: 0;
+    border: 1px solid var(--line);
+    border-radius: 14px;
+    background: rgba(11, 23, 35, 0.96);
+    color: var(--ink);
+    cursor: pointer;
+    font: inherit;
+    font-size: 1.25rem;
+    line-height: 1;
+    transition: background .2s ease, border-color .2s ease, color .2s ease;
+}
+
+.sidebar-toggle:hover, .theme-toggle:hover,
+.sidebar-toggle:focus-visible, .theme-toggle:focus-visible {
+    border-color: rgba(34, 211, 238, 0.52);
+    background: rgba(14, 116, 144, 0.24);
+    color: var(--accent);
+    outline: none;
+}
+
+.page-shell.sidebar-minimized {
+    grid-template-columns: 84px minmax(0, 1fr);
+}
+
+.page-shell.sidebar-minimized .sidebar {
+    padding: 24px 10px;
+    overflow: hidden;
+}
+
+.page-shell.sidebar-minimized .brand {
+    justify-content: center;
+    margin-bottom: 28px;
+}
+
+.page-shell.sidebar-minimized .brand > :not(.brand-mark),
+.page-shell.sidebar-minimized .nav-section-label,
+.page-shell.sidebar-minimized .branch-tree,
+.page-shell.sidebar-minimized .legacy-menu,
+.page-shell.sidebar-minimized .sidebar-card,
+.page-shell.sidebar-minimized .logout-form,
+.page-shell.sidebar-minimized .secondary-menu > .secondary-menu-links {
+    display: none;
+}
+
+.page-shell.sidebar-minimized .nav {
+    justify-items: center;
+}
+
+.page-shell.sidebar-minimized .nav-link.unified-entry {
+    width: 48px;
+    height: 48px;
+    display: grid;
+    place-items: center;
+    padding: 0;
+}
+
+.page-shell.sidebar-minimized .nav-link.unified-entry > span:not(.nav-icon),
+.page-shell.sidebar-minimized .secondary-menu summary {
+    display: none;
+}
+
+.page-shell.sidebar-minimized .nav-link.unified-entry .nav-icon {
+    font-size: 1.25rem;
+}
+
+.page-shell.sidebar-minimized .secondary-menu {
+    width: 48px;
+    height: 48px;
+    display: grid;
+    place-items: center;
+    margin: 0;
+    border: 1px solid var(--line);
+    border-radius: 14px;
+    background: rgba(14, 26, 39, 0.78);
+}
+
+.page-shell.sidebar-minimized .secondary-menu summary {
+    display: grid;
+    place-items: center;
+    width: 100%;
+    height: 100%;
+    cursor: pointer;
+}
+
+.page-shell.sidebar-minimized .secondary-menu summary::before {
+    content: "◈";
+    color: var(--muted);
+    font-size: 1.15rem;
+}
+
+.page-shell.sidebar-minimized .main-content {
+    max-width: calc(100vw - 84px);
 }
 
 .topbar-meta {
@@ -2349,6 +2488,66 @@ table thead th {
         border-bottom: 1px solid var(--line);
     }
 
+    .page-shell.sidebar-minimized {
+        grid-template-columns: 1fr;
+    }
+
+    .page-shell.sidebar-minimized .sidebar {
+        padding: 28px 22px;
+    }
+
+    .page-shell.sidebar-minimized .brand {
+        justify-content: flex-start;
+    }
+
+    .page-shell.sidebar-minimized .brand > :not(.brand-mark),
+    .page-shell.sidebar-minimized .nav-section-label,
+    .page-shell.sidebar-minimized .branch-tree,
+    .page-shell.sidebar-minimized .legacy-menu,
+    .page-shell.sidebar-minimized .sidebar-card,
+    .page-shell.sidebar-minimized .logout-form,
+    .page-shell.sidebar-minimized .secondary-menu > .secondary-menu-links {
+        display: revert;
+    }
+
+    .page-shell.sidebar-minimized .nav-link.unified-entry,
+    .page-shell.sidebar-minimized .secondary-menu {
+        width: auto;
+        height: auto;
+        display: block;
+        margin: revert;
+        border: 0;
+        border-radius: 0;
+        background: transparent;
+    }
+
+    .page-shell.sidebar-minimized .nav-link.unified-entry {
+        padding: 12px 14px;
+    }
+
+    .page-shell.sidebar-minimized .nav-link.unified-entry > span:last-child,
+    .page-shell.sidebar-minimized .secondary-menu summary {
+        font-size: revert;
+    }
+
+    .page-shell.sidebar-minimized .secondary-menu summary {
+        display: revert;
+        width: auto;
+        height: auto;
+    }
+
+    .page-shell.sidebar-minimized .secondary-menu summary::before {
+        content: none;
+    }
+
+    .page-shell.sidebar-minimized .main-content {
+        max-width: 100vw;
+    }
+
+    .sidebar-toggle {
+        display: none;
+    }
+
     .main-content {
         max-width: 100vw;
         padding: 18px;
@@ -2866,3 +3065,25 @@ table thead th {
     .monthly-filter-grid .primary-btn { width: 100%; }
     .monthly-matrix .person { width: 230px; min-width: 230px; }
 }
+
+/* Light surfaces also cover page-specific inline styles. Dark remains the default. */
+html[data-theme="light"] { color-scheme: light; }
+html[data-theme="dark"] { color-scheme: dark; }
+html[data-theme="light"] :is(.sidebar-toggle,.theme-toggle,.live-clock-card,.pill,
+.multi-filter summary,.multi-filter-menu,.multi-picker summary,.metric-part,
+.tree-toggle,.age-item,.report-detail-dialog,.data-settings,.advanced-analysis,
+.wo-status-card,.notify-choice,.dispatch-category,.assign-dialog,.assign-summary,
+.dispatch-dialog,.dialog-card,.modal-content) { background:var(--surface-strong); color:var(--ink); }
+html[data-theme="light"] :is(.hierarchy-table,.individual-table,.report-table) th {
+ background:#e0edf6; color:#126080;
+}
+html[data-theme="light"] :is(.branch-row,.hierarchy-row,.category-row,.subtotal-row,.grand-row) {
+ background:#e9f2f8; color:var(--ink);
+}
+html[data-theme="light"] :is(.report-table .branch-total td,.age-detail-card strong,
+.technician-row,.hierarchy-toggle,.metric-link) { color:#126080; }
+html[data-theme="light"] .detail-filter-row th { background:#e0edf6; }
+html[data-theme="light"] .metric-card.metric-danger { background:#fff0f2; }
+html[data-theme="light"] :is(.manja-tag,.priority-tag.high,.metric-warn) { color:#946000; }
+html[data-theme="light"] :is(.priority-tag,.metric-done) { color:#11733b; }
+html[data-theme="light"] :is(.priority-tag.urgent,.metric-danger,.order-kendala) { color:#b52c48; }

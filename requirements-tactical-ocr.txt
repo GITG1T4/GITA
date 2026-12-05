@@ -1,0 +1,2 @@
+# Install in .runtime/tactical_ocr, isolated from the application virtualenv.
+rapidocr_onnxruntime==1.4.4

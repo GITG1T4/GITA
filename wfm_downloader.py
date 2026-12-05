@@ -4,13 +4,10 @@ import os
 import re
 import sys
 import time
-import zipfile
 from datetime import datetime
 from pathlib import Path
-from xml.etree import ElementTree
 
 from dotenv import load_dotenv
-from playwright.sync_api import TimeoutError as PlaywrightTimeoutError
 from playwright.sync_api import sync_playwright
 
 
@@ -1479,16 +1476,9 @@ def normalize_filename(name: str) -> str:
     return re.sub(r"[^A-Za-z0-9._-]+", "_", name)
 
 
-def xlsx_has_data_rows(path: Path) -> bool:
-    namespace = {"a": "http://schemas.openxmlformats.org/spreadsheetml/2006/main"}
-    with zipfile.ZipFile(path, "r") as archive:
-        try:
-            worksheet_xml = archive.read("xl/worksheets/sheet1.xml")
-        except KeyError:
-            return False
-    root = ElementTree.fromstring(worksheet_xml)
-    rows = root.findall(".//a:sheetData/a:row", namespace)
-    return len(rows) > 1
+def xlsx_has_data_rows(path: Path, username: str | None = None) -> bool:
+    from bima_accounts import export_has_data_rows
+    return export_has_data_rows(path, username)
 
 
 def save_debug_artifacts(page, download_dir: Path, label: str) -> None:
@@ -1653,6 +1643,8 @@ def download_workorders(args: argparse.Namespace) -> Path:
             wait_for_overlay_hidden(page, timeout_ms)
             page.wait_for_timeout(1500)
 
+            from bima_accounts import require_export_available
+            require_export_available(args.username)
             print("Memulai proses download file WFM...")
             download = None
             rename_filename = ""
@@ -1682,12 +1674,14 @@ def download_workorders(args: argparse.Namespace) -> Path:
             timestamp = datetime.now().strftime("%Y%m%d_%H%M%S")
             target_path = download_dir / f"{timestamp}_{suggested}"
             download.save_as(str(target_path))
-            if not xlsx_has_data_rows(target_path):
+            if not xlsx_has_data_rows(target_path, args.username):
                 raise RuntimeError(
                     "File WFM berhasil dibuat, tetapi isinya masih kosong atau baru berisi header. "
                     "Artinya hasil tombol Show belum benar-benar menghasilkan data yang siap diunduh."
                 )
             print(f"Download selesai: {target_path}")
+            from bima_accounts import record_export_success
+            record_export_success(args.username)
 
             if args.keep_open:
                 print("Browser dibiarkan terbuka sesuai permintaan.")

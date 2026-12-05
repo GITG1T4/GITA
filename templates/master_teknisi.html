@@ -13,12 +13,12 @@
         ('MASTER SAJA', 'Master Saja', summary.master_saja, false),
         ('TACTICAL SAJA', 'Tactical Saja', summary.tactical_saja, false)
     ] %}
-    <a class="metric-card master-metric-link {% if warning %}warn{% endif %}" href="{{ url_for('master_teknisi_page', status=status, q=query, visibility=visibility) }}">
+    <a class="metric-card master-metric-link {% if warning %}warn{% endif %}" href="{{ url_for('master_teknisi_page', date=selected_date_value, status=status, q=query, visibility=visibility) }}">
         <span class="metric-label">{{ label }}</span><strong>{{ value }}</strong>
         <small>Klik untuk tampilkan detail</small>
     </a>
     {% endfor %}
-    <a class="metric-card master-metric-link warn" href="{{ url_for('master_teknisi_page', visibility='archived') }}">
+    <a class="metric-card master-metric-link warn" href="{{ url_for('master_teknisi_page', date=selected_date_value, visibility='archived') }}">
         <span class="metric-label">Arsip</span><strong>{{ summary.archived }}</strong>
         <small>Disembunyikan, dapat dipulihkan</small>
     </a>
@@ -34,10 +34,10 @@
     </div>
     <nav class="master-visibility-tabs" aria-label="Tampilan data master">
         {% for value, label, count in [('active','Aktif',summary.master_active), ('review','Perlu diperiksa',summary.berbeda + summary.nik_kosong + summary.master_saja + summary.tactical_saja), ('archived','Arsip',summary.archived), ('all','Semua',summary.master + summary.tactical_saja)] %}
-        <a class="{{ 'active' if visibility == value }}" href="{{ url_for('master_teknisi_page', visibility=value, q=query, status=status_filter) }}">{{ label }} <b>{{ count }}</b></a>
+        <a class="{{ 'active' if visibility == value }}" href="{{ url_for('master_teknisi_page', date=selected_date_value, visibility=value, q=query, status=status_filter) }}">{{ label }} <b>{{ count }}</b></a>
         {% endfor %}
     </nav>
-    <form class="filter-grid master-filter-grid" method="get">
+    <form class="filter-grid master-filter-grid" method="get"><input type="hidden" name="date" value="{{ selected_date_value }}">
         <input type="hidden" name="visibility" value="{{ visibility }}">
         <label>
             <span>Cari</span>
@@ -51,6 +51,8 @@
                 {% endfor %}
             </select>
         </label>
+        <label><span>Baris per halaman</span><select name="per_page">{% for size in [25,50,100] %}<option value="{{ size }}" {{ 'selected' if pagination.per_page == size }}>{{ size }}</option>{% endfor %}</select></label>
+        <label><span>Kolom</span><select name="columns"><option value="core">Kolom inti</option><option value="all" {{ 'selected' if full_columns }}>Semua pembanding Tactical</option></select></label>
         <button type="submit" class="primary-btn">Terapkan Filter</button>
     </form>
     <form id="newTechnician" hidden method="post" action="{{ url_for('master_teknisi_create') }}" class="profile-form-grid master-create-form">
@@ -80,12 +82,19 @@
             <div class="eyebrow">Perbandingan Langsung</div>
             <h3>Master DB vs Tactical Terbaru</h3>
         </div>
-        <span class="pill">{{ rows|length }} baris</span>
+        <span class="pill" id="masterVisibleCount" aria-live="polite">{{ rows|length }} dari {{ pagination.total }} baris</span>
     </div>
     <details class="column-picker">
         <summary>Pilih / sembunyikan kolom</summary>
         <div class="column-picker-grid" id="masterColumnPicker"></div>
     </details>
+    <div class="master-column-filter-tools"><small>Filter kolom hanya pada halaman ini. Gunakan Cari dan Status di atas untuk seluruh data.</small><button type="button" class="ghost-btn slim-btn" id="resetMasterColumnFilters">Reset filter kolom</button></div>
+    <style>
+    .master-column-filter-tools { display:flex; align-items:center; justify-content:space-between; gap:12px; margin:12px 0; }
+    .master-column-filter { display:block; width:100%; min-width:110px; margin-top:8px; padding:7px 9px; border:1px solid #365465; border-radius:6px; background:#0b1c27; color:#edf6fc; font-size:12px; font-weight:normal; text-transform:none; }
+    .master-column-filter:focus { outline:2px solid #24d8ee; outline-offset:1px; }
+    .master-compare-table tr[hidden] { display:none; }
+    </style>
     <div class="table-wrap master-table-wrap">
         <table class="master-compare-table" id="masterCompareTable">
             <thead>
@@ -96,8 +105,8 @@
                     <th data-column-key="db_nama">DB · Nama</th>
                     <th data-column-key="db_sa">DB · Service Area</th>
                     <th data-column-key="db_sto">STO Valid · DB</th>
-                    <th data-column-key="db_job">DB · Job ID / Craft</th>
-                    <th data-column-key="db_unit">DB · Unit</th>
+                    <th data-column-key="db_job">DB · Job ID Real</th>
+                    <th data-column-key="db_unit">Unit · Tactical / DB</th>
                     <th data-column-key="db_mitra">DB · Plat KBM</th>
                     {% for column in tacc_columns %}
                     <th data-column-key="tacc_{{ loop.index0 }}">TACC · {{ column }}</th>
@@ -119,7 +128,7 @@
                     <td data-column-key="db_nama"><strong>{{ row.nama or '-' }}</strong><div class="subtle-meta">{{ 'Diarsipkan' if row.archived else ('Aktif' if row.active else 'Nonaktif') }}</div>{% if row.archived %}<div class="archive-meta">{{ row.archive_reason }}{% if row.archived_by %} · {{ row.archived_by }}{% endif %}</div>{% endif %}</td>
                     <td data-column-key="db_sa" class="{{ 'compare-diff' if 'service_area' in row.differences }}">{{ row.service_area_db or '-' }}</td>
                     <td data-column-key="db_sto">{{ row.sto_db or '-' }}</td>
-                    <td data-column-key="db_job" class="{{ 'compare-diff' if 'job_tactical' in row.differences }}">{{ row.job_tactical_db or '-' }}</td>
+                    <td data-column-key="db_job" class="{{ 'compare-diff' if 'job_id_real' in row.differences }}">{{ row.job_tactical_db or '-' }}</td>
                     <td data-column-key="db_unit" class="{{ 'compare-diff' if 'unit' in row.differences }}">{{ row.unit_db or '-' }}</td>
                     <td data-column-key="db_mitra">{{ row.vehicle_plate or '-' }}</td>
                     {% for column in tacc_columns %}
@@ -151,6 +160,7 @@
                             </div>
                             {% else %}
                             <a class="ghost-btn slim-btn" href="{{ url_for('teknisi_edit', technician_id=row.id) }}">Edit</a>
+                            <a class="ghost-btn slim-btn" href="{{ url_for('mapping_review_page', technician_id=row.id) }}">Usulkan mapping</a>
                             {% endif %}
                         {% else %}
                         <form method="post" action="{{ url_for('master_teknisi_create') }}">
@@ -172,6 +182,12 @@
             </tbody>
         </table>
     </div>
+    <nav class="pagination-bar" aria-label="Halaman personel">
+        {% if pagination.has_previous %}<a class="ghost-btn" href="{{ url_for('master_teknisi_page',date=selected_date_value,q=query,status=status_filter,visibility=visibility,columns='all' if full_columns else 'core',per_page=pagination.per_page,page=pagination.page-1) }}">Sebelumnya</a>{% endif %}
+        <span>Halaman {{ pagination.page }} / {{ pagination.pages }} · {{ pagination.total }} hasil</span>
+        {% if pagination.has_next %}<a class="ghost-btn" href="{{ url_for('master_teknisi_page',date=selected_date_value,q=query,status=status_filter,visibility=visibility,columns='all' if full_columns else 'core',per_page=pagination.per_page,page=pagination.page+1) }}">Berikutnya</a>{% endif %}
+    </nav>
+    <p class="subtle-meta">Detail lengkap tersedia melalui Edit. Kolom pembanding hanya dimuat jika dipilih.</p>
 </section>
 <script>
 (() => {
@@ -209,7 +225,47 @@
     apply();
     const selectAll = document.getElementById("selectAllMaster");
     const rowChecks = [...document.querySelectorAll(".master-row-check")];
-    selectAll?.addEventListener("change", () => rowChecks.forEach((input) => { input.checked = selectAll.checked; }));
+    const dataRows = [...table.querySelectorAll("tbody tr")].filter((row) => row.querySelector("td[data-column-key]"));
+    const normalize = (value) => value.trim().replace(/\s+/g, " ").toLocaleLowerCase("id");
+    const filters = new Map();
+    const rowValues = new Map(dataRows.map((row) => [row, new Map([...row.querySelectorAll("td[data-column-key]")].map((cell) => [cell.dataset.columnKey, normalize(cell.textContent)]))]));
+    const updateSelection = () => {
+        const visibleChecks = rowChecks.filter((input) => !input.closest("tr").hidden);
+        if (selectAll) {
+            selectAll.checked = visibleChecks.length > 0 && visibleChecks.every((input) => input.checked);
+            selectAll.indeterminate = visibleChecks.some((input) => input.checked) && !selectAll.checked;
+        }
+    };
+    const applyFilters = () => {
+        let visible = 0;
+        dataRows.forEach((row) => {
+            row.hidden = [...filters].some(([key, input]) => !rowValues.get(row).get(key).includes(normalize(input.value)));
+            if (!row.hidden) visible++;
+            else row.querySelectorAll(".master-row-check").forEach((input) => { input.checked = false; });
+        });
+        document.getElementById("masterVisibleCount").textContent = `${visible} / ${dataRows.length} baris`;
+        updateSelection();
+    };
+    columns.filter(({key}) => !["pilih", "aksi"].includes(key)).forEach(({key, label}) => {
+        const input = document.createElement("input");
+        input.type = "search";
+        input.className = "master-column-filter";
+        input.placeholder = "Filter…";
+        input.setAttribute("aria-label", `Filter ${label}`);
+        input.addEventListener("input", applyFilters);
+        table.querySelector(`thead th[data-column-key="${key}"]`).appendChild(input);
+        filters.set(key, input);
+    });
+    document.getElementById("resetMasterColumnFilters").addEventListener("click", () => {
+        filters.forEach((input) => { input.value = ""; });
+        applyFilters();
+    });
+    selectAll?.addEventListener("change", () => {
+        rowChecks.filter((input) => !input.closest("tr").hidden).forEach((input) => { input.checked = selectAll.checked; });
+        updateSelection();
+    });
+    rowChecks.forEach((input) => input.addEventListener("change", updateSelection));
+    applyFilters();
 })();
 </script>
 {% endblock %}

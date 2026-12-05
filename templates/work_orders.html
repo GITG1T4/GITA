@@ -5,6 +5,7 @@
 {% block content %}
 {% set summary = work_orders.summary or {} %}
 <style>
+  .dispatch-categories{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:12px}.dispatch-category{padding:18px;text-align:left;color:var(--ink);border:1px solid var(--category-color);border-radius:16px;background:linear-gradient(135deg,color-mix(in srgb,var(--category-color) 15%,#071522),#071522);cursor:pointer}.dispatch-category.selected{outline:2px solid var(--category-color);outline-offset:2px}.dispatch-category h3{color:var(--category-color);margin:0 0 14px}.dispatch-category .numbers{display:flex;justify-content:space-between;gap:8px}.dispatch-category strong{display:block;font-size:1.6rem}.dispatch-category small{display:block;color:var(--muted);margin-top:5px}.dispatch-category-note{display:flex;justify-content:space-between;gap:12px;flex-wrap:wrap;color:var(--muted)}@media(max-width:900px){.dispatch-categories{grid-template-columns:repeat(2,minmax(0,1fr))}}@media(max-width:480px){.dispatch-categories{grid-template-columns:1fr}}
   .dispatch-page{display:grid;gap:12px;min-width:0;max-width:100%;overflow:hidden}.dispatch-head{display:flex;justify-content:space-between;align-items:center;gap:14px;padding:0 2px}
   .dispatch-head h2{margin:2px 0 0;font-size:1.4rem}.dispatch-head .source-note{margin:5px 0 0}.dispatch-actions{display:flex;gap:8px;flex-wrap:wrap}
   .dispatch-kpis{display:grid;grid-template-columns:repeat(6,minmax(0,1fr));gap:8px;min-width:0}
@@ -35,17 +36,19 @@
   .dispatch-status.final.status-workfail{color:#ef4444;border-color:rgba(239,68,68,.55);background:rgba(239,68,68,.12)}
   .sla-text{font-weight:800;color:#5eead4}.sla-late{color:#fb7185}.row-actions{display:flex;gap:6px}.icon-action{min-height:34px;padding:6px 10px;border:1px solid var(--line);border-radius:9px;background:rgba(12,25,38,.8);color:var(--ink);cursor:pointer;text-decoration:none}
   .assign-dialog{width:min(520px,95vw);max-height:92vh;padding:0;border:1px solid rgba(34,211,238,.35);border-radius:20px;background:#081522;color:var(--ink);box-shadow:0 30px 80px rgba(0,0,0,.62)}
-  .assign-dialog::backdrop{background:rgba(1,7,13,.8);backdrop-filter:blur(5px)}.assign-head{display:flex;justify-content:space-between;align-items:center;padding:18px 20px;border-bottom:1px solid var(--line)}.assign-body{padding:20px}.assign-order{display:grid;grid-template-columns:1fr 1fr;gap:10px;padding:14px;border:1px solid var(--line);border-radius:14px;margin-bottom:16px}.assign-order span{color:var(--muted);font-size:.7rem}.assign-order strong{display:block;margin-top:4px}.assign-form{display:grid;gap:13px}.assign-form label span{display:block;margin-bottom:6px;color:var(--muted);font-size:.72rem;font-weight:800}.assign-foot{display:flex;gap:10px}.assign-foot>*{flex:1}
+  .assign-dialog::backdrop{background:rgba(1,7,13,.8);backdrop-filter:blur(5px)}.assign-map{display:none;width:100%;height:190px;margin:0 0 16px;border:1px solid var(--line);border-radius:14px;background:#06111c}.assign-map.visible{display:block}.tech-picker{position:relative}.tech-picker input{width:100%;min-height:42px;padding:9px 12px;border:1px solid var(--line);border-radius:12px;background:#0b1a29;color:var(--ink)}.tech-results{position:absolute;z-index:10;left:0;right:0;max-height:220px;overflow:auto;border:1px solid rgba(34,211,238,.4);border-radius:0 0 12px 12px;background:#102030;box-shadow:0 14px 32px rgba(0,0,0,.45)}.tech-results[hidden]{display:none}.tech-result{display:block;width:100%;padding:9px 12px;border:0;border-bottom:1px solid rgba(148,163,184,.12);background:transparent;color:var(--ink);text-align:left;cursor:pointer}.tech-result:hover,.tech-result:focus{background:rgba(34,211,238,.12);outline:0}.tech-result small{display:block;margin-top:2px;color:var(--muted)}.assign-head{display:flex;justify-content:space-between;align-items:center;padding:18px 20px;border-bottom:1px solid var(--line)}.assign-body{padding:20px}.assign-order{display:grid;grid-template-columns:1fr 1fr;gap:10px;padding:14px;border:1px solid var(--line);border-radius:14px;margin-bottom:16px}.assign-order span{color:var(--muted);font-size:.7rem}.assign-order strong{display:block;margin-top:4px}.assign-form{display:grid;gap:13px}.assign-form label span{display:block;margin-bottom:6px;color:var(--muted);font-size:.72rem;font-weight:800}.assign-foot{display:flex;gap:10px}.assign-foot>*{flex:1}
   .flag-badge{display:inline-flex;padding:4px 7px;border:1px solid rgba(34,211,238,.28);border-radius:999px;color:#67e8f9;background:rgba(8,145,178,.09);font-size:.61rem;font-weight:900;letter-spacing:.02em}.roadmap-table{width:100%;min-width:0;table-layout:fixed;font-size:.72rem}.roadmap-table th:first-child,.roadmap-table td:first-child{width:27%;text-align:left}.roadmap-table th:not(:first-child),.roadmap-table td:not(:first-child){text-align:center;padding-left:4px;padding-right:4px;white-space:normal}.roadmap-table small{font-size:.61rem}.roadmap-table tbody tr:last-child{font-weight:900;background:rgba(34,211,238,.08)}.roadmap-num{font-weight:900}.roadmap-zero{color:#526274}.roadmap-active{color:#fbbf24}.roadmap-progress{color:#38bdf8}.roadmap-done{color:#4ade80}
   .notify-choice{display:flex!important;align-items:center;justify-content:space-between;gap:14px;padding:12px 14px;border:1px solid var(--line);border-radius:13px;background:rgba(9,24,38,.82);cursor:pointer}.notify-copy strong,.notify-copy small{display:block}.notify-copy small{margin-top:3px;color:var(--muted)}.notify-switch{position:relative;width:48px;height:26px;flex:0 0 48px}.notify-switch input{position:absolute;opacity:0}.notify-slider{position:absolute;inset:0;border-radius:999px;background:#334155;transition:.2s}.notify-slider::after{content:"";position:absolute;width:20px;height:20px;left:3px;top:3px;border-radius:50%;background:white;transition:.2s}.notify-switch input:checked+.notify-slider{background:#06b6d4}.notify-switch input:checked+.notify-slider::after{transform:translateX(22px)}
   .monitor-head{display:flex;align-items:center;justify-content:space-between;gap:12px;margin-bottom:10px}.monitor-title{border-left:3px solid #22d3ee;padding-left:12px}.monitor-title h3{margin:0;font-size:1.05rem}.monitor-title p{margin:3px 0 0;color:#22d3ee;font-size:.72rem}.update-stamp{display:flex;align-items:center;gap:8px;padding:8px 12px;border:1px solid rgba(34,211,238,.35);border-radius:8px;color:var(--muted);font-size:.65rem}.update-stamp strong{display:block;color:var(--ink);font-size:.7rem}
-  .hierarchy-table,.individual-table{width:100%;border-collapse:collapse;font-size:.68rem}.hierarchy-table{min-width:1050px}.individual-table{min-width:0;table-layout:fixed}.hierarchy-table th,.individual-table th{padding:8px 7px;border:1px solid rgba(46,113,148,.34);color:#54e4ff;background:rgba(7,43,64,.75);text-align:center;text-transform:uppercase;letter-spacing:.025em}.hierarchy-table td,.individual-table td{padding:6px 7px;border:1px solid rgba(43,91,119,.28);text-align:center;overflow-wrap:anywhere}.hierarchy-table td:first-child,.hierarchy-table th:first-child,.individual-table td:first-child,.individual-table th:first-child{text-align:left}.hierarchy-table td:first-child{min-width:260px}.hierarchy-row{font-weight:800;background:rgba(4,26,42,.7)}.branch-row{background:rgba(3,23,38,.95)}.subtotal-row{font-weight:900;color:#57e7ff;background:rgba(14,88,112,.25)}.grand-row{font-weight:900;color:#57e7ff;background:rgba(4,45,67,.8)}.sto-row td:first-child{padding-left:42px}.technician-row{font-weight:800;color:#54e4ff}.order-row td:first-child{padding-left:44px}.hierarchy-toggle{display:inline-grid;place-items:center;width:19px;height:19px;margin-right:8px;border:0;background:transparent;color:#9bdffc;cursor:pointer;font-size:.95rem}.metric-link{color:#46dcff;text-decoration:underline;text-underline-offset:2px}.metric-warn{color:#facc15}.metric-danger{color:#fb7185}.metric-done{color:#70e362}.metric-zero{color:#617286}.individual-filters{display:grid;grid-template-columns:repeat(4,minmax(120px,1fr)) minmax(150px,1.15fr);gap:8px}.individual-filters select,.individual-filters input{min-height:34px;padding:6px 9px;font-size:.7rem}.action-more{min-height:25px;padding:2px 8px}.order-primary{display:block;color:var(--ink);font-weight:800}.order-secondary{display:block;margin-top:3px;color:var(--muted);font-size:.61rem}.order-kendala{margin-top:5px;padding:4px 6px;border-left:2px solid #ef4444;border-radius:3px;background:rgba(127,29,29,.18);color:#fca5a5;font-size:.61rem}.cell-stack{display:grid;gap:3px}.manja-tag,.priority-tag{display:inline-flex;justify-self:center;padding:2px 6px;border:1px solid rgba(245,158,11,.45);border-radius:999px;color:#fbbf24;font-size:.58rem;font-weight:900}.priority-tag{border-color:rgba(45,212,191,.4);color:#5eead4}.priority-tag.high{border-color:rgba(245,158,11,.5);color:#fbbf24}.priority-tag.urgent{border-color:rgba(248,113,113,.5);color:#fb7185}.partner-copy{color:var(--muted);font-weight:600}
+  .hierarchy-table,.individual-table{width:100%;border-collapse:collapse;font-size:.68rem}.hierarchy-table{min-width:1050px}.individual-table{min-width:1150px;table-layout:fixed}.hierarchy-table th,.individual-table th{padding:8px 7px;border:1px solid rgba(46,113,148,.34);color:#54e4ff;background:rgba(7,43,64,.75);text-align:center;text-transform:uppercase;letter-spacing:.025em}.hierarchy-table td,.individual-table td{padding:6px 7px;border:1px solid rgba(43,91,119,.28);text-align:center;overflow-wrap:anywhere}.hierarchy-table td:first-child,.hierarchy-table th:first-child,.individual-table td:first-child,.individual-table th:first-child{text-align:left}.hierarchy-table td:first-child{min-width:260px}.hierarchy-row{font-weight:800;background:rgba(4,26,42,.7)}.branch-row{background:rgba(3,23,38,.95)}.subtotal-row{font-weight:900;color:#57e7ff;background:rgba(14,88,112,.25)}.grand-row{font-weight:900;color:#57e7ff;background:rgba(4,45,67,.8)}.sto-row td:first-child{padding-left:42px}.technician-row{font-weight:800;color:#54e4ff}.order-row td:first-child{padding-left:44px}.hierarchy-toggle{display:inline-grid;place-items:center;width:19px;height:19px;margin-right:8px;border:0;background:transparent;color:#9bdffc;cursor:pointer;font-size:.95rem}.metric-link{color:#46dcff;text-decoration:underline;text-underline-offset:2px}.metric-warn{color:#facc15}.metric-danger{color:#fb7185}.metric-done{color:#70e362}.metric-zero{color:#617286}.individual-filters{display:grid;grid-template-columns:repeat(4,minmax(120px,1fr)) minmax(150px,1.15fr);gap:8px}.individual-filters select,.individual-filters input{min-height:34px;padding:6px 9px;font-size:.7rem}.action-more{min-height:25px;padding:2px 8px}.order-primary{display:block;color:var(--ink);font-weight:800}.order-secondary{display:block;margin-top:3px;color:var(--muted);font-size:.61rem}.order-kendala{margin-top:5px;padding:4px 6px;border-left:2px solid #ef4444;border-radius:3px;background:rgba(127,29,29,.18);color:#fca5a5;font-size:.61rem}.cell-stack{display:grid;gap:3px}.manja-tag,.priority-tag{display:inline-flex;justify-self:center;padding:2px 6px;border:1px solid rgba(245,158,11,.45);border-radius:999px;color:#fbbf24;font-size:.58rem;font-weight:900}.priority-tag{border-color:rgba(45,212,191,.4);color:#5eead4}.priority-tag.high{border-color:rgba(245,158,11,.5);color:#fbbf24}.priority-tag.urgent{border-color:rgba(248,113,113,.5);color:#fb7185}.partner-copy{color:var(--muted);font-weight:600}
   .category-row{background:rgba(5,31,48,.45)}.category-row td:first-child{padding-left:74px;color:var(--muted)}.category-badge{display:inline-flex;min-width:34px;justify-content:center;margin-right:7px;padding:2px 6px;border:1px solid rgba(34,211,238,.3);border-radius:999px;color:#67e8f9;background:rgba(8,145,178,.1);font-size:.58rem;font-weight:900}
   .dispatch-page>.surface-card{min-width:0;padding:15px 18px}.dispatch-page .section-heading{margin-bottom:10px}.dispatch-page .section-heading h3{font-size:1rem}.dispatch-page .source-note{font-size:.76rem}
   @media(max-width:1450px){.dispatch-filter{grid-template-columns:1.5fr repeat(4,minmax(0,1fr))}.dispatch-filter-actions{grid-column:auto}.roadmap-table{font-size:.66rem}.roadmap-table th:first-child,.roadmap-table td:first-child{width:24%}}@media(max-width:1050px){.dispatch-kpis{grid-template-columns:repeat(3,1fr)}.dispatch-filter{grid-template-columns:repeat(3,1fr)}}@media(max-width:760px){.dispatch-head{align-items:start;flex-direction:column}.dispatch-kpis,.dispatch-filter{grid-template-columns:1fr 1fr}.dispatch-filter .search-field{grid-column:1/-1}.roadmap-table{min-width:900px;table-layout:auto}}@media(max-width:480px){.dispatch-kpis,.dispatch-filter{grid-template-columns:1fr}}
 </style>
 
 <div class="dispatch-page">
+  <div class="dispatch-scope-control"><strong>Cakupan</strong><select id="compactScope" aria-label="Cakupan Branch atau SA"><option value="">Branch Palangkaraya · Semua SA</option><option value="SA PALANGKARAYA">SA Palangkaraya</option><option value="SA MUARA TEWEH">SA Muara Teweh</option></select><small>Seluruh KPI dan tabel mengikuti cakupan ini.</small></div>
+  {% include 'dispatch_compact.html' %}
   <header class="dispatch-head">
     <div><div class="eyebrow">Monitoring Real-Time</div><h2>Work Order Dispatch</h2><p class="source-note">Assignment teknisi, progres aktual lapangan, dan Final Status BIMA/KPRO dalam satu kendali.</p></div>
     <div class="dispatch-actions">
@@ -54,18 +57,27 @@
     </div>
   </header>
 
+  <div class="dispatch-category-note"><span>Kelompok aktif: <strong>{{ dispatch_group or 'SEMUA' }}</strong> · Indibiz terverifikasi termasuk MO Indibiz. Satu order dihitung sekali.</span><button type="button" class="ghost-btn" data-dispatch-group="">Semua kelompok</button></div>
+  <section class="dispatch-categories" aria-label="Kelompok pekerjaan">
+    {% for card in dispatch_cards %}
+    <button type="button" class="dispatch-category {{ 'selected' if dispatch_group == card.category else '' }}" data-dispatch-group="{{ card.category }}" style="--category-color:{{ {'INDIHOME':'#48baff','INDIBIZ':'#b38aff','ORBIT':'#54d6b0','MO':'#ffb454','PDA':'#42ddd0'}.get(card.category,'#aab6c4') }}">
+      <h3>{{ card.category }}</h3><div class="numbers"><div><strong>{{ card.saldo }}</strong><small>Saldo aktif</small></div><div><strong>{{ card.unassigned }}</strong><small>Belum assign</small></div><div><strong>{{ card.kendala }}</strong><small>Kendala</small></div></div>
+      <small>{{ 'Termasuk MO Indibiz' if card.category == 'INDIBIZ' else ('Non-Indibiz' if card.category == 'MO' else 'Sesuai filter antrean') }} · PS/Selesai hari ini: {{ card.ps }}</small>
+    </button>{% endfor %}
+  </section>
   <section class="dispatch-kpis">
     <div class="dispatch-scope"><span>KPI tindakan mengikuti <strong>filter antrean aktif</strong>.</span>{% if active_filter_count %}<span class="filter-active">{{ active_filter_count }} filter aktif</span>{% else %}<span class="filter-active">Seluruh antrean</span>{% endif %}</div>
     <article class="dispatch-kpi warning"><span>Perlu Assign HI / Terlambat</span><strong>{{ summary.due_unassigned or 0 }}</strong><small>Belum assign dengan MANJA HI atau sudah lewat</small></article>
     <article class="dispatch-kpi warning"><span>Progress Tidak Bergerak</span><strong>{{ summary.stale_progress or 0 }}</strong><small>Sudah ditugaskan tetapi tidak update &gt; 2 jam</small></article>
     <article class="dispatch-kpi danger"><span>Kendala Perlu Eskalasi</span><strong>{{ summary.needs_followup or 0 }}</strong><small>Status BLOCKED atau QUEUE</small></article>
     <article class="dispatch-kpi purple"><span>Done AHR Menunggu PS</span><strong>{{ summary.done_waiting_ps or 0 }}</strong><small>Selesai teknisi, Final Status belum COMPWORK</small></article>
-    <article class="dispatch-kpi"><span>Coverage Assignment</span><strong>{{ summary.coverage_pct or 0 }}%</strong><small>{{ (summary.total_orders or 0) - (summary.unassigned or 0) }} dari {{ summary.total_orders or 0 }} order sudah ditugaskan</small></article>
-    <article class="dispatch-kpi success"><span>PS Hari Ini</span><strong>{{ summary.ps_today or 0 }}</strong><small>COMPWORK hari ini sesuai filter aktif</small></article>
+    <article class="dispatch-kpi warning"><span>MASUK · Tanpa WO aktif</span><strong>{{ technician_kpis.no_wo|length if technician_kpis.available else '—' }}</strong><small>Teknisi jadwal MASUK · WO utama &amp; pendamping · Semua jenis WO</small></article>
+    <article class="dispatch-kpi danger"><span>MASUK · Belum ada PS</span><strong>{{ technician_kpis.no_ps|length if technician_kpis.available else '—' }}</strong><small>Teknisi jadwal MASUK · 0 PS pada {{ technician_kpis.date }} · NIK aktual</small></article>
   </section>
 
   <section class="surface-card" id="dispatchFilter">
     <form method="get" class="dispatch-filter" id="dispatchFilterForm" autocomplete="off">
+      <input type="hidden" name="dispatch_group" value="{{ dispatch_group }}">
       <label class="search-field"><span>Cari Order / Pelanggan / Teknisi</span><input name="q" value="{{ filters.q }}" placeholder="AO..., WONUM, pelanggan, teknisi"></label>
       <label><span>Tanggal awal</span><input type="date" name="start_date" value="{{ filters.start_date }}"></label>
       <label><span>Tanggal akhir</span><input type="date" name="end_date" value="{{ filters.end_date }}"></label>
@@ -76,7 +88,7 @@
       <label><span>Produk</span><select name="product"><option value="">Semua</option>{% for option in filter_options.products or [] %}<option value="{{ option }}" {% if option in filters.product %}selected{% endif %}>{{ option }}</option>{% endfor %}</select></label>
       <label><span>Kategori Order</span><select name="order_category"><option value="">Semua</option>{% for option in filter_options.order_categories or [] %}<option value="{{ option }}" {% if option in filters.order_category %}selected{% endif %}>{{ option }}</option>{% endfor %}</select></label>
       <label><span>CRM Order Type</span><select name="crm_order_type"><option value="">Semua</option>{% for option in filter_options.crm_order_types or [] %}<option value="{{ option }}" {% if option in filters.crm_order_type %}selected{% endif %}>{{ option }}</option>{% endfor %}</select></label>
-      <label><span>Teknisi</span><select name="technician_id"><option value="">Semua</option>{% for tech in technicians %}<option value="{{ tech.id }}" {% if filters.technician_id == tech.id|string %}selected{% endif %}>{{ tech.full_name }}</option>{% endfor %}</select></label>
+      <label><span>Teknisi</span><div class="tech-picker dispatch-tech-picker"><input id="dispatchTechnicianSearch" autocomplete="off" placeholder="Cari nama atau NIK teknisi"><input type="hidden" name="technician_id" id="dispatchTechnician" value="{{ filters.technician_id }}"><div id="dispatchTechnicianResults" class="tech-results" hidden></div></div></label>
       <div class="dispatch-filter-actions"><button class="primary-btn" type="submit">Terapkan</button><a class="ghost-btn" href="{{ url_for('work_orders_page') }}">Bersihkan</a></div>
     </form>
   </section>
@@ -114,40 +126,54 @@
   </section>
 
   <section class="surface-card">
+    <div class="section-heading"><div><div class="eyebrow">FILTER MONITORING</div><h3>Filter tabel dispatch</h3></div><div class="individual-filters">
+      <select data-monitor-filter="sa"><option value="">Semua SA</option>{% for section in individual_sections %}<option>{{ section.service_area }}</option>{% endfor %}</select>
+      <select data-monitor-filter="sto"><option value="">Semua STO</option>{% for option in filter_options.sto2 or [] %}<option>{{ option }}</option>{% endfor %}</select>
+      <select data-monitor-filter="flag" aria-label="Filter kelompok"><option value="">Semua kelompok</option>{% for card in dispatch_cards %}<option>{{ card.category }}</option>{% endfor %}</select>
+      <select data-monitor-filter="status"><option value="">Semua Status</option>{% for option in filter_options.statuses or [] %}<option>{{ option }}</option>{% endfor %}</select>
+      <select data-monitor-filter="displayFlag" aria-label="Filter Flag"><option value="">Semua Flag</option></select>
+      <select data-monitor-filter="final" aria-label="Filter Final Status"><option value="">Semua Final Status</option></select>
+    </div></div>
+    <div class="section-heading"><div><div class="eyebrow">ANTREAN DISPATCH</div><h3>BELUM ASSIGN · {{ unassigned_rows|length }} WO aktif</h3></div><span class="pill">Perlu penugasan teknisi</span></div>
+    <div class="table-wrap"><table class="individual-table"><colgroup><col style="width:28%"><col style="width:7%"><col style="width:8%"><col style="width:10%"><col style="width:10%"><col style="width:9%"><col style="width:9%"><col style="width:9%"><col style="width:6%"><col style="width:4%"></colgroup>
+      <thead><tr><th>ORDER / PELANGGAN</th><th>FLAG</th><th>STO / AREA</th><th>DATE CREATE</th><th>MANJA</th><th>STATUS REAL</th><th>FINAL STATUS</th><th>UPDATE / DURASI</th><th>PRIORITAS</th><th>AKSI</th></tr></thead><tbody>
+      {% for row in unassigned_rows %}<tr class="order-row" data-sa="{{ row.service_area }}" data-sto="{{ row.sto2 or '' }}" data-flag="{{ row.dispatch_category or '' }}" data-display-flag="{{ row.dispatch_category or 'PERLU VALIDASI' }}" data-manja="{{ row.manja_label }}" data-stale="{{ 'true' if row.dispatch_stale else 'false' }}" data-status="{{ row.monitoring_status or '' }}" data-final="{{ row.kpro_status or '-' }}">
+        <td><span class="order-primary">▣ &nbsp; {{ row.order_code or row.sc_order or row.order_key }}{% if row.wonum %} · WONUM {{ row.wonum }}{% endif %}</span>{% if row.customer_name %}<span class="order-secondary">{{ row.customer_name }}</span>{% endif %}</td>
+        <td><span class="flag-badge" style="color:{{ {'INDIBIZ':'#c4a0ff','ORBIT':'#54d6b0','INDIHOME':'#67caff','MO':'#ffbc66','PDA':'#57e4dc'}.get(row.dispatch_category, '#b2bbc7') }}">{{ row.dispatch_category or 'PERLU VALIDASI' }}</span><span class="order-secondary">Jenis: {{ row.order_prefix or '-' }} · {{ row.product or '-' }} · {{ row.crm_type or '-' }}</span></td><td><span class="order-primary">{{ row.sto2 or '—' }}</span><span class="order-secondary">{{ row.area or 'BELUM TERMAPPING' }}</span></td>
+        <td>{{ row.order_date_display or "—" }}</td><td><span class="cell-stack"><span>{{ row.manja_display }}</span>{% if row.manja_label %}<span class="manja-tag">{{ row.manja_label }}</span>{% endif %}</span></td><td><span class="dispatch-status unassigned">UNASSIGNED</span></td><td><span class="dispatch-status final {{ row.final_status_class }}">{{ row.kpro_status or '-' }}</span></td><td><span class="cell-stack"><span>{{ row.update_display }}</span><span class="order-secondary">{{ row.duration_display }}</span></span></td><td><span class="priority-tag {{ (row.priority or 'NORMAL')|lower }}">{{ row.priority or 'NORMAL' }}</span></td>
+        <td><div class="row-actions"><a class="icon-action action-more" href="{{ url_for('work_order_detail_page', work_order_id=row.id) }}">•••</a><button type="button" class="icon-action assign-trigger" title="Assign teknisi" data-id="{{ row.id }}" data-order="{{ row.order_code or row.sc_order or row.wonum or row.order_key }}" data-customer="{{ row.customer_name or '-' }}" data-location="{{ row.area or row.customer_address or '-' }}" data-sto="{{ row.sto2 or '-' }}" data-manja="{{ row.booking_date or row.tgl_manja or '-' }}" data-coordinates="{{ row.coordinates or '' }}" data-map-url="{{ row.maps_url or '' }}" data-main="" data-partner="" data-priority="{{ row.priority or 'NORMAL' }}">✎</button></div></td>
+      </tr>{% else %}<tr><td colspan="10">Tidak ada WO belum assign pada filter aktif.</td></tr>{% endfor %}</tbody></table></div>
+  </section>
+
+  <section class="surface-card">
     <div class="section-heading"><div class="eyebrow">♙ &nbsp; DETAIL PROGRESS INDIVIDUAL TEKNISI</div>
-      <div class="individual-filters">
-        <select data-monitor-filter="sa"><option value="">Semua SA</option>{% for section in individual_sections %}<option>{{ section.service_area }}</option>{% endfor %}</select>
-        <select data-monitor-filter="sto"><option value="">Semua STO</option>{% for option in filter_options.sto2 or [] %}<option>{{ option }}</option>{% endfor %}</select>
-        <select data-monitor-filter="flag"><option value="">Semua Flag</option>{% for option in filter_options.order_prefixes or [] %}<option>{{ option }}</option>{% endfor %}</select>
-        <select data-monitor-filter="status"><option value="">Semua Status</option>{% for option in filter_options.statuses or [] %}<option>{{ option }}</option>{% endfor %}</select>
-        <input type="date" value="{{ selected_date_value }}" aria-label="Tanggal monitoring">
-      </div>
+
     </div>
     <div class="dispatch-reconciliation {% if individual_ps_validation.is_aligned %}aligned{% else %}mismatch{% endif %}">
       <strong>{% if individual_ps_validation.is_aligned %}✓ LURUS{% else %}⚠ BELUM LURUS{% endif %}</strong>
       <span>PS ringkasan {{ individual_ps_validation.expected }} · PS individual {{ individual_ps_validation.actual }}{% if not individual_ps_validation.is_aligned %} · Selisih {{ individual_ps_validation.difference }}{% endif %}</span>
     </div>
     <div class="table-wrap"><table class="individual-table">
-      <colgroup><col style="width:31%"><col style="width:8%"><col style="width:10%"><col style="width:11%"><col style="width:10%"><col style="width:10%"><col style="width:9%"><col style="width:7%"><col style="width:4%"></colgroup>
-      <thead><tr><th>TEKNISI / ORDER</th><th>FLAG</th><th>STO / AREA</th><th>MANJA</th><th>STATUS REAL</th><th>FINAL STATUS</th><th>UPDATE / DURASI</th><th>PRIORITAS</th><th>AKSI</th></tr></thead>
+      <colgroup><col style="width:28%"><col style="width:7%"><col style="width:8%"><col style="width:10%"><col style="width:10%"><col style="width:9%"><col style="width:9%"><col style="width:9%"><col style="width:6%"><col style="width:4%"></colgroup>
+      <thead><tr><th>TEKNISI / ORDER</th><th>FLAG</th><th>STO / AREA</th><th>DATE CREATE</th><th>MANJA</th><th>STATUS REAL</th><th>FINAL STATUS</th><th>UPDATE / DURASI</th><th>PRIORITAS</th><th>AKSI</th></tr></thead>
       <tbody>
       {% for section in individual_sections %}{% set section_index=loop.index %}
-        <tr class="hierarchy-row individual-sa" data-sa="{{ section.service_area }}"><td><button class="hierarchy-toggle" type="button" data-target="individual-sa-{{ section_index }}">⌄</button>▥ &nbsp; {{ section.service_area }}</td><td colspan="8"></td></tr>
+        <tr class="hierarchy-row individual-sa" data-sa="{{ section.service_area }}"><td><button class="hierarchy-toggle" type="button" data-target="individual-sa-{{ section_index }}">⌄</button>▥ &nbsp; {{ section.service_area }}</td><td colspan="9"></td></tr>
         {% for tech in section.technicians %}{% set tech_key='tech-' ~ section_index ~ '-' ~ loop.index %}{% set tech_open=loop.first %}
-          <tr class="technician-row individual-sa-{{ section_index }}" data-sa="{{ section.service_area }}"><td><button class="hierarchy-toggle" type="button" data-target="{{ tech_key }}">{% if tech_open %}⌄{% else %}›{% endif %}</button>♙ &nbsp; {{ tech.name }}{% if tech.nik %} · NIK {{ tech.nik }}{% endif %} · {{ tech.active_count }} WO aktif{% if tech.partner_names %}<span class="partner-copy"> · Pendamping: {{ tech.partner_names|join(', ') }}</span>{% endif %} · <span class="metric-done">{{ tech.ps }} PS</span></td><td colspan="7"></td><td><button class="icon-action action-more" type="button">•••</button></td></tr>
+          <tr class="technician-row individual-sa-{{ section_index }}" data-sa="{{ section.service_area }}"><td><button class="hierarchy-toggle" type="button" data-target="{{ tech_key }}">{% if tech_open %}⌄{% else %}›{% endif %}</button>♙ &nbsp; {{ tech.name }}{% if tech.nik %} · NIK {{ tech.nik }}{% endif %} · {{ tech.active_count }} WO aktif{% if tech.partner_names %}<span class="partner-copy"> · Pendamping: {{ tech.partner_names|join(', ') }}</span>{% endif %} · <span class="metric-done">{{ tech.ps }} PS</span></td><td colspan="8"></td><td><button class="icon-action action-more" type="button">•••</button></td></tr>
           {% for row in tech.orders %}
-          <tr class="order-row individual-sa-{{ section_index }} {{ tech_key }}" data-sa="{{ section.service_area }}" data-sto="{{ row.sto2 or '' }}" data-flag="{{ row.order_prefix or '' }}" data-status="{{ row.monitoring_status or '' }}" {% if not tech_open %}style="display:none"{% endif %}>
+<tr class="order-row individual-sa-{{ section_index }} {{ tech_key }}" data-sa="{{ section.service_area }}" data-sto="{{ row.sto2 or '' }}" data-flag="{{ row.dispatch_category or '' }}" data-display-flag="{{ row.dispatch_category or 'PERLU VALIDASI' }}" data-manja="{{ row.manja_label }}" data-stale="{{ 'true' if row.dispatch_stale else 'false' }}" data-status="{{ row.monitoring_status or '' }}" data-final="{{ row.kpro_status or '-' }}" {% if not tech_open %}style="display:none"{% endif %}>
             <td><span class="order-primary">▣ &nbsp; {{ row.order_code or row.sc_order or row.order_key }}{% if row.wonum %} · WONUM {{ row.wonum }}{% endif %}</span>{% if row.customer_name %}<span class="order-secondary">{{ row.customer_name }}</span>{% endif %}{% if row.is_kendala %}<span class="order-kendala"><strong>Kendala:</strong> {{ row.kendala_note }}</span>{% endif %}</td>
-            <td><span class="flag-badge">{{ row.order_prefix or '-' }}</span><span class="order-secondary">{{ row.product or '-' }} · {{ row.crm_type or '-' }}</span></td>
+            <td><span class="flag-badge" style="color:{{ {'INDIBIZ':'#c4a0ff','ORBIT':'#54d6b0','INDIHOME':'#67caff','MO':'#ffbc66','PDA':'#57e4dc'}.get(row.dispatch_category, '#b2bbc7') }}">{{ row.dispatch_category or 'PERLU VALIDASI' }}</span><span class="order-secondary">Jenis: {{ row.order_prefix or '-' }} · {{ row.product or '-' }} · {{ row.crm_type or '-' }}</span></td>
             <td><span class="order-primary">{{ row.sto2 or '—' }}</span><span class="order-secondary">{{ row.area or 'BELUM TERMAPPING' }}</span></td>
-            <td><span class="cell-stack"><span>{{ row.manja_display }}</span>{% if row.manja_label %}<span class="manja-tag">{{ row.manja_label }}</span>{% endif %}</span></td>
+            <td>{{ row.order_date_display or "—" }}</td><td><span class="cell-stack"><span>{{ row.manja_display }}</span>{% if row.manja_label %}<span class="manja-tag">{{ row.manja_label }}</span>{% endif %}</span></td>
             <td><span class="dispatch-status {% if row.is_ps_order %}ps{% elif row.is_kendala %}blocked{% else %}{{ row.assignment_status|lower }}{% endif %}">{% if row.is_ps_order %}PS{% elif row.is_kendala %}KENDALA{% else %}{{ row.assignment_status }}{% endif %}</span>{% if row.is_ps_order %}<span class="order-secondary">Assign: {{ row.technician_reconciliation.assigned_name }}<br>Aktual: {{ row.technician_reconciliation.actual_name }}<br><strong>{{ row.technician_reconciliation.status }}</strong>{% if row.technician_reconciliation.assignment_display_status == 'CLOSED_BY_OTHER' %} · CLOSED_BY_OTHER{% endif %}</span>{% endif %}</td><td><span class="dispatch-status final {{ row.final_status_class }}">{{ row.kpro_status or '-' }}</span></td>
             <td><span class="cell-stack"><span>{{ row.update_display }}</span><span class="order-secondary">{{ row.duration_display }}</span></span></td>
             <td><span class="priority-tag {{ (row.priority or 'NORMAL')|lower }}">{{ row.priority or 'NORMAL' }}</span></td>
-            <td><div class="row-actions"><a class="icon-action action-more" href="{{ url_for('work_order_detail_page', work_order_id=row.id) }}">•••</a><button type="button" class="icon-action assign-trigger" title="Assign teknisi" data-id="{{ row.id }}" data-order="{{ row.order_code or row.sc_order or row.wonum or row.order_key }}" data-customer="{{ row.customer_name or '-' }}" data-location="{{ row.area or row.customer_address or '-' }}" data-sto="{{ row.sto2 or '-' }}" data-manja="{{ row.booking_date or row.tgl_manja or '-' }}" data-main="{{ row.main_technician_id or '' }}" data-partner="{{ row.partner_technician_id or '' }}" data-priority="{{ row.priority or 'NORMAL' }}">✎</button></div></td>
+            <td><div class="row-actions"><a class="icon-action action-more" href="{{ url_for('work_order_detail_page', work_order_id=row.id) }}">•••</a><button type="button" class="icon-action assign-trigger" title="Assign teknisi" data-id="{{ row.id }}" data-order="{{ row.order_code or row.sc_order or row.wonum or row.order_key }}" data-customer="{{ row.customer_name or '-' }}" data-location="{{ row.area or row.customer_address or '-' }}" data-sto="{{ row.sto2 or '-' }}" data-manja="{{ row.booking_date or row.tgl_manja or '-' }}" data-coordinates="{{ row.coordinates or '' }}" data-map-url="{{ row.maps_url or '' }}" data-main="{{ row.main_technician_id or '' }}" data-partner="{{ row.partner_technician_id or '' }}" data-priority="{{ row.priority or 'NORMAL' }}">✎</button></div></td>
           </tr>{% endfor %}
         {% endfor %}
-      {% else %}<tr><td colspan="9">Belum ada data progres teknisi.</td></tr>{% endfor %}
+      {% else %}<tr><td colspan="10">Belum ada data progres teknisi.</td></tr>{% endfor %}
       </tbody>
     </table></div>
   </section>
@@ -157,18 +183,32 @@
   <div class="assign-head"><div><div class="eyebrow">Dispatch Control</div><h3>Assign Teknisi</h3></div><button type="button" class="ghost-btn slim-btn" id="assignClose">Tutup</button></div>
   <div class="assign-body">
     <div class="assign-order"><div><span>Order</span><strong id="assignOrder">-</strong></div><div><span>STO</span><strong id="assignSto">-</strong></div><div><span>Pelanggan</span><strong id="assignCustomer">-</strong></div><div><span>MANJA</span><strong id="assignManja">-</strong></div><div style="grid-column:1/-1"><span>Lokasi</span><strong id="assignLocation">-</strong></div></div>
+    <iframe class="assign-map" id="assignMap" title="Peta lokasi order" loading="lazy"></iframe>
     <form method="post" class="assign-form" id="assignForm">
-      <label><span>Teknisi Utama</span><select name="main_technician_id" id="assignMain" required><option value="">Pilih teknisi</option>{% for tech in technicians %}<option value="{{ tech.id }}">{{ tech.full_name }}{% if tech.nik %} · {{ tech.nik }}{% endif %}{% if tech.sto %} · STO {{ tech.sto }}{% endif %}{% if not tech.telegram_chat_id and not tech.chat_id %} · tanpa Telegram{% endif %}</option>{% endfor %}</select></label>
-      <label><span>Teknisi Pendamping</span><select name="partner_technician_id" id="assignPartner"><option value="">Solo</option>{% for tech in technicians %}<option value="{{ tech.id }}">{{ tech.full_name }}{% if tech.nik %} · {{ tech.nik }}{% endif %}</option>{% endfor %}</select></label>
+      <input type="hidden" name="return_to" id="assignReturnTo">
+      <label><span>Teknisi Utama</span><div class="tech-picker"><input id="assignMainSearch" autocomplete="off" placeholder="Ketik nama atau NIK teknisi" aria-autocomplete="list" required><input type="hidden" name="main_technician_id" id="assignMain"><div id="assignMainResults" class="tech-results" hidden></div></div></label>
+      <label><span>Teknisi Pendamping</span><div class="tech-picker"><input id="assignPartnerSearch" autocomplete="off" placeholder="Solo atau ketik nama/NIK teknisi"><input type="hidden" name="partner_technician_id" id="assignPartner"><div id="assignPartnerResults" class="tech-results" hidden></div></div></label>
       <label><span>Prioritas</span><select name="priority" id="assignPriority"><option>NORMAL</option><option>HIGH</option><option>URGENT</option></select></label>
       <label><span>Target</span><input type="date" name="target_date" value="{{ selected_date_value }}"></label>
       <label><span>Catatan Korlap / Admin</span><textarea name="note" rows="3" placeholder="Akses lokasi, koordinasi, material"></textarea></label>
       <label class="notify-choice"><span class="notify-copy"><strong id="notifyLabel">Kirim ke Telegram teknisi</strong><small id="notifyHint">ON · Teknisi menerima order dan tombol progres.</small></span><span class="notify-switch"><input type="checkbox" name="notify_telegram" value="1" id="assignNotify" checked><span class="notify-slider"></span></span></label>
       <div class="assign-foot"><button class="primary-btn" type="submit" id="assignSubmit">Assign & Kirim Telegram</button><button class="ghost-btn" type="button" id="assignCancel">Batal</button></div>
     </form>
+    <form method="post" class="assign-form" id="assignStatusForm" hidden style="margin-top:14px;border-top:1px solid var(--line);padding-top:14px">
+      <input type="hidden" name="return_to" id="assignStatusReturnTo"><input type="hidden" name="status_code" id="assignStatusCode">
+      <label><span>Catatan pembaruan</span><textarea name="note" rows="2" placeholder="Kondisi aktual atau tindak lanjut"></textarea></label>
+      <div class="assign-foot"><button type="submit" class="ghost-btn" data-assign-status="PROGRESS">📝 Progress</button><button type="submit" class="ghost-btn" data-assign-status="BLOCKED">⚠️ Kendala</button><button type="submit" class="ghost-btn" data-assign-status="AHR_DONE">✅ DONE AHR</button></div>
+    </form>
   </div>
 </dialog>
 <script>
+document.querySelectorAll('[data-dispatch-group]').forEach(button => button.addEventListener('click', () => {
+  const url = new URL(window.location.href);
+  if (button.dataset.dispatchGroup) url.searchParams.set('dispatch_group', button.dataset.dispatchGroup);
+  else url.searchParams.delete('dispatch_group');
+  url.searchParams.delete('page');
+  window.location.href = url.toString();
+}));
   const dispatchFilterForm=document.getElementById('dispatchFilterForm');
   function restoreDispatchFiltersFromUrl(){
     if(!dispatchFilterForm)return;
@@ -187,18 +227,41 @@
   window.addEventListener('pageshow',restoreDispatchFiltersFromUrl);
 
   const assignDialog=document.getElementById('assignDialog'),assignForm=document.getElementById('assignForm');
+  const technicianOptions={{ technicians|map(attribute='id')|list|tojson }};
+  const technicians={{ technicians|map(attribute='full_name')|list|tojson }};
+  const technicianData={{ technicians|tojson }};
+  const normalized=value=>String(value||'').toLowerCase().replace(/[^a-z0-9]/g,'');
+  const isCloseMatch=(needle,haystack)=>{let index=0;for(const character of needle){index=haystack.indexOf(character,index);if(index<0)return false;index+=1;}return true;};
+  function setupTechnicianPicker(inputId,hiddenId,resultsId,allowSolo){
+    const input=document.getElementById(inputId),hidden=document.getElementById(hiddenId),results=document.getElementById(resultsId);
+    const label=tech=>`${tech.full_name||'-'}${tech.nik?` · ${tech.nik}`:''}${tech.sto?` · STO ${tech.sto}`:''}`;
+    const choose=tech=>{hidden.value=tech?String(tech.id):'';input.value=tech?label(tech):'';results.hidden=true;window.SAAssignAttendance?.selection(hidden);};
+    const render=()=>{const term=normalized(input.value); const matches=technicianData.filter(tech=>{const text=normalized(`${tech.full_name||''}${tech.nik||''}`);return !term||text.includes(term)||isCloseMatch(term,text);}).slice(0,12); results.replaceChildren(); if(allowSolo&&!term){const solo=document.createElement('button');solo.type='button';solo.className='tech-result';solo.textContent='Solo';solo.onclick=()=>choose(null);results.append(solo);} matches.forEach(tech=>{const button=document.createElement('button');button.type='button';button.className='tech-result';button.dataset.technicianId=String(tech.id);button.textContent=tech.full_name||'-';const meta=document.createElement('small');meta.textContent=`NIK ${tech.nik||'-'}${tech.sto?` · STO ${tech.sto}`:''}`;button.append(meta);button.onclick=()=>choose(tech);results.append(button);});results.hidden=!matches.length&&!(allowSolo&&!term);};
+    // Keep focus while pressing an option, so the list survives until click.
+    results.addEventListener('pointerdown',event=>event.preventDefault());
+    const picker=input.closest('.tech-picker');
+    picker.addEventListener('focusout',event=>{if(!picker.contains(event.relatedTarget))results.hidden=true;});
+    input.addEventListener('input',()=>{hidden.value='';render();}); input.addEventListener('focus',render);
+    return {set(id){const tech=technicianData.find(item=>String(item.id)===String(id));choose(tech||null);}};
+  }
+  const dispatchPicker=setupTechnicianPicker('dispatchTechnicianSearch','dispatchTechnician','dispatchTechnicianResults',true);
+  dispatchPicker.set(document.getElementById('dispatchTechnician').value);
+  const mainPicker=setupTechnicianPicker('assignMainSearch','assignMain','assignMainResults',false);
+  const partnerPicker=setupTechnicianPicker('assignPartnerSearch','assignPartner','assignPartnerResults',true);
   document.querySelectorAll('.assign-trigger').forEach(btn=>btn.addEventListener('click',()=>{
     assignForm.action=`/work-orders/${btn.dataset.id}/assign`;
-    document.getElementById('assignOrder').textContent=btn.dataset.order;
-    document.getElementById('assignCustomer').textContent=btn.dataset.customer;
-    document.getElementById('assignLocation').textContent=btn.dataset.location;
-    document.getElementById('assignSto').textContent=btn.dataset.sto;
-    document.getElementById('assignManja').textContent=btn.dataset.manja;
-    document.getElementById('assignMain').value=btn.dataset.main;
-    document.getElementById('assignPartner').value=btn.dataset.partner;
-    document.getElementById('assignPriority').value=btn.dataset.priority;
+    const returnTo=window.location.pathname+window.location.search;
+    document.getElementById('assignReturnTo').value=returnTo;
+    const statusForm=document.getElementById('assignStatusForm');
+    statusForm.action=`/work-orders/${btn.dataset.id}/update`;document.getElementById('assignStatusReturnTo').value=returnTo;statusForm.hidden=!btn.dataset.main;
+    document.getElementById('assignOrder').textContent=btn.dataset.order;document.getElementById('assignCustomer').textContent=btn.dataset.customer;document.getElementById('assignLocation').textContent=btn.dataset.location;document.getElementById('assignSto').textContent=btn.dataset.sto;document.getElementById('assignManja').textContent=btn.dataset.manja;
+    mainPicker.set(btn.dataset.main);partnerPicker.set(btn.dataset.partner);document.getElementById('assignPriority').value=btn.dataset.priority;
+    const coordinates=btn.dataset.coordinates||'', mapUrl=btn.dataset.mapUrl||'';const map=document.getElementById('assignMap');
+    if(coordinates){map.src=`https://www.google.com/maps?q=${encodeURIComponent(coordinates)}&output=embed`;map.classList.add('visible');}else if(mapUrl){map.src=mapUrl;map.classList.add('visible');}else{map.removeAttribute('src');map.classList.remove('visible');}
     assignDialog.showModal();
   }));
+  assignForm.addEventListener('submit',event=>{if(!document.getElementById('assignMain').value){event.preventDefault();document.getElementById('assignMainSearch').focus();}});
+  document.querySelectorAll('[data-assign-status]').forEach(button=>button.addEventListener('click',()=>{document.getElementById('assignStatusCode').value=button.dataset.assignStatus;}));
   ['assignClose','assignCancel'].forEach(id=>document.getElementById(id).addEventListener('click',()=>assignDialog.close()));
   const assignNotify=document.getElementById('assignNotify');
   function updateNotifyMode(){
@@ -207,19 +270,61 @@
     document.getElementById('assignSubmit').textContent=assignNotify.checked?'Assign & Kirim Telegram':'Assign Tanpa Telegram';
   }
   assignNotify.addEventListener('change',updateNotifyMode);updateNotifyMode();
-  document.querySelectorAll('.hierarchy-toggle[data-target]').forEach(button=>button.addEventListener('click',()=>{
-    const rows=[...document.querySelectorAll('.'+button.dataset.target)];
-    const willOpen=rows.some(row=>row.style.display==='none');
-    rows.forEach(row=>row.style.display=willOpen?'table-row':'none');
-    button.textContent=willOpen?'⌄':'›';
-  }));
-  document.querySelectorAll('[data-monitor-filter]').forEach(control=>control.addEventListener('change',()=>{
+  const flagFilter=document.querySelector('[data-monitor-filter="displayFlag"]');
+  [...new Set([...document.querySelectorAll('.order-row')].map(row=>row.dataset.displayFlag).filter(Boolean))].sort().forEach(flag=>{
+    const option=document.createElement('option');option.value=flag;option.textContent=flag;flagFilter.appendChild(option);
+  });
+  const finalFilter=document.querySelector('[data-monitor-filter="final"]');
+  [...new Set([...document.querySelectorAll('.order-row')].map(row=>row.dataset.final).filter(Boolean))].sort().forEach(status=>{
+    const option=document.createElement('option');option.value=status;option.textContent=status;finalFilter.appendChild(option);
+  });
+  function applyMonitoringFilters(){
     const values={};
     document.querySelectorAll('[data-monitor-filter]').forEach(item=>values[item.dataset.monitorFilter]=item.value);
+    const filtering=Object.values(values).some(Boolean);
     document.querySelectorAll('.order-row').forEach(row=>{
-      const visible=(!values.sa||row.dataset.sa===values.sa)&&(!values.sto||row.dataset.sto===values.sto)&&(!values.flag||row.dataset.flag===values.flag)&&(!values.status||row.dataset.status===values.status);
-      row.style.display=visible?'table-row':'none';
+      const matches=(!values.sa||row.dataset.sa===values.sa)&&(!values.sto||row.dataset.sto===values.sto)&&(!values.flag||row.dataset.flag===values.flag)&&(!values.displayFlag||row.dataset.displayFlag===values.displayFlag)&&(!values.status||row.dataset.status===values.status)&&(!values.final||row.dataset.final===values.final);
+      row.dataset.filterMatch=matches?'true':'false';
+      row.style.display=matches?'table-row':'none';
     });
+    document.querySelectorAll('.individual-sa').forEach(section=>{
+      const table=section.closest('table');
+      const sectionButton=section.querySelector('.hierarchy-toggle');
+      const members=[...table.querySelectorAll('.'+sectionButton.dataset.target)];
+      let sectionMatches=false;
+      members.filter(row=>row.classList.contains('technician-row')).forEach(tech=>{
+        const button=tech.querySelector('.hierarchy-toggle');
+        const orders=[...table.querySelectorAll('.'+button.dataset.target)];
+        const matches=orders.some(row=>row.dataset.filterMatch==='true')||(!filtering&&!orders.length);
+        sectionMatches=sectionMatches||matches;
+        tech.style.display=matches&&sectionButton.dataset.open!=='false'?'table-row':'none';
+        orders.forEach(row=>row.style.display=row.dataset.filterMatch==='true'&&sectionButton.dataset.open!=='false'&&button.dataset.open!=='false'?'table-row':'none');
+      });
+      section.style.display=sectionMatches?'table-row':'none';
+    });
+  }
+  document.querySelectorAll('.hierarchy-toggle[data-target]').forEach(button=>{
+    button.dataset.open=button.textContent.trim()==='⌄'?'true':'false';
+    button.addEventListener('click',()=>{
+      if(button.closest('.individual-table')){
+        button.dataset.open=button.dataset.open==='false'?'true':'false';
+        button.textContent=button.dataset.open==='true'?'⌄':'›';
+        applyMonitoringFilters();
+      }else{
+        const rows=[...document.querySelectorAll('.'+button.dataset.target)];
+        const willOpen=rows.some(row=>row.style.display==='none');
+        rows.forEach(row=>row.style.display=willOpen?'table-row':'none');
+        button.textContent=willOpen?'⌄':'›';
+      }
+    });
+  });
+  document.querySelectorAll('[data-monitor-filter]').forEach(control=>control.addEventListener('change',()=>{
+    document.querySelectorAll('.individual-table .hierarchy-toggle').forEach(button=>{
+      button.dataset.open='true';button.textContent='⌄';
+    });
+    applyMonitoringFilters();
   }));
+  applyMonitoringFilters();
 </script>
+<script src="{{ url_for('static', filename='dispatch_compact.js') }}?v=20261116-1"></script>
 {% endblock %}

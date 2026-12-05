@@ -340,13 +340,21 @@ def build_result(service_number: str, payload: dict[str, Any] | None, error: str
     }
 
 
-async def process_chunk(page: Page, items: list[dict[str, Any]]) -> list[dict[str, Any]]:
+async def process_chunk(page: Page, items: list[dict[str, Any]], *, on_los=None) -> list[dict[str, Any]]:
     pending = [str(item.get("service_number") or "").strip() for item in items]
     successful: dict[str, dict[str, Any]] = {}
     last_errors: dict[str, str] = {}
     for retry_pass in range(RETRY_PASSES + 1):
         retry: list[str] = []
-        responses = await asyncio.gather(*(measure_once(page, nd) for nd in pending))
+        async def measure_and_notify(nd):
+            response = await measure_once(page, nd)
+            payload, error, _ = response
+            result = build_result(nd, payload, error)
+            if on_los is not None and result["measurement_status"] == "LOS":
+                await on_los(result)
+            return response
+
+        responses = await asyncio.gather(*(measure_and_notify(nd) for nd in pending))
         for service_number, (payload, error, retryable) in zip(pending, responses):
             if payload is not None or not retryable or retry_pass >= RETRY_PASSES:
                 successful[service_number] = build_result(service_number, payload, error)
@@ -378,9 +386,16 @@ async def process_job(page: Page, job: dict[str, Any]) -> dict[str, Any]:
         raise ValueError("Payload FFG kosong atau melebihi 1000 nomor")
     counts: dict[str, int] = {}
     persisted = 0
+    async def persist_los(result):
+        # Do not hold a detected LOS behind other numbers' timeout/retry passes.
+        await asyncio.to_thread(
+            api_request, "/api/internal/ffg-worker/persist",
+            {"job_id": int(job["id"]), "worker_id": WORKER_ID, "results": [result]},
+        )
+
     for offset in range(0, len(items), CHUNK_SIZE):
         chunk = items[offset:offset + CHUNK_SIZE]
-        results = await process_chunk(page, chunk)
+        results = await process_chunk(page, chunk, on_los=persist_los)
         response = await asyncio.to_thread(
             api_request, "/api/internal/ffg-worker/persist",
             {"job_id": int(job["id"]), "worker_id": WORKER_ID, "results": results},

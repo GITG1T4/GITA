@@ -44,6 +44,7 @@ from telegram.error import TelegramError
 from telegram.ext import (
     Application,
     ApplicationBuilder,
+    ApplicationHandlerStop,
     CallbackQueryHandler,
     CommandHandler,
     ContextTypes,
@@ -85,7 +86,20 @@ except Exception:
 
 from bima_client import BimaLoginSession
 from kpro_client import KproEndstateClient, KproLoginSession
+from kpro_n8n_bot import create_handler as create_kpro_n8n_login_handler
+from kpro_otp_relay import (
+    deliver_otp as deliver_kpro_relay_otp,
+    extract_otp as extract_kpro_relay_otp,
+    forwarded_source_username,
+    load_config as load_kpro_otp_relay_config,
+    make_session as make_kpro_otp_relay_session,
+    session_is_active as kpro_otp_relay_session_is_active,
+    utc_now as kpro_otp_relay_utc_now,
+    validate_callback_url as validate_kpro_otp_relay_callback_url,
+    validate_session_id as validate_kpro_otp_relay_session_id,
+)
 from tactical_client import TacticalLoginSession, TacticalSummaryClient
+from tactical_auto_login import recover as recover_tactical_login
 from tactical_monthly import parse_tactical_monthly_presence
 
 
@@ -218,7 +232,7 @@ GSHEET_SYNC_NON_BLOCKING = parse_env_bool("GSHEET_SYNC_NON_BLOCKING", True)
 OPS_GSHEET_WRITE_BACKUP_ENABLED = parse_env_bool("OPS_GSHEET_WRITE_BACKUP_ENABLED", False)
 SURAT_TUGAS_GSHEET_WRITE_BACKUP_ENABLED = parse_env_bool("SURAT_TUGAS_GSHEET_WRITE_BACKUP_ENABLED", False)
 INTEGRATION_DB_WRITE_ENABLED = parse_env_bool("INTEGRATION_DB_WRITE_ENABLED", True)
-INTEGRATION_DB_ROW_LIMIT = max(0, parse_env_int("INTEGRATION_DB_ROW_LIMIT", 50000))
+INTEGRATION_DB_ROW_LIMIT = max(0, parse_env_int("INTEGRATION_DB_ROW_LIMIT", 0))
 INTEGRATION_DB_REPLACE_LATEST_ENABLED = parse_env_bool("INTEGRATION_DB_REPLACE_LATEST_ENABLED", True)
 INTEGRATION_DB_REPLACE_LATEST_INTEGRATIONS = tuple(
     item.strip().upper()
@@ -280,6 +294,7 @@ WORK_ORDER_TOPIC_PLK_PYM = parse_env_int("WORK_ORDER_TOPIC_PLK_PYM", 2)
 WORK_ORDER_TOPIC_KKN = parse_env_int("WORK_ORDER_TOPIC_KKN", 3)
 WORK_ORDER_TOPIC_KRI_KSO = parse_env_int("WORK_ORDER_TOPIC_KRI_KSO", 4)
 WORK_ORDER_TOPIC_SAMBA_MANGGU = parse_env_int("WORK_ORDER_TOPIC_SAMBA_MANGGU", 5)
+WORK_ORDER_TOPIC_KERENG_PANGI = parse_env_int("WORK_ORDER_TOPIC_KERENG_PANGI", 38552)
 WORK_ORDER_NEW_POLL_SECONDS = max(30, parse_env_int("WORK_ORDER_NEW_POLL_SECONDS", 60))
 OPS_FULL_REPORT_CHAT_IDS = tuple(
     chat_id.strip()
@@ -328,8 +343,8 @@ REMINDER_HOURS = parse_env_hour_tuple("ABSEN_REMINDER_HOURS", (0, 4, 6, 8))
 PERSONAL_REMINDER_HOURS = parse_env_hour_tuple("ABSEN_PERSONAL_REMINDER_HOURS", REMINDER_HOURS)
 REKAP_SYNC_HOURS = parse_env_hour_tuple("REKAP_SYNC_HOURS", REMINDER_HOURS + (14,))
 APPROVAL_REMINDER_HOURS = (0, 4, 8, 12, 16, 20)
-BRIEFING_DEADLINE_HOUR = 8
-BRIEFING_DEADLINE_MINUTE = 30
+BRIEFING_DEADLINE_HOUR = 10
+BRIEFING_DEADLINE_MINUTE = 0
 BRIEFING_GROUP_MESSAGE_REFS_PATH = Path(
     os.getenv("BRIEFING_GROUP_MESSAGE_REFS_PATH", "run/briefing_group_message_refs.json")
 )
@@ -594,6 +609,19 @@ KPRO_REPORT_CAPTURE_TARGET_CHAT_IDS = tuple(
     chat_id.strip()
     for chat_id in os.getenv("KPRO_REPORT_CAPTURE_TARGET_CHAT_IDS", "-1003936924358").split(",")
     if chat_id.strip()
+)
+WORK_ORDER_PROGRESS_REPORT_TARGET_CHAT_IDS = tuple(
+    chat_id.strip()
+    for chat_id in os.getenv(
+        "WORK_ORDER_PROGRESS_REPORT_TARGET_CHAT_IDS", "-1003936924358"
+    ).split(",")
+    if chat_id.strip()
+)
+WORK_ORDER_PROGRESS_REPORT_HOURS = parse_env_hour_tuple(
+    "WORK_ORDER_PROGRESS_REPORT_HOURS", (10, 12, 14, 16, 18, 20)
+)
+WORK_ORDER_PROGRESS_REPORT_MESSAGE_THREAD_ID = parse_env_int(
+    "WORK_ORDER_PROGRESS_REPORT_MESSAGE_THREAD_ID", 0
 )
 KPRO_REPORT_CAPTURE_MESSAGE_THREAD_ID = parse_env_int("KPRO_REPORT_CAPTURE_MESSAGE_THREAD_ID", 193)
 KPRO_REPORT_CAPTURE_DASHBOARD_SHEET = os.getenv("KPRO_REPORT_CAPTURE_DASHBOARD_SHEET", "DASHBOARD REPORT")
@@ -4324,7 +4352,7 @@ def export_latest_kpro_snapshot_file() -> Path | None:
             "KPRO", "KPRO_DOWNLOAD", "KPRO_ENDSTATE", "KPRO_ENDSTATED",
             "KPRO_FULFILLMENT_ENDSTATE", "AUTO_KPRO_UPDATE",
         ],
-        limit=50000,
+        limit=None,
     )
     if not rows:
         return None
@@ -4433,7 +4461,7 @@ def build_work_order_admin_destinations() -> tuple[tuple[str, str], ...]:
 def is_work_order_admin_user(update: Update) -> bool:
     if update.effective_user is None:
         return False
-    return normalize_text(str(update.effective_user.id)) in set(build_work_order_admin_chat_ids())
+    return normalize_text(str(update.effective_user.id)) in { *build_work_order_admin_chat_ids(), normalize_text(str(WORK_ORDER_DECKY_CHAT_ID or "")) }
 
 
 def build_kpro_target_chat_ids() -> tuple[str, ...]:
@@ -4576,10 +4604,29 @@ def load_wfm_xlsx_values(file_path: Path) -> list[list[Any]]:
     workbook = load_workbook(workbook_source, read_only=True, data_only=True)
     try:
         worksheet = workbook.active
-        rows: list[list[Any]] = []
-        for raw_row in worksheet.iter_rows(values_only=True):
-            row = [normalize_wfm_sheet_cell(value) for value in raw_row]
-            rows.append(row)
+        rows = normalize_table_rows([
+            [normalize_wfm_sheet_cell(value) for value in raw_row]
+            for raw_row in worksheet.iter_rows(values_only=True)
+        ])
+        if not rows:
+            return []
+        headers = [str(value).strip().casefold() for value in rows[0]]
+        # BIMA/KPRO exports split large datasets into continuation sheets.
+        # Other workbook formats retain their existing active-sheet behavior.
+        if "workorder" in headers or "wonum" in headers:
+            for extra_sheet in workbook.worksheets:
+                if extra_sheet is worksheet:
+                    continue
+                extra_rows = normalize_table_rows([
+                    [normalize_wfm_sheet_cell(value) for value in raw_row]
+                    for raw_row in extra_sheet.iter_rows(values_only=True)
+                ])
+                if not extra_rows:
+                    continue
+                extra_headers = [str(value).strip().casefold() for value in extra_rows[0]]
+                if headers != extra_headers:
+                    raise RuntimeError(f"Header sheet {extra_sheet.title} berbeda; import dibatalkan agar data tidak terlewat.")
+                rows.extend(row for row in extra_rows[1:] if not is_empty_wfm_row(row))
         return normalize_table_rows(rows)
     finally:
         workbook.close()
@@ -4623,9 +4670,16 @@ def persist_integration_values_to_db(
         "filters": filters or {},
         "sync_targets": list(sync_targets or []),
     }
+    from bima_hybrid import enabled as hybrid_enabled
+
+    hybrid_wfm = integration == "WFM" and hybrid_enabled()
+    if hybrid_wfm and (len(rows) < 2 or INTEGRATION_DB_ROW_LIMIT and len(rows) - 1 > INTEGRATION_DB_ROW_LIMIT):
+        return {"enabled": True, "error": "Snapshot WFM kosong atau melewati batas baris. Snapshot lama dipertahankan."}
     run_id = None
     try:
-        run_id = postgres_store.insert_integration_run(payload)
+        run_id = postgres_store.insert_integration_run(
+            {**payload, "status": "RUNNING"} if hybrid_wfm else payload
+        )
         written = 0
         if run_id and rows:
             previous_count = postgres_store.fetch_previous_integration_row_count(
@@ -4663,7 +4717,7 @@ def persist_integration_values_to_db(
             )
             postgres_store.insert_integration_run({**payload, "rows_written": written})
             if (
-                INTEGRATION_DB_REPLACE_LATEST_ENABLED
+                not hybrid_wfm and INTEGRATION_DB_REPLACE_LATEST_ENABLED
                 and str(integration or "").strip().upper() in INTEGRATION_DB_REPLACE_LATEST_INTEGRATIONS
             ):
                 # Delete the old snapshot only after the replacement is fully
@@ -4672,10 +4726,31 @@ def persist_integration_values_to_db(
                 postgres_store.clear_previous_integration_runs(integration, keep_run_id=run_id)
             if str(integration or "").strip().upper() in {"KPRO", "WFM", "BIMA"}:
                 try:
-                    postgres_store.sync_work_orders_from_sources()
-                    postgres_store.refresh_bima_kpro_reporting_canonical()
+                    if hybrid_enabled():
+                        from bima_hybrid_store import run_sync
+                        try:
+                            hybrid_result = run_sync(postgres_store, force=True)
+                            if hybrid_wfm and (not hybrid_result.get("enabled") or hybrid_result.get("skipped")):
+                                return {"enabled": True, "run_id": run_id, "rows_written": written,
+                                        "error": "File tersimpan. Validasi hybrid masih menunggu worker."}
+                            if hybrid_wfm and hybrid_result.get("download_run_id") != run_id:
+                                return {"enabled": True, "run_id": run_id, "rows_written": written,
+                                        "error": "Unduhan dikarantina karena validasi snapshot gagal."}
+                            if hybrid_wfm and INTEGRATION_DB_REPLACE_LATEST_ENABLED and integration in INTEGRATION_DB_REPLACE_LATEST_INTEGRATIONS:
+                                postgres_store.clear_previous_integration_runs(integration, keep_run_id=run_id)
+                        except RuntimeError as exc:
+                            if hybrid_wfm or str(exc) not in {"HYBRID_NOT_INSTALLED", "NO_FULL_BASELINE"}:
+                                raise
+                            postgres_store.sync_work_orders_from_sources()
+                            postgres_store.refresh_bima_kpro_reporting_canonical()
+                    else:
+                        postgres_store.sync_work_orders_from_sources()
+                        postgres_store.refresh_bima_kpro_reporting_canonical()
                 except Exception as sync_exc:
                     logger.warning("Gagal refresh work_orders/reporting canonical setelah %s", integration, exc_info=sync_exc)
+                    if hybrid_wfm:
+                        return {"enabled": True, "run_id": run_id, "rows_written": written,
+                                "error": "File tersimpan, tetapi publikasi snapshot BIMA belum berhasil."}
         return {"enabled": True, "run_id": run_id, "rows_written": written}
     except Exception as exc:
         mark_db_write_error(exc, f"{integration} PostgreSQL ArenHost")
@@ -4706,36 +4781,9 @@ def cleanup_local_download_files(
     retention_days: int = LOCAL_DOWNLOAD_RETENTION_DAYS,
     directories: tuple[str, ...] = LOCAL_DOWNLOAD_CLEANUP_DIRS,
 ) -> dict[str, Any]:
-    cutoff_ts = time.time() - (max(0, int(retention_days)) * 86400)
-    result: dict[str, Any] = {"enabled": True, "deleted": 0, "bytes_deleted": 0, "folders": {}}
-    for relative_dir in directories:
-        target_dir = (BOT_ROOT / relative_dir).resolve()
-        folder_result = {"deleted": 0, "bytes_deleted": 0, "status": "ok"}
-        if not _path_inside_workspace(target_dir):
-            folder_result["status"] = "skipped_outside_workspace"
-            result["folders"][relative_dir] = folder_result
-            continue
-        if not target_dir.exists():
-            folder_result["status"] = "missing"
-            result["folders"][relative_dir] = folder_result
-            continue
-        for file_path in target_dir.rglob("*"):
-            if not file_path.is_file():
-                continue
-            if retention_days > 0 and file_path.stat().st_mtime >= cutoff_ts:
-                continue
-            try:
-                file_size = file_path.stat().st_size
-                file_path.unlink()
-                folder_result["deleted"] += 1
-                folder_result["bytes_deleted"] += file_size
-                result["deleted"] += 1
-                result["bytes_deleted"] += file_size
-            except Exception as exc:
-                folder_result["status"] = f"partial_error: {exc}"
-                logger.warning("Gagal menghapus file download %s", file_path, exc_info=exc)
-        result["folders"][relative_dir] = folder_result
-    return result
+    from download_retention import cleanup
+    result = cleanup(BOT_ROOT)
+    return dict(result, enabled=True, bytes_deleted=result['bytes'])
 
 
 def cleanup_integration_data_storage() -> dict[str, Any]:
@@ -5022,7 +5070,9 @@ async def sync_wfm_download_to_gsheet_async(
         logger.warning("Gagal menyimpan hasil WFM ke PostgreSQL ArenHost sebelum sync GSheet", exc_info=exc)
         db_result = {"enabled": True, "error": str(exc)}
 
-    if not WFM_SYNC_TO_GSHEET:
+    from bima_hybrid import enabled as hybrid_enabled
+
+    if not WFM_SYNC_TO_GSHEET or (hybrid_enabled() and db_result and db_result.get("error")):
         return {"enabled": False, "db_result": db_result}, None
     sync_result, sync_error = await run_gsheet_sync_with_retry("WFM", sync_wfm_download_to_gsheet, file_path)
     if sync_result:
@@ -5036,10 +5086,10 @@ def build_wfm_gsheet_caption_line(sync_result: dict[str, Any] | None, sync_error
     lines: list[str] = []
     db_result = sync_result.get("db_result") if sync_result else None
     if isinstance(db_result, dict):
-        if db_result.get("rows_written"):
+        if db_result.get("error"):
+            lines.append(f"PostgreSQL ArenHost: {str(db_result['error'])[:160]}")
+        elif db_result.get("rows_written"):
             lines.append(f"PostgreSQL ArenHost: tersimpan {db_result['rows_written']} data")
-        elif db_result.get("error"):
-            lines.append(f"PostgreSQL ArenHost: gagal simpan ({str(db_result['error'])[:120]})")
         elif db_result.get("enabled") is False:
             lines.append("PostgreSQL ArenHost: nonaktif")
     if sync_result and sync_result.get("enabled") is False:
@@ -5407,10 +5457,10 @@ def build_kpro_gsheet_caption_line(sync_result: dict[str, Any] | None, sync_erro
     lines: list[str] = []
     db_result = sync_result.get("db_result") if sync_result else None
     if isinstance(db_result, dict):
-        if db_result.get("rows_written"):
+        if db_result.get("error"):
+            lines.append(f"PostgreSQL ArenHost: {str(db_result['error'])[:160]}")
+        elif db_result.get("rows_written"):
             lines.append(f"PostgreSQL ArenHost: tersimpan {db_result['rows_written']} data")
-        elif db_result.get("error"):
-            lines.append(f"PostgreSQL ArenHost: gagal simpan ({str(db_result['error'])[:120]})")
         elif db_result.get("enabled") is False:
             lines.append("PostgreSQL ArenHost: nonaktif")
     if sync_result and sync_result.get("enabled") is False:
@@ -6427,8 +6477,8 @@ async def run_wfm_download(
     if not script_path.exists():
         raise FileNotFoundError(f"File downloader WFM tidak ditemukan: {script_path}")
 
-    batch_dir = get_wfm_download_dir() / datetime.now(LOCAL_TIMEZONE).strftime("%Y%m%d_%H%M%S")
-    batch_dir.mkdir(parents=True, exist_ok=True)
+    batch_dir = get_wfm_download_dir() / datetime.now(LOCAL_TIMEZONE).strftime("%Y%m%d_%H%M%S_%f")
+    batch_dir.mkdir(parents=True, exist_ok=False)
 
     command = [
         sys.executable,
@@ -6479,7 +6529,7 @@ async def run_wfm_download(
         raise RuntimeError(combined_output)
 
     downloaded_files = sorted(
-        [path for path in batch_dir.iterdir() if path.is_file()],
+        [path for path in batch_dir.glob("*.xlsx") if path.is_file()],
         key=lambda path: path.stat().st_mtime,
         reverse=True,
     )
@@ -6509,7 +6559,15 @@ async def run_wfm_session_keepalive() -> str:
         stdout=asyncio.subprocess.PIPE,
         stderr=asyncio.subprocess.PIPE,
     )
-    stdout_bytes, stderr_bytes = await process.communicate()
+    try:
+        stdout_bytes, stderr_bytes = await asyncio.wait_for(
+            process.communicate(), timeout=WFM_SYNC_TIMEOUT_SECONDS
+        )
+    except asyncio.TimeoutError as exc:
+        if process.returncode is None:
+            process.kill()
+        await process.communicate()
+        raise RuntimeError("Pemeriksaan sesi BIMA melewati batas waktu.") from exc
     output = "\n".join(
         part
         for part in (
@@ -6524,19 +6582,41 @@ async def run_wfm_session_keepalive() -> str:
 
 
 async def run_wfm_download_exclusive(**kwargs: Any) -> tuple[Path, str]:
-    if BROWSER_AUTOMATION_LOCK.locked():
+    from bima_accounts import require_export_available
+    from bima_update_pause import download_paused
+
+    wait_seconds = float(kwargs.pop("browser_wait_seconds", 0))
+    if wait_seconds <= 0 and BROWSER_AUTOMATION_LOCK.locked():
         raise RuntimeError(
             "Otomasi browser lain masih berjalan. Tunggu proses sebelumnya selesai lalu coba lagi."
         )
-    async with BROWSER_AUTOMATION_LOCK:
-        return await run_wfm_download(**kwargs)
+    if wait_seconds > 0 and BROWSER_AUTOMATION_LOCK.locked():
+        logger.info("BIMA menunggu giliran browser, maksimal %.0f detik", wait_seconds)
+    try:
+        await asyncio.wait_for(BROWSER_AUTOMATION_LOCK.acquire(), timeout=wait_seconds or 1)
+    except asyncio.TimeoutError as exc:
+        raise RuntimeError("BIMA gagal mendapat giliran browser dalam batas waktu") from exc
+    try:
+        if download_paused():
+            raise RuntimeError("Unduhan BIMA dijeda. Aktifkan dengan /bimadownload on.")
+        if BIMA_LOGIN_SESSIONS:
+            raise RuntimeError("Login BIMA interaktif sedang berjalan. Selesaikan login lalu coba lagi.")
+        require_export_available()
+        from bima_auto_login import run_with_recovery
+        logger.info("Unduhan BIMA dimulai dengan profil tersimpan")
+        result = await run_with_recovery(lambda: run_wfm_download(**kwargs), globals())
+        logger.info("Unduhan BIMA menghasilkan file; validasi data mengikuti jalur pemanggil")
+        return result
+    finally:
+        BROWSER_AUTOMATION_LOCK.release()
 
 
 async def run_wfm_session_keepalive_exclusive() -> str:
     if BROWSER_AUTOMATION_LOCK.locked():
         return "Keepalive dilewati karena otomasi browser lain sedang berjalan."
     async with BROWSER_AUTOMATION_LOCK:
-        return await run_wfm_session_keepalive()
+        from bima_auto_login import run_with_recovery
+        return await run_with_recovery(run_wfm_session_keepalive, globals())
 
 
 def get_active_bima_session_for_update(update: Update) -> tuple[str | None, BimaLoginSession | None]:
@@ -12567,68 +12647,8 @@ def build_ai_help_message() -> str:
 
 
 def build_menu_message() -> str:
-    umum = "\n".join(
-        [
-            "/start - info awal bot",
-            "/menu - tampilkan menu bantuan",
-            "/ping - cek bot aktif",
-            "/isi - input absen teknisi",
-            "/ops - request uang operasional",
-            "/surattugas - buat permintaan surat tugas",
-            "/opsselesai - tutup OPS approved dengan ODO sesudah + nota",
-            "/batal - batalkan input berjalan",
-        ]
-    )
-    monitoring = "\n".join(
-        [
-            "/statussaya - cek status absen akun Telegram ini",
-            "/laporansaya - lihat riwayat absen pribadi",
-            "/opssaya - lihat riwayat request operasional saya",
-            "/cari &lt;nama/nik&gt; - cari teknisi cepat",
-            "/leaderboard - ranking teknisi paling disiplin",
-            "/belumabsen - daftar teknisi yang belum absen",
-            "/rekapabsen - rekap absen harian",
-            "/rekaptelat - ranking teknisi paling sering telat",
-        ]
-    )
-    pintar = "\n".join(
-        [
-            "/ai siapa yang belum absen hari ini",
-            "/aireset - reset sesi AI live",
-            "/ai data NUGROHO ATMOJO",
-            "/ai drive SOP LENSA",
-            "/bimalogin - login B.I.M.A/WFM + OTP via bot (owner)",
-            "/downloadwfm - download file workorder WFM (owner)",
-            "/kirimfile &lt;wfm/kpro/semua&gt; - kirim file download terbaru (owner)",
-            "/tacticallogin - login Tactical + OTP via bot (owner)",
-            "/tacticalsummary - capture Summary Provisioning Tactical (owner)",
-            "/tacticalassurance - capture Summary Assurance Tactical (owner)",
-            "/tacticalsummaryall - capture Provisioning + Assurance Tactical (owner)",
-            "/tacticalstatus - cek session Tactical (owner)",
-            "/tacticalabsensync [YYYY-MM-DD] - sync Tactical ke database + Google Sheets (owner)",
-            "/tacticalmonthsync YYYY-MM - sync rekap presensi historis bulanan Tactical (owner)",
-            "/tacticalmastersync - download master Manajemen Teknisi Tactical (owner)",
-            "/tacticalsyncall - sync master + absensi Tactical manual (owner)",
-            "/kprologin - petunjuk login KPRO worker VPN lokal (owner)",
-            "/kproendstate - capture Fulfillment Endstate KPRO (owner)",
-            "/kprostatus - cek session KPRO (owner)",
-            "/synckprosnapshot - sync ENDSTATED_BRANCH ke PostgreSQL ArenHost (owner)",
-            "/approveops REQUEST_ID - approve OPS + bukti TF (owner)",
-            "/rejectops REQUEST_ID alasan - tolak OPS (owner)",
-            "/broadcastjob B2C isi pesan (owner)",
-            "/rekapops - rekap request operasional (owner)",
-            "/pendingapproval - daftar akun pending owner",
-            "/approveakun NIK - approve akun pending",
-            "/rejectakun NIK alasan - tolak akun pending",
-        ]
-    )
-    return (
-        f"{report_title('📚 MENU BOT ABSEN LENSA')}\n\n"
-        f"{report_section('MENU UTAMA', umum)}\n\n"
-        f"{report_section('MONITORING CEPAT', monitoring)}\n\n"
-        f"{report_section('FITUR PINTAR', pintar)}"
-    )
-
+    from bot_menu import page
+    return page('all')[0]
 
 def build_status_saya_message(chat_id: str, username: str) -> str:
     matched_names = find_teknisi_by_telegram_identity(chat_id=chat_id, username=username)
@@ -13419,8 +13439,9 @@ def build_briefing_group_report(target_date: datetime | None = None) -> dict[str
     grouped: dict[str, dict[str, int]] = {}
     grouped_actions: dict[str, list[str]] = {}
     masuk_count = valid_count = missing_count = rejected_count = late_missing_count = 0
+    from briefing_rules import evidence_time
     deadline = target.replace(
-        hour=BRIEFING_DEADLINE_HOUR,
+        hour=evidence_time(target).hour,
         minute=BRIEFING_DEADLINE_MINUTE,
         second=0,
         microsecond=0,
@@ -13581,7 +13602,8 @@ async def send_briefing_personal_reminders(
             f"👤 {escape(str(technician.get('full_name') or '-'))}\n"
             f"🏢 {escape(str(technician.get('service_area') or '-'))} · STO {escape(str(technician.get('sto') or '-'))}\n"
             f"🧰 Real Job: {escape(normalize_real_job_label(str(technician.get('job_id_real') or '')) or '-')}\n\n"
-            "Upload evidence briefing melalui /briefing sebagai FILE asli. Batas waktu 08:30 WIB."
+            "Catat hadir kegiatan sebelum 10:00 melalui /hadirkegiatan. "
+            "Upload evidence melalui /briefing sebagai FILE asli. Batas upload 10:00 WIB; sesudahnya ditandai terlambat."
         )
         try:
             await context.bot.send_message(chat_id=chat_id, text=message, parse_mode="HTML")
@@ -13770,101 +13792,64 @@ async def save_telegram_file(update: Update, form_data: dict[str, str]) -> tuple
 async def start(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     if update.message is None:
         return
+    context.user_data["monthly_ps_started"] = True
     await log_bot_usage(update, "/start", bot=context.bot)
     await update.message.reply_text(
         "🤖 Absen Lensa sebelum jam 07:00 pagi.\n"
         "Gunakan /isi untuk input absen.\n"
-        "Gunakan /briefing untuk upload evidence briefing sebelum 08:30 WIB.\n"
-        "Gunakan /menu untuk melihat fitur lengkap bot.",
+        "Gunakan /kegiatan untuk Hadir/Tidak Hadir, foto kamera langsung, dan keterangan.\n"
+        "Hadir sebelum 10:00 WIB; evidence setelah 10:00 WIB tetap tersimpan sebagai terlambat.\n"
+        "Gunakan /menu untuk melihat fitur lengkap bot.\n"
+        "Unduh PS bulanan: /ps_bulan 10 2026 (pengguna baru juga dapat menggunakan).",
         reply_markup=ReplyKeyboardRemove(),
     )
+
+
+async def activity_attendance_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    from kegiatan_app import kegiatan_command
+    await kegiatan_command(update, context)
+
+async def deliver_attendance_notifications(context: ContextTypes.DEFAULT_TYPE) -> None:
+    lock = context.bot_data.setdefault("attendance_notification_lock", asyncio.Lock())
+    async with lock:
+        await _deliver_attendance_notifications(context)
+
+
+async def _deliver_attendance_notifications(context: ContextTypes.DEFAULT_TYPE) -> None:
+    import attendance_control
+    try:
+        notifications = await asyncio.to_thread(attendance_control.pending_notifications)
+        for notification in notifications:
+            try:
+                message = escape(notification['message'])
+                message = re.sub(r'tg://user\?id=(\d+)', r'<a href="tg://user?id=\1">Profil Telegram</a>', message)
+                from kegiatan_notifications import send_notification
+                await send_notification(context.bot, notification, message)
+                await asyncio.to_thread(attendance_control.mark_sent, notification['id'])
+            except Exception:
+                logger.exception("Notifikasi jadwal %s belum terkirim", notification['id'])
+    except Exception:
+        logger.exception("Gagal membaca antrean notifikasi jadwal")
+
+
+async def scheduled_attendance_control(context: ContextTypes.DEFAULT_TYPE) -> None:
+    import attendance_control
+    try:
+        await asyncio.to_thread(attendance_control.queue_report)
+        await deliver_attendance_notifications(context)
+    except Exception:
+        logger.exception("Gagal menyusun reminder jadwal terpadu")
 
 
 async def briefing_start(update: Update, context: ContextTypes.DEFAULT_TYPE) -> int:
-    if update.message is None or update.effective_user is None:
-        return ConversationHandler.END
-    matches = await asyncio.to_thread(
-        postgres_store.get_technician_by_telegram_identity,
-        str(update.effective_user.id),
-        update.effective_user.username or "",
-    ) if postgres_store is not None else []
-    active_matches = [row for row in matches if row.get("active")]
-    if len(active_matches) != 1:
-        await update.message.reply_text(
-            "❌ Akun Telegram belum terikat tepat ke satu master teknisi aktif. Hubungi admin untuk memperbarui Chat ID."
-        )
-        return ConversationHandler.END
-    technician = active_matches[0]
-    context.user_data["briefing_technician"] = technician
-    await update.message.reply_text(
-        "📎 Kirim foto briefing sebagai FILE/DOCUMENT asli, bukan sebagai foto terkompresi atau screenshot.\n"
-        "Sistem akan memeriksa metadata tanggal, duplikasi file, dan batas waktu 08:30 WIB.",
-        reply_markup=ReplyKeyboardRemove(),
-    )
-    return STATE_BRIEFING_EVIDENCE
-
-
-async def briefing_evidence_submit(update: Update, context: ContextTypes.DEFAULT_TYPE) -> int:
-    if update.message is None or update.message.document is None:
-        await update.message.reply_text("⚠️ Evidence wajib dikirim sebagai FILE/DOCUMENT asli.")
-        return STATE_BRIEFING_EVIDENCE
-    technician = context.user_data.get("briefing_technician") or {}
-    if not technician.get("id"):
-        context.user_data.clear()
-        await update.message.reply_text("Sesi briefing tidak valid. Jalankan /briefing kembali.")
-        return ConversationHandler.END
-    now = datetime.now(LOCAL_TIMEZONE)
-    form_data = {"nama_teknisi": str(technician.get("full_name") or "TEKNISI"), "keterangan": "BRIEFING"}
-    file_name, file_path, file_unique_id = await save_telegram_file(update, form_data)
-    file_sha256 = await asyncio.to_thread(lambda: hashlib.sha256(Path(file_path).read_bytes()).hexdigest())
-    duplicate = await asyncio.to_thread(postgres_store.briefing_evidence_exists, file_sha256, file_unique_id)
-    metadata = await asyncio.to_thread(extract_ops_image_metadata, file_path)
-    await asyncio.to_thread(build_ops_metadata_summary, metadata, now.strftime("%d/%m/%Y"))
-    deadline = now.replace(hour=BRIEFING_DEADLINE_HOUR, minute=BRIEFING_DEADLINE_MINUTE, second=0, microsecond=0)
-    reasons: list[str] = []
-    if duplicate:
-        reasons.append("file sudah pernah digunakan")
-        metadata["duplicate_evidence_sha256"] = file_sha256
-        metadata["duplicate_evidence_unique_id"] = file_unique_id
-    if not metadata.get("available"):
-        reasons.append("metadata foto asli tidak tersedia")
-    if metadata.get("capture_same_day") is not True:
-        reasons.append("tanggal pengambilan bukan hari H")
-    if metadata.get("editor_detected") or metadata.get("ai_marker_detected"):
-        reasons.append("indikasi editor/AI terdeteksi")
-    if now > deadline:
-        reasons.append("upload melewati batas 08:30 WIB")
-    status = "REJECTED" if reasons else "VALID"
-    try:
-        await asyncio.to_thread(
-            postgres_store.upsert_briefing_attendance,
-            {
-                "briefing_date": now,
-                "technician_id": int(technician["id"]),
-                "submitted_at": now,
-                "evidence_file_name": file_name,
-                "evidence_file_path": file_path,
-                "evidence_unique_id": "" if duplicate else file_unique_id,
-                "evidence_sha256": "" if duplicate else file_sha256,
-                "mime_type": update.message.document.mime_type or "",
-                "metadata": metadata,
-                "validation_status": status,
-                "validation_reason": "; ".join(reasons),
-                "source": "BOT",
-            },
-        )
-    except Exception as exc:
-        context.user_data.clear()
-        logger.exception("Gagal menyimpan evidence briefing", exc_info=exc)
-        await update.message.reply_text("❌ Evidence briefing gagal disimpan. Silakan ulangi /briefing.")
-        return ConversationHandler.END
-    context.user_data.clear()
-    if status == "VALID":
-        await update.message.reply_text("✅ Evidence briefing valid dan berhasil dicatat.")
-    else:
-        await update.message.reply_text("❌ Evidence briefing ditolak:\n- " + "\n- ".join(reasons))
+    from kegiatan_app import kegiatan_command
+    await kegiatan_command(update, context)
     return ConversationHandler.END
 
+async def briefing_evidence_submit(update: Update, context: ContextTypes.DEFAULT_TYPE) -> int:
+    from kegiatan_app import kegiatan_command
+    await kegiatan_command(update, context)
+    return ConversationHandler.END
 
 async def isi(update: Update, context: ContextTypes.DEFAULT_TYPE) -> int:
     if update.message is None:
@@ -14397,12 +14382,11 @@ async def ping(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
 
 async def menu_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     if update.message is not None:
+        from bot_menu import page, role_for
         await log_bot_usage(update, "/menu", bot=context.bot)
-        await update.message.reply_text(
-            build_menu_message(),
-            parse_mode="HTML",
-        )
-
+        role = role_for(update) if update.effective_chat and update.effective_chat.type == 'private' else 'all'
+        text, keyboard = page(role)
+        await update.message.reply_text(text, parse_mode="HTML", reply_markup=keyboard)
 
 async def status_saya(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     if update.message is None or update.effective_user is None:
@@ -14479,6 +14463,17 @@ async def riwayat_saya(update: Update, context: ContextTypes.DEFAULT_TYPE) -> No
         )
 
 
+def build_kpro_operator_chat_ids() -> tuple[str, ...]:
+    ids = list(build_owner_chat_ids())
+    ids.extend(chat_id for chat_id, label in build_work_order_admin_destinations() if label.strip().lower() == "fachry")
+    ids.append(WORK_ORDER_DECKY_CHAT_ID)
+    return tuple(dict.fromkeys(str(value).strip() for value in ids if str(value).strip().isdigit()))
+
+
+def is_kpro_operator_user(update: Update) -> bool:
+    return bool(update.effective_user and str(update.effective_user.id) in build_kpro_operator_chat_ids())
+
+
 def is_owner_user(update: Update) -> bool:
     if update.effective_user is None:
         return False
@@ -14516,76 +14511,78 @@ async def download_wfm_command(update: Update, context: ContextTypes.DEFAULT_TYP
         await update.message.reply_text("⛔ Menu ini khusus owner.")
         return
 
-    if BROWSER_AUTOMATION_LOCK.locked():
+    from bima_hybrid import enabled as hybrid_enabled
+    from bima_update_pause import download_paused
+
+    if download_paused():
+        await update.message.reply_text("Unduhan BIMA dijeda. Aktifkan dengan /bimadownload on.")
+        return
+
+    if WFM_SYNC_LOCK.locked() or BROWSER_AUTOMATION_LOCK.locked() or BIMA_LOGIN_SESSIONS:
         await update.message.reply_text(
             "⏳ Browser sedang dipakai proses lain. Tunggu proses sebelumnya selesai lalu jalankan /downloadwfm lagi."
         )
         return
 
-    date_start, date_end, region_site = parse_wfm_command_args(context.args)
+    date_start, date_end, region_site = parse_wfm_command_args(context.args or [])
+    async with WFM_SYNC_LOCK:
+        await _download_wfm_for_owner(update, context, date_start, date_end, region_site,
+                                      export_only=hybrid_enabled() and bool(date_start or date_end or region_site))
+
+
+async def _download_wfm_for_owner(
+    update, context, date_start: str, date_end: str, region_site: str, *, export_only: bool
+) -> None:
     command_detail = " | ".join(value for value in [date_start, date_end, region_site] if value)
     await log_bot_usage(update, "/downloadwfm", detail=command_detail, bot=context.bot)
-    await update.message.reply_text(
-        "⏳ Sedang memproses download WFM.\n"
-        "Mode debug aktif: browser WFM akan tampil di layar.\n"
-        "Kalau sesi login WFM sudah aktif, file akan langsung saya kirim ke sini."
-    )
+    await update.message.reply_text("⏳ Unduhan WFM berjalan. Bot akan memakai sesi tersimpan jika masih berlaku.")
 
     try:
         dynamic_start, dynamic_end = reporting_wfm_sync_date_range(date_start or WFM_DATE_START)
         effective_start = date_start or dynamic_start
         effective_end = wfm_exclusive_end_date(date_end) if date_end else dynamic_end
         effective_region = region_site or WFM_REGION_SITE
-        active_session_key, active_session = get_active_bima_session_for_update(update)
-        if active_session is not None:
-            batch_dir = get_wfm_download_dir() / datetime.now(LOCAL_TIMEZONE).strftime("%Y%m%d_%H%M%S")
-            file_path = await active_session.download_workorders(
-                date_start=effective_start,
-                date_end=effective_end,
-                region_site=effective_region,
-                download_dir=batch_dir,
-                timeout_ms=WFM_PAGE_TIMEOUT_SECONDS * 1000,
-            )
-            source_label = f"BOT /downloadwfm SESSION {active_session_key}"
-        else:
-            file_path, _ = await run_wfm_download_exclusive(
-                date_start=effective_start,
-                date_end=effective_end,
-                region_site=effective_region,
-                headless=WFM_HEADLESS,
-                fail_if_login_required=True,
-            )
-            source_label = "BOT /downloadwfm"
+        file_path, _ = await run_wfm_download_exclusive(
+            date_start=effective_start,
+            date_end=effective_end,
+            region_site=effective_region,
+            headless=WFM_HEADLESS,
+            fail_if_login_required=True,
+        )
         caption = build_wfm_download_caption(
-            source_label,
+            "BOT /downloadwfm",
             date_start=effective_start,
             date_end=effective_end,
             region_site=effective_region,
         )
-        caption, sync_error = await append_wfm_gsheet_status_to_caption(
-            file_path,
-            caption,
-            date_start=effective_start,
-            date_end=effective_end,
-            region_site=effective_region,
-        )
+        sync_error = None
+        if export_only:
+            caption += "\nEkspor dengan filter khusus. Snapshot laporan tidak berubah."
+        else:
+            caption, sync_error = await append_wfm_gsheet_status_to_caption(
+                file_path,
+                caption,
+                date_start=effective_start,
+                date_end=effective_end,
+                region_site=effective_region,
+            )
         await send_wfm_document(context.bot, str(update.effective_chat.id), file_path, caption)
         if sync_error:
             await update.message.reply_text(
-                "⚠️ File WFM sudah terkirim, tapi sync ke Google Sheet belum berhasil.\n"
+                "⚠️ File WFM sudah terkirim, tetapi pembaruan data belum tuntas.\n"
                 f"Detail: {sync_error[:500]}"
             )
         await log_bot_usage(
             update,
             "/downloadwfm",
-            status="SUCCESS",
+            status="PARTIAL" if sync_error else "SUCCESS",
             detail=file_path.name,
             bot=context.bot,
         )
     except Exception as exc:
         logger.exception("Gagal memproses download WFM via bot", exc_info=exc)
         error_text = str(exc).strip()
-        if "Sesi login WFM belum aktif" in error_text:
+        if "Sesi login WFM belum aktif" in error_text or "Pemulihan otomatis BIMA gagal" in error_text:
             message = (
                 "❌ Sesi login WFM belum aktif atau sudah kedaluwarsa.\n"
                 "Jalankan /bimalogin lewat chat private owner, masukkan OTP dari HCM BOT, "
@@ -14697,6 +14694,107 @@ async def kirim_file_command(update: Update, context: ContextTypes.DEFAULT_TYPE)
 TACTICAL_LOGIN_SESSIONS: dict[str, TacticalLoginSession] = {}
 BIMA_LOGIN_SESSIONS: dict[str, BimaLoginSession] = {}
 KPRO_LOGIN_SESSIONS: dict[str, KproLoginSession] = {}
+
+
+def is_primary_owner_user(update: Update) -> bool:
+    """KPRO relay is deliberately restricted to the one primary owner."""
+    return bool(
+        update.effective_user is not None
+        and str(update.effective_user.id).strip() == get_primary_owner_chat_id()
+    )
+
+
+async def kpro_otp_relay_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    """Arm one short-lived n8n OTP callback session; this never starts KPRO login."""
+    message = update.effective_message
+    if message is None:
+        return
+    if not is_primary_owner_user(update) or not update.effective_chat or update.effective_chat.type != "private":
+        await message.reply_text("⛔ Relay OTP KPRO hanya tersedia di chat pribadi owner utama.")
+        return
+
+    config = load_kpro_otp_relay_config()
+    if not config.enabled or not config.n8n_base_url:
+        await message.reply_text(
+            "⚠️ Relay OTP KPRO belum aktif. Lengkapi konfigurasi relay dan webhook n8n terlebih dahulu."
+        )
+        return
+
+    action = str(context.args[0] if context.args else "status").strip().lower()
+    if action in {"batal", "cancel", "stop"}:
+        context.user_data.pop("kpro_otp_relay_session", None)
+        await message.reply_text("✅ Sesi relay OTP KPRO dibatalkan.")
+        return
+    if action in {"status", "cek"}:
+        session = context.user_data.get("kpro_otp_relay_session")
+        active = bool(session and kpro_otp_relay_session_is_active(session, now=kpro_otp_relay_utc_now()))
+        await message.reply_text(
+            "📡 Relay OTP KPRO: " + ("menunggu forward OTP." if active else "tidak ada sesi aktif.")
+        )
+        return
+    if action not in {"mulai", "start", "arm"} or len(context.args) != 3:
+        await message.reply_text(
+            "Format: /kprootp mulai <session_id_n8n> <resume_url_n8n>\n"
+            "Setelah aktif, forward satu pesan OTP dari @kproverification_newbot ke chat ini.\n"
+            "Batalkan dengan: /kprootp batal"
+        )
+        return
+
+    session_id = validate_kpro_otp_relay_session_id(context.args[1])
+    if session_id is None:
+        await message.reply_text("❌ session_id n8n tidak valid.")
+        return
+    callback_url = validate_kpro_otp_relay_callback_url(
+        context.args[2], n8n_base_url=config.n8n_base_url
+    )
+    if callback_url is None:
+        await message.reply_text("❌ resume_url harus berupa URL Wait n8n HTTPS pada host yang dikonfigurasi.")
+        return
+    context.user_data["kpro_otp_relay_session"] = make_kpro_otp_relay_session(
+        session_id,
+        callback_url,
+        now=kpro_otp_relay_utc_now(),
+        ttl_seconds=config.ttl_seconds,
+    )
+    await message.reply_text(
+        f"✅ Relay OTP KPRO siap selama {config.ttl_seconds // 60} menit.\n"
+        "Forward satu pesan OTP asli dari @kproverification_newbot ke chat ini."
+    )
+
+
+async def kpro_otp_relay_forwarded_message(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    """Accept a forwarded KPRO OTP only for an armed, primary-owner session."""
+    message = update.effective_message
+    if message is None or not is_primary_owner_user(update):
+        return
+    if not update.effective_chat or update.effective_chat.type != "private":
+        return
+
+    config = load_kpro_otp_relay_config()
+    session = context.user_data.get("kpro_otp_relay_session")
+    if not config.enabled or not kpro_otp_relay_session_is_active(session, now=kpro_otp_relay_utc_now()):
+        context.user_data.pop("kpro_otp_relay_session", None)
+        return
+    if forwarded_source_username(message) != config.source_username:
+        return
+
+    otp = extract_kpro_relay_otp(message.text or message.caption or "")
+    if otp is None:
+        await message.reply_text("⚠️ Pesan sumber tidak memuat format OTP KPRO yang dikenali.")
+        raise ApplicationHandlerStop
+
+    try:
+        await asyncio.to_thread(deliver_kpro_relay_otp, config, session, otp)
+    except Exception as exc:
+        logger.warning("Callback relay OTP KPRO gagal: %s", exc)
+        await message.reply_text("⚠️ Callback OTP ke n8n gagal. Sesi tetap aktif; forward ulang OTP yang masih berlaku.")
+        raise ApplicationHandlerStop
+
+    context.user_data.pop("kpro_otp_relay_session", None)
+    await message.reply_text("✅ OTP KPRO diteruskan ke sesi n8n. Kode tidak disimpan di Bot SA.")
+    raise ApplicationHandlerStop
+
+
 def load_session_watchdog_statuses() -> dict[str, str]:
     try:
         if SESSION_WATCHDOG_STATE_FILE.exists():
@@ -15804,7 +15902,7 @@ async def bima_login_command(update: Update, context: ContextTypes.DEFAULT_TYPE)
         await update.message.reply_text("⛔ Menu ini khusus owner.")
         return ConversationHandler.END
 
-    if BROWSER_AUTOMATION_LOCK.locked():
+    if BROWSER_AUTOMATION_LOCK.locked() or WFM_SYNC_LOCK.locked():
         await update.message.reply_text(
             "⏳ Browser sedang dipakai proses lain. Tunggu proses selesai lalu jalankan /bimalogin lagi."
         )
@@ -15901,60 +15999,13 @@ async def bima_otp_input(update: Update, context: ContextTypes.DEFAULT_TYPE) -> 
         return STATE_BIMA_OTP
 
     if result.status == "success":
-        await update.message.reply_text(
-            "✅ Login B.I.M.A/WFM berhasil.\n"
-            "Session sedang disimpan. Download WFM dilanjutkan oleh proses terpisah agar bot tetap hidup."
-        )
-        # Persist the authenticated browser profile before starting the heavy
-        # export. Running the export in a child process isolates Chromium and a
-        # large WFM file from the Telegram bot; an OOM/browser crash can no
-        # longer kill the conversation handler together with the download.
         await cleanup_bima_session(str(session_key))
         context.user_data.pop("bima_session_id", None)
-        try:
-            dynamic_start, dynamic_end = reporting_wfm_sync_date_range(WFM_DATE_START)
-            file_path, _ = await run_wfm_download_exclusive(
-                date_start=dynamic_start,
-                date_end=dynamic_end,
-                region_site=WFM_REGION_SITE,
-                headless=WFM_HEADLESS,
-                fail_if_login_required=True,
-            )
-            caption = build_wfm_download_caption(
-                "B.I.M.A LOGIN OTOMATIS",
-                date_start=dynamic_start,
-                date_end=dynamic_end,
-                region_site=WFM_REGION_SITE,
-            )
-            caption, sync_error = await append_wfm_gsheet_status_to_caption(
-                file_path,
-                caption,
-                date_start=dynamic_start,
-                date_end=dynamic_end,
-                region_site=WFM_REGION_SITE,
-            )
-            await send_wfm_document(context.bot, str(update.effective_chat.id), file_path, caption)
-            if sync_error:
-                await update.message.reply_text(
-                    "⚠️ File WFM sudah terkirim, tapi sync ke Google Sheet belum berhasil.\n"
-                    f"Detail: {sync_error[:500]}"
-                )
-            await update.message.reply_text(
-                "✅ Session B.I.M.A sudah disimpan.\n"
-                "Browser ditutup normal untuk menyimpan cookie dan menghemat memori.\n"
-                "Kamu bisa memakai /downloadwfm lagi tanpa login ulang selama cookie masih berlaku."
-            )
-            await log_bot_usage(update, "/bimalogin", status="SUCCESS", detail="Login dan download WFM selesai, session disimpan", bot=context.bot)
-            return ConversationHandler.END
-        except Exception as exc:
-            logger.exception("Login B.I.M.A berhasil tetapi download WFM gagal", exc_info=exc)
-            message = (
-                "⚠️ Login B.I.M.A berhasil, tapi download WFM belum selesai.\n"
-                "Session sudah disimpan dan browser ditutup normal.\n\n"
-                f"Detail: {str(exc)[:700]}"
-            )
-            await update.message.reply_text(message)
-            return ConversationHandler.END
+        await update.message.reply_text("✅ Sesi BIMA tersimpan.")
+        await log_bot_usage(update, "/bimalogin", status="SUCCESS", detail="Sesi tersimpan", bot=context.bot)
+        # Use the same pause, quota, locks and publication as a manual export.
+        await download_wfm_command(update, context)
+        return ConversationHandler.END
 
     if result.status == "otp_required":
         if result.screenshot_path and result.screenshot_path.exists():
@@ -16002,16 +16053,56 @@ async def bima_status_command(update: Update, context: ContextTypes.DEFAULT_TYPE
         await update.message.reply_text("⛔ Menu ini khusus owner.")
         return
 
+    download = await asyncio.to_thread(bima_download_health)
+    session_state = "Login interaktif sedang berjalan" if BIMA_LOGIN_SESSIONS else (
+        "Profil tersimpan; masa berlaku diverifikasi saat unduh" if (WFM_USER_DATA_DIR / "storage_state.json").is_file()
+        else "File sesi belum tersedia; periksa /bimalogin jika diminta"
+    )
     await update.message.reply_text(
         "📡 STATUS B.I.M.A/WFM\n\n"
-        f"Session login berjalan: {'YA' if BIMA_LOGIN_SESSIONS else 'TIDAK'}\n"
-        f"Folder session: {WFM_USER_DATA_DIR}\n"
-        f"Browser: {WFM_BROWSER}\n"
-        f"Login visible: {'YA' if not WFM_LOGIN_HEADLESS else 'TIDAK'}\n"
-        f"Download visible: {'YA' if not WFM_HEADLESS else 'TIDAK'}\n"
-        f"Login URL: {WFM_LOGIN_URL}\n"
-        f"Workorder URL: {WFM_WORKORDER_URL}"
+        f"Jadwal unduhan: {download['schedule']}\n"
+        f"Unduhan terakhir: {download['download_at']}\n"
+        f"Snapshot laporan: {download['published_at']}\n"
+        f"Data terakhir dipublikasikan: {download['projected_at']}\n"
+        f"Proses: {'Sedang berjalan' if WFM_SYNC_LOCK.locked() else download['status']}\n"
+        f"Sesi: {session_state}"
     )
+
+
+def bima_download_health() -> dict[str, str]:
+    from bima_update_pause import download_paused
+    from bima_hybrid_store import health
+
+    def stamp(value):
+        return value.astimezone(LOCAL_TIMEZONE).strftime("%d/%m/%Y %H:%M WIB") if value else "Belum tersedia"
+
+    schedule = "Tidak tersedia"
+    if WFM_AUTO_DOWNLOAD_ENABLED and build_wfm_target_chat_ids():
+        schedule = "OFF · dijeda" if download_paused() else "ON"
+    info = {"schedule": schedule, "download_at": "Belum tersedia", "published_at": "Belum tersedia",
+            "projected_at": "Belum tersedia", "status": "Belum tersedia"}
+    if postgres_store is None or not postgres_store.is_read_enabled():
+        return info
+    try:
+        latest = postgres_store.get_latest_success_integration_run("WFM") or {}
+        cycles = postgres_store.fetch_integration_runs(integration="BIMA_AUTO_CYCLE", limit=1)
+        cycle = cycles[0] if cycles else {}
+        state = health(postgres_store)
+        stats = state.get("stats") or {}
+        info.update(download_at=stamp(latest.get("run_time")),
+                    published_at=("Menunggu publikasi" if state.get("projection_pending") else stamp(
+                        state.get("download_at") if state.get("enabled") else latest.get("run_time")
+                    )),
+                    projected_at=stamp(state.get("last_projection_at")),
+                    status={"RUNNING": "Sedang berjalan", "ERROR": "Gagal", "LOGIN_REQUIRED": "Login diperlukan",
+                            "SUCCESS": "Berhasil", "SKIPPED": "Dilewati"}.get(cycle.get("status"), "Belum tersedia"))
+        if stats.get("rejected_download_run_id") == latest.get("id") and latest:
+            info["status"] = f"Snapshot unduhan dikarantina ({stats.get('download_identity_conflicts', 0)} konflik identitas)"
+        elif state.get("projection_pending"):
+            info["status"] = "Validasi/publikasi sedang berjalan"
+    except Exception:
+        logger.warning("Status unduhan BIMA tidak dapat dibaca", exc_info=True)
+    return info
 
 
 async def bima_close_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
@@ -19389,6 +19480,7 @@ async def _send_wfm_auto_download_unlocked(context: ContextTypes.DEFAULT_TYPE) -
             region_site=WFM_REGION_SITE,
             headless=WFM_HEADLESS,
             fail_if_login_required=True,
+            browser_wait_seconds=300,
         )
         source_label = "AUTO WFM SCHEDULER"
 
@@ -19459,7 +19551,11 @@ async def _send_wfm_auto_download_unlocked(context: ContextTypes.DEFAULT_TYPE) -
             bot=context.bot,
         )
     except Exception as exc:
+        from bima_auto_login import SESSION_EXPIRED
+
         cycle_detail = str(exc)[:500]
+        if SESSION_EXPIRED in cycle_detail or "Pemulihan otomatis BIMA gagal" in cycle_detail:
+            bima_status = "LOGIN_REQUIRED"
         logger.exception("Gagal menjalankan auto download WFM", exc_info=exc)
         await log_bot_usage(
             None,
@@ -19487,15 +19583,86 @@ async def _send_wfm_auto_download_unlocked(context: ContextTypes.DEFAULT_TYPE) -
                 logger.exception("Gagal meneruskan siklus %s dari BIMA ke KPRO", cycle_id)
 
 
-async def send_wfm_auto_download(context: ContextTypes.DEFAULT_TYPE) -> None:
-    if WFM_SYNC_LOCK.locked():
-        logger.warning("Auto BIMA dilewati karena sinkronisasi sebelumnya masih berjalan")
+def bima_auto_download_slots() -> tuple[tuple[int, int], ...]:
+    """Explicit hourly BIMA schedule, Jakarta time."""
+    return tuple((hour, 0) for hour in range(9, 24))
+
+
+def bima_scheduled_account(hour: int) -> str:
+    if 9 <= hour <= 13:
+        return "1"
+    if 14 <= hour <= 18:
+        return "2"
+    if 19 <= hour <= 23:
+        return "1" if hour % 2 else "2"
+    raise ValueError("Tidak ada slot BIMA untuk jam ini")
+
+
+def original_kpro_chain_slots() -> tuple[tuple[int, int], ...]:
+    """Preserve KPRO's original cadence independently of BIMA exports."""
+    return tuple((hour, 0) for hour in (0, 2, 4, 6)) + tuple(
+        (hour, minute) for hour in range(7, 24) for minute in (0, 15, 30, 45)
+    )
+
+
+async def send_kpro_without_bima_export(context: ContextTypes.DEFAULT_TYPE) -> None:
+    if WFM_SYNC_LOCK.locked() or KPRO_N8N_JOB_LOCK.locked():
+        logger.info("Siklus KPRO sebelumnya masih berjalan; slot dilewati")
         return
+    await send_kpro_auto_update(context, sync_cycle_id=build_bima_kpro_sync_cycle_id(), upstream_bima_status="NOT_SCHEDULED")
+
+
+async def send_wfm_auto_download(context: ContextTypes.DEFAULT_TYPE) -> None:
+    from bima_update_pause import skip_automatic_bima
+    if await skip_automatic_bima(context, __import__('sys').modules[__name__]):
+        return
+    if WFM_SYNC_LOCK.locked() or KPRO_N8N_JOB_LOCK.locked():
+        logger.warning("Auto BIMA dilewati karena siklus BIMA/KPRO sebelumnya masih berjalan")
+        return
+    slot = getattr(getattr(context, "job", None), "data", None)
+    if slot and slot.get("bima_account"):
+        from bima_accounts import profile, require_export_available
+        chosen = profile(slot["bima_account"], BIMA_ACCOUNT_BASE)
+        try:
+            require_export_available(chosen["WFM_USERNAME"])
+        except RuntimeError as exc:
+            if not str(exc).startswith("BIMA_EXPORT_QUOTA:"):
+                raise
+            logger.info("Slot BIMA dilewati: kuota akun %s habis", slot["bima_account"])
+            if BIMA_KPRO_AUTO_CHAIN_ENABLED and KPRO_AUTO_UPDATE_ENABLED:
+                await send_kpro_without_bima_export(context)
+            return
     async with WFM_SYNC_LOCK:
+        # Account follows the registered slot, not a delayed execution timestamp.
+        slot = getattr(getattr(context, "job", None), "data", None)
+        if slot and slot.get("bima_account"):
+            try:
+                await asyncio.wait_for(BROWSER_AUTOMATION_LOCK.acquire(), timeout=300)
+            except asyncio.TimeoutError:
+                logger.warning("Slot BIMA dilewati: browser masih sibuk")
+                return
+            try:
+                if BIMA_LOGIN_SESSIONS:
+                    logger.info("Slot BIMA dilewati: login interaktif masih aktif")
+                    return
+                from bima_accounts import profile, apply, atomic_json, STATE
+                chosen = profile(slot["bima_account"], BIMA_ACCOUNT_BASE)
+                if not chosen["WFM_USERNAME"] or not chosen["WFM_PASSWORD"]:
+                    logger.error("Akun BIMA slot %s belum dikonfigurasi", slot["bima_account"])
+                    return
+                atomic_json(STATE, {"account": chosen["number"], "actor": "BIMA_SCHEDULER",
+                                    "at": datetime.now(LOCAL_TIMEZONE).isoformat()})
+                apply(globals(), chosen)
+                logger.info("Slot BIMA memakai akun %s", chosen["number"])
+            finally:
+                BROWSER_AUTOMATION_LOCK.release()
         await _send_wfm_auto_download_unlocked(context)
 
 
 async def keep_wfm_session_alive(context: ContextTypes.DEFAULT_TYPE) -> None:
+    from bima_hybrid import enabled as hybrid_enabled, inject_primary
+    if hybrid_enabled() and inject_primary():
+        return
     if WFM_SYNC_LOCK.locked() or BIMA_LOGIN_SESSIONS:
         return
     async with WFM_SYNC_LOCK:
@@ -19507,10 +19674,12 @@ async def keep_wfm_session_alive(context: ContextTypes.DEFAULT_TYPE) -> None:
 
 
 async def process_manual_wfm_sync_jobs(context: ContextTypes.DEFAULT_TYPE) -> None:
+    from bima_hybrid import enabled as hybrid_enabled, inject_primary
+
+    use_inject = hybrid_enabled() and inject_primary()
     if (
         WFM_SYNC_LOCK.locked()
-        or BROWSER_AUTOMATION_LOCK.locked()
-        or BIMA_LOGIN_SESSIONS
+        or (not use_inject and (BROWSER_AUTOMATION_LOCK.locked() or BIMA_LOGIN_SESSIONS))
         or postgres_store is None
         or not postgres_store.is_write_enabled()
     ):
@@ -19526,28 +19695,37 @@ async def process_manual_wfm_sync_jobs(context: ContextTypes.DEFAULT_TYPE) -> No
         try:
             payload = job.get("payload") if isinstance(job.get("payload"), dict) else {}
             dynamic_start, dynamic_end = reporting_wfm_sync_date_range(str(payload.get("date_start") or WFM_DATE_START))
-            file_path, _ = await run_wfm_download_exclusive(
-                date_start=dynamic_start,
-                date_end=dynamic_end,
-                region_site=WFM_REGION_SITE,
-                headless=WFM_HEADLESS,
-                fail_if_login_required=True,
-            )
-            caption = build_wfm_download_caption(
-                "MANUAL WEB WFM",
-                date_start=dynamic_start,
-                date_end=dynamic_end,
-                region_site=WFM_REGION_SITE,
-            )
-            _, sync_error = await append_wfm_gsheet_status_to_caption(
-                file_path,
-                caption,
-                date_start=dynamic_start,
-                date_end=dynamic_end,
-                region_site=WFM_REGION_SITE,
-            )
-            if sync_error:
-                raise RuntimeError(sync_error)
+            if use_inject:
+                from bima_hybrid_store import run_sync
+                result = await asyncio.to_thread(run_sync, postgres_store, force=True)
+                if not result.get('enabled') or result.get('skipped'):
+                    raise RuntimeError('Sinkronisasi inject masih berjalan; coba kembali setelah selesai.')
+                if result.get("inject_error") not in (None, "INJECT_ROWS_QUARANTINED"):
+                    raise RuntimeError("Inject belum siap. Snapshot valid terakhir dipertahankan.")
+                file_path = Path('BIMA-INJECT')
+            else:
+                file_path, _ = await run_wfm_download_exclusive(
+                    date_start=dynamic_start,
+                    date_end=dynamic_end,
+                    region_site=WFM_REGION_SITE,
+                    headless=WFM_HEADLESS,
+                    fail_if_login_required=True,
+                )
+                caption = build_wfm_download_caption(
+                    "MANUAL WEB WFM",
+                    date_start=dynamic_start,
+                    date_end=dynamic_end,
+                    region_site=WFM_REGION_SITE,
+                )
+                _, sync_error = await append_wfm_gsheet_status_to_caption(
+                    file_path,
+                    caption,
+                    date_start=dynamic_start,
+                    date_end=dynamic_end,
+                    region_site=WFM_REGION_SITE,
+                )
+                if sync_error:
+                    raise RuntimeError(sync_error)
             if payload.get("followup_kpro"):
                 await asyncio.to_thread(
                     postgres_store.enqueue_integration_job,
@@ -19582,6 +19760,7 @@ async def process_manual_wfm_sync_jobs(context: ContextTypes.DEFAULT_TYPE) -> No
                 "bot-wfm-manual",
                 str(exc),
                 retry_delay_seconds=120,
+                retryable=use_inject,  # Never repeat an export after an ambiguous failure.
             )
 
 
@@ -19724,7 +19903,7 @@ def build_ffg_los_alert_caption(detail: dict[str, Any], event_type: str) -> str:
         explanation = "LOS masih terdeteksi. Mohon tindak lanjut preventive dan pengecekan lapangan."
     else:
         title = "🚨 ALERT LOS FFG"
-        explanation = "LOS terkonfirmasi pada 2 pengukuran berturut-turut. Mohon tindak lanjut preventive."
+        explanation = "LOS terdeteksi pada pengukuran terbaru. Mohon segera lakukan verifikasi dan tindak lanjut lapangan."
 
     measured_at = detail.get("measured_at")
     if isinstance(measured_at, datetime):
@@ -19814,7 +19993,10 @@ async def process_ffg_los_alert_jobs(context: ContextTypes.DEFAULT_TYPE) -> None
     try:
         payload = job.get("payload") if isinstance(job.get("payload"), dict) else {}
         service_number = str(payload.get("service_number") or "")
-        detail = await asyncio.to_thread(postgres_store.fetch_ffg_los_alert_detail, service_number)
+        detail = await asyncio.to_thread(
+            postgres_store.fetch_ffg_los_alert_detail, service_number,
+            int(payload.get("measurement_id") or 0) or None,
+        )
         if not detail:
             raise RuntimeError(f"Detail FFG {service_number} tidak ditemukan")
         keyboard = None
@@ -19857,12 +20039,115 @@ async def process_ffg_los_alert_jobs(context: ContextTypes.DEFAULT_TYPE) -> None
         )
 
 
+BIMA_HYBRID_JOB_LOCK = asyncio.Lock()
+
+
+async def process_bima_hybrid_job(context):
+    from bima_hybrid import enabled
+    if not enabled() or BIMA_HYBRID_JOB_LOCK.locked() or postgres_store is None:
+        return
+    async with BIMA_HYBRID_JOB_LOCK:
+        try:
+            from bima_hybrid_store import run_sync
+            result = await asyncio.wait_for(asyncio.to_thread(run_sync, postgres_store), timeout=480)
+            logger.info("BIMA hybrid sync enabled=%s changed=%s",result.get('enabled'),result.get('changed',0))
+        except Exception as exc:
+            logger.warning("BIMA hybrid sync failed (%s); snapshot terakhir dipertahankan",type(exc).__name__)
+
+
+KPRO_N8N_JOB_LOCK = asyncio.Lock()
+
+
+async def check_kpro_n8n_session_job(context: ContextTypes.DEFAULT_TYPE) -> None:
+    from kpro_n8n_sync import (check_session, session_needs_login,
+                               notify_session_expired, clear_session_alert)
+    if KPRO_N8N_JOB_LOCK.locked():
+        return
+    async with KPRO_N8N_JOB_LOCK:
+        try:
+            status = await check_session()
+            if session_needs_login(status):
+                await notify_session_expired(context.bot, build_kpro_operator_chat_ids())
+            elif status.get("live_verified") is True:
+                await clear_session_alert()
+        except Exception:
+            logger.warning("Pemeriksaan sesi KPRO n8n gagal; tidak dianggap sesi expired", exc_info=True)
+
+
+async def process_kpro_n8n_jobs(context: ContextTypes.DEFAULT_TYPE) -> None:
+    from kpro_n8n_sync import (enabled as n8n_enabled, sync_snapshot, KproSessionExpired,
+                               notify_session_expired, clear_session_alert)
+
+    if (not n8n_enabled() or KPRO_N8N_JOB_LOCK.locked()
+            or postgres_store is None or not postgres_store.is_write_enabled()):
+        return
+    async with KPRO_N8N_JOB_LOCK:
+        from kpro_queue_guard import expire_abandoned_jobs
+        expired = await asyncio.to_thread(expire_abandoned_jobs, postgres_store, KPRO_REMOTE_WORKER_JOB_TYPE)
+        if expired:
+            logger.warning("KPRO n8n: %s antrean lama ditutup tanpa retry", expired)
+        worker = "bot-kpro-n8n"
+        job = await asyncio.to_thread(postgres_store.claim_integration_job, worker,
+                                     job_types=[KPRO_REMOTE_WORKER_JOB_TYPE])
+        if not job:
+            return
+        payload = job.get("payload") or {}
+        cycle_id = str(payload.get("sync_cycle_id") or "")
+        upstream = str(payload.get("upstream_bima_status") or "")
+        start, end = reporting_sync_date_range(str(payload.get("date_start") or KPRO_DEFAULT_DATE_START))
+        try:
+            result = await asyncio.wait_for(
+                sync_snapshot(start, end, load_values=load_wfm_xlsx_values,
+                    persist=persist_integration_values_to_db, cycle_id=cycle_id, upstream_status=upstream),
+                timeout=25 * 60)
+            await asyncio.to_thread(postgres_store.complete_integration_job, int(job["id"]), worker,
+                                    {**result, "status": "SUCCESS"})
+            await clear_session_alert()
+            logger.info("KPRO n8n snapshot tersimpan cycle=%s run_id=%s rows=%s upstream=%s",
+                        cycle_id, result.get("run_id"), result.get("rows_written"), upstream)
+        except Exception as exc:
+            logger.exception("KPRO n8n gagal cycle=%s; tidak ada login atau retry otomatis", cycle_id)
+            await asyncio.to_thread(postgres_store.fail_integration_job, int(job["id"]), worker,
+                                    str(exc)[:500], retryable=False)
+            await asyncio.to_thread(persist_integration_values_to_db, integration="KPRO",
+                command="KPRO_ENDSTATE", status="ERROR", source="kpro_download",
+                filters={"sync_cycle_id": cycle_id, "upstream_bima_status": upstream},
+                detail=("KPRO n8n gagal; snapshot lama dipertahankan: " + str(exc)[:400]))
+            if isinstance(exc, KproSessionExpired):
+                try:
+                    await notify_session_expired(context.bot, build_kpro_operator_chat_ids())
+                except Exception:
+                    logger.warning("Notifikasi sesi KPRO ke owner gagal", exc_info=True)
+        finally:
+            try:
+                from report_snapshot_cache import queue_report_prewarm
+                await asyncio.to_thread(queue_report_prewarm)
+            except Exception:
+                logger.warning("Persiapan cache laporan setelah siklus gagal", exc_info=True)
+
+
 async def send_kpro_auto_update(
     context: ContextTypes.DEFAULT_TYPE,
     *,
     sync_cycle_id: str = "",
     upstream_bima_status: str = "",
 ) -> None:
+    from kpro_n8n_sync import enabled as n8n_enabled
+
+    if n8n_enabled():
+        dynamic_start, dynamic_end = reporting_sync_date_range(KPRO_DEFAULT_DATE_START)
+        if postgres_store is None or not postgres_store.is_write_enabled():
+            logger.error("KPRO n8n tidak dijalankan: PostgreSQL tidak aktif")
+            return
+        await asyncio.to_thread(postgres_store.enqueue_integration_job, {
+            "job_type": KPRO_REMOTE_WORKER_JOB_TYPE, "priority": 10,
+            "dedupe_key": "KPRO_ENDSTATE_AUTO", "requested_by": "AUTO_KPRO_N8N",
+            "max_attempts": 1, "payload": {"source": "AUTO_KPRO_N8N",
+                "sync_cycle_id": sync_cycle_id, "upstream_bima_status": upstream_bima_status,
+                "date_start": dynamic_start, "date_end": dynamic_end}})
+        await process_kpro_n8n_jobs(context)
+        return
+
     target_chat_ids = build_kpro_target_chat_ids()
     if KPRO_REMOTE_WORKER_ENABLED:
         if postgres_store is None or not postgres_store.is_write_enabled():
@@ -20084,11 +20369,41 @@ async def send_tactical_auto_summary_all(context: ContextTypes.DEFAULT_TYPE) -> 
 
 
 async def tactical_attendance_sync_job(context: ContextTypes.DEFAULT_TYPE) -> None:
+    now = datetime.now(LOCAL_TIMEZONE)
+    if not (dt_time(4, 0) <= now.time().replace(tzinfo=None) <= dt_time(14, 0)):
+        return
     if BROWSER_AUTOMATION_LOCK.locked() or BIMA_LOGIN_SESSIONS:
-        logger.info("Tactical attendance sync dilewati karena browser sedang dipakai")
+        if context.job_queue and not context.bot_data.get('tactical_sync_deferred'):
+            context.bot_data['tactical_sync_deferred'] = True
+            context.job_queue.run_once(tactical_attendance_deferred_job, when=60, name='tactical_attendance_deferred')
+        logger.info("Tactical attendance sync ditunda karena browser sedang dipakai")
         return
     try:
         async with BROWSER_AUTOMATION_LOCK:
+            if parse_env_bool('TACTICAL_AUTO_LOGIN_ENABLED', False):
+                if not TACTICAL_USERNAME or not TACTICAL_PASSWORD or not parse_env_bool('OTP_RELAY_ENABLED', False):
+                    logger.warning('Prasyarat akun/relay Tactical belum lengkap; login otomatis tidak dijalankan.')
+                    return
+                ready = await check_tactical_session_state()
+                if ready['status'] not in ('success', 'needs_login'):
+                    logger.warning('Status sesi Tactical belum pasti; tidak mencoba login.')
+                    return
+                if ready['status'] == 'needs_login':
+                    login = TacticalLoginSession(
+                        login_url=TACTICAL_LOGIN_URL, otp_url=TACTICAL_OTP_URL,
+                        username=TACTICAL_USERNAME, password=TACTICAL_PASSWORD,
+                        storage_state_path=TACTICAL_STORAGE_STATE_PATH,
+                        screenshot_dir=TACTICAL_SCREENSHOT_DIR,
+                        browser_name=TACTICAL_BROWSER, headless=True,
+                        timeout_ms=TACTICAL_PAGE_TIMEOUT_SECONDS * 1000,
+                    )
+                    ok, detail = await recover_tactical_login(login, datetime.now(LOCAL_TIMEZONE).date())
+                    if not ok:
+                        if OWNER_CHAT_ID and not context.bot_data.get('tactical_failure_notified'):
+                            await context.bot.send_message(chat_id=OWNER_CHAT_ID, text=f'⚠️ Tactical: {detail}')
+                            context.bot_data['tactical_failure_notified'] = True
+                        return
+                    context.bot_data.pop('tactical_failure_notified', None)
             imported, message = await sync_tactical_attendance_rows(
                 datetime.now(LOCAL_TIMEZONE).date()
             )
@@ -20098,6 +20413,14 @@ async def tactical_attendance_sync_job(context: ContextTypes.DEFAULT_TYPE) -> No
             logger.warning("Tactical attendance sync dilewati/gagal: %s", message)
     except Exception:
         logger.exception("Tactical attendance sync gagal")
+        if OWNER_CHAT_ID and not context.bot_data.get('tactical_failure_notified'):
+            await context.bot.send_message(chat_id=OWNER_CHAT_ID, text='⚠️ Sinkronisasi Tactical gagal. Periksa runtime browser/OCR dan relay; data kehadiran belum dapat dipastikan.')
+            context.bot_data['tactical_failure_notified'] = True
+
+
+async def tactical_attendance_deferred_job(context: ContextTypes.DEFAULT_TYPE) -> None:
+    context.bot_data.pop('tactical_sync_deferred', None)
+    await tactical_attendance_sync_job(context)
 
 
 async def tactical_master_sync_job(context: ContextTypes.DEFAULT_TYPE) -> None:
@@ -20282,11 +20605,18 @@ async def test_laporan_akhir(update: Update, context: ContextTypes.DEFAULT_TYPE)
         )
 
 
+def dedicated_work_order_group(order: dict[str, Any]) -> str:
+    sto = normalize_text(str(order.get("sto2") or order.get("workzone") or order.get("sto") or "")).upper()
+    return "-1003910570674" if sto in {"KKP", "PPS"} else ""
+
+
 def route_work_order_topic(order: dict[str, Any]) -> tuple[int | None, str]:
     sto = normalize_text(str(order.get("sto2") or order.get("workzone") or "")).upper()
     area = normalize_text(str(order.get("area") or "")).upper()
     if sto == "KRI" and ("SAMBA" in area or "MANGGU" in area):
         return WORK_ORDER_TOPIC_SAMBA_MANGGU, "WO SAMBA MANGGU"
+    if sto == "KRI":
+        return WORK_ORDER_TOPIC_KERENG_PANGI, "WO KRI / KERENG PANGI"
     if sto == "KKN":
         return WORK_ORDER_TOPIC_KKN, "WO KURUN"
     if sto in {"KRI", "KSO"}:
@@ -20452,6 +20782,7 @@ def build_incomplete_order_message(
         "",
         f"<b>AO</b>       : <code>{escape(canonical_ao)}</code>",
         f"<b>WONUM</b>    : <code>{escape(_work_order_value(order, 'wonum'))}</code>",
+        f"<b>Date Created</b> : {escape(_work_order_value(order, 'order_date_display'))}",
         f"<b>Status</b>   : {escape(_work_order_value(order, 'kpro_status', 'STARTWORK'))}",
         f"<b>Service Area</b> : {escape(_work_order_value(order, 'service_area'))}",
         f"<b>STO</b>          : {escape(_work_order_value(order, 'sto2', _work_order_value(order, 'workzone')))}",
@@ -20466,60 +20797,42 @@ def build_incomplete_order_message(
 
 
 def build_full_work_order_lines(order: dict[str, Any], canonical_ao: str = "") -> list[str]:
+    """Render all order facts in one compact Telegram monotype block."""
     ao = canonical_ao or _work_order_value(order, "order_code", _work_order_value(order, "sc_order"))
-    lines = [
-        "📋 <b>IDENTITAS ORDER</b>",
-        _work_order_monotype_block(
-            [
-                ("WONUM", _work_order_value(order, "wonum")),
-                ("SC / AO", ao),
-                ("OSS Order ID", _work_order_value(order, "oss_order_id")),
-                ("Service No", _work_order_value(order, "service_no_display")),
-                ("Homepass ID", _work_order_value(order, "homepass_id")),
-            ]
-        ),
-        "",
-        "📍 <b>LOKASI PEKERJAAN</b>",
-        _work_order_monotype_block(
-            [
-                ("Service Area", _work_order_value(order, "service_area")),
-                ("Workzone / STO", _work_order_value(order, "workzone", _work_order_value(order, "sto2"))),
-                ("Area", _work_order_value(order, "area")),
-                ("Sector", _work_order_value(order, "sector")),
-                ("ODP", _work_order_value(order, "odp")),
-                ("Koordinat", _work_order_value(order, "coordinates")),
-            ]
-        ),
+    rows = [
+        ("📋 IDENTITAS ORDER", ""),
+        ("WONUM", _work_order_value(order, "wonum")),
+        ("SC Order", ao),
+        ("OSS Order ID", _work_order_value(order, "oss_order_id")),
+        ("Service No", _work_order_value(order, "service_no_display")),
+        ("Homepass ID", _work_order_value(order, "homepass_id")),
+        ("", ""),
+        ("📍 LOKASI PEKERJAAN", ""),
+        ("Service Area", _work_order_value(order, "service_area")),
+        ("Workzone / STO", _work_order_value(order, "workzone", _work_order_value(order, "sto2"))),
+        ("Area", _work_order_value(order, "area")),
+        ("Sector", _work_order_value(order, "sector")),
+        ("ODP", _work_order_value(order, "odp")),
+        ("Koordinat", _work_order_value(order, "coordinates")),
+        ("", ""),
+        ("👤 DATA PELANGGAN", ""),
+        ("Nama", _work_order_value(order, "customer_name")),
+        ("Kontak", _work_order_value(order, "contact_phone")),
+        ("Alamat", _work_order_value(order, "customer_address")),
+        ("", ""),
+        ("📦 DETAIL PEKERJAAN", ""),
+        ("Order Date", _work_order_value(order, "order_date_display")),
+        ("Booking Date", _work_order_value(order, "booking_date_display")),
+        ("Status", _work_order_value(order, "kpro_status", "STARTWORK")),
+        ("CRM Type", _work_order_value(order, "crm_type")),
+        ("Product", _work_order_value(order, "product")),
+        ("Paket", _work_order_value(order, "package_name")),
+        ("Description", _work_order_value(order, "description")),
+        ("Aktivitas", _work_order_value(order, "activity")),
     ]
+    lines = ["📋 <b>DETAIL ORDER</b>", _work_order_monotype_block(rows, width=16)]
     if order.get("maps_url"):
-        lines.append(f'<b>Google Maps</b>      : <a href="{escape(str(order["maps_url"]))}">Buka lokasi</a>')
-    lines.extend(
-        [
-            "",
-            "👤 <b>DATA PELANGGAN</b>",
-            _work_order_monotype_block(
-                [
-                    ("Nama", _work_order_value(order, "customer_name")),
-                    ("Kontak", _work_order_value(order, "contact_phone")),
-                    ("Alamat", _work_order_value(order, "customer_address")),
-                ]
-            ),
-            "",
-            "📦 <b>DETAIL PEKERJAAN</b>",
-            _work_order_monotype_block(
-                [
-                    ("Order Date", _work_order_value(order, "order_date_display")),
-                    ("Booking Date", _work_order_value(order, "booking_date_display")),
-                    ("Status", _work_order_value(order, "kpro_status", "STARTWORK")),
-                    ("CRM Type", _work_order_value(order, "crm_type")),
-                    ("Product", _work_order_value(order, "product")),
-                    ("Paket", _work_order_value(order, "package_name")),
-                    ("Description", _work_order_value(order, "description")),
-                    ("Aktivitas", _work_order_value(order, "activity")),
-                ]
-            ),
-        ]
-    )
+        lines.append(f'🗺️ <a href="{escape(str(order["maps_url"]))}">Buka lokasi di Google Maps</a>')
     return lines
 
 
@@ -20557,6 +20870,8 @@ def build_new_order_admin_message(
             lines.append(
                 f"Partner  : @{escape(partner_username)}" if partner_username else "Partner  : -"
             )
+        from assignment_message import assignment_instruction_lines
+        lines.extend(assignment_instruction_lines(notification))
     else:
         lines.extend(["", "Klik <b>Assign Teknisi</b> untuk meneruskan order."])
     return "\n".join(lines)
@@ -20565,46 +20880,32 @@ def build_new_order_admin_message(
 def build_bot_assignment_message(assignment: dict[str, Any]) -> str:
     username = str(assignment.get("main_technician_username") or "").strip().lstrip("@")
     partner_username = str(assignment.get("partner_technician_username") or "").strip().lstrip("@")
-    technician_rows = [
-        ("Nama", str(assignment.get("main_technician_name") or "-")),
-        ("NIK", str(assignment.get("main_technician_nik") or "-")),
-    ]
-    if assignment.get("partner_technician_name"):
-        technician_rows.extend(
-            [
-                ("Partner", str(assignment.get("partner_technician_name") or "-")),
-                ("NIK Partner", str(assignment.get("partner_technician_nik") or "-")),
-            ]
-        )
     lines = [
         "🆕 <b>WO BARU DITUGASKAN</b>",
         "",
         "👷 <b>TEKNISI</b>",
-        _work_order_monotype_block(technician_rows, width=11),
-        f"Telegram : @{escape(username)}" if username else "Telegram : -",
-        "",
-        *build_full_work_order_lines(assignment),
+        f"Nama: {escape(str(assignment.get('main_technician_name') or '-'))}",
+        f"NIK: {escape(str(assignment.get('main_technician_nik') or '-'))}",
+        f"Telegram: @{escape(username)}" if username else "Telegram: -",
     ]
     if assignment.get("partner_technician_name"):
-        lines.insert(
-            5,
-            f"Partner  : @{escape(partner_username)}" if partner_username else "Partner  : -",
-        )
-    lines.extend(["", "Silakan terima pekerjaan dan perbarui progres melalui tombol di bawah."])
+        lines.extend([
+            f"Partner: {escape(str(assignment.get('partner_technician_name') or '-'))}",
+            f"Telegram partner: @{escape(partner_username)}" if partner_username else "Telegram partner: -",
+        ])
+    from assignment_message import assignment_instruction_lines
+    lines.extend(assignment_instruction_lines(assignment))
+    lines.extend(["", *build_full_work_order_lines(assignment), "", "WO otomatis diterima saat ditugaskan. Perbarui kondisi melalui tombol di bawah."])
     return "\n".join(lines)
 
 
 def build_bot_assignment_keyboard(assignment_id: int) -> InlineKeyboardMarkup:
     return InlineKeyboardMarkup(
         [
-            [InlineKeyboardButton("✅ Terima", callback_data=f"wo:update:{assignment_id}:ACCEPTED"),
-             InlineKeyboardButton("❌ Tolak", callback_data=f"wo:update:{assignment_id}:REJECTED")],
-            [InlineKeyboardButton("🏍️ OTW", callback_data=f"wo:update:{assignment_id}:OTW"),
-             InlineKeyboardButton("📍 Tiba", callback_data=f"wo:update:{assignment_id}:ON_SITE")],
-            [InlineKeyboardButton("✅ DONE AHR", callback_data=f"wo:update:{assignment_id}:AHR_DONE"),
-             InlineKeyboardButton("⚠️ Kendala", callback_data=f"wo:update:{assignment_id}:BLOCKED")],
-            [InlineKeyboardButton("Antrian", callback_data=f"wo:update:{assignment_id}:QUEUE"),
-             InlineKeyboardButton("PS", callback_data=f"wo:update:{assignment_id}:PS")],
+            [InlineKeyboardButton("🔄 Reassign", callback_data=f"wo:reassign:{assignment_id}")],
+            [InlineKeyboardButton("📝 Progress", callback_data=f"wo:update:{assignment_id}:PROGRESS")],
+            [InlineKeyboardButton("⚠️ Kendala", callback_data=f"wo:update:{assignment_id}:BLOCKED"),
+             InlineKeyboardButton("✅ DONE AHR", callback_data=f"wo:update:{assignment_id}:AHR_DONE")],
         ]
     )
 
@@ -20618,7 +20919,7 @@ async def update_new_order_admin_messages(bot: Any, notification_id: int) -> Non
         return
     message = build_new_order_admin_message(notification, order)
     keyboard = (
-        None
+        build_bot_assignment_keyboard(int(notification["assignment_id"]))
         if notification.get("assignment_id")
         else build_new_order_admin_keyboard(notification_id, int(notification["work_order_id"]))
     )
@@ -20731,7 +21032,8 @@ async def promote_owner_warning_to_complete_order(
     if not existing:
         return
     message = build_new_order_admin_message(notification, order)
-    keyboard = build_new_order_admin_keyboard(notification_id, int(notification["work_order_id"]))
+    keyboard = (build_bot_assignment_keyboard(int(notification["assignment_id"]))
+        if notification.get("assignment_id") else build_new_order_admin_keyboard(notification_id, int(notification["work_order_id"])))
     try:
         await context.bot.edit_message_text(
             chat_id=owner_chat_id,
@@ -20771,8 +21073,6 @@ async def send_assigned_order_to_group(
     settings = await asyncio.to_thread(postgres_store.get_work_order_notification_settings)
     if not bool(settings.get("group_enabled")):
         return False, "Pengiriman grup dinonaktifkan"
-    if not WORK_ORDER_NEW_GROUP_CHAT_ID:
-        return False, "Chat ID grup belum diatur"
     notification = await asyncio.to_thread(
         postgres_store.get_work_order_new_notification, int(notification_id)
     )
@@ -20783,14 +21083,15 @@ async def send_assigned_order_to_group(
     )
     if not order:
         return False, "Detail work order tidak ditemukan"
-    completeness = evaluate_work_order_dispatch_completeness(notification, order)
-    if not completeness["complete"]:
-        return False, "Data belum lengkap: " + ", ".join(completeness["missing_fields"])
     thread_id, topic_label = route_work_order_topic(order)
-    if thread_id is None:
+    group_chat_id = dedicated_work_order_group(order) or WORK_ORDER_NEW_GROUP_CHAT_ID
+    if dedicated_work_order_group(order):
+        thread_id, topic_label = None, "WO KKP & PPS"
+    if not group_chat_id or (thread_id is None and not dedicated_work_order_group(order)):
         return False, "Routing topik STO/Area belum tersedia"
 
     message = build_new_order_admin_message(notification, order)
+    reassign_markup = build_bot_assignment_keyboard(int(notification["assignment_id"])) if notification.get("assignment_id") else None
     deliveries = await asyncio.to_thread(
         postgres_store.fetch_work_order_notification_deliveries, int(notification_id)
     )
@@ -20798,8 +21099,8 @@ async def send_assigned_order_to_group(
         (
             item for item in deliveries
             if item.get("destination_type") == "GROUP_TOPIC"
-            and str(item.get("chat_id")) == str(WORK_ORDER_NEW_GROUP_CHAT_ID)
-            and int(item.get("message_thread_id") or 0) == int(thread_id)
+            and str(item.get("chat_id")) == str(group_chat_id)
+            and int(item.get("message_thread_id") or 0) == int(thread_id or 0)
             and item.get("delivery_status") == "SENT"
             and item.get("telegram_message_id")
         ),
@@ -20809,11 +21110,11 @@ async def send_assigned_order_to_group(
         if existing:
             try:
                 await context.bot.edit_message_text(
-                    chat_id=WORK_ORDER_NEW_GROUP_CHAT_ID,
+                    chat_id=group_chat_id,
                     message_id=int(existing["telegram_message_id"]),
                     text=message,
                     parse_mode="HTML",
-                    reply_markup=None,
+                    reply_markup=reassign_markup,
                     disable_web_page_preview=True,
                 )
                 message_id = int(existing["telegram_message_id"])
@@ -20822,19 +21123,21 @@ async def send_assigned_order_to_group(
                     message_id = int(existing["telegram_message_id"])
                 else:
                     sent = await context.bot.send_message(
-                        chat_id=WORK_ORDER_NEW_GROUP_CHAT_ID,
-                        message_thread_id=int(thread_id),
+                        chat_id=group_chat_id,
+                        message_thread_id=thread_id,
                         text=message,
                         parse_mode="HTML",
+                        reply_markup=reassign_markup,
                         disable_web_page_preview=True,
                     )
                     message_id = int(sent.message_id)
         else:
             sent = await context.bot.send_message(
-                chat_id=WORK_ORDER_NEW_GROUP_CHAT_ID,
-                message_thread_id=int(thread_id),
+                chat_id=group_chat_id,
+                message_thread_id=thread_id,
                 text=message,
                 parse_mode="HTML",
+                reply_markup=reassign_markup,
                 disable_web_page_preview=True,
             )
             message_id = int(sent.message_id)
@@ -20843,8 +21146,8 @@ async def send_assigned_order_to_group(
             int(notification_id),
             destination_type="GROUP_TOPIC",
             destination_label=topic_label,
-            chat_id=str(WORK_ORDER_NEW_GROUP_CHAT_ID),
-            message_thread_id=int(thread_id),
+            chat_id=str(group_chat_id),
+            message_thread_id=thread_id,
             telegram_message_id=message_id,
             delivery_status="SENT",
         )
@@ -20856,8 +21159,8 @@ async def send_assigned_order_to_group(
             int(notification_id),
             destination_type="GROUP_TOPIC",
             destination_label=topic_label,
-            chat_id=str(WORK_ORDER_NEW_GROUP_CHAT_ID),
-            message_thread_id=int(thread_id),
+            chat_id=str(group_chat_id),
+            message_thread_id=thread_id,
             delivery_status="ERROR",
             error_detail=error_text,
         )
@@ -20911,30 +21214,10 @@ async def _deliver_new_work_order_notifications(
                 notification_id, error_detail="Detail work order tidak ditemukan",
             )
             continue
-        completeness = evaluate_work_order_dispatch_completeness(notification, order)
-        if not completeness["complete"]:
-            warning_error = ""
-            if personal_enabled:
-                _warning_count, warning_error = await send_or_update_incomplete_order_warning(
-                    context, notification, order, completeness["missing_fields"]
-                )
-            snapshot = {
-                "complete": False,
-                "checks": completeness["checks"],
-                "checked_at": datetime.now(LOCAL_TIMEZONE).isoformat(),
-            }
-            await asyncio.to_thread(
-                postgres_store.wait_for_work_order_notification_data,
-                notification_id,
-                missing_fields=completeness["missing_fields"],
-                completeness_snapshot=snapshot,
-            )
-            if warning_error:
-                logger.warning("Peringatan data WO %s gagal: %s", order.get("wonum"), warning_error)
-            continue
         await promote_owner_warning_to_complete_order(context, notification, order)
         message = build_new_order_admin_message(notification, order)
-        keyboard = build_new_order_admin_keyboard(notification_id, int(notification["work_order_id"]))
+        keyboard = (build_bot_assignment_keyboard(int(notification["assignment_id"]))
+        if notification.get("assignment_id") else build_new_order_admin_keyboard(notification_id, int(notification["work_order_id"])))
         deliveries = await asyncio.to_thread(postgres_store.fetch_work_order_notification_deliveries, notification_id)
         sent_keys = {
             (str(item.get("destination_type")), str(item.get("chat_id")), int(item.get("message_thread_id") or 0))
@@ -20943,6 +21226,9 @@ async def _deliver_new_work_order_notifications(
         destinations: list[tuple[str, str, str, int | None]] = []
         if personal_enabled:
             destinations.extend(("PERSONAL", label, chat_id, None) for chat_id, label in build_work_order_personal_destinations(order))
+        dedicated_group = dedicated_work_order_group(order)
+        if group_enabled and dedicated_group:
+            destinations.append(("GROUP_TOPIC", "WO KKP & PPS", dedicated_group, None))
         if not destinations:
             await asyncio.to_thread(
                 postgres_store.finish_work_order_new_notification,
@@ -21081,27 +21367,6 @@ async def work_order_admin_assign_start(update: Update, context: ContextTypes.DE
     order = await asyncio.to_thread(postgres_store.get_work_order_detail, int(notification["work_order_id"]))
     if not order:
         await query.message.reply_text("❌ Detail work order tidak ditemukan.")
-        return ConversationHandler.END
-    completeness = evaluate_work_order_dispatch_completeness(notification, order)
-    if not completeness["complete"]:
-        await asyncio.to_thread(
-            postgres_store.wait_for_work_order_notification_data,
-            int(notification_id_text),
-            missing_fields=completeness["missing_fields"],
-            completeness_snapshot={
-                "complete": False,
-                "checks": completeness["checks"],
-                "checked_at": datetime.now(LOCAL_TIMEZONE).isoformat(),
-                "blocked_at": "assignment_start",
-            },
-        )
-        await query.message.reply_text(
-            build_incomplete_order_message(notification, order, completeness["missing_fields"]),
-            parse_mode="HTML",
-            reply_markup=build_incomplete_order_keyboard(
-                int(notification_id_text), int(notification["work_order_id"])
-            ),
-        )
         return ConversationHandler.END
     technicians = await asyncio.to_thread(postgres_store.fetch_active_technicians)
     candidates = filter_work_order_assignment_technicians(order, technicians)
@@ -21324,25 +21589,6 @@ async def work_order_admin_assign_select(update: Update, context: ContextTypes.D
     if not notification or not order:
         await query.message.reply_text("❌ Detail notifikasi order tidak ditemukan.")
         return ConversationHandler.END
-    completeness = evaluate_work_order_dispatch_completeness(notification, order)
-    if not completeness["complete"]:
-        await asyncio.to_thread(
-            postgres_store.wait_for_work_order_notification_data,
-            notification_id,
-            missing_fields=completeness["missing_fields"],
-            completeness_snapshot={
-                "complete": False,
-                "checks": completeness["checks"],
-                "checked_at": datetime.now(LOCAL_TIMEZONE).isoformat(),
-                "blocked_at": "assignment_select",
-            },
-        )
-        context.user_data.pop("pending_new_order_assignment", None)
-        await query.message.reply_text(
-            "⛔ Assignment dibatalkan karena data order belum lengkap:\n"
-            + "\n".join(f"❌ {field}" for field in completeness["missing_fields"])
-        )
-        return ConversationHandler.END
     technicians = await asyncio.to_thread(postgres_store.fetch_active_technicians)
     main_technician = next(
         (item for item in technicians if int(item.get("id") or 0) == technician_id), None
@@ -21417,25 +21663,6 @@ async def work_order_admin_assign_partner_select(
     if not notification or not order:
         await query.message.reply_text("❌ Detail notifikasi order tidak ditemukan.")
         return ConversationHandler.END
-    completeness = evaluate_work_order_dispatch_completeness(notification, order)
-    if not completeness["complete"]:
-        await asyncio.to_thread(
-            postgres_store.wait_for_work_order_notification_data,
-            notification_id,
-            missing_fields=completeness["missing_fields"],
-            completeness_snapshot={
-                "complete": False,
-                "checks": completeness["checks"],
-                "checked_at": datetime.now(LOCAL_TIMEZONE).isoformat(),
-                "blocked_at": "assignment_partner_select",
-            },
-        )
-        context.user_data.pop("pending_new_order_assignment", None)
-        await query.message.reply_text(
-            "⛔ Assignment dibatalkan karena data order belum lengkap:\n"
-            + "\n".join(f"❌ {field}" for field in completeness["missing_fields"])
-        )
-        return ConversationHandler.END
     actor_name = update.effective_user.full_name if update.effective_user else "BOT ADMIN"
     try:
         result = await asyncio.to_thread(
@@ -21471,11 +21698,15 @@ async def work_order_admin_assign_partner_select(
                     continue
                 seen_chat_ids.add(tech_chat_id)
                 try:
-                    await context.bot.send_message(
+                    sent_message = await context.bot.send_message(
                         chat_id=tech_chat_id, text=build_bot_assignment_message(assignment),
                         parse_mode="HTML", reply_markup=build_bot_assignment_keyboard(int(assignment["id"])),
                         disable_web_page_preview=True,
                     )
+                    from wo_live_messages import track_assignment_message
+                    await asyncio.to_thread(track_assignment_message, assignment, tech_chat_id, sent_message.message_id)
+                    from technician_location import send_prompt as send_location_prompt
+                    await send_location_prompt(context.bot, postgres_store, assignment, tech_chat_id)
                     sent_names.append(recipient_name)
                 except Exception as exc:
                     tech_errors.append(f"{recipient_name}: {str(exc)[:120]}")
@@ -21545,6 +21776,119 @@ def build_work_order_update_status_label(status: str) -> str:
     return mapping.get(str(status or "").upper(), str(status or "").strip() or "-")
 
 
+WORK_ORDER_UPDATE_NOTE = (
+    "Mohon setiap teknisi memperbarui progres WO yang menjadi tanggung jawabnya "
+    "melalui chat pribadi dengan bot atau tombol Update Progres pada masing-masing order. "
+    "Pembaruan hanya dapat dilakukan oleh teknisi utama atau partner yang tercatat pada assignment aktif."
+)
+
+
+def build_work_order_report_keyboard(assignment_id: int) -> InlineKeyboardMarkup:
+    return InlineKeyboardMarkup([[InlineKeyboardButton(
+        "📝 Update Progres", callback_data=f"wo:menu:{int(assignment_id)}")]])
+
+
+async def send_work_order_progress_report(
+    bot, chat_id, rows, *, report_time, events_by_order=None, message_kwargs=None
+):
+    """Group all active orders by technician with one button per assignment."""
+    from technician_progress_report import send_grouped_report
+    return await send_grouped_report(
+        bot, chat_id, rows, report_time=report_time, store=postgres_store,
+        message_kwargs=message_kwargs,
+    )
+
+
+def partition_work_order_progress_topics(rows: list[dict[str, Any]]) -> tuple[dict[int, list[dict[str, Any]]], list[dict[str, Any]]]:
+    topics: dict[int, list[dict[str, Any]]] = {}
+    unrouted = []
+    for row in rows:
+        thread_id, _ = route_work_order_topic(row)
+        if not thread_id or thread_id <= 0:
+            unrouted.append(row)
+            continue
+        topics.setdefault(thread_id, []).append(row)
+    return topics, unrouted
+
+
+async def send_scheduled_work_order_progress_report(context: ContextTypes.DEFAULT_TYPE) -> None:
+    """Send the current Palangkaraya WO position to the configured Telegram group."""
+    if not WORK_ORDER_PROGRESS_REPORT_TARGET_CHAT_IDS:
+        return
+    try:
+        result = await asyncio.to_thread(
+            postgres_store.fetch_work_orders,
+            service_area="SA PALANGKARAYA",
+            limit=None,
+        )
+        rows = [
+            row for row in result.get("rows", [])
+            if str(row.get("sto2") or "").upper() in {"PLK", "PYM", "KRI", "KSO", "KKN"}
+        ]
+        report_time = datetime.now(LOCAL_TIMEZONE).strftime("%d/%m/%Y %H:%M WIB")
+        message_kwargs = {}
+        if WORK_ORDER_PROGRESS_REPORT_MESSAGE_THREAD_ID > 1:
+            message_kwargs["message_thread_id"] = WORK_ORDER_PROGRESS_REPORT_MESSAGE_THREAD_ID
+        for chat_id in WORK_ORDER_PROGRESS_REPORT_TARGET_CHAT_IDS:
+            await send_work_order_progress_report(
+                context.bot, chat_id, rows, report_time=report_time,
+                message_kwargs=message_kwargs,
+            )
+        await log_bot_usage(
+            None,
+            "WORK_ORDER_PROGRESS_REPORT",
+            status="SUCCESS",
+            detail=f"scheduled: {len(rows)} orders; configured group/topic",
+            extra_payload={"chat_id": ",".join(WORK_ORDER_PROGRESS_REPORT_TARGET_CHAT_IDS)},
+            bot=context.bot,
+        )
+    except Exception:
+        logger.exception("Gagal mengirim laporan progres WO terjadwal")
+        await log_bot_usage(
+            None,
+            "WORK_ORDER_PROGRESS_REPORT",
+            status="ERROR",
+            detail="scheduled delivery failed; see bot log",
+            bot=context.bot,
+        )
+
+
+async def work_order_progress_report_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    if (not update.effective_user or not update.effective_chat
+            or update.effective_chat.type != 'private'
+            or str(update.effective_user.id) != str(get_primary_owner_chat_id())):
+        if update.effective_message:
+            await update.effective_message.reply_text('Laporan ini hanya dapat diminta melalui chat pribadi owner.')
+        return
+    result = await asyncio.to_thread(postgres_store.fetch_work_orders, service_area='SA PALANGKARAYA', limit=None)
+    rows = [r for r in result.get('rows', []) if str(r.get('sto2') or '').upper() in {'PLK', 'PYM', 'KRI', 'KSO', 'KKN'}]
+    await update.effective_message.reply_text(f'Laporan progres SA Palangkaraya: {len(rows)} order belum PS. Seluruh order akan ditampilkan.')
+    await send_work_order_progress_report(context.bot, update.effective_chat.id, rows,
+        report_time=datetime.now(LOCAL_TIMEZONE).strftime('%d/%m/%Y %H:%M WIB'))
+
+
+async def work_order_update_menu(update: Update, context: ContextTypes.DEFAULT_TYPE) -> int:
+    query = update.callback_query
+    if query is None or update.effective_user is None:
+        return ConversationHandler.END
+    try:
+        assignment = await asyncio.to_thread(
+            postgres_store.authorize_work_order_update,
+            int(str(query.data).split(":")[-1]), str(update.effective_user.id))
+    except ValueError as exc:
+        await query.answer(str(exc), show_alert=True)
+        return ConversationHandler.END
+    try:
+        await context.bot.send_message(
+            chat_id=update.effective_user.id,
+            text=f"📝 Update WO {assignment.get('wonum') or '-'}\n{WORK_ORDER_UPDATE_NOTE}",
+            reply_markup=build_bot_assignment_keyboard(int(assignment['id'])))
+        await query.answer("Menu update dikirim ke chat pribadi bot.", show_alert=True)
+    except TelegramError:
+        await query.answer("Buka chat pribadi bot dan tekan Start, lalu klik Update Progres kembali.", show_alert=True)
+    return ConversationHandler.END
+
+
 async def work_order_update_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) -> int:
     query = update.callback_query
     if query is None:
@@ -21566,7 +21910,29 @@ async def work_order_update_callback(update: Update, context: ContextTypes.DEFAU
             await query.message.reply_text("❌ Database belum siap untuk menyimpan update WO.")
         return ConversationHandler.END
 
-    assignment = postgres_store.get_work_order_assignment(int(assignment_id_text))
+    try:
+        assignment = await asyncio.to_thread(
+            postgres_store.authorize_work_order_update,
+            int(assignment_id_text), str(update.effective_user.id if update.effective_user else ""))
+    except ValueError as exc:
+        if query.message:
+            await query.message.reply_text(f"⚠️ {exc}")
+        return ConversationHandler.END
+    if status_code not in {"PROGRESS", "AHR_DONE", "BLOCKED"}:
+        return ConversationHandler.END
+    if not update.effective_chat or update.effective_chat.type != "private":
+        try:
+            await context.bot.send_message(
+                chat_id=update.effective_user.id,
+                text=f"📝 Update WO {assignment.get('wonum') or '-'}\nPilih update berikut, lalu tulis keterangannya di chat pribadi ini.",
+                reply_markup=build_bot_assignment_keyboard(int(assignment_id_text)),
+            )
+            if query.message:
+                await query.message.reply_text("Menu update WO sudah dikirim ke chat pribadi teknisi.")
+        except TelegramError:
+            if query.message:
+                await query.message.reply_text("Buka chat pribadi bot dan tekan Start, lalu klik tombol update WO kembali.")
+        return ConversationHandler.END
     if not assignment:
         if query.message:
             await query.message.reply_text("❌ Assignment WO tidak ditemukan.")
@@ -21586,7 +21952,7 @@ async def work_order_update_callback(update: Update, context: ContextTypes.DEFAU
     if query.message:
         await query.message.reply_text(
             f"📝 Update WO {assignment.get('wonum') or '-'}: {label}\n"
-            "Balas dengan keterangan singkat. Contoh: sudah OTW, jalur izin, selesai tarik kabel, menunggu konfig."
+            "Balas dengan keterangan singkat. Contoh: proses penarikan kabel, akses lokasi terkendala, atau AHR selesai."
         )
     return STATE_WO_UPDATE_NOTE
 
@@ -21611,6 +21977,7 @@ async def work_order_update_note(update: Update, context: ContextTypes.DEFAULT_T
             note=note,
             telegram_chat_id=str(update.effective_chat.id if update.effective_chat else ""),
             telegram_message_id=str(update.message.message_id),
+            telegram_user_id=str(update.effective_user.id if update.effective_user else ""),
             raw_payload={
                 "telegram_user_id": str(update.effective_user.id if update.effective_user else ""),
                 "telegram_username": str(update.effective_user.username if update.effective_user else ""),
@@ -21648,13 +22015,14 @@ async def handle_error(
 
 
 def build_application() -> Application:
+    from bot_menu import post_init as menu_post_init
     return (
         ApplicationBuilder()
         .token(TOKEN)
         .concurrent_updates(False)
+        .post_init(menu_post_init)
         .build()
     )
-
 
 def register_reminder_jobs(app: Application) -> None:
     if app.job_queue is None:
@@ -21668,6 +22036,14 @@ def register_reminder_jobs(app: Application) -> None:
             first=45,
             name="new_startwork_order_notifications",
         )
+
+    from low_order_alerts import tick as low_order_alert_tick
+    app.job_queue.run_repeating(low_order_alert_tick, interval=60, first=40, name="low_order_alert_0700_1800")
+
+    from wo_live_messages import refresh_live_messages
+    app.job_queue.run_repeating(
+        refresh_live_messages, interval=60, first=25, name="refresh_live_wo_messages",
+    )
 
     for hour in REKAP_SYNC_HOURS:
         app.job_queue.run_daily(
@@ -21702,12 +22078,24 @@ def register_reminder_jobs(app: Application) -> None:
         )
 
     if WFM_AUTO_DOWNLOAD_ENABLED and build_wfm_target_chat_ids():
-        for hour in WFM_AUTO_DOWNLOAD_HOURS:
-            for minute in (5, 35):
+        for hour, minute in bima_auto_download_slots():
+            app.job_queue.run_daily(
+                send_wfm_auto_download,
+                time=dt_time(hour=hour, minute=minute, second=0, tzinfo=LOCAL_TIMEZONE),
+                name=f"wfm_auto_download_{hour:02d}{minute:02d}",
+                data={"bima_account": bima_scheduled_account(hour)},
+                job_kwargs={"max_instances": 1, "coalesce": True, "misfire_grace_time": 60},
+            )
+        logger.info("Jadwal BIMA WIB: tiap jam 09:00-23:00; maksimal 5 unduhan berhasil per akun")
+        if BIMA_KPRO_AUTO_CHAIN_ENABLED and KPRO_AUTO_UPDATE_ENABLED:
+            for hour, minute in original_kpro_chain_slots():
+                if (hour, minute) in bima_auto_download_slots():
+                    continue  # Existing finally chain runs KPRO after scheduled BIMA.
                 app.job_queue.run_daily(
-                    send_wfm_auto_download,
+                    send_kpro_without_bima_export,
                     time=dt_time(hour=hour, minute=minute, second=0, tzinfo=LOCAL_TIMEZONE),
-                    name=f"wfm_auto_download_{hour:02d}{minute:02d}",
+                    name=f"kpro_preserved_cycle_{hour:02d}{minute:02d}",
+                    job_kwargs={"max_instances": 1, "coalesce": True, "misfire_grace_time": 60},
                 )
         if WFM_SESSION_KEEPALIVE_ENABLED:
             app.job_queue.run_repeating(
@@ -21718,6 +22106,16 @@ def register_reminder_jobs(app: Application) -> None:
             )
 
     if postgres_store is not None and postgres_store.is_write_enabled():
+        from bima_hybrid import enabled as hybrid_enabled
+        if hybrid_enabled():
+            app.job_queue.run_repeating(process_bima_hybrid_job, interval=max(60,int(os.getenv("BIMA_INJECT_POLL_SECONDS","60"))), first=5,
+                name="bima_hybrid_sync", job_kwargs={"max_instances":1,"coalesce":True,"misfire_grace_time":60})
+        from kpro_n8n_sync import enabled as n8n_enabled
+        if n8n_enabled():
+            app.job_queue.run_repeating(process_kpro_n8n_jobs, interval=20, first=40,
+                                        name="kpro_n8n_sync_queue")
+            app.job_queue.run_repeating(check_kpro_n8n_session_job, interval=300, first=60,
+                                        name="kpro_n8n_session_watchdog")
         app.job_queue.run_repeating(
             process_manual_wfm_sync_jobs,
             interval=20,
@@ -21740,7 +22138,7 @@ def register_reminder_jobs(app: Application) -> None:
         if get_primary_owner_chat_id():
             app.job_queue.run_repeating(
                 process_ffg_los_alert_jobs,
-                interval=15,
+                interval=3,
                 first=25,
                 name="ffg_los_alert_queue",
             )
@@ -21785,12 +22183,12 @@ def register_reminder_jobs(app: Application) -> None:
         )
 
     if TACTICAL_ATTENDANCE_SYNC_ENABLED and TACTICAL_TECHNICIAN_URL:
-        # One run per hour at :25 avoids WFM (:05/:35) and KPRO (:15/:45).
-        for hour in range(5, 11):
+        # 04:00 through 14:00 WIB, including the final snapshot.
+        for hour, minute in [(h, m) for h in range(4, 14) for m in (0, 15, 30, 45)] + [(14, 0)]:
             app.job_queue.run_daily(
                 tactical_attendance_sync_job,
-                time=dt_time(hour=hour, minute=25, second=0, tzinfo=LOCAL_TIMEZONE),
-                name=f"tactical_attendance_sync_{hour:02d}25",
+                time=dt_time(hour=hour, minute=minute, second=0, tzinfo=LOCAL_TIMEZONE),
+                name=f"tactical_attendance_sync_{hour:02d}{minute:02d}",
             )
 
     if TACTICAL_MONTHLY_SYNC_ENABLED and TACTICAL_MONTHLY_URL:
@@ -21821,41 +22219,38 @@ def register_reminder_jobs(app: Application) -> None:
             name="kpro_report_capture_watch",
         )
 
+    if WORK_ORDER_PROGRESS_REPORT_TARGET_CHAT_IDS:
+        for hour in WORK_ORDER_PROGRESS_REPORT_HOURS:
+            app.job_queue.run_daily(
+                send_scheduled_work_order_progress_report,
+                time=dt_time(hour=hour, minute=0, second=0, tzinfo=LOCAL_TIMEZONE),
+                name=f"work_order_progress_report_{hour:02d}00",
+            )
+
+    # Additional compact AO/non-AO report; existing schedules remain unchanged.
+    from hourly_order_report import register_jobs as register_hourly_order_reports
+    register_hourly_order_reports(app, tz=LOCAL_TIMEZONE)
+
+    if WORK_ORDER_PROGRESS_REPORT_TARGET_CHAT_IDS:
+        from daily_ps_report import HOURS as DAILY_PS_HOURS, send_scheduled_daily_ps_report
+        for hour in DAILY_PS_HOURS:
+            app.job_queue.run_daily(
+                send_scheduled_daily_ps_report,
+                time=dt_time(hour=hour, minute=0, second=0, tzinfo=LOCAL_TIMEZONE),
+                name=f"daily_ps_best_{hour:02d}00",
+            )
+
+    for hour, minute in ((5, 0), (6, 0), (7, 0), (8, 0), (14, 0)):
+        app.job_queue.run_daily(
+            scheduled_attendance_control,
+            time=dt_time(hour=hour, minute=minute, tzinfo=LOCAL_TIMEZONE),
+            name=f"attendance_control_{hour:02d}{minute:02d}",
+        )
+    app.job_queue.run_repeating(deliver_attendance_notifications, interval=30, first=15, name="schedule_notification_delivery")
+
     if not GROUP_CHAT_ID:
         logger.warning("TELEGRAM_GROUP_CHAT_ID belum diisi, reminder grup tidak aktif")
         return
-
-    app.job_queue.run_daily(
-        send_briefing_initial_reminder,
-        time=dt_time(hour=6, minute=0, second=0, tzinfo=LOCAL_TIMEZONE),
-        name="briefing_initial_reminder_0600",
-    )
-    app.job_queue.run_daily(
-        send_briefing_final_reminder,
-        time=dt_time(hour=8, minute=15, second=0, tzinfo=LOCAL_TIMEZONE),
-        name="briefing_final_reminder_0815",
-    )
-    app.job_queue.run_daily(
-        send_briefing_group_recap,
-        time=dt_time(hour=8, minute=31, second=0, tzinfo=LOCAL_TIMEZONE),
-        name="briefing_group_recap_0831",
-    )
-    app.job_queue.run_daily(
-        send_briefing_group_recap,
-        time=dt_time(hour=10, minute=31, second=0, tzinfo=LOCAL_TIMEZONE),
-        name="briefing_group_update_1031",
-    )
-    app.job_queue.run_daily(
-        send_briefing_group_recap,
-        time=dt_time(hour=14, minute=1, second=0, tzinfo=LOCAL_TIMEZONE),
-        name="briefing_group_final_1401",
-    )
-
-    app.job_queue.run_daily(
-        send_group_reminder,
-        time=dt_time(hour=7, minute=5, second=0, tzinfo=LOCAL_TIMEZONE),
-        name="attendance_group_reminder_0705",
-    )
 
     for hour, minute in ((6, 0), (6, 45)):
         app.job_queue.run_daily(
@@ -21869,6 +22264,15 @@ def register_reminder_jobs(app: Application) -> None:
         time=dt_time(hour=14, minute=0, second=0, tzinfo=LOCAL_TIMEZONE),
         name="final_report_1400",
     )
+
+
+from bima_accounts import initialize as initialize_bima_accounts
+initialize_bima_accounts(globals())
+
+
+async def bima_account_command(update, context):
+    from bima_accounts import account_command
+    await account_command(update, context, globals())
 
 
 def main() -> None:
@@ -22156,6 +22560,7 @@ def main() -> None:
 
     work_order_update_handler = ConversationHandler(
         entry_points=[
+            CallbackQueryHandler(work_order_update_menu, pattern=r"^wo:menu:\d+$"),
             CallbackQueryHandler(work_order_update_callback, pattern=r"^wo:update:\d+:[A-Z_]+$"),
         ],
         states={
@@ -22189,8 +22594,12 @@ def main() -> None:
         persistent=False,
     )
 
+    from technician_location import register_handlers as register_location_handlers
+    register_location_handlers(app)
     app.add_handler(CommandHandler("start", start))
     app.add_handler(CommandHandler("menu", menu_command))
+    from bot_menu import menu_callback
+    app.add_handler(CallbackQueryHandler(menu_callback, pattern=r"^menuv2:"))
     app.add_handler(CommandHandler("ping", ping))
     app.add_handler(CommandHandler("statussaya", status_saya))
     app.add_handler(CommandHandler("laporansaya", riwayat_saya))
@@ -22207,9 +22616,18 @@ def main() -> None:
     app.add_handler(CommandHandler("rejectops", reject_sbb_command))
     app.add_handler(CallbackQueryHandler(reject_sbb_callback, pattern=r"^sbb:reject:"))
     app.add_handler(CommandHandler("bimastatus", bima_status_command))
+    app.add_handler(CommandHandler("bimaakun", bima_account_command))
+    from technician_evaluation_web import evaluation_command
+    app.add_handler(CommandHandler("penilaian", evaluation_command))
+    from manual_productivity_web import command as manual_productivity_command
+    app.add_handler(CommandHandler("pekerjaanmanual",manual_productivity_command))
+    from mapping_review_web import mapping_review_command
+    app.add_handler(CommandHandler("validasimapping", mapping_review_command))
     app.add_handler(CommandHandler("bimaclose", bima_close_command))
     app.add_handler(CommandHandler("downloadwfm", download_wfm_command))
     app.add_handler(CommandHandler("kirimfile", kirim_file_command))
+    from monthly_ps_export import command as monthly_ps_command
+    app.add_handler(CommandHandler("ps_bulan", monthly_ps_command))
     app.add_handler(CommandHandler("tacticalstatus", tactical_status_command))
     app.add_handler(CommandHandler("tacticalabsensync", tactical_absen_sync_command))
     app.add_handler(CommandHandler("synctacticalabsen", tactical_absen_sync_command))
@@ -22223,11 +22641,13 @@ def main() -> None:
     app.add_handler(CommandHandler("tacticalsummaryall", tactical_summary_all_command))
     app.add_handler(CommandHandler("sessionstatus", session_status_command))
     app.add_handler(CommandHandler("kprostatus", kpro_status_command))
+    app.add_handler(CommandHandler("kprootp", kpro_otp_relay_command))
     app.add_handler(CommandHandler("synckprosnapshot", sync_kpro_snapshot_command))
     app.add_handler(CommandHandler("kproendstate", kpro_endstate_command))
     app.add_handler(CommandHandler("testkproreport", test_kpro_report_capture))
     app.add_handler(CommandHandler("cleanupstorage", cleanup_storage_command))
     app.add_handler(CommandHandler("ordernotif", work_order_notification_settings_command))
+    app.add_handler(CommandHandler("laporanprogres", work_order_progress_report_command))
     app.add_handler(CallbackQueryHandler(work_order_notification_settings_callback, pattern=r"^wo:notif:toggle:(personal|group)$"))
     app.add_handler(CallbackQueryHandler(work_order_incomplete_recheck_callback, pattern=r"^wo:newrecheck:\d+$"))
     app.add_handler(CommandHandler("restartbot", restart_service_command))
@@ -22245,17 +22665,32 @@ def main() -> None:
     app.add_handler(CommandHandler("belumabsen", belum_absen))
     app.add_handler(CommandHandler("rekapabsen", rekap_absen))
     app.add_handler(CommandHandler("rekaptelat", rekap_telat))
+    app.add_handler(
+        MessageHandler(filters.FORWARDED & filters.TEXT & ~filters.COMMAND, kpro_otp_relay_forwarded_message),
+        group=-1,
+    )
+    from kegiatan_app import kegiatan_command
+    app.add_handler(CommandHandler("kegiatan", kegiatan_command))
+    app.add_handler(CommandHandler("hadirkegiatan", activity_attendance_command))
+    app.add_handler(CommandHandler("alasankegiatan", activity_attendance_command))
     app.add_handler(briefing_handler)
     app.add_handler(form_handler)
     app.add_handler(surat_tugas_handler)
     app.add_handler(sbb_handler)
     app.add_handler(sbb_approval_handler)
     app.add_handler(sbb_completion_handler)
+    from telegram_reassign import create_handler as create_reassign_handler
+    app.add_handler(create_reassign_handler(__import__("sys").modules[__name__]))
     app.add_handler(work_order_admin_assign_handler)
     app.add_handler(work_order_update_handler)
     app.add_handler(bima_login_handler)
     app.add_handler(tactical_login_handler)
+    app.add_handler(create_kpro_n8n_login_handler(is_kpro_operator_user))
     app.add_handler(kpro_login_handler)
+    from bima_update_pause import register_download_switch
+
+    register_download_switch(app, __import__('sys').modules[__name__])
+    logger.info('BIMA download switch registered')
     app.add_error_handler(handle_error)
     register_reminder_jobs(app)
 

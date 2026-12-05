@@ -1,12 +1,10 @@
 from __future__ import annotations
 
 import time
-import zipfile
 from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
 from typing import Any
-from xml.etree import ElementTree
 
 
 @dataclass
@@ -271,6 +269,8 @@ class BimaLoginSession:
         if self.page is None:
             raise RuntimeError("Session B.I.M.A belum tersedia.")
         timeout_ms = timeout_ms or self.timeout_ms
+        from bima_accounts import require_export_available
+        require_export_available(self.username)
         download_dir.mkdir(parents=True, exist_ok=True)
         if not await self._navigate_to_workorder():
             raise RuntimeError("Session sudah login, tetapi halaman Workorder List belum terbuka.")
@@ -333,6 +333,8 @@ class BimaLoginSession:
                 "File WFM berhasil dibuat, tetapi isinya masih kosong atau baru header. "
                 "Kemungkinan hasil Show belum benar-benar selesai."
             )
+        from bima_accounts import record_export_success
+        record_export_success(self.username)
         return target_path
 
     async def is_login_page(self) -> bool:
@@ -851,15 +853,8 @@ class BimaLoginSession:
         return "".join(ch if ch.isalnum() or ch in "._-" else "_" for ch in str(name or "export.xlsx"))
 
     def _xlsx_has_data_rows(self, path: Path) -> bool:
-        namespace = {"a": "http://schemas.openxmlformats.org/spreadsheetml/2006/main"}
-        with zipfile.ZipFile(path, "r") as archive:
-            try:
-                worksheet_xml = archive.read("xl/worksheets/sheet1.xml")
-            except KeyError:
-                return path.stat().st_size > 0
-        root = ElementTree.fromstring(worksheet_xml)
-        rows = root.findall(".//a:sheetData/a:row", namespace)
-        return len(rows) > 1
+        from bima_accounts import export_has_data_rows
+        return export_has_data_rows(path, self.username)
 
     async def _fill_otp(self, value: str) -> None:
         selectors = [

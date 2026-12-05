@@ -138,7 +138,7 @@
     <div class="section-heading"><div><div class="eyebrow">Admin / Korlap Control</div><h3>Update Status Real Teknisi</h3></div><span class="pill">Final Status: {{ work_order.kpro_status or "-" }}</span></div>
     <form method="post" action="{{ url_for('work_order_admin_update', work_order_id=work_order.id) }}" class="stack-form">
         <div class="progress-actions">
-            {% for code, label in [('ACCEPTED','Diterima'),('OTW','OTW'),('ON_SITE','Tiba di Lokasi'),('AHR_DONE','DONE AHR'),('BLOCKED','Kendala'),('QUEUE','Antrian')] %}
+            {% for code, label in [('PROGRESS','Progress'),('BLOCKED','Kendala'),('AHR_DONE','DONE AHR')] %}
             <label><input type="radio" name="status_code" value="{{ code }}" required><span>{{ label }}</span></label>
             {% endfor %}
         </div>

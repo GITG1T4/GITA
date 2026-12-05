@@ -1,6 +1,9 @@
 {% extends "base.html" %}
 {% block page_title %}Dashboard Performansi{% endblock %}
 {% block content %}
+{% if not summary and data_warnings %}
+<section class="surface-card" role="alert"><h3>Sumber performansi belum tersedia</h3><p>Angka belum dapat dihitung. Snapshot tidak diubah menjadi nol.</p><a class="ghost-btn" href="{{ request.full_path }}">Coba lagi</a></section>
+{% else %}
 {% set re_count = summary.re_count or 0 %}
 {% set ps_count = summary.ps_count or 0 %}
 {% set issue_count = summary.issue_count or 0 %}
@@ -43,6 +46,11 @@
   .kpi-progress{height:6px;margin-top:14px;border-radius:10px;background:rgba(142,166,191,.13);overflow:hidden}
   .kpi-progress span{display:block;height:100%;border-radius:inherit;background:var(--bar,var(--accent));width:var(--width,0)}
   .performance-grid{display:grid;grid-template-columns:minmax(0,1.65fr) minmax(280px,.75fr);gap:14px;align-items:start}
+  .category-panel{display:grid;grid-template-columns:minmax(0,1fr) minmax(300px,.95fr);gap:18px;align-items:center}
+  .category-bars{display:grid;gap:10px}.category-bar{display:grid;grid-template-columns:minmax(135px,.8fr) minmax(110px,1.1fr) auto;gap:9px;align-items:center;font-size:.82rem}.category-bar strong{font-size:.78rem}.category-bar span{color:var(--muted);font-size:.72rem}.category-track{height:10px;border-radius:99px;background:color-mix(in srgb,var(--line) 80%,transparent);overflow:hidden}.category-track i{display:block;width:var(--share);height:100%;border-radius:inherit;background:linear-gradient(90deg,var(--accent),#8b5cf6)}
+  .category-callout{display:grid;place-items:center;min-height:190px;padding:20px;border:1px solid var(--line);border-radius:16px;background:linear-gradient(145deg,color-mix(in srgb,var(--accent) 8%,transparent),transparent)}.category-callout strong{font-size:2.6rem;color:var(--ok)}.category-callout span{color:var(--muted);text-align:center;font-size:.82rem}
+  .productivity-table{margin-top:4px}.productivity-table td,.productivity-table th{text-align:center;white-space:nowrap}.productivity-table td:nth-child(2),.productivity-table th:nth-child(2){text-align:left}.technician-subtitle{display:block;margin-top:3px;color:var(--muted);font-size:.7rem}.category-pill{display:inline-flex;min-width:30px;justify-content:center;padding:3px 7px;border:1px solid var(--line);border-radius:999px;font-size:.74rem;font-weight:800}.category-pill.ao{color:#14b8a6;border-color:color-mix(in srgb,#14b8a6 50%,var(--line))}.category-pill.mo{color:#f59e0b;border-color:color-mix(in srgb,#f59e0b 50%,var(--line))}.category-pill.pda{color:#ec4899;border-color:color-mix(in srgb,#ec4899 50%,var(--line))}.category-pill.sc{color:#8b5cf6;border-color:color-mix(in srgb,#8b5cf6 50%,var(--line))}
+  .productivity-table-filter{display:grid;grid-template-columns:minmax(220px,1.25fr) repeat(3,minmax(145px,.7fr)) auto;gap:9px;align-items:end;margin:14px 0}.productivity-table-filter label{display:grid;gap:5px;color:var(--muted);font-size:.72rem;font-weight:800}.productivity-table-filter input{min-height:40px}.productivity-multi{position:relative}.productivity-multi>span{display:block;margin-bottom:5px;color:var(--muted);font-size:.72rem;font-weight:800}.productivity-multi summary{display:flex;align-items:center;justify-content:space-between;gap:8px;min-height:40px;padding:0 12px;border:1px solid var(--line);border-radius:12px;background:rgba(10,24,38,.82);cursor:pointer;list-style:none}.productivity-multi summary::-webkit-details-marker{display:none}.productivity-multi-menu{position:absolute;z-index:100;top:calc(100% - 1px);left:0;width:max(100%,210px);max-height:250px;overflow:auto;padding:7px;border:1px solid rgba(34,211,238,.38);border-radius:0 0 12px 12px;background:#101d2a;box-shadow:0 18px 42px rgba(0,0,0,.42)}.productivity-multi-menu label{display:flex;align-items:center;gap:8px;padding:8px;border-radius:8px;color:var(--ink);cursor:pointer}.productivity-multi-menu label:hover{background:rgba(34,211,238,.09)}.productivity-multi-menu input{width:15px;min-height:15px;height:15px;margin:0;accent-color:var(--accent)}.productivity-empty[hidden]{display:none}.productivity-empty{text-align:center;color:var(--muted);padding:18px}.productivity-table tr[hidden]{display:none}
   .performance-chart{min-width:0}.performance-chart-head{display:flex;justify-content:space-between;gap:12px;align-items:flex-start;flex-wrap:wrap}
   .performance-chart-head h3,.ranking-head h3{margin:2px 0 4px}.chart-legend{display:flex;gap:12px;flex-wrap:wrap;color:var(--muted);font-size:.72rem}
   .chart-legend span{display:inline-flex;align-items:center;gap:5px}.chart-legend i{width:9px;height:9px;border-radius:50%;background:var(--dot)}
@@ -59,9 +67,9 @@
   .performance-table td,.performance-table th{white-space:nowrap}.performance-table th:first-child,.performance-table td:first-child{text-align:left}
   .metric-good{color:var(--ok)}.metric-bad{color:var(--danger)}.metric-warn{color:var(--warn)}
   .performance-footnote{display:flex;gap:10px;align-items:flex-start;color:var(--muted);font-size:.76rem}.performance-footnote strong{color:var(--ink)}
-  @media(max-width:1200px){.performance-hero{align-items:flex-start;flex-direction:column}.performance-filter{width:100%}.performance-grid{grid-template-columns:1fr}}
-  @media(max-width:820px){.performance-kpis{grid-template-columns:1fr}.performance-filter{grid-template-columns:1fr 1fr}.performance-filter button{width:100%}}
-  @media(max-width:520px){.performance-filter{grid-template-columns:1fr}}
+  @media(max-width:1200px){.performance-hero{align-items:flex-start;flex-direction:column}.performance-filter{width:100%}.performance-grid,.category-panel{grid-template-columns:1fr}}
+  @media(max-width:820px){.performance-kpis{grid-template-columns:1fr}.performance-filter,.productivity-table-filter{grid-template-columns:1fr 1fr}.performance-filter button{width:100%}}
+  @media(max-width:520px){.performance-filter,.productivity-table-filter{grid-template-columns:1fr}}
 </style>
 
 <div class="performance-page">
@@ -71,16 +79,20 @@
       <h3>Branch Palangkaraya</h3>
       <p>PS/RE, produktivitas teknisi, dan kendala final dalam satu sumber deduplikasi.</p>
     </div>
-    <form class="performance-filter" method="get">
+    <form class="performance-filter" method="get" id="performanceFilters">
       <label>Periode
         <select name="period">
+          <option value="custom" {% if period == 'custom' %}selected{% endif %}>Rentang bebas</option>
           <option value="year" {% if period == 'year' %}selected{% endif %}>Tahunan</option>
           <option value="month" {% if period == 'month' %}selected{% endif %}>Bulanan</option>
           <option value="day" {% if period == 'day' %}selected{% endif %}>Harian</option>
         </select>
       </label>
-      <label>Tanggal acuan
-        <input type="date" name="date" value="{{ selected_date_value }}">
+      <label>Tanggal awal
+        <input type="date" name="start_date" value="{{ start_date.isoformat() }}" required>
+      </label>
+      <label>Tanggal akhir
+        <input type="date" name="end_date" value="{{ end_date.isoformat() }}" required>
       </label>
       <label>Target PS/RE
         <select name="target_rate">
@@ -110,7 +122,7 @@
   <section class="performance-kpis">
     <article class="performance-kpi {% if summary.ps_re_pct >= target_percent %}success{% elif summary.ps_re_pct < target_percent - 10 %}danger{% endif %}">
       <div class="kpi-head"><span>PS/RE {{ period_label }}</span><span class="pill">Target {{ target_percent|int }}%</span></div>
-      <strong>{{ "%.1f"|format(summary.ps_re_pct or 0)|replace(".", ",") }}%</strong>
+      <strong>{{ ('%.1f'|format(summary.ps_re_pct)|replace('.', ',') ~ '%') if re_count else '— (RE 0)' }}</strong>
       <p>PS {{ "{:,}".format(ps_count)|replace(",", ".") }} dari RE {{ "{:,}".format(re_count)|replace(",", ".") }} · Gap {{ summary.gap_ps or 0 }} PS</p>
       <div class="kpi-progress" style="--bar:{% if summary.ps_re_pct >= target_percent %}var(--ok){% else %}var(--danger){% endif %}"><span style="--width:{{ [summary.ps_re_pct or 0,100]|min }}%"></span></div>
     </article>
@@ -128,6 +140,22 @@
     </article>
   </section>
 
+  <section class="surface-card category-panel">
+    <div>
+      <div class="section-heading"><div><div class="eyebrow">COMPWORK · Rentang terpilih</div><h3>PS per kategori order</h3></div><span class="pill">{{ ps_count }} PS</span></div>
+      <div class="category-bars">
+        {% for row in dashboard.ps_by_category %}
+        <div class="category-bar">
+          <div><strong>{{ row.category }}</strong><span>{{ row.product }}</span></div>
+          <div class="category-track"><i style="--share:{{ ((row.ps_count / ps_count) * 100) if ps_count else 0 }}%"></i></div>
+          <strong>{{ row.ps_count }} PS</strong>
+        </div>
+        {% else %}<div class="muted">{{ 'Rincian kategori belum tersedia; total PS tetap mengikuti sumber.' if ps_count else ('Sumber belum tersedia; PS belum dapat dihitung.' if data_warnings else 'Belum ada PS pada rentang tanggal terpilih.') }}</div>{% endfor %}
+      </div>
+    </div>
+    <div class="category-callout"><strong>{{ summary.productivity_rate or 0 }}</strong><span>rata-rata PS per teknisi produktif<br>pada {{ period_label }}</span></div>
+  </section>
+
   <section class="performance-grid">
     <article class="surface-card performance-chart">
       <div class="performance-chart-head">
@@ -143,13 +171,13 @@
 
     <aside class="performance-side">
       <section class="surface-card">
-        <div class="ranking-head"><div class="eyebrow">COMPWORK</div><h3>Top produktivitas teknisi</h3></div>
+        <div class="ranking-head"><div class="eyebrow">PS + MANUAL</div><h3>Top produktivitas teknisi</h3></div>
         <div class="ranking-list">
           {% for tech in dashboard.top_technicians[:5] %}
           <div class="ranking-row">
             <span class="ranking-no">{{ "%02d"|format(loop.index) }}</span>
             <div class="ranking-name"><strong>{{ tech.technician_name or tech.technician_nik }}</strong><span>{{ tech.service_area or '-' }} · {{ tech.sto or '-' }} · NIK {{ tech.technician_nik }}</span></div>
-            <strong class="ranking-value">{{ tech.ps_count }} PS</strong>
+            <strong class="ranking-value">{{ tech.total_productivity }} poin</strong>
           </div>
           {% else %}<div class="ranking-row"><span class="ranking-name">Belum ada PS teknisi pada periode ini.</span></div>{% endfor %}
         </div>
@@ -175,16 +203,63 @@
           {% for row in dashboard.areas %}
           <tr>
             <td><strong>{{ row.service_area }}</strong></td><td>{{ row.re_count }}</td><td>{{ row.ps_count }}</td>
-            <td class="{% if row.ps_re_pct >= target_percent %}metric-good{% elif row.ps_re_pct < target_percent - 10 %}metric-bad{% else %}metric-warn{% endif %}">{{ "%.1f"|format(row.ps_re_pct)|replace(".", ",") }}%</td>
+            <td class="{% if row.ps_re_pct >= target_percent %}metric-good{% elif row.ps_re_pct < target_percent - 10 %}metric-bad{% else %}metric-warn{% endif %}">{{ ('%.1f'|format(row.ps_re_pct)|replace('.', ',') ~ '%') if row.re_count else '— (RE 0)' }}</td>
             <td>{{ row.target_ps }}</td><td class="{% if row.gap_ps %}metric-bad{% else %}metric-good{% endif %}">{{ row.gap_ps }}</td>
             <td>{{ row.productive_technicians }}</td><td>{{ "%.1f"|format(row.productivity_rate)|replace(".", ",") }}</td><td>{{ row.workfail_count }}</td><td>{{ row.canclwork_count }}</td>
           </tr>
           {% else %}<tr><td colspan="10">Belum ada data per Service Area.</td></tr>{% endfor %}
           {% if dashboard.areas %}
-          <tr class="grand-total-row"><td>BRANCH PALANGKARAYA</td><td>{{ re_count }}</td><td>{{ ps_count }}</td><td>{{ "%.1f"|format(summary.ps_re_pct or 0)|replace(".", ",") }}%</td><td>{{ summary.target_ps or 0 }}</td><td>{{ summary.gap_ps or 0 }}</td><td>{{ summary.productive_technicians or 0 }}</td><td>{{ "%.1f"|format(summary.productivity_rate or 0)|replace(".", ",") }}</td><td>{{ summary.workfail_count or 0 }}</td><td>{{ summary.canclwork_count or 0 }}</td></tr>
+          <tr class="grand-total-row"><td>BRANCH PALANGKARAYA</td><td>{{ re_count }}</td><td>{{ ps_count }}</td><td>{{ ('%.1f'|format(summary.ps_re_pct)|replace('.', ',') ~ '%') if re_count else '— (RE 0)' }}</td><td>{{ summary.target_ps or 0 }}</td><td>{{ summary.gap_ps or 0 }}</td><td>{{ summary.productive_technicians or 0 }}</td><td>{{ "%.1f"|format(summary.productivity_rate or 0)|replace(".", ",") }}</td><td>{{ summary.workfail_count or 0 }}</td><td>{{ summary.canclwork_count or 0 }}</td></tr>
           {% endif %}
         </tbody>
       </table>
+    </div>
+  </section>
+
+  <section class="surface-card">
+    <div class="section-heading"><div><div class="eyebrow">Target rentang {{ "%g"|format(range_target_ps) }} PS / teknisi</div><h3>Kategori PS kumulatif · {{ start_date.strftime('%d/%m/%Y') }} – {{ end_date.strftime('%d/%m/%Y') }}</h3><p>Klik angka untuk melihat daftar teknisi. Kategori memakai total PS kumulatif sesuai rentang terpilih. Melampaui target masuk Mantap jiwa.</p></div></div>
+    <label>Filter SA untuk kategori rentang <select id="dailyPsSa"><option value="ALL">Semua SA</option></select></label>
+    <div style="display:flex;flex-wrap:wrap;gap:12px">{% for item in daily_ps_categories %}<button type="button" class="ghost-btn daily-ps-category ps-category-badge" data-category="{{ item.label }}" data-index="{{ loop.index0 }}">{{ item.label }} <strong style="display:block;font-size:28px">{{ item.rows|length }}</strong></button>{% endfor %}</div>
+  </section>
+  <dialog id="dailyPsDialog" style="background:#0b1c27;color:#edf6fc;border:1px solid #365465;border-radius:16px;max-width:90vw;width:900px"><button type="button" class="ghost-btn" id="closeDailyPs">Tutup</button><h3 id="dailyPsTitle"></h3><div class="table-wrap"><table><thead><tr><th>Teknisi / NIK</th><th>STO</th><th>Total produktivitas rentang</th><th>Keterangan</th></tr></thead><tbody id="dailyPsBody"></tbody></table></div></dialog>
+  <section class="surface-card">
+    <div class="section-heading">
+      <div><div class="eyebrow">PS + MANUAL · Rincian teknisi</div><h3>Produktivitas teknisi per kategori</h3><p>{% if start_date == end_date %}Termasuk teknisi terjadwal MASUK pada {{ schedule_date.strftime('%d/%m/%Y') }}, meskipun PS masih nol.{% else %}Total produktivitas kumulatif teknisi pada rentang terpilih, termasuk yang tidak terdaftar di jadwal.{% endif %}</p></div>
+      <span class="pill">{{ dashboard.technician_rows|length }} teknisi</span><a class="primary-btn" href="{{ url_for('manual_productivity_page') }}">Pekerjaan manual</a>
+    </div>
+    <label class="scheduled-only-switch" style="display:flex;gap:10px;align-items:center;margin:14px 0"><input type="checkbox" role="switch" name="scheduled_only" value="1" form="performanceFilters" {% if scheduled_only %}checked{% endif %} onchange="document.getElementById('performanceFilters').requestSubmit()">Hanya teknisi terjadwal MASUK · {{ schedule_date.strftime('%d/%m/%Y') }}</label>
+    <details class="column-picker"><summary>Pilih teknisi yang ditampilkan</summary><button type="button" class="secondary-btn" id="showAllProductivityNames">Tampilkan semua</button><div id="productivityNameChecklist" class="column-picker-grid"></div><small>Pilihan ini hanya memengaruhi tabel dashboard. Laporan BEST selalu mengikuti jadwal MASUK terbaru.</small></details>
+    <div class="productivity-table-filter" aria-label="Filter tabel produktivitas teknisi">
+      <label>Cari teknisi atau NIK<input id="productivitySearch" type="search" placeholder="Nama atau NIK teknisi"></label>
+      <details class="productivity-multi" id="productivitySa"><summary><span>Filter SA: Semua SA</span><span>⌄</span></summary><div class="productivity-multi-menu"><label><input type="checkbox" value="ALL" checked>Semua SA</label></div></details>
+      <details class="productivity-multi" id="productivitySto"><summary><span>Semua STO</span><span>⌄</span></summary><div class="productivity-multi-menu"><label><input type="checkbox" value="ALL" checked>Semua STO</label></div></details>
+      <details class="productivity-multi" id="productivityCategory"><summary><span>Semua kategori</span><span>⌄</span></summary><div class="productivity-multi-menu"><label><input type="checkbox" value="ALL" checked>Semua kategori</label><label><input type="checkbox" value="ao">AO</label><label><input type="checkbox" value="mo">MO</label><label><input type="checkbox" value="pda">PDA</label><label><input type="checkbox" value="sc">SC</label><label><input type="checkbox" value="manual">Manual</label></div></details>
+      <button id="productivityReset" class="secondary-btn" type="button">Reset filter</button>
+    </div>
+    <p class="muted">Total produktivitas = PS otomatis + pekerjaan manual yang disahkan. Manual mengikuti tanggal, SA dan STO; filter jenis order berlaku untuk PS otomatis. Input HSA/Korlap melalui /pekerjaanmanual di chat pribadi bot.</p>
+    <div class="table-wrap">
+      <table class="dense-table productivity-table" id="productivityTable">
+        <thead><tr><th>Rank</th><th>Teknisi</th><th>STO</th><th>AO</th><th>MO</th><th>PDA</th><th>SC</th><th>Total PS</th><th>Manual</th><th>Total produktivitas</th><th>Kategori rentang<br><small>Target {{ "%g"|format(range_target_ps) }} poin / {{ "%.2f"|format(range_days) }} hari kerja</small></th><th>Hari aktif PS</th><th>Produktivitas / hari</th></tr></thead>
+        <tbody>
+          {% for tech in dashboard.technician_rows %}
+          <tr data-productivity-row data-nik="{{ tech.technician_nik }}" data-name="{{ tech.technician_name or tech.technician_nik }}" data-sto-report="{{ tech.sto or '-' }}" data-ps-report="{{ tech.ps_count }}" data-category-report="{{ tech.range_category }}" data-search="{{ (tech.technician_name or '')|lower }} {{ tech.technician_nik|lower }}" data-sa="{{ tech.service_area or '' }}" data-sto="{{ tech.sto or '' }}" data-ao="{{ tech.ao_count or 0 }}" data-mo="{{ tech.mo_count or 0 }}" data-pda="{{ tech.pda_count or 0 }}" data-sc="{{ tech.sc_count or 0 }}" data-manual="{{ tech.manual_count or 0 }}">
+            <td>{{ loop.index }}</td>
+            <td><strong>{{ tech.technician_name or tech.technician_nik }}</strong><span class="technician-subtitle">NIK {{ tech.technician_nik }} · {{ tech.service_area or 'Belum mapping' }}{% if tech.scheduled_on_h %} · Terjadwal MASUK{% endif %}</span></td>
+            <td>{{ tech.sto or '-' }}</td>
+            <td><span class="category-pill ao">{{ tech.ao_count or 0 }}</span></td>
+            <td><span class="category-pill mo">{{ tech.mo_count or 0 }}</span></td>
+            <td><span class="category-pill pda">{{ tech.pda_count or 0 }}</span></td>
+            <td><span class="category-pill sc">{{ tech.sc_count or 0 }}</span></td>
+            <td><button type="button" class="ps-total-button" data-nik="{{ tech.technician_nik }}" data-name="{{ tech.technician_name or tech.technician_nik }}" data-ps="{{ tech.ps_count }}">{{ tech.ps_count }}</button></td>
+            <td><a href="{{ url_for('manual_productivity_page', start_date=start_date.isoformat(), end_date=end_date.isoformat(), technician_nik=tech.technician_nik) }}">{{ tech.manual_count }}</a></td><td><strong>{{ tech.total_productivity }}</strong></td>
+            <td><span class="ps-category-badge" data-category="{{ tech.range_category }}">{{ tech.range_category }}</span><span class="technician-subtitle">{{ tech.total_productivity }} / {{ range_target_ps }} poin</span></td>
+            <td>{{ tech.active_days }}</td>
+            <td><strong>{{ "%.2f"|format(tech.range_ps_per_day)|replace('.', ',') }}</strong></td>
+          </tr>
+          {% else %}<tr><td colspan="13">Belum ada produktivitas dengan NIK teknisi pada rentang terpilih.</td></tr>{% endfor %}
+        </tbody>
+      </table>
+      <div id="productivityEmpty" class="productivity-empty" hidden>Tidak ada teknisi yang sesuai dengan filter tabel.</div>
     </div>
   </section>
 
@@ -221,6 +296,68 @@
       if (!container.contains(event.target)) container.removeAttribute('open');
     });
   });
+  const productivitySearch = document.getElementById('productivitySearch');
+  const productivitySa = document.getElementById('productivitySa');
+  const productivitySto = document.getElementById('productivitySto');
+  const productivityCategory = document.getElementById('productivityCategory');
+  const productivityReset = document.getElementById('productivityReset');
+  const productivityRows = [...document.querySelectorAll('[data-productivity-row]')];
+  const hiddenNameKey = 'performanceHiddenTechnicianNiks';
+  let hiddenNames = new Set();
+  try { hiddenNames = new Set(JSON.parse(localStorage.getItem(hiddenNameKey) || '[]')); } catch (_) {}
+  const nameChecklist = document.getElementById('productivityNameChecklist');
+  productivityRows.forEach(row => {
+    const label = document.createElement('label'); const check = document.createElement('input');
+    check.type = 'checkbox'; check.checked = !hiddenNames.has(row.dataset.nik);
+    check.addEventListener('change', () => {
+      check.checked ? hiddenNames.delete(row.dataset.nik) : hiddenNames.add(row.dataset.nik);
+      try { localStorage.setItem(hiddenNameKey, JSON.stringify([...hiddenNames])); } catch (_) {}
+      productivitySearch.dispatchEvent(new Event('input'));
+    });
+    label.append(check, document.createTextNode(row.dataset.name + ' · ' + row.dataset.nik)); nameChecklist.append(label);
+  });
+  document.getElementById('showAllProductivityNames').addEventListener('click', () => {
+    hiddenNames.clear(); nameChecklist.querySelectorAll('input').forEach(check => { check.checked = true; });
+    try { localStorage.removeItem(hiddenNameKey); } catch (_) {}
+    productivitySearch.dispatchEvent(new Event('input'));
+  });
+  const productivityEmpty = document.getElementById('productivityEmpty');
+  const productivityFilters = [productivitySa, productivitySto, productivityCategory].filter(Boolean);
+  const appendChoices = (container, values) => {
+    const menu = container.querySelector('.productivity-multi-menu');
+    values.forEach(value => { const label = document.createElement('label'); const input = document.createElement('input'); input.type = 'checkbox'; input.value = value; label.append(input, document.createTextNode(value)); menu.append(label); });
+  };
+  if (productivitySearch && productivityFilters.length === 3) {
+    appendChoices(productivitySa, [...new Set(productivityRows.map(row => row.dataset.sa).filter(Boolean))].sort());
+    appendChoices(productivitySto, [...new Set(productivityRows.map(row => row.dataset.sto).filter(Boolean))].sort());
+    const selectedValues = container => [...container.querySelectorAll('input:checked')].map(input => input.value);
+    const updateSummary = container => {
+      const values = selectedValues(container); const summary = container.querySelector('summary span');
+      const allLabel = container === productivitySa ? 'Semua SA' : container === productivitySto ? 'Semua STO' : 'Semua kategori';
+      summary.textContent = (container === productivitySa ? 'Filter SA: ' : '') + (values.includes('ALL') ? allLabel : values.length === 1 ? values[0] : values.length ? `${values.length} dipilih` : allLabel);
+    };
+    const filterProductivityTable = () => {
+      const search = productivitySearch.value.trim().toLowerCase();
+      const selectedSa = selectedValues(productivitySa), selectedSto = selectedValues(productivitySto), selectedCategories = selectedValues(productivityCategory);
+      let visible = 0;
+      productivityRows.forEach(row => {
+        const categoryMatch = selectedCategories.includes('ALL') || selectedCategories.some(category => Number(row.dataset[category] || 0) > 0);
+        const matches = !hiddenNames.has(row.dataset.nik) && (!search || row.dataset.search.includes(search)) && (selectedSa.includes('ALL') || selectedSa.includes(row.dataset.sa)) && (selectedSto.includes('ALL') || selectedSto.includes(row.dataset.sto)) && categoryMatch;
+        row.hidden = !matches; if (matches) { visible += 1; row.cells[0].textContent = visible; }
+      });
+      if (productivityEmpty) productivityEmpty.hidden = visible !== 0;
+    };
+    productivityFilters.forEach(container => container.querySelectorAll('input').forEach(input => input.addEventListener('change', () => {
+      const all = container.querySelector('input[value="ALL"]');
+      if (input.value === 'ALL' && input.checked) container.querySelectorAll('input:not([value="ALL"])').forEach(other => { other.checked = false; });
+      else if (input.checked) all.checked = false;
+      if (!selectedValues(container).length) all.checked = true;
+      updateSummary(container); filterProductivityTable();
+    })));
+    productivitySearch.addEventListener('input', filterProductivityTable);
+    filterProductivityTable();
+    productivityReset?.addEventListener('click', () => { productivitySearch.value = ''; productivityFilters.forEach(container => { container.querySelectorAll('input').forEach(input => { input.checked = input.value === 'ALL'; }); updateSummary(container); }); filterProductivityTable(); productivitySearch.focus(); });
+  }
 })();
 </script>
 
@@ -240,15 +377,19 @@
   [0,25,50,75,100].forEach(value => {
     const y=yPct(value); add("line",{x1:pad.l,y1:y,x2:W-pad.r,y2:y,class:"grid"}); add("text",{x:8,y:y+4,class:"axis"},`${value}%`);
   });
-  const points = data.map((row,i)=>`${x(i)},${yPct(Number(row.ps_re_pct||0))}`).join(" ");
-  const area = `${pad.l},${pad.t+plotH} ${points} ${x(data.length-1)},${pad.t+plotH}`;
-  add("polygon",{points:area,class:"ps-area"});
+  const segments = [[]];
+  data.forEach((row,i) => {
+    if (!Number(row.re_count)) { if (segments.at(-1).length) segments.push([]); return; }
+    segments.at(-1).push(`${x(i)},${yPct(Number(row.ps_re_pct||0))}`);
+  });
+  segments.filter(points => points.length).forEach(points => add("polyline",{points:points.join(' '),class:"ps-line"}));
   add("line",{x1:pad.l,y1:yPct({{ target_percent }}),x2:W-pad.r,y2:yPct({{ target_percent }}),class:"target-line"});
-  add("polyline",{points,class:"ps-line"});
+
   add("polyline",{points:data.map((row,i)=>`${x(i)},${yIssue(row.issue_count)}`).join(" "),class:"issue-line"});
   const step = Math.max(1,Math.ceil(data.length/12));
   data.forEach((row,i) => {
     if(i%step===0 || i===data.length-1) add("text",{x:x(i),y:H-12,class:"axis","text-anchor":"middle"},row.label);
+    if (!Number(row.re_count)) { add("text",{x:x(i),y:pad.t+15,class:"axis","text-anchor":"middle"},"RE 0 · —"); return; }
     add("circle",{cx:x(i),cy:yPct(Number(row.ps_re_pct||0)),r:3.5,fill:"var(--ok)"});
     const labelY = yPct(Number(row.ps_re_pct||0)) + (i % 2 === 0 ? -10 : 15);
     add("text",{
@@ -260,6 +401,91 @@
     const point=add("circle",{cx:x(i),cy:yPct(Number(row.ps_re_pct||0)),r:9,fill:"transparent"});
     point.innerHTML=`<title>${row.label}: PS/RE ${row.ps_re_pct}% · RE ${row.re_count} · PS ${row.ps_count} · Kendala ${row.issue_count}</title>`;
   });
+})();
+</script>
+{% endif %}
+
+<script>
+(() => {
+  const form = document.querySelector('.performance-filter');
+  const period = form.querySelector('[name="period"]');
+  const start = form.querySelector('[name="start_date"]');
+  const end = form.querySelector('[name="end_date"]');
+  const validate = () => {
+    end.setCustomValidity(start.value && end.value && end.value < start.value ? 'Tanggal akhir tidak boleh sebelum tanggal awal.' : '');
+  };
+  [start, end].forEach(input => input.addEventListener('input', () => { period.value = 'custom'; validate(); }));
+  period.addEventListener('change', () => {
+    if (period.value === 'custom') return;
+    const reference = start.value || new Date().toLocaleDateString('en-CA', {timeZone: 'Asia/Jakarta'});
+    const [year, month] = reference.split('-').map(Number);
+    const iso = (y, m, d) => `${y}-${String(m).padStart(2, '0')}-${String(d).padStart(2, '0')}`;
+    if (period.value === 'year') { start.value = iso(year, 1, 1); end.value = iso(year, 12, 31); }
+    else if (period.value === 'month') { start.value = iso(year, month, 1); end.value = iso(year, month, new Date(year, month, 0).getDate()); }
+    else { start.value = reference; end.value = reference; }
+    validate();
+  });
+  validate();
+})();
+</script>
+
+<script>
+(() => {
+  const groups = {{ daily_ps_categories|tojson }};
+  const dialog = document.getElementById('dailyPsDialog');
+  const saFilter = document.getElementById('dailyPsSa');
+  [...new Set(groups.flatMap(group => group.rows.map(row => row.service_area || 'Belum mapping')))].sort().forEach(sa => {
+    const option = document.createElement('option'); option.value = sa; option.textContent = sa; saFilter.append(option);
+  });
+  const filteredRows = group => group.rows.filter(row => saFilter.value === 'ALL' || (row.service_area || 'Belum mapping') === saFilter.value);
+  saFilter.addEventListener('change', () => {
+    document.querySelectorAll('.daily-ps-category').forEach(button => { button.querySelector('strong').textContent = filteredRows(groups[Number(button.dataset.index)]).length; });
+    dialog.close();
+  });
+  document.querySelectorAll('.daily-ps-category').forEach(button => button.addEventListener('click', () => {
+    const group = groups[Number(button.dataset.index)];
+    document.getElementById('dailyPsTitle').textContent = group.label + ' · Produktivitas kumulatif rentang';
+    const body = document.getElementById('dailyPsBody'); body.replaceChildren();
+    filteredRows(group).forEach(row => {
+      const tr = document.createElement('tr');
+      [row.technician_name + ' / ' + row.technician_nik, row.sto || '-', row.total_productivity ?? row.ps_count, row.category].forEach((value,index) => { const td = document.createElement('td'); td.textContent = value; if(index === 3){td.className='ps-category-badge';td.dataset.category=row.category;} tr.append(td); });
+      body.append(tr);
+    });
+    dialog.showModal();
+  }));
+  document.getElementById('closeDailyPs').addEventListener('click', () => dialog.close());
+})();
+</script>
+
+<style>
+.ps-category-badge { display:inline-block; padding:6px 10px; border-radius:8px; font-weight:700; }
+.ps-category-badge[data-category="Perlu konseling"] { background:#6e1d2d; color:#ffd5db; }
+.ps-category-badge[data-category="Peringatan keras"] { background:#713b12; color:#ffddb0; }
+.ps-category-badge[data-category="Kurang produktif"] { background:#65560c; color:#fff1a3; }
+.ps-category-badge[data-category="Sesuai target"] { background:#125d48; color:#b8ffe4; }
+.ps-category-badge[data-category="Mantap jiwa"] { background:#154e79; color:#b8e8ff; }
+.ps-total-button { background:transparent; border:1px solid #365465; color:#40e4a0; cursor:pointer; font-weight:700; padding:7px 12px; border-radius:8px; }
+</style>
+<dialog id="rangePsDialog" style="background:#0b1c27;color:#edf6fc;border:1px solid #365465;border-radius:16px;max-width:90vw;width:1000px"><button type="button" class="ghost-btn" id="closeRangePs">Tutup</button><h3 id="rangePsTitle"></h3><p id="rangePsInfo"></p><div class="table-wrap"><table><thead><tr><th>Order</th><th>WO</th><th>Kategori</th><th>Waktu PS</th><th>STO</th><th>Produk</th></tr></thead><tbody id="rangePsBody"></tbody></table></div></dialog>
+<script>
+(() => {
+ const dialog = document.getElementById('rangePsDialog'); let requestId = 0;
+ document.querySelectorAll('.ps-total-button').forEach(button => button.addEventListener('click', async () => {
+   const current = ++requestId; const body = document.getElementById('rangePsBody');body.replaceChildren();
+   document.getElementById('rangePsTitle').textContent = button.dataset.name + ' · Rincian PS';
+   const info = document.getElementById('rangePsInfo');info.textContent = 'Memuat rincian…';dialog.showModal();
+   const params = new URLSearchParams(window.location.search);
+   params.set('start_date', '{{ start_date.isoformat() }}'); params.set('end_date', '{{ end_date.isoformat() }}');params.set('nik',button.dataset.nik);
+   try {
+     const response = await fetch('/api/performance/technician-ps?' + params.toString());
+     if (!response.ok) throw new Error('Rincian PS belum dapat dibaca.');
+     const data = await response.json();if(current !== requestId)return;
+     info.textContent = `${data.total} PS · {{ start_date.strftime('%d/%m/%Y') }} – {{ end_date.strftime('%d/%m/%Y') }}`;
+     if(Number(button.dataset.ps) !== data.total)info.textContent += ' · Data berubah sejak halaman dibuka; muat ulang tabel.';
+     data.rows.forEach(row => { const tr = document.createElement('tr');[row.order_id,row.work_order_no,row.order_prefix,row.ps_at,row.sto,row.product].forEach(value=>{const td=document.createElement('td');td.textContent=value||'-';tr.append(td)});body.append(tr); });
+   } catch(error) { if(current === requestId)info.textContent=error.message; }
+ }));
+ document.getElementById('closeRangePs').addEventListener('click',()=>{requestId++;dialog.close()});
 })();
 </script>
 {% endif %}

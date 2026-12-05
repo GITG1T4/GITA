@@ -4,6 +4,7 @@ import math
 import re
 from collections import Counter, defaultdict
 from datetime import date, datetime, time
+from functools import lru_cache
 from typing import Any
 from zoneinfo import ZoneInfo
 
@@ -90,7 +91,12 @@ ALIASES = {
 
 
 def _norm_key(value: Any) -> str:
-    return re.sub(r"[^A-Z0-9]+", "", str(value or "").upper())
+    return _normalized_column_key(str(value or ""))
+
+
+@lru_cache(maxsize=4096)
+def _normalized_column_key(value: str) -> str:
+    return re.sub(r"[^A-Z0-9]+", "", value.upper())
 
 
 def _norm_text(value: Any) -> str:
@@ -199,6 +205,12 @@ def _apply_order_classification(record: dict[str, Any]) -> None:
     effective_product = raw_product
     effective_crm = raw_crm
     product_inferred = False
+    # Specific source activity is stronger evidence than a generic FBB owner group.
+    activity_product = bool(re.fullmatch(r"(?:DELIVERY|TESTING)[\s_/-]+ORBIT", _norm_text(record.get("activity"))))
+    if not effective_product and activity_product:
+        effective_product = "ORBIT"
+        product_inferred = True
+        record["classification_product_source"] = "ACTIVITY_ORBIT"
 
     if prefix == "SC":
         effective_product = "INDIBIZ"
@@ -435,8 +447,7 @@ def _build_dashboard_view(
         if manja_key:
             metric[manja_key] += 1
 
-    # POTENSI follows the daily status transition. An older RE that enters a
-    # potential status today must still appear in today's operational report.
+    # POTENSI is the current active backlog, independent of status-change date.
     for rec in potential_records:
         sto = rec.get("sto") or "UNKNOWN"
         metric = sto_metrics.setdefault(sto, _empty_dashboard_metric(sto, level=4, row_type="sto"))
@@ -523,7 +534,7 @@ def _build_dashboard_view(
             ],
         },
         {"title": "WFM KENDALA", "value": branch_total["wfm"], "accent": "red", "subtitle": "CANCLWORK + WORKFAIL", "percent": _percent(branch_total["wfm"], branch_total["re_total"])},
-        {"title": "POTENSI", "value": branch_total["potensi_total"], "accent": "blue", "subtitle": "INSTCOMP + ACTCOMP + VALSTART + VALCOMP", "percent": _percent(branch_total["potensi_total"], branch_total["re_total"])},
+        {"title": "POTENSI", "value": branch_total["potensi_total"], "accent": "blue", "subtitle": "INSTCOMP + ACTCOMP + VALSTART + VALCOMP · aktif lintas tanggal", "percent": _percent(branch_total["potensi_total"], branch_total["re_total"])},
         {"title": "PS HI", "value": branch_total["ps"], "accent": "green", "subtitle": "COMPWORK pada tanggal terpilih", "percent": branch_total["ps_re_pct"]},
         {"title": "ESTIMASI", "value": branch_total["estimasi"], "accent": "purple", "subtitle": "PS HI + potensi", "percent": branch_total["estimasi_pct"]},
         {"title": "PS/RE", "value": branch_total["ps_re_pct"], "value_suffix": "%", "accent": "green", "subtitle": "PS HI dibagi RE HI", "percent": branch_total["ps_re_pct"]},
@@ -965,7 +976,8 @@ def build_bima_kpro_report(
             )
             rec["mapping_source"] = "ODC_MASTER"
         else:
-            rec["sto"] = _sto_from_odp(odp) or rec.get("sto") or "UNKNOWN"
+            raw_sto = _norm_text(rec.get("sto"))
+            rec["sto"] = raw_sto if raw_sto not in {"", "UNKNOWN", "BELUM TERMAPPING", "-"} else (_sto_from_odp(odp) or "UNKNOWN")
             rec["service_area"] = rec.get("service_area") or _service_area_for_sto(rec["sto"]) or "BELUM TERMAPPING"
             raw_area = _norm_text(rec.get("area"))
             raw_area_valid = raw_area not in {"", "UNKNOWN", "-", "BELUM TERMAPPING", "PAMASUKA"} and not re.fullmatch(r"AREA\s*\d+", raw_area)
@@ -1032,7 +1044,7 @@ def build_bima_kpro_report(
     potential_records = [
         rec
         for rec in filtered
-        if rec["status"] in POTENSI_STATUS_MAP and _date_matches(rec.get("status_at"), target)
+        if rec["status"] in POTENSI_STATUS_MAP
     ]
 
     progress_map: dict[tuple[str, str], dict[str, Any]] = {}
@@ -1498,9 +1510,18 @@ def select_bima_kpro_detail_rows(
             continue
         if wanted_detail_area and rec.get("area") != wanted_detail_area:
             continue
-        if wanted_manja and rec.get("manja") != wanted_manja:
+        if wanted_manja == "FUTURE":
+            if not rec.get("schedule_at") or rec["schedule_at"].date() <= target: continue
+        elif wanted_manja == "EMPTY":
+            if rec.get("schedule_at"): continue
+        elif wanted_manja and rec.get("manja") != wanted_manja:
             continue
-        if wanted_re_period and _re_period_key(rec.get("re_at")) != wanted_re_period:
+        if wanted_re_period.startswith("SALDO_RE_"):
+            re_day = rec["re_at"].date() if rec.get("re_at") else None
+            if wanted_re_period == "SALDO_RE_OLD" and (not re_day or re_day >= target): continue
+            if wanted_re_period == "SALDO_RE_TODAY" and re_day != target: continue
+            if wanted_re_period == "SALDO_RE_UNKNOWN" and re_day and re_day <= target: continue
+        elif wanted_re_period and _re_period_key(rec.get("re_at")) != wanted_re_period:
             continue
         if wanted_technician_nik and str(rec.get("technician_nik") or "").strip().casefold() != wanted_technician_nik:
             continue
@@ -1508,10 +1529,7 @@ def select_bima_kpro_detail_rows(
         is_re = _date_matches(rec.get("re_at"), target)
         is_ps = rec.get("status") == "COMPWORK" and _date_matches(rec.get("ps_at"), target)
         is_wfm = rec.get("status") in {"CANCLWORK", "WORKFAIL"} and _date_matches(rec.get("status_at"), target)
-        is_potential = (
-            rec.get("status") in POTENSI_STATUS_MAP
-            and _date_matches(rec.get("status_at"), target)
-        )
+        is_potential = rec.get("status") in POTENSI_STATUS_MAP
         metric_final_status = metric_key.removeprefix("FINAL_STATUS_") if metric_key.startswith("FINAL_STATUS_") else ""
         metric_activity = _norm_key(metric_key.removeprefix("ACTIVITY_")) if metric_key.startswith("ACTIVITY_") else ""
         match = {

@@ -166,10 +166,10 @@ class DailyReportTests(unittest.TestCase):
         self.assertEqual(totals["re_total"], 5)
         self.assertEqual(totals["ps"], 1)
         self.assertEqual(totals["wfm"], 2)
-        self.assertEqual(totals["potensi_total"], 1)
-        self.assertEqual(totals["estimasi"], 2)
+        self.assertEqual(totals["potensi_total"], 2)
+        self.assertEqual(totals["estimasi"], 3)
         self.assertAlmostEqual(totals["ps_re_pct"], 20.0)
-        self.assertAlmostEqual(totals["estimasi_pct"], 40.0)
+        self.assertAlmostEqual(totals["estimasi_pct"], 60.0)
 
         self.assertEqual(totals["manja_hminus"], 2)
         self.assertEqual(totals["manja_hi"], 1)
@@ -188,10 +188,10 @@ class DailyReportTests(unittest.TestCase):
         self.assertEqual(len(select_bima_kpro_detail_rows(report, metric="RE_HI")), 5)
         self.assertEqual(len(select_bima_kpro_detail_rows(report, metric="WFM")), 2)
         potential_rows = select_bima_kpro_detail_rows(report, metric="POTENSI")
-        self.assertEqual(len(potential_rows), 1)
-        self.assertEqual(potential_rows[0]["work_order_no"], "WO-6")
+        self.assertEqual(len(potential_rows), 2)
+        self.assertEqual({r["work_order_no"] for r in potential_rows}, {"WO-5","WO-6"})
         self.assertEqual(len(select_bima_kpro_detail_rows(report, metric="PS_HI")), 1)
-        self.assertEqual(len(select_bima_kpro_detail_rows(report, metric="ESTIMASI")), 2)
+        self.assertEqual(len(select_bima_kpro_detail_rows(report, metric="ESTIMASI")), 3)
         self.assertEqual(len(select_bima_kpro_detail_rows(report, metric="RE_HI", sto="PLK")), 1)
 
     def test_all_filters_do_not_exclude_real_values(self):
@@ -357,6 +357,21 @@ class DailyReportTests(unittest.TestCase):
         )
         indihome_report = build_bima_kpro_report([], rows, report_date="27/07/2026", product="INDIHOME")
         self.assertEqual(next(card for card in indihome_report["dashboard_cards"] if card["title"] == "SALDO WO")["value"], 0)
+
+    def test_orbit_activity_overrides_generic_fbb_fallback_and_all_filters_agree(self):
+        bima=[_row(WONUM='WO-ORBIT', **{'SC Order':'AOi4261111092559198c4dd40',
+            'Owner Group':'TIF FBB FFM DISTRICT PALANGKARAYA','Description':activity,
+            'Status':'STARTWORK','Workzone':'KKN','Order Date':'11/11/2026 21:29:50'})
+            for activity in ['Delivery_Orbit','Testing Orbit']]
+        for row in bima:
+            home=build_bima_kpro_report([row],[],report_date='12/11/2026',transaction='ALL',product='INDIHOME',order_category='AO — INDIHOME CREATE',crm_order_type='CREATE')
+            orbit=build_bima_kpro_report([row],[],report_date='12/11/2026',transaction='ALL',product='ORBIT',order_category='AO — ORBIT CREATE',crm_order_type='CREATE')
+            self.assertEqual(len(home['saldo_wo_records']),0)
+            self.assertEqual(len(orbit['saldo_wo_records']),1)
+            rec=orbit['saldo_wo_records'][0]
+            self.assertEqual(rec['product'],'ORBIT')
+            self.assertEqual(rec['raw_product'],'')
+            self.assertEqual(rec['classification_product_source'],'ACTIVITY_ORBIT')
 
     def test_dynamic_prefix_product_and_order_category_filters(self):
         rows = [

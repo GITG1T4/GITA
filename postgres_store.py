@@ -8,7 +8,7 @@ import hashlib
 import time
 import uuid
 from collections import Counter
-from datetime import date, datetime, timedelta
+from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any
 from urllib.parse import urlparse
@@ -615,6 +615,7 @@ def fetch_bot_logs(
     command: str = "",
     status: str = "",
     limit: int = 200,
+    offset: int = 0,
     since_hours: int | None = None,
 ) -> list[dict[str, Any]]:
     if not is_read_enabled():
@@ -636,6 +637,7 @@ def fetch_bot_logs(
         params.append(datetime.now() - timedelta(hours=max(1, int(since_hours))))
     where_sql = sql.SQL(" where ") + sql.SQL(" and ").join(clauses) if clauses else sql.SQL("")
     params.append(max(1, min(int(limit), 1000)))
+    params.append(max(0, int(offset)))
 
     with _connect() as conn:
         with conn.cursor() as cur:
@@ -647,7 +649,7 @@ def fetch_bot_logs(
                     from {}.bot_logs
                     {where_sql}
                     order by log_time desc, id desc
-                    limit %s
+                    limit %s offset %s
                     """
                 ).format(sql.Identifier(schema), where_sql=where_sql),
                 params,
@@ -3517,6 +3519,7 @@ def fetch_integration_runs(
     integration: str = "",
     status: str = "",
     limit: int = 100,
+    offset: int = 0,
 ) -> list[dict[str, Any]]:
     if not is_read_enabled():
         return []
@@ -3534,6 +3537,7 @@ def fetch_integration_runs(
         params.append(status_text)
     where_sql = sql.SQL(" where ") + sql.SQL(" and ").join(clauses) if clauses else sql.SQL("")
     params.append(max(1, min(int(limit), 1000)))
+    params.append(max(0, int(offset)))
 
     with _connect() as conn:
         with conn.cursor() as cur:
@@ -3547,7 +3551,7 @@ def fetch_integration_runs(
                     from {}.integration_runs
                     {where_sql}
                     order by run_time desc, id desc
-                    limit %s
+                    limit %s offset %s
                     """
                 ).format(sql.Identifier(schema), where_sql=where_sql),
                 params,
@@ -3683,10 +3687,62 @@ def fetch_integration_data_rows(
             return {"rows": rows, "total": total, "limit": max_rows, "offset": start_offset}
 
 
+def fetch_bima_kpro_report_revision() -> dict[str, Any]:
+    """Read snapshot/mapping versions without transferring raw order payloads."""
+    if not is_read_enabled():
+        raise RuntimeError("Database read belum aktif")
+    schema = _schema_name()
+    bima = ['BIMA', 'WFM', 'BIMA/WFM', 'WFM/BIMA', 'WFM_DOWNLOAD', 'BIMA_DOWNLOAD', 'AUTO_WFM_DOWNLOAD']
+    kpro = ['KPRO', 'KPRO_DOWNLOAD', 'KPRO_ENDSTATE', 'KPRO_ENDSTATED', 'KPRO_FULFILLMENT_ENDSTATE', 'AUTO_KPRO_UPDATE']
+    with _connect() as conn:
+        with conn.cursor() as cur:
+            cur.execute(sql.SQL("""
+                with latest as (
+                    select upper(integration) integration, max(run_id) run_id
+                    from {s}.integration_data_rows
+                    where upper(integration) = any(%s)
+                    group by upper(integration)
+                )
+                select 'snapshot', latest.integration, latest.run_id, count(*),
+                       max(rows.id), max(rows.imported_at)
+                from {s}.integration_data_rows rows join latest
+                  on upper(rows.integration) = latest.integration and rows.run_id = latest.run_id
+                group by latest.integration, latest.run_id
+                union all
+                select 'fixed', upper(source), 0, count(*), max(id), max(fixed_at)
+                from {s}.reporting_fixed_rows where upper(source) in ('BIMA', 'KPRO')
+                group by upper(source)
+                union all
+                select 'mapping', 'ENDSTATED', 0, count(*), 0, max(updated_at)
+                from {s}.kpro_endstated_branch_rows where source = 'gsheet:ENDSTATED_BRANCH'
+                union all
+                select 'mapping', 'ODC', 0, count(*), 0, max(updated_at)
+                from {s}.kpro_odc_area_mapping
+                order by 1, 2
+            """).format(s=sql.Identifier(schema)), (bima + kpro,))
+            versions = cur.fetchall()
+    latest_at = {'BIMA': None, 'KPRO': None}
+    for kind, integration, _, _, _, stamp in versions:
+        source = ('BIMA' if integration in bima else 'KPRO' if integration in kpro else None) if kind == 'snapshot' else integration if kind == 'fixed' else None
+        if source in latest_at and stamp and (latest_at[source] is None or stamp > latest_at[source]):
+            latest_at[source] = stamp
+    from bima_hybrid_store import health
+    hybrid = health(__import__(__name__))
+    if hybrid.get('ready'):
+        versions.append(('hybrid','BIMA_HYBRID',hybrid['generation'],hybrid['order_count'],0,hybrid.get('projected_revision')))
+        source_stamps = [
+            stamp for stamp in (hybrid.get('download_at'), hybrid.get('inject_at'))
+            if stamp is not None
+        ]
+        if source_stamps:
+            latest_at['BIMA'] = max(source_stamps)
+    return {'versions': versions, 'latest_at': latest_at}
+
+
 def fetch_latest_integration_data_rows(
     integration_names: list[str],
     *,
-    limit: int | None = 50000,
+    limit: int | None = None,
 ) -> list[dict[str, Any]]:
     """Return up to ``limit`` rows from the latest run of each integration.
 
@@ -3700,8 +3756,15 @@ def fetch_latest_integration_data_rows(
     if not names:
         return []
 
+    from bima_hybrid_store import effective_rows
+    from bima_hybrid import ALIASES
+    hybrid = effective_rows(__import__(__name__), names, limit)
+    if hybrid is not None:
+        names = [name for name in names if name not in ALIASES]
+        if not names:
+            return hybrid
     schema = _schema_name()
-    max_rows = None if limit is None else max(1, min(int(limit or 50000), 250000))
+    max_rows = None if limit is None else max(1, int(limit))
     placeholders = ", ".join(["%s"] * len(names))
     params: list[Any] = [*names]
     source_limit_sql = ""
@@ -3746,13 +3809,13 @@ def fetch_latest_integration_data_rows(
             for row in rows:
                 imported_at = row.get("imported_at")
                 row["imported_at_text"] = imported_at.strftime("%d/%m/%Y %H:%M:%S") if imported_at else ""
-            return rows
+            return (hybrid or []) + rows
 
 
 def fetch_latest_integration_snapshot(
     integration_names: list[str],
     *,
-    limit: int = 50000,
+    limit: int | None = None,
 ) -> list[dict[str, Any]]:
     """Return rows from the single newest run across equivalent integration names."""
     if not is_read_enabled():
@@ -3760,8 +3823,14 @@ def fetch_latest_integration_snapshot(
     names = [str(name or "").strip().upper() for name in integration_names if str(name or "").strip()]
     if not names:
         return []
+    from bima_hybrid import ALIASES
+    from bima_hybrid_store import effective_rows
+    if set(names) <= ALIASES:
+        hybrid = effective_rows(__import__(__name__), names, limit)
+        if hybrid is not None:
+            return hybrid
     schema = _schema_name()
-    max_rows = max(1, min(int(limit or 50000), 50000))
+    max_rows = None if limit is None else max(1, int(limit))
     with _connect() as conn:
         with conn.cursor() as cur:
             cur.execute(
@@ -6180,6 +6249,10 @@ def fetch_rekap_daily_snapshot(target_date: Any) -> dict[str, Any] | None:
 
 
 def _parse_optional_date(value: Any) -> date | None:
+    if isinstance(value, datetime):
+        return value.date()
+    if isinstance(value, date):
+        return value
     text = str(value or "").strip()
     if not text:
         return None
@@ -6566,7 +6639,7 @@ def sync_work_orders_from_sources(limit: int | None = None) -> dict[str, int]:
                     """
                     with latest_wfm as (
                         select raw_object
-                        from {schema}.integration_data_rows
+                        from {wfm_source}
                         where integration in ('WFM', 'BIMA')
                           and raw_object ? 'Workorder'
                         order by imported_at desc, row_number desc
@@ -6632,6 +6705,7 @@ def sync_work_orders_from_sources(limit: int | None = None) -> dict[str, int]:
                     """
                 ).format(
                     schema=sql.Identifier(schema),
+                    wfm_source=__import__('bima_hybrid_store').effective_relation(__import__(__name__), cur),
                     limit_clause=sql.SQL("limit %s") if safe_limit else sql.SQL(""),
                 ),
                 ([safe_limit] if safe_limit else []),
@@ -7007,7 +7081,7 @@ def get_work_order_new_notification(notification_id: int) -> dict[str, Any] | No
                            a.partner_technician_name, a.partner_technician_nik,
                            tech.telegram_username as main_technician_username,
                            partner_tech.telegram_username as partner_technician_username,
-                           a.status as assignment_status, a.assigned_by
+                           a.status as assignment_status, a.assigned_by, a.priority, a.note
                     from {schema}.work_order_new_notifications n
                     left join {schema}.work_order_assignments a on a.id = n.assignment_id
                     left join {schema}.technicians tech on tech.id = a.main_technician_id
@@ -7176,14 +7250,16 @@ def fetch_work_orders(
     crm_order_type: str | list[str] | tuple[str, ...] = "",
     active_queue_only: bool = True,
     ps_date: Any = None,
+    date_basis: str = "RE",
     technician_id: int | None = None,
-    limit: int = 100,
+    limit: int | None = 100,
     offset: int = 0,
 ) -> dict[str, Any]:
     if not is_read_enabled():
         return {"rows": [], "total": 0, "summary": {}}
     schema = _schema_name()
-    safe_limit = max(10, min(int(limit), 500))
+    # None is reserved for internal complete-snapshot reporting, not URL input.
+    safe_limit = max(10, min(int(limit), 500)) if limit is not None else None
     safe_offset = max(0, int(offset))
     where_parts: list[sql.SQL] = []
     params: list[Any] = []
@@ -7199,11 +7275,15 @@ def fetch_work_orders(
         params.extend([f"%{search_text}%"] * 10)
     start = _parse_optional_date(start_date)
     end = _parse_optional_date(end_date)
+    date_expression = (
+        "co.ps_at::date" if date_basis == "PS"
+        else "coalesce(co.re_at::date, wo.tgl_re, wo.order_date::date, wo.tgl_update)"
+    )
     if start:
-        where_parts.append(sql.SQL("coalesce(co.re_at::date, wo.tgl_re, wo.order_date::date, wo.tgl_update) >= %s"))
+        where_parts.append(sql.SQL(date_expression + " >= %s"))
         params.append(start)
     if end:
-        where_parts.append(sql.SQL("coalesce(co.re_at::date, wo.tgl_re, wo.order_date::date, wo.tgl_update) <= %s"))
+        where_parts.append(sql.SQL(date_expression + " <= %s"))
         params.append(end)
     for column, values in (
         ("case when upper(replace(co.service_area, ' ', '')) in ('SAMUARATEWEH','SAMUARATAWEH') then 'SA MUARA TEWEH' else co.service_area end", _filter_values(service_area)),
@@ -7848,6 +7928,7 @@ def create_work_order_assignment(
     priority: str = "NORMAL",
     target_date: Any = None,
     note: str = "",
+    expected_assignment_id: int | None = None,
 ) -> dict[str, Any]:
     if not is_write_enabled():
         raise RuntimeError("DB_WRITE_ENABLED belum aktif")
@@ -7858,6 +7939,15 @@ def create_work_order_assignment(
             cur.execute(sql.SQL("select id from {}.work_orders where id = %s for update").format(sql.Identifier(schema)), (int(work_order_id),))
             if cur.fetchone() is None:
                 raise ValueError("Work order tidak ditemukan")
+            if expected_assignment_id is not None:
+                cur.execute(sql.SQL("select id from {}.work_order_assignments where work_order_id=%s and active is true order by id desc limit 1").format(sql.Identifier(schema)),(int(work_order_id),))
+                current = cur.fetchone()
+                if not current or int(current[0]) != int(expected_assignment_id):
+                    raise ValueError("Assignment sudah berubah. Gunakan tombol pada pesan terbaru.")
+                cur.execute(sql.SQL("select kpro_status from {}.work_orders where id=%s").format(sql.Identifier(schema)),(int(work_order_id),))
+                state = cur.fetchone()
+                if state and str(state[0] or "").upper() in {"COMPWORK","CANCLWORK","WORKFAIL"}:
+                    raise ValueError("Order sudah berstatus final dan tidak dapat direassign.")
             cur.execute(
                 sql.SQL(
                     """
@@ -7912,7 +8002,7 @@ def create_work_order_assignment(
                         partner_technician_name, partner_technician_nik, partner_technician_chat_id,
                         assigned_by, priority, target_date, note, status, active
                     )
-                    values (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, 'ASSIGNED', true)
+                    values (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, 'ACCEPTED', true)
                     returning *
                     """
                 ).format(sql.Identifier(schema)),
@@ -7943,17 +8033,21 @@ def create_work_order_assignment(
                 sql.SQL(
                     """
                     insert into {}.work_order_events (work_order_id, assignment_id, event_type, actor, detail, raw_payload)
-                    values (%s, %s, 'ASSIGNED', %s, %s, %s::jsonb)
+                    values (%s, %s, 'ACCEPTED', %s, %s, %s::jsonb)
                     """
                 ).format(sql.Identifier(schema)),
                 (
                     int(work_order_id),
                     assignment["id"],
                     str(assigned_by or "WEB"),
-                    f"Assigned to {assignment.get('main_technician_name') or '-'}",
+                    f"Assigned and automatically accepted by {assignment.get('main_technician_name') or '-'}",
                     _json_dump({"partner": assignment.get("partner_technician_name"), "priority": assignment.get("priority")}),
                 ),
             )
+            # Every assignment path, including the web panel, must keep group
+            # and personal notification buttons on the same current team.
+            cur.execute(sql.SQL("update {}.work_order_new_notifications set assignment_id=%s,updated_at=now() where work_order_id=%s returning id").format(sql.Identifier(schema)),(int(assignment['id']),int(work_order_id)))
+            assignment['notification_ids'] = [r[0] for r in cur.fetchall()]
             return assignment
 
 
@@ -8025,6 +8119,42 @@ def mark_work_order_assignment_sent(assignment_id: int) -> bool:
             return cur.rowcount > 0
 
 
+def _work_order_update_actor(cur, schema, assignment, telegram_user_id):
+    """Resolve the assigned person by numeric Telegram identity, never username."""
+    user_id = str(telegram_user_id or "").strip()
+    if not user_id.isdigit() or int(user_id) <= 0 or not assignment.get("active"):
+        raise ValueError("Hanya teknisi utama atau partner pada assignment aktif yang dapat memperbarui WO ini.")
+    owner_id = str(os.getenv("TELEGRAM_OWNER_CHAT_ID", "")).strip()
+    owner_override = bool(owner_id.isdigit() and int(owner_id) > 0 and user_id == owner_id)
+    cur.execute(sql.SQL("""
+        select id, nik, full_name, telegram_user_id, telegram_chat_id, chat_id
+        from {}.technicians where active = true and
+        (id in (%s, %s) or (%s and coalesce(nullif(telegram_user_id, ''),
+          nullif(telegram_chat_id, ''), chat_id) = %s))
+        for share
+    """).format(sql.Identifier(schema)),
+        (assignment.get("main_technician_id"), assignment.get("partner_technician_id"), owner_override, user_id))
+    matches = []
+    for row in cur.fetchall():
+        person = dict(zip([desc.name for desc in cur.description], row))
+        identity = str(person.get("telegram_user_id") or person.get("telegram_chat_id") or person.get("chat_id") or "").strip()
+        if identity == user_id:
+            matches.append(person)
+    if len(matches) != 1:
+        raise ValueError("Akun Telegram tidak terdaftar sebagai teknisi utama atau partner aktif WO ini. Hubungi admin.")
+    return matches[0]
+
+
+def authorize_work_order_update(assignment_id, telegram_user_id):
+    assignment = get_work_order_assignment(int(assignment_id))
+    if not assignment:
+        raise ValueError("Assignment WO tidak ditemukan.")
+    with _connect() as conn:
+        with conn.cursor() as cur:
+            _work_order_update_actor(cur, _schema_name(), assignment, telegram_user_id)
+    return assignment
+
+
 def insert_work_order_update(
     assignment_id: int,
     *,
@@ -8032,14 +8162,15 @@ def insert_work_order_update(
     note: str = "",
     telegram_chat_id: str = "",
     telegram_message_id: str = "",
+    telegram_user_id: str | None = None,
     raw_payload: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     if not is_write_enabled():
         raise RuntimeError("DB_WRITE_ENABLED belum aktif")
     schema = _schema_name()
     status = str(status_code or "").strip().upper()
-    if not status:
-        raise ValueError("Status update wajib diisi")
+    if status not in {"ACCEPTED", "REJECTED", "OTW", "ON_SITE", "PROGRESS", "AHR_DONE", "QUEUE", "BLOCKED", "CONFIG", "PS", "CANCELLED"}:
+        raise ValueError("Status update tidak valid")
     label = _work_order_status_label(status)
     with _connect() as conn:
         with conn.cursor() as cur:
@@ -8059,6 +8190,9 @@ def insert_work_order_update(
             assignment = dict(zip([desc.name for desc in cur.description], assignment_row))
             if not assignment.get("active"):
                 raise ValueError("Assignment sudah tidak aktif")
+            actor = None
+            if telegram_user_id is not None or telegram_chat_id or (raw_payload or {}).get("telegram_user_id"):
+                actor = _work_order_update_actor(cur, schema, assignment, telegram_user_id)
             cur.execute(
                 sql.SQL(
                     """
@@ -8073,9 +8207,9 @@ def insert_work_order_update(
                 (
                     assignment["work_order_id"],
                     int(assignment_id),
-                    assignment.get("main_technician_id"),
-                    assignment.get("main_technician_name"),
-                    assignment.get("main_technician_nik"),
+                    actor.get("id") if actor else assignment.get("main_technician_id"),
+                    actor.get("full_name") if actor else assignment.get("main_technician_name"),
+                    actor.get("nik") if actor else assignment.get("main_technician_nik"),
                     status,
                     label,
                     str(note or "").strip() or None,
@@ -8107,7 +8241,7 @@ def insert_work_order_update(
                 (
                     assignment["work_order_id"],
                     int(assignment_id),
-                    assignment.get("main_technician_name") or str(telegram_chat_id or ""),
+                    actor.get("full_name") if actor else assignment.get("main_technician_name") or str(telegram_chat_id or ""),
                     f"{label}: {str(note or '').strip()}".strip(),
                     _json_dump(raw_payload or {}),
                 ),
@@ -8517,7 +8651,7 @@ def refresh_bima_kpro_reporting_canonical() -> dict[str, int]:
                         json.dumps({"data_conflicts": list(current[28] or [])}),
                     ),
                 )
-            cur.execute(sql.SQL("truncate table {}.reporting_canonical_orders").format(sql.Identifier(schema)))
+            cur.execute(sql.SQL("delete from {}.reporting_canonical_orders").format(sql.Identifier(schema)))
             if values:
                 cur.executemany(
                     sql.SQL(
@@ -8653,7 +8787,7 @@ def refresh_bima_kpro_reporting_canonical() -> dict[str, int]:
                     ).format(sql.Identifier(schema)),
                     service_number_updates,
                 )
-            cur.execute(sql.SQL("truncate table {}.reporting_daily_aggregates").format(sql.Identifier(schema)))
+            cur.execute(sql.SQL("delete from {}.reporting_daily_aggregates").format(sql.Identifier(schema)))
             cur.execute(
                 sql.SQL(
                     """
@@ -8682,11 +8816,11 @@ def refresh_bima_kpro_reporting_canonical() -> dict[str, int]:
                         from {}.reporting_canonical_orders
                         where final_status in ('WORKFAIL','CANCLWORK') and status_at is not null
                         union all
-                        select status_at::date, service_area, sto,
+                        select current_date, service_area, sto,
                                transaction_type, product, crm_order_type, order_category,
                                0, 0, 0, 1
                         from {}.reporting_canonical_orders
-                        where final_status in ('INSTCOMP','ACTCOMP','VALSTART','VALCOMP') and status_at is not null
+                        where final_status in ('INSTCOMP','ACTCOMP','VALSTART','VALCOMP')
                     )
                     select report_date, service_area, sto,
                            transaction_type, product, crm_order_type, order_category,
@@ -8701,7 +8835,7 @@ def refresh_bima_kpro_reporting_canonical() -> dict[str, int]:
                     sql.Identifier(schema),
                 )
             )
-            cur.execute(sql.SQL("truncate table {}.reporting_technician_productivity_daily").format(sql.Identifier(schema)))
+            cur.execute(sql.SQL("delete from {}.reporting_technician_productivity_daily").format(sql.Identifier(schema)))
             cur.execute(
                 sql.SQL(
                     """
@@ -8749,7 +8883,7 @@ def fetch_bima_kpro_reporting_details(
     search: str = "",
     column_filters: dict[str, str] | None = None,
     page: int = 1,
-    per_page: int = 10,
+    per_page: int | None = 10,
     sort_key: str = "date_created",
     sort_order: str = "desc",
 ) -> dict[str, Any] | None:
@@ -8783,16 +8917,15 @@ def fetch_bima_kpro_reporting_details(
         conditions.append(sql.SQL("status_at::date = %s and final_status in ('WORKFAIL','CANCLWORK')"))
         params.append(report_date)
     elif metric_key == "POTENSI":
-        conditions.append(sql.SQL("status_at::date = %s and final_status in ('INSTCOMP','ACTCOMP','VALSTART','VALCOMP')"))
-        params.append(report_date)
+        conditions.append(sql.SQL("final_status in ('INSTCOMP','ACTCOMP','VALSTART','VALCOMP')"))
     elif metric_key == "ESTIMASI":
         conditions.append(
             sql.SQL(
                 "((final_status = 'COMPWORK' and ps_at::date = %s) or "
-                "(status_at::date = %s and final_status in ('INSTCOMP','ACTCOMP','VALSTART','VALCOMP')))"
+                "final_status in ('INSTCOMP','ACTCOMP','VALSTART','VALCOMP'))"
             )
         )
-        params.extend([report_date, report_date])
+        params.append(report_date)
     elif metric_key.startswith("FINAL_STATUS_"):
         conditions.append(sql.SQL("re_at::date = %s and final_status = %s"))
         params.extend([report_date, metric_key.removeprefix("FINAL_STATUS_")])
@@ -8833,10 +8966,13 @@ def fetch_bima_kpro_reporting_details(
     add_multi("product", products)
     add_multi("crm_order_type", crm_order_types)
     add_multi("order_category", order_categories)
-    for column, value in (("service_area", service_area), ("sto", sto), ("area", area), ("technician_nik", technician_nik)):
+    for column, value in (("service_area", service_area), ("sto", sto), ("area", area)):
         if str(value or "").strip():
             conditions.append(sql.SQL("upper({}) = %s").format(sql.Identifier(column)))
             params.append(str(value).strip().upper())
+    if str(technician_nik or "").strip():
+        conditions.append(sql.SQL("%s = any(assigned_technician_niks)"))
+        params.append(str(technician_nik).strip())
     period_condition = {
         "RE_DINI_HARI": "extract(hour from re_at) >= 0 and extract(hour from re_at) < 7",
         "RE_PAGI": "extract(hour from re_at) >= 7 and extract(hour from re_at) < 10",
@@ -8846,9 +8982,15 @@ def fetch_bima_kpro_reporting_details(
     }.get(str(re_period or "").strip().upper().replace(" ", "_"))
     if period_condition:
         conditions.append(sql.SQL(period_condition))
+    saldo_re = str(re_period or "").strip().upper()
+    if saldo_re in {"SALDO_RE_OLD", "SALDO_RE_TODAY", "SALDO_RE_UNKNOWN"}:
+        clause = {"SALDO_RE_OLD": "re_at::date < %s", "SALDO_RE_TODAY": "re_at::date = %s", "SALDO_RE_UNKNOWN": "(re_at is null or re_at::date > %s)"}[saldo_re]
+        conditions.append(sql.SQL(clause)); params.append(report_date)
     if str(manja or "").strip():
         manja_key = str(manja).strip().upper()
         manja_condition = {
+            "FUTURE": "schedule_at::date > %s",
+            "EMPTY": "schedule_at is null and %s::date is not null",
             "H-": "schedule_at::date < %s",
             "HI": "schedule_at::date = %s",
             "H+": "schedule_at::date = %s + 1",
@@ -8863,8 +9005,8 @@ def fetch_bima_kpro_reporting_details(
             sql.SQL(
                 """
                 concat_ws(' ', canonical_order_id, work_order_no, sc_order, track_order,
-                          service_area, sto, area, final_status, technician_nik,
-                          technician_name, customer, kendala, suberrorcode, activity)
+                          service_area, sto, area, final_status, assigned_technician_nik,
+                          assigned_technician, assigned_field_status, customer, kendala, suberrorcode, activity)
                 ilike %s
                 """
             )
@@ -8880,7 +9022,8 @@ def fetch_bima_kpro_reporting_details(
         "area": "area",
         "final_status": "final_status",
         "crm_order_type": "crm_order_type",
-        "technician": "technician_name",
+        "technician": "assigned_technician",
+        "field_status": "assigned_field_status",
         "customer": "customer",
         "kendala": "kendala",
         "suberrorcode": "suberrorcode",
@@ -8909,7 +9052,9 @@ def fetch_bima_kpro_reporting_details(
             continue
         if field == "manja":
             manja_filter_condition = {
-                "H-": "schedule_at::date < %s",
+                "FUTURE": "schedule_at::date > %s",
+            "EMPTY": "schedule_at is null and %s::date is not null",
+            "H-": "schedule_at::date < %s",
                 "HI": "schedule_at::date = %s",
                 "H+": "schedule_at::date = %s + 1",
                 "H++": "schedule_at::date = %s + 2",
@@ -8938,16 +9083,18 @@ def fetch_bima_kpro_reporting_details(
         "date_created": "re_at",
         "date_modified": "ps_at",
         "schedule_date": "schedule_at",
-        "technician": "technician_name",
+        "technician": "assigned_technician",
+        "field_status": "assigned_field_status",
         "customer": "customer",
     }
     sort_column = sort_map.get(sort_key, "re_at")
     direction = sql.SQL("ASC") if str(sort_order).lower() == "asc" else sql.SQL("DESC")
     safe_page = max(1, int(page))
-    safe_per_page = max(10, min(50000, int(per_page)))
-    offset = (safe_page - 1) * safe_per_page
+    safe_per_page = None if per_page is None else max(10, min(50000, int(per_page)))
+    offset = (safe_page - 1) * safe_per_page if safe_per_page is not None else 0
     where_sql = sql.SQL(" and ").join(conditions) if conditions else sql.SQL("true")
 
+    from popup_assignment import reporting_source
     with _connect() as conn:
         with conn.cursor() as cur:
             cur.execute(
@@ -8967,18 +9114,20 @@ def fetch_bima_kpro_reporting_details(
                                 when schedule_at::date = %s + 2 then 'H++'
                                 else 'H+++ DAN SETERUSNYA' end as manja,
                            greatest(0, %s - schedule_at::date) as overdue_days,
-                           technician_name as technician, technician_nik, customer,
+                           assigned_technician as technician, assigned_technician_nik as technician_nik, customer,
+                           web_work_order_id as work_order_id, web_assignment_id as assignment_id, assigned_technician_niks,
+                           assigned_field_status as field_status, to_char(assigned_field_status_at, 'DD/MM/YYYY HH24:MI:SS') as field_status_at,
                            kendala, suberrorcode, technician_note as catatan_teknisi,
                            measurement, activity, engineer_memo, evidence,
                            array_to_string(data_conflicts, ', ') as data_conflicts,
                            count(*) over()::int as _total
-                    from {}.reporting_canonical_orders
+                    from {}
                     where {}
                     order by {} {} nulls last
                     limit %s offset %s
                     """
                 ).format(
-                    sql.Identifier(schema),
+                    reporting_source(schema),
                     where_sql,
                     sql.Identifier(sort_column),
                     direction,
@@ -8988,7 +9137,7 @@ def fetch_bima_kpro_reporting_details(
             columns = [desc.name for desc in cur.description]
             rows = [dict(zip(columns, row)) for row in cur.fetchall()]
             total = int(rows[0].pop("_total", 0)) if rows else 0
-    page_count = max(1, (total + safe_per_page - 1) // safe_per_page)
+    page_count = max(1, (total + safe_per_page - 1) // safe_per_page) if safe_per_page is not None else 1
     facet_fields = ("source", "service_area", "sto", "final_status", "crm_order_type", "order_category")
     facets = {
         field: sorted({str(row.get(field) or "") for row in rows if row.get(field)})
@@ -9389,32 +9538,33 @@ def enqueue_ffg_measurement_jobs(
 
 
 def schedule_ffg_continuous_cycle(*, now: datetime | None = None) -> dict[str, Any] | None:
-    """Queue a due smart monitoring cycle; full refresh runs at least every configured period."""
+    """Queue full cycles back-to-back, serialized across bot and worker requests."""
     if not is_write_enabled():
         return None
-    current = now or datetime.now().astimezone()
-    settings = get_ffg_monitoring_settings()
-    if not settings or not bool(settings.get("enabled")):
-        return None
-    next_run_at = settings.get("next_run_at")
-    if isinstance(next_run_at, datetime) and next_run_at > current:
-        return None
-    last_full_at = settings.get("last_full_at")
-    full_hours = max(1, int(settings.get("full_refresh_hours") or 4))
-    full_refresh = not isinstance(last_full_at, datetime) or last_full_at <= current - timedelta(hours=full_hours)
-    categories = settings.get("categories") if isinstance(settings.get("categories"), list) else []
-    result = enqueue_ffg_measurement_jobs(
-        as_of=current.date(), requested_by="FFG CONTINUOUS", only_unmeasured=False,
-        batch_size=1000, categories=categories,
-        service_area=str(settings.get("service_area") or ""), sto=str(settings.get("sto") or ""),
-        measurement_statuses=None if full_refresh else sorted(FFG_CONTINUOUS_RISK_STATUSES),
-        report_on_complete=full_refresh,
-    )
+    current = (now or datetime.now(timezone.utc)).astimezone(timezone(timedelta(hours=7)))
     schema = _schema_name()
-    interval = int(settings.get("interval_minutes") or 30)
-    reused_cycle = bool(result.get("reused_cycle"))
     with _connect() as conn:
         with conn.cursor() as cur:
+            cur.execute("select pg_try_advisory_xact_lock(73402193)")
+            if not cur.fetchone()[0]:
+                return None
+            settings = get_ffg_monitoring_settings()
+            if not settings or not bool(settings.get("enabled")):
+                return None
+            # Include yesterday's unfinished batches and paused login jobs.
+            cur.execute(sql.SQL("""select 1 from {}.integration_job_queue
+                where job_type='FFG_MEASURE'
+                and status in ('PENDING','RUNNING','PAUSED_AUTH') limit 1""").format(sql.Identifier(schema)))
+            if cur.fetchone():
+                return None
+            categories = settings.get("categories") if isinstance(settings.get("categories"), list) else []
+            result = enqueue_ffg_measurement_jobs(
+                as_of=current.date(), requested_by="FFG CONTINUOUS", only_unmeasured=False,
+                batch_size=1000, categories=categories,
+                service_area=str(settings.get("service_area") or ""), sto=str(settings.get("sto") or ""),
+                measurement_statuses=None, report_on_complete=True,
+            )
+            reused_cycle = bool(result.get("reused_cycle"))
             cur.execute(
                 sql.SQL(
                     """update {}.ffg_monitoring_settings
@@ -9425,15 +9575,15 @@ def schedule_ffg_continuous_cycle(*, now: datetime | None = None) -> dict[str, A
                        where id=1"""
                 ).format(sql.Identifier(schema)),
                 (
-                    current + timedelta(minutes=5 if reused_cycle else interval), current,
-                    full_refresh, reused_cycle, current,
+                    current, current,
+                    True, reused_cycle, current,
                     reused_cycle, str(result.get("cycle_id") or ""),
                 ),
             )
     return {
-        **result, "full_refresh": full_refresh and not reused_cycle,
-        "full_refresh_deferred": full_refresh and reused_cycle,
-        "interval_minutes": interval,
+        **result, "full_refresh": not reused_cycle,
+        "full_refresh_deferred": reused_cycle,
+        "interval_minutes": 0,
     }
 
 
@@ -9762,7 +9912,7 @@ def persist_ffg_measurement_results(
                 ).format(sql.Identifier(schema))
             )
             monitor_row = cur.fetchone() or (2, 60)
-            confirmation_count = max(1, int(monitor_row[0] or 2))
+            confirmation_count = 1  # Alert on the first measured LOS, including legacy settings.
             reminder_minutes = max(15, int(monitor_row[1] or 60))
             cur.execute(
                 sql.SQL(
@@ -9892,7 +10042,7 @@ def persist_ffg_measurement_results(
                         ).format(sql.Identifier(schema), sql.Identifier(schema)),
                         (service_number, is_active, consecutive, first_detected_at, bool(event_type), last_alert_at, history_id),
                     )
-                else:
+                elif status in {"ONLINE_SPEC", "ONLINE_UNDERSPEC"}:
                     if was_active:
                         event_type = "RECOVERED"
                     cur.execute(
@@ -9933,7 +10083,7 @@ def persist_ffg_measurement_results(
     return {"written": written, "rejected": rejected, "alerts_queued": alerts_queued}
 
 
-def fetch_ffg_los_alert_detail(service_number: str) -> dict[str, Any]:
+def fetch_ffg_los_alert_detail(service_number: str, measurement_id: int | None = None) -> dict[str, Any]:
     """Return the freshest canonical order and measurement used by a LOS alert."""
     if not is_read_enabled():
         return {}
@@ -9955,13 +10105,14 @@ def fetch_ffg_los_alert_detail(service_number: str) -> dict[str, Any]:
                                   odp_name,serial_number,measured_at
                            from {}.ffg_measurement_history
                            where service_number=btrim(co.service_number)
+                             and (%s::bigint is null or id=%s)
                            order by measured_at desc,id desc limit 1
                        ) fh on true
                        where btrim(co.service_number)=%s
                        order by co.refreshed_at desc nulls last,co.canonical_order_id
                        limit 1"""
                 ).format(sql.Identifier(schema), sql.Identifier(schema)),
-                (clean_number,),
+                (measurement_id, measurement_id, clean_number),
             )
             row = cur.fetchone()
             if not row:
@@ -10335,6 +10486,18 @@ def fetch_performance_dashboard(
             )
             summary_columns = [desc.name for desc in cur.description]
             summary = dict(zip(summary_columns, cur.fetchone()))
+            cur.execute(sql.SQL("""
+                SELECT coalesce(nullif(trim(order_category),''),'Belum dikategorikan') AS category,
+                       coalesce(nullif(trim(product),''),'Belum tersedia') AS product,
+                       count(distinct canonical_order_id)::int AS ps_count
+                FROM {schema}.reporting_canonical_orders
+                WHERE final_status='COMPWORK' AND ps_at::date BETWEEN %s AND %s
+                  AND {business_filter}
+                GROUP BY 1,2 ORDER BY 3 DESC,1,2
+            """).format(schema=sql.Identifier(schema), business_filter=business_filter),
+                (start_date, end_date, *business_params))
+            category_columns = [desc.name for desc in cur.description]
+            ps_by_category = [dict(zip(category_columns, row)) for row in cur.fetchall()]
 
             cur.execute(
                 sql.SQL(
@@ -10389,7 +10552,12 @@ def fetch_performance_dashboard(
                         max(nullif(trim(technician_name), '')) as technician_name,
                         max(nullif(trim(service_area), '')) as service_area,
                         max(nullif(trim(sto), '')) as sto,
-                        count(distinct canonical_order_id)::int as ps_count
+                        count(distinct canonical_order_id)::int as ps_count,
+                        count(distinct canonical_order_id) filter (where order_prefix='AO')::int as ao_count,
+                        count(distinct canonical_order_id) filter (where order_prefix='MO')::int as mo_count,
+                        count(distinct canonical_order_id) filter (where order_prefix='PDA')::int as pda_count,
+                        count(distinct canonical_order_id) filter (where order_prefix='SC')::int as sc_count,
+                        count(distinct ps_at::date)::int as active_days
                     from {schema}.reporting_canonical_orders
                     where final_status = 'COMPWORK'
                       and ps_at::date between %s and %s
@@ -10397,7 +10565,7 @@ def fetch_performance_dashboard(
                       and {business_filter}
                     group by technician_nik
                     order by ps_count desc, technician_name, technician_nik
-                    limit 10
+
                     """
                 ).format(schema=sql.Identifier(schema), business_filter=business_filter),
                 (start_date, end_date, *business_params),
@@ -10466,8 +10634,10 @@ def fetch_performance_dashboard(
     trends = [calculate(row) for _, row in sorted(trend_by_period.items())]
     return {
         "summary": summary,
+        "ps_by_category": ps_by_category,
         "areas": area_rows,
-        "top_technicians": top_technicians,
+        "top_technicians": top_technicians[:10],
+        "technician_rows": top_technicians,
         "trends": trends,
         "start_date": start_date,
         "end_date": end_date,

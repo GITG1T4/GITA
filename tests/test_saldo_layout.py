@@ -1,0 +1,54 @@
+from datetime import date,datetime
+import unittest
+from saldo_report_layout import enrich_saldo
+from bima_kpro_analysis import select_bima_kpro_detail_rows
+
+class SaldoLayoutTests(unittest.TestCase):
+ def test_totals_and_popup_membership(self):
+  target=date(2026,10,15)
+  records=[]
+  for i,(created,scheduled) in enumerate([(14,16),(15,15),(14,None),(15,14)]):
+   records.append(dict(canonical_id=str(i),service_area='SA PALANGKARAYA',sto='PLK',area='A',re_at=datetime(2026,10,created),schedule_at=datetime(2026,10,scheduled) if scheduled else None,manja='H+' if scheduled==16 else 'HI' if scheduled==15 else 'H-' if scheduled else '',status='STARTWORK'))
+  row=dict(service_area='SA PALANGKARAYA',sto='PLK',area='A',total=4)
+  group=dict(sto='PLK',rows=[row],total=4)
+  section=dict(service_area='SA PALANGKARAYA',rows=[row],sto_groups=[group],total=4)
+  report=dict(date=target,saldo_wo_records=records,saldo_area_rows=[row],saldo_area_sections=[section],saldo_mapping_audit={'total':4})
+  enrich_saldo(report)
+  self.assertEqual((row['re_old'],row['re_today'],row['manja_future'],row['manja_missing']),(2,2,1,1))
+  self.assertEqual(row['re_old']+row['re_today'],row['total'])
+  self.assertEqual(len(select_bima_kpro_detail_rows(report,metric='SALDO_WO',re_period='SALDO_RE_OLD')),2)
+  self.assertEqual(len(select_bima_kpro_detail_rows(report,metric='SALDO_WO',manja='FUTURE')),1)
+  self.assertEqual(len(select_bima_kpro_detail_rows(report,metric='SALDO_WO',manja='EMPTY')),1)
+
+class AssignLinkTests(unittest.TestCase):
+ def test_exact_wo_id_and_ambiguous_order_are_not_mixed(self):
+  from unittest.mock import MagicMock,patch
+  import postgres_store
+  from saldo_report_layout import attach_work_order_ids
+  connection=MagicMock();cursor=connection.__enter__.return_value.cursor.return_value.__enter__.return_value
+  cursor.fetchall.return_value=[(0,1,11,'MAIN / PARTNER','111 / 222',['111','222'],'BLOCKED: test',None),
+                              (1,3,None,None,None,None,None,None),(2,None,None,None,None,None,None,None)]
+  rows=[{'order_no':'AO1','work_order_no':'WO1'},{'order_no':'AO2','work_order_no':'WO3'},{'order_no':'AO2'}]
+  with patch.object(postgres_store,'_connect',return_value=connection),patch.object(postgres_store,'sql',MagicMock()):
+   attach_work_order_ids(rows)
+  self.assertEqual(rows[0]['work_order_id'],1)
+  self.assertEqual(rows[1]['work_order_id'],3)
+  self.assertNotIn('work_order_id',rows[2])
+  self.assertEqual(rows[0]['technician'],'MAIN / PARTNER')
+  self.assertEqual(rows[0]['field_status'],'BLOCKED: test')
+  self.assertEqual(rows[0]['assigned_technician_niks'],['111','222'])
+  self.assertEqual(rows[1]['technician'],'Belum di-assign')
+  self.assertEqual(rows[2]['technician'],'Belum di-assign')
+
+ def test_source_names_never_used_when_no_assignment(self):
+  from unittest.mock import MagicMock,patch
+  import postgres_store
+  from popup_assignment import attach_assignments
+  connection=MagicMock();cursor=connection.__enter__.return_value.cursor.return_value.__enter__.return_value
+  cursor.fetchall.return_value=[(0,1,None,None,'',[],None,None)]
+  rows=[dict(order_no='AO1',technician='SOURCE ENGINEER',technician_nik='999')]
+  with patch.object(postgres_store,'_connect',return_value=connection):attach_assignments(rows)
+  self.assertEqual(rows[0]['technician'],'Belum di-assign')
+  self.assertEqual(rows[0]['technician_nik'],'')
+
+if __name__=='__main__':unittest.main()

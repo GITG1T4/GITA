@@ -1,0 +1,9 @@
+(function(){'use strict';
+const key='sa.mascot.preferences.v1';const defaults={paused:false,hidden:false,minimized:false};
+function load(){try{return{...defaults,...JSON.parse(localStorage.getItem(key)||'{}')}}catch(_){return{...defaults}}}
+function save(p){try{localStorage.setItem(key,JSON.stringify(p))}catch(_){}}
+function observe(callback){let previousSyncBusy=false,lastResult='';const nodes=[...document.querySelectorAll('#syncResult,.settings-body .period-result,.psre-source-states,#detailTableBody')];
+ const read=()=>{const busy=nodes.some(n=>{if(n.id==='detailTableBody'&&!document.querySelector('#reportDetailDialog')?.open)return false;return /Memuat|sedang.*sinkron|RUNNING|PROCESSING|sedang berjalan/i.test(n.textContent)});const source=document.querySelector('.psre-source-states')?.textContent||'';const bad=/stale|terlambat|error|gagal|perlu pemeriksaan/i.test(source);const sync=nodes.filter(n=>n.id!=='detailTableBody').map(n=>n.textContent).join(' ');const result=document.querySelector('#syncResult')?.textContent||'';const syncBusy=/RUNNING|PROCESSING|sedang.*sinkron|sedang berjalan/i.test(sync);const explicitDone=result!==lastResult&&/sinkronisasi (?:berhasil|selesai)|proses sinkronisasi selesai/i.test(result)&&!/antrean|dijadwalkan|gagal|belum/i.test(result);const done=explicitDone||(previousSyncBusy&&!syncBusy&&/\bSUCCESS\b/.test(sync)&&!/antrean|dijadwalkan/i.test(result));previousSyncBusy=syncBusy;lastResult=result;const state=busy?'working':bad?'warning':done?'success':'idle';callback(state);};
+ const obs=new MutationObserver(read);nodes.forEach(n=>obs.observe(n,{childList:true,subtree:true,characterData:true}));const dialogs=document.querySelectorAll('#reportDetailDialog');dialogs.forEach(d=>obs.observe(d,{attributes:true,attributeFilter:['open']}));read();return()=>obs.disconnect();}
+window.SAMascotState={load,save,observe};
+})();

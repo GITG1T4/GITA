@@ -65,6 +65,24 @@ class BriefingAttendanceTests(unittest.TestCase):
             ["PLK", "PYM"],
         )
 
+    def test_tactical_mitra_overrides_stale_db_with_empty_tactical_fallback(self):
+        technicians = [
+            {"id": i, "nik": str(i), "full_name": str(i), "service_area": "PALANGKARAYA", "sto": "PLK", "job_id_real": "TEKNISI_PROVISIONING", "mitra": mitra}
+            for i, mitra in [(1, "TELKOM AKSES"), (2, "TELKOM AKSES"), (3, "")]
+        ]
+        tactical = [
+            {"nik": "1", "mitra": "WAHANA SOLUSI MANDIRI", "raw": {"JENIS TEKNISI": "TEKNISI_FREELANCE"}},
+            {"nik": "2", "mitra": "  ", "raw": {"JENIS TEKNISI": "TEKNISI_TA"}},
+        ]
+        result = web_app.build_partner_personnel_hierarchy(technicians, tactical)
+        branch = next(row for row in result["matrix_rows"] if row["kind"] == "branch")
+        self.assertEqual({cell["key"]: cell["total"] for cell in branch["cells"]}, {"telkom_ta": 1, "wahana_freelance": 1, "wahana_mitra": 0, "other": 1})
+        members = {member["nik"]: member for row in result["rows"] if row["kind"] == "branch" for member in row["technicians"]}
+        self.assertEqual(members["1"]["mitra_source"], "TACC")
+        self.assertTrue(members["1"]["mitra_conflict"])
+        self.assertEqual(members["2"]["mitra_source"], "DB")
+        self.assertEqual(members["3"]["mitra"], "BELUM TERMAPPING")
+
     def test_personnel_matrix_never_hides_unexpected_mitra_or_type(self):
         technicians = [
             {"id": 1, "nik": "1", "full_name": "TA", "service_area": "PALANGKARAYA", "sto": "PLK", "job_id_real": "TEKNISI_B2C", "mitra": "TELKOM AKSES"},

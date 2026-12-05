@@ -14,16 +14,19 @@ from datetime import date, datetime, timedelta
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
-from urllib.parse import urlencode, urlsplit
+from urllib.parse import urlsplit
+from work_order_reporting import classify_order, summarize_dispatch, CATEGORIES
 
 from dotenv import load_dotenv
-from flask import Flask, Response, abort, flash, jsonify, redirect, render_template, request, session, url_for
+from flask import Flask, Response, abort, flash, g, jsonify, redirect, render_template, request, session, url_for
 from markupsafe import Markup
 from telegram import Bot as TelegramBot, InlineKeyboardButton, InlineKeyboardMarkup
 from werkzeug.security import check_password_hash
 
 import bot
-from bima_kpro_analysis import build_bima_kpro_report, build_reporting_month_snapshot, select_bima_kpro_detail_rows
+import attendance_control
+from bima_kpro_analysis import build_bima_kpro_report, build_reporting_month_snapshot, select_bima_kpro_detail_rows, _source_freshness
+from report_snapshot_cache import ReportSnapshotCache
 from ffg_worker_api import init_ffg_worker_api
 from kpro_worker_api import init_kpro_worker_api
 
@@ -164,6 +167,14 @@ def require_web_login():
     if session.get("web_authenticated") is True:
         return None
     return redirect(url_for("login", next=request.full_path.rstrip("?")))
+
+
+@app.after_request
+def private_page_cache_policy(response):
+    if request.endpoint != "static" and session.get("web_authenticated") is True:
+        response.headers["Cache-Control"] = "private, no-store"
+        response.vary.add("Cookie")
+    return response
 
 
 @app.route("/login", methods=["GET", "POST"])
@@ -519,7 +530,7 @@ def build_partner_personnel_hierarchy(
         tactical = tactical_by_nik.get(nik, {})
         db_mitra = " ".join(str(technician.get("mitra") or "").strip().upper().split())
         tacc_mitra = " ".join(str(tactical.get("mitra") or "").strip().upper().split())
-        mitra = db_mitra or tacc_mitra or "BELUM TERMAPPING"
+        mitra = tacc_mitra or db_mitra or "BELUM TERMAPPING"
         technician_type = _tactical_raw_value(tactical, "JENIS TEKNISI") or "BELUM TERMAPPING"
         service_area = normalize_branch_service_area(technician.get("service_area"))
         real_job = bot.normalize_real_job_label(str(technician.get("job_id_real") or "")) or "TIDAK DIKETAHUI"
@@ -530,9 +541,10 @@ def build_partner_personnel_hierarchy(
             "service_area": service_area,
             "sto": str(technician.get("sto") or ""),
             "real_job": real_job,
+            "job_tactical": str(tactical.get("craft") or technician.get("job_tactical") or technician.get("craft") or "").strip(),
             "mitra": mitra,
             "technician_type": technician_type,
-            "mitra_source": "DB" if db_mitra else ("TACC" if tacc_mitra else "BELUM TERMAPPING"),
+            "mitra_source": "TACC" if tacc_mitra else ("DB" if db_mitra else "BELUM TERMAPPING"),
             "mitra_conflict": bool(db_mitra and tacc_mitra and db_mitra != tacc_mitra),
         }
         branch["members"][unique_key] = member
@@ -767,6 +779,14 @@ def build_briefing_real_job_overview(target_date: datetime) -> dict[str, Any]:
     status_by_name = stats.get("status_by_name", {})
     briefing_rows = postgres_store.fetch_briefing_attendance_for_date(target_date)
     briefing_by_technician = {int(row["technician_id"]): row for row in briefing_rows}
+    from attendance_control import day, code, activity_rows
+    from control_center_contracts import activity_state
+    roster = {}
+    schedule_rows = postgres_store.fetch_jadwal_kehadiran_for_month(target_date.year, target_date.month)
+    for row in sorted(schedule_rows, key=lambda r: (str(r.get("updated_at") or ""), int(r.get("id") or 0)), reverse=True):
+        if day(row.get("schedule_date")) == target_date.date():
+            roster.setdefault(postgres_store.normalize_nik(row.get("nik")), code(row.get("status")))
+    activities = {int(row["technician_id"]): row for row in activity_rows(target_date)}
     groups: dict[tuple[str, str, str], dict[str, Any]] = {}
     detail_rows: list[dict[str, Any]] = []
     for technician in technicians:
@@ -780,7 +800,10 @@ def build_briefing_real_job_overview(target_date: datetime) -> dict[str, Any]:
         is_submitted = name in submitted_names
         is_masuk = name in masuk_names
         attendance_status = str(status_by_name.get(name) or "BELUM ADA STATUS")
-        is_briefing_valid = validation_status == "VALID"
+        required, activity_label = activity_state(
+            target_date.date(), roster.get(postgres_store.normalize_nik(technician.get("nik"))),
+            attendance_status, briefing, activities.get(technician_id, {}))
+        is_briefing_valid = required is True and validation_status == "VALID"
         key = (service_area, sto, real_job)
         group = groups.setdefault(
             key,
@@ -806,9 +829,9 @@ def build_briefing_real_job_overview(target_date: datetime) -> dict[str, Any]:
             group["non_masuk"] += 1
         if is_briefing_valid:
             group["briefing_valid"] += 1
-        else:
+        elif required is True:
             group["no_briefing"] += 1
-        if validation_status == "REJECTED":
+        if required is True and validation_status == "REJECTED":
             group["evidence_rejected"] += 1
         detail_rows.append(
             {
@@ -820,6 +843,8 @@ def build_briefing_real_job_overview(target_date: datetime) -> dict[str, Any]:
                 "real_job": real_job,
                 "attendance_status": attendance_status,
                 "briefing_status": validation_status,
+                "briefing_required": required,
+                "activity_label": activity_label,
                 "briefing_reason": str(briefing.get("absence_reason") or ""),
                 "briefing_note": str(briefing.get("absence_note") or briefing.get("validation_reason") or ""),
             }
@@ -880,9 +905,11 @@ def build_briefing_real_job_overview(target_date: datetime) -> dict[str, Any]:
                 if row["attendance_status"] not in {"MASUK", "BELUM ADA STATUS"}
             ),
             "missing": sum(1 for row in detail_rows if row["attendance_status"] == "BELUM ADA STATUS"),
-            "briefing_valid": sum(1 for row in detail_rows if row["briefing_status"] == "VALID"),
-            "no_briefing": sum(1 for row in detail_rows if row["briefing_status"] != "VALID"),
-            "evidence_rejected": sum(1 for row in detail_rows if row["briefing_status"] == "REJECTED"),
+            "briefing_valid": sum(row["briefing_required"] is True and row["briefing_status"] == "VALID" for row in detail_rows),
+            "no_briefing": sum(row["briefing_required"] is True and row["briefing_status"] != "VALID" for row in detail_rows),
+            "evidence_rejected": sum(row["briefing_required"] is True and row["briefing_status"] == "REJECTED" for row in detail_rows),
+            "briefing_required": sum(row["briefing_required"] is True for row in detail_rows),
+            "briefing_unknown": sum(row["briefing_required"] is None for row in detail_rows),
         },
     }
 
@@ -1196,107 +1223,63 @@ def run_telegram_task(task_factory: Any) -> None:
 
 
 def build_work_order_assignment_message(assignment: dict[str, Any]) -> str:
-    def detail_block(rows: list[tuple[str, Any]]) -> str:
-        width = max(len(label) for label, _value in rows)
-        return "<pre>" + "\n".join(
-            f"{html.escape(label):<{width}} : {html.escape(str(value or '-'))}"
-            for label, value in rows
-        ) + "</pre>"
+    """Use one copyable monotype block for order data and plain technician text."""
+    def value(key: str, fallback: str = "-") -> str:
+        text = str(assignment.get(key) or "").strip()
+        return text or fallback
 
-    canonical_order = str(assignment.get("order_code") or "").strip()
-    sc_order = canonical_order or str(assignment.get("sc_order") or "").strip()
-    main_username = str(assignment.get("main_technician_username") or "").strip().lstrip("@")
-    partner_username = str(assignment.get("partner_technician_username") or "").strip().lstrip("@")
-    technician_rows = [
-        ("Nama", assignment.get("main_technician_name") or "-"),
-        ("NIK", assignment.get("main_technician_nik") or "-"),
-        ("Telegram", f"@{main_username}" if main_username else "-"),
+    def order_block(rows: list[tuple[str, str]]) -> str:
+        width = 12
+        content = "\n".join(f"{label:<{width}} : {item}" for label, item in rows)
+        return f"<pre>{html.escape(content)}</pre>"
+
+    def technician_mention(prefix: str) -> str:
+        username = value(f"{prefix}_technician_username", "").lstrip("@")
+        if username:
+            return f"@{html.escape(username)}"
+        user_id = value(f"{prefix}_technician_user_id", value(f"{prefix}_technician_chat_id", ""))
+        if user_id.isdigit() and int(user_id) > 0:
+            label = html.escape(value(f"{prefix}_technician_name", "Teknisi"))
+            return f'<a href="tg://user?id={user_id}">{label}</a>'
+        return "-"
+
+    canonical_order = value("order_code", value("sc_order"))
+    lines = [
+        "🆕 <b>WO BARU DITUGASKAN</b>", "", "👷 <b>TEKNISI</b>",
+        f"Nama : {html.escape(value('main_technician_name'))}",
+        f"NIK : {html.escape(value('main_technician_nik'))}",
+        f"Telegram : {technician_mention('main')}",
     ]
     if assignment.get("partner_technician_name"):
-        technician_rows.extend([
-            ("Partner", assignment.get("partner_technician_name")),
-            ("NIK Partner", assignment.get("partner_technician_nik") or "-"),
-            ("Telegram Partner", f"@{partner_username}" if partner_username else "-"),
+        lines.extend([
+            f"Partner : {html.escape(value('partner_technician_name'))}",
+            f"Telegram partner : {technician_mention('partner')}",
         ])
-    lines = [
-        "🆕 WO BARU DITUGASKAN",
-        "",
-        "👷 TEKNISI",
-        detail_block(technician_rows),
-    ]
-    lines.extend([
-        "",
-        "📋 IDENTITAS ORDER",
-        detail_block([
-            ("WONUM", assignment.get("wonum") or "-"),
-            ("SC Order", sc_order or "-"),
-            ("OSS Order ID", assignment.get("oss_order_id") or "-"),
-            ("Service No", assignment.get("service_no_display") or assignment.get("service_no") or "-"),
-            ("Homepass ID", assignment.get("homepass_id") or "-"),
-        ]),
-        "",
-        "📍 LOKASI PEKERJAAN",
-        detail_block([
-            ("Service Area", assignment.get("service_area") or "-"),
-            ("Workzone", assignment.get("sto2") or "-"),
-            ("Area", assignment.get("area") or "-"),
-            ("Sector", assignment.get("sector") or "-"),
-            ("ODP", assignment.get("odp") or "-"),
-            ("Koordinat", assignment.get("coordinates") or "-"),
-        ]),
-    ])
+    from assignment_message import assignment_instruction_lines
+    lines.extend(assignment_instruction_lines(assignment))
+    lines.extend(["", "📋 <b>DETAIL ORDER</b>", order_block([
+        ("📋 IDENTITAS ORDER", ""), ("WONUM", value("wonum")), ("SC Order", canonical_order),
+        ("OSS Order ID", value("oss_order_id")), ("Service No", value("service_no_display", value("service_no"))), ("Homepass ID", value("homepass_id")),
+        ("", ""), ("📍 LOKASI PEKERJAAN", ""), ("Service Area", value("service_area")), ("Workzone / STO", value("sto2")),
+        ("Area", value("area")), ("Sector", value("sector")), ("ODP", value("odp")), ("Koordinat", value("coordinates")),
+        ("", ""), ("👤 DATA PELANGGAN", ""), ("Nama", value("customer_name")), ("Kontak", value("contact_phone")), ("Alamat", value("customer_address")),
+        ("", ""), ("📦 DETAIL PEKERJAAN", ""), ("Order Date", value("order_date_display", value("order_date"))), ("Booking Date", value("booking_date_display", value("booking_date"))),
+        ("Status", value("kpro_status", "STARTWORK")), ("CRM Type", value("crm_type")), ("Product", value("product")), ("Paket", value("package_name")),
+        ("Description", value("description")), ("Aktivitas", value("activity")),
+    ])])
     if assignment.get("maps_url"):
-        safe_maps_url = html.escape(str(assignment["maps_url"]), quote=True)
-        lines.append(f'🗺 <a href="{safe_maps_url}">Buka lokasi di Google Maps</a>')
-    lines.extend([
-        "",
-        "👤 DATA PELANGGAN",
-        detail_block([
-            ("Nama", assignment.get("customer_name") or "-"),
-            ("Kontak", assignment.get("contact_phone") or "-"),
-            ("Alamat", assignment.get("customer_address") or "-"),
-        ]),
-        "",
-        "📦 DETAIL PEKERJAAN",
-        detail_block([
-            ("Order Date", assignment.get("order_date_display") or assignment.get("order_date") or "-"),
-            ("Booking Date", assignment.get("booking_date_display") or assignment.get("booking_date") or "-"),
-            ("Status", assignment.get("kpro_status") or "-"),
-            ("CRM Type", assignment.get("crm_type") or "-"),
-            ("Product", assignment.get("product") or "-"),
-            ("Paket", assignment.get("package_name") or "-"),
-            ("Description", assignment.get("description") or "-"),
-            ("Aktivitas", assignment.get("activity") or "-"),
-        ]),
-    ])
-    note = str(assignment.get("note") or "").strip()
-    if note:
-        lines.extend(["", detail_block([("Catatan Assign", note)])])
-    lines.extend(["", "Silakan terima pekerjaan dan perbarui progres melalui tombol di bawah."])
+        lines.append(f'🗺️ <a href="{html.escape(str(assignment["maps_url"]), quote=True)}">Buka lokasi di Google Maps</a>')
+    lines.extend(["", "WO otomatis diterima saat ditugaskan. Perbarui kondisi melalui tombol di bawah."])
     return "\n".join(lines)
 
 
 def build_work_order_update_keyboard(assignment_id: int) -> InlineKeyboardMarkup:
-    return InlineKeyboardMarkup(
-        [
-            [
-                InlineKeyboardButton("✅ Terima", callback_data=f"wo:update:{assignment_id}:ACCEPTED"),
-                InlineKeyboardButton("❌ Tolak", callback_data=f"wo:update:{assignment_id}:REJECTED"),
-            ],
-            [
-                InlineKeyboardButton("🏍️ OTW", callback_data=f"wo:update:{assignment_id}:OTW"),
-                InlineKeyboardButton("📍 Tiba", callback_data=f"wo:update:{assignment_id}:ON_SITE"),
-            ],
-            [
-                InlineKeyboardButton("✅ DONE AHR", callback_data=f"wo:update:{assignment_id}:AHR_DONE"),
-                InlineKeyboardButton("⚠️ Kendala", callback_data=f"wo:update:{assignment_id}:BLOCKED"),
-            ],
-            [
-                InlineKeyboardButton("Antrian", callback_data=f"wo:update:{assignment_id}:QUEUE"),
-                InlineKeyboardButton("PS", callback_data=f"wo:update:{assignment_id}:PS"),
-            ],
-        ]
-    )
+    return InlineKeyboardMarkup([
+        [InlineKeyboardButton("🔄 Reassign", callback_data=f"wo:reassign:{assignment_id}")],
+        [InlineKeyboardButton("📝 Progress", callback_data=f"wo:update:{assignment_id}:PROGRESS")],
+        [InlineKeyboardButton("⚠️ Kendala", callback_data=f"wo:update:{assignment_id}:BLOCKED"),
+         InlineKeyboardButton("✅ DONE AHR", callback_data=f"wo:update:{assignment_id}:AHR_DONE")],
+    ])
 
 
 def send_work_order_assignment_notification(assignment_id: int) -> dict[str, Any]:
@@ -1322,13 +1305,67 @@ def send_work_order_assignment_notification(assignment_id: int) -> dict[str, Any
             if not chat_id:
                 skipped += 1
                 continue
-            await telegram_bot.send_message(chat_id=chat_id, text=message, parse_mode="HTML", reply_markup=keyboard)
+            sent_message = await telegram_bot.send_message(chat_id=chat_id, text=message, parse_mode="HTML", reply_markup=keyboard)
+            from wo_live_messages import track_assignment_message
+            await asyncio.to_thread(track_assignment_message, assignment, chat_id, sent_message.message_id)
+            from technician_location import send_prompt as send_location_prompt
+            await send_location_prompt(telegram_bot, postgres_store, assignment, chat_id)
             sent += 1
 
     run_telegram_task(notify)
     if sent:
         postgres_store.mark_work_order_assignment_sent(assignment_id)
     return {"sent": sent, "skipped": skipped, "error": ""}
+
+
+def send_work_order_assignment_group_notification(assignment: dict[str, Any]) -> dict[str, Any]:
+    """Send a web-created assignment to the same STO topic used by the bot flow."""
+    if postgres_store is None:
+        return {"sent": False, "detail": "Postgres store tidak aktif"}
+    settings = postgres_store.get_work_order_notification_settings()
+    if not bool(settings.get("group_enabled")):
+        return {"sent": False, "detail": "Pengiriman grup dinonaktifkan"}
+    group_chat_id = str(bot.WORK_ORDER_NEW_GROUP_CHAT_ID or "").strip()
+    if not group_chat_id:
+        return {"sent": False, "detail": "Chat ID grup belum diatur"}
+
+    work_order_id = int(assignment.get("work_order_id") or 0)
+    order = postgres_store.get_work_order_detail(work_order_id) if work_order_id else None
+    if not order:
+        return {"sent": False, "detail": "Detail work order tidak ditemukan"}
+    thread_id, topic_label = bot.route_work_order_topic(order)
+    if thread_id is None:
+        return {"sent": False, "detail": "Routing topik STO/Area belum tersedia"}
+
+    result = {"sent": False, "detail": topic_label}
+    # create_work_order_assignment returns assignment fields only.  Merge the
+    # enriched WO used for routing before rendering the group notification.
+    message_order = dict(order)
+    message_order.update(assignment)
+    assignment_id = int(assignment.get("id") or 0)
+    enriched_assignment = postgres_store.get_work_order_assignment(assignment_id) if assignment_id else None
+    if isinstance(enriched_assignment, dict):
+        message_order.update(enriched_assignment)
+    message = build_work_order_assignment_message(message_order)
+
+    async def notify(telegram_bot: TelegramBot) -> None:
+        try:
+            sent_message = await telegram_bot.send_message(
+                chat_id=group_chat_id,
+                message_thread_id=int(thread_id),
+                text=message,
+                parse_mode="HTML",
+                reply_markup=build_work_order_update_keyboard(assignment_id),
+                disable_web_page_preview=True,
+            )
+            from wo_live_messages import track_assignment_message
+            await asyncio.to_thread(track_assignment_message, message_order, group_chat_id, sent_message.message_id)
+            result["sent"] = True
+        except Exception as exc:
+            result["detail"] = f"{topic_label}: {str(exc)[:180]}"
+
+    run_telegram_task(notify)
+    return result
 
 
 def log_web_action(command_name: str, status: str = "SUCCESS", detail: str = "") -> None:
@@ -1696,6 +1733,8 @@ def build_log_monitor_overview(
     command_filter: str = "",
     status_filter: str = "",
     integration_filter: str = "",
+    bot_page: int = 1,
+    integration_page: int = 1,
 ) -> dict[str, Any]:
     if not web_db_read_enabled():
         return build_empty_log_monitor_overview(limit)
@@ -1705,12 +1744,12 @@ def build_log_monitor_overview(
         "bot_logs": postgres_store.fetch_bot_logs(
             command=command_filter,
             status=status_filter,
-            limit=limit,
+            limit=limit + 1, offset=(bot_page - 1) * limit,
         ),
         "integration_runs": postgres_store.fetch_integration_runs(
             integration=integration_filter,
             status=status_filter,
-            limit=limit,
+            limit=limit + 1, offset=(integration_page - 1) * limit,
         ),
         "limit": limit,
         "database_ok": True,
@@ -3356,6 +3395,7 @@ def dashboard() -> str:
         surat_tugas_overview=surat_tugas_overview,
         approval_overview=approval_overview,
         briefing_overview=briefing_overview,
+        region_status={row["service_area"]: row for row in briefing_overview.get("areas", [])},
         briefing_absence_reasons=BRIEFING_ABSENCE_REASONS,
         data_warnings=data_warnings,
     )
@@ -3526,15 +3566,16 @@ def _master_tactical_comparison() -> tuple[list[dict[str, Any]], dict[str, int],
     comparison_fields = (
         ("nama", "full_name", "full_name"),
         ("service_area", "service_area", "service_area"),
-        ("unit", "unit", "unit"),
-        ("job_tactical", "job_tactical", "craft"),
-        ("craft", "craft", "craft"),
+        ("job_id_real", "job_id_real", "craft"),
     )
     for technician in technicians:
         clean_nik = postgres_store.normalize_nik(technician.get("nik"))
         if clean_nik:
             master_niks.add(clean_nik)
         tactical = tactical_by_nik.get(clean_nik) if clean_nik else None
+        display_profile = dict(technician)
+        tactical_values, _ = build_tactical_readonly_profile(tactical or {})
+        display_profile.update(tactical_values)
         differences: list[str] = []
         if tactical:
             for label, master_key, tactical_key in comparison_fields:
@@ -3561,8 +3602,8 @@ def _master_tactical_comparison() -> tuple[list[dict[str, Any]], dict[str, int],
                 "archive_reason": str(technician.get("archive_reason") or ""),
                 "service_area_db": str(technician.get("service_area") or ""),
                 "sto_db": str(technician.get("sto") or ""),
-                "job_tactical_db": str(technician.get("job_tactical") or ""),
-                "unit_db": str(technician.get("unit") or ""),
+                "job_tactical_db": str(technician.get("job_id_real") or ""),
+                "unit_db": str(display_profile.get("unit") or ""),
                 "craft_db": str(technician.get("craft") or ""),
                 "vehicle_plate": str(technician.get("vehicle_plate") or ""),
                 "source": str(technician.get("source_key") or technician.get("source_row") or "DATABASE"),
@@ -3663,6 +3704,11 @@ def master_teknisi_page() -> str:
         rows = [row for row in rows if row["status"] in {"BERBEDA", "NIK KOSONG"}]
     elif status_filter != "ALL":
         rows = [row for row in rows if row["status"] == status_filter]
+    from control_center_contracts import paginate
+    rows, pagination = paginate(rows, request.args.get("page"), request.args.get("per_page"))
+    full_columns = request.args.get("columns") == "all"
+    if not full_columns:
+        tacc_columns = []
     if visibility == "archived":
         for row in rows:
             row["dependency_counts"] = postgres_store.fetch_technician_dependency_counts(row["id"])
@@ -3678,6 +3724,8 @@ def master_teknisi_page() -> str:
         status_filter=status_filter,
         visibility=visibility,
         owner_delete_allowed=_owner_delete_allowed(),
+        pagination=pagination,
+        full_columns=full_columns,
     )
 
 
@@ -4155,24 +4203,54 @@ def surat_tugas_detail_page(request_id: str) -> str:
     )
 
 
+from schedule_technician_orders import register as register_schedule_orders
+register_schedule_orders(app)
+from popup_dispatch import register as register_popup_dispatch
+register_popup_dispatch(app, postgres_store, lambda: WEB_APPROVAL_ACTOR, log_web_action)
+from wo_map import register as register_wo_map
+register_wo_map(app, postgres_store, build_page_context, parse_selected_date, WEB_LOGIN_USERNAME)
+
 @app.route("/jadwal-kehadiran")
 @app.route("/jadwal")
 def jadwal_kehadiran_page() -> str:
-    selected_month = parse_selected_month(request.args.get("month"))
-    page = build_page_context(selected_month)
-    data_warnings: list[str] = []
-    jadwal_overview = safe_web_data(
-        "Jadwal kehadiran",
-        lambda: build_jadwal_kehadiran_overview(selected_month),
-        build_empty_jadwal_kehadiran_overview(selected_month),
-        data_warnings,
-    )
-    return render_template(
-        "jadwal_kehadiran.html",
-        **page,
-        jadwal_overview=jadwal_overview,
-        data_warnings=data_warnings,
-    )
+    target = parse_selected_month(request.args.get("month")) if request.args.get("month") else (attendance_control.day(request.args.get("date")) or datetime.now(bot.LOCAL_TIMEZONE).date())
+    target = attendance_control.day(target).replace(day=1)
+    selected_job = request.args.get("real_job", "ALL")
+    selected_sa = request.args.get("sa", "ALL")
+    selected_sto = request.args.get("sto", "ALL")
+    matrix_filters = {"search":request.args.get("search", "").strip()[:100],"schedule_status":request.args.get("schedule_status","ALL"),
+        "comparison":request.args.get("comparison","ALL"),"activity":request.args.get("activity","ALL"),
+        "compare_day":request.args.get("compare_day", type=int)}
+    session.setdefault("schedule_csrf", secrets.token_urlsafe(32))
+    warnings = []
+    try:
+        overview = attendance_control.month_matrix(target, selected_sa, selected_job, selected_sto, **matrix_filters)
+    except Exception:
+        app.logger.exception("Gagal membaca jadwal terpadu")
+        warnings.append("Data jadwal belum dapat dibaca. Angka tidak ditampilkan sebagai nol.")
+        overview = None
+    return render_template("jadwal_kehadiran.html", **build_page_context(datetime.combine(target, datetime.min.time(), bot.LOCAL_TIMEZONE)), attendance=overview,
+        selected_month=target.strftime("%Y-%m"), selected_job=selected_job, selected_sa=selected_sa, selected_sto=selected_sto,
+        schedule_csrf=session["schedule_csrf"], data_warnings=warnings, matrix_filters=matrix_filters)
+
+
+@app.route("/jadwal-kehadiran/edit", methods=["POST"])
+def schedule_edit():
+    if not secrets.compare_digest(str(session.get("schedule_csrf") or ""), request.form.get("csrf_token", "")) or not session.get("schedule_csrf"):
+        abort(403)
+    try:
+        attendance_control.update_schedule(int(request.form["technician_id"]), request.form["date"], request.form["status"],
+            request.form.get("reason", ""), str(session.get("web_username") or "WEB"), request.form.get("replacement_date"),
+            expected=request.form.get("old_status"), owner=bot.get_primary_owner_chat_id())
+        flash("Jadwal tersimpan. Notifikasi personal teknisi dan owner masuk antrean pengiriman.", "success")
+    except (ValueError, KeyError) as exc:
+        flash(str(exc), "error")
+    except Exception:
+        app.logger.exception("Gagal menyimpan jadwal")
+        flash("Gagal menyimpan jadwal. Tidak ada perubahan sebagian yang disimpan.", "error")
+    return redirect(url_for("jadwal_kehadiran_page", month=request.form.get("month"), sa=request.form.get("sa", "ALL"),
+        sto=request.form.get("sto", "ALL"), real_job=request.form.get("real_job", "ALL"),
+        **{key:request.form.get(key,"") for key in ("search","schedule_status","comparison","activity","compare_day")}))
 
 
 @app.route("/kehadiran/bulanan")
@@ -4259,10 +4337,13 @@ def command_center_page() -> str:
 def log_monitor_page() -> str:
     page = build_page_context(parse_selected_date(request.args.get("date")))
     try:
-        limit = int(request.args.get("limit", "200") or "200")
+        limit = int(request.args.get("limit", "25") or "25")
     except ValueError:
-        limit = 200
-    limit = max(25, min(limit, 500))
+        limit = 25
+    limit = max(25, min(limit, 100))
+    from control_center_contracts import positive_int
+    bot_page = positive_int(request.args.get("bot_page"), 1, 10000)
+    integration_page = positive_int(request.args.get("integration_page"), 1, 10000)
     command_filter = request.args.get("command", "").strip()
     status_filter = request.args.get("status", "").strip()
     integration_filter = request.args.get("integration", "").strip()
@@ -4270,7 +4351,7 @@ def log_monitor_page() -> str:
     log_overview = safe_web_data(
         "Log monitor",
         lambda: build_log_monitor_overview(
-            limit=limit,
+            limit=limit, bot_page=bot_page, integration_page=integration_page,
             command_filter=command_filter,
             status_filter=status_filter,
             integration_filter=integration_filter,
@@ -4278,6 +4359,10 @@ def log_monitor_page() -> str:
         build_empty_log_monitor_overview(limit),
         data_warnings,
     )
+    log_overview["bot_has_next"] = len(log_overview["bot_logs"]) > limit
+    log_overview["integration_has_next"] = len(log_overview["integration_runs"]) > limit
+    log_overview["bot_logs"] = log_overview["bot_logs"][:limit]
+    log_overview["integration_runs"] = log_overview["integration_runs"][:limit]
     return render_template(
         "logs.html",
         **page,
@@ -4286,7 +4371,7 @@ def log_monitor_page() -> str:
         command_filter=command_filter,
         status_filter=status_filter,
         integration_filter=integration_filter,
-        limit=limit,
+        limit=limit, bot_page=bot_page, integration_page=integration_page,
     )
 
 
@@ -4302,8 +4387,7 @@ def integration_detail_page(run_id: int) -> str:
         page_number = int(request.args.get("page", "1") or "1")
     except ValueError:
         page_number = 1
-    main_search = request.args.get("main_q", "").strip()
-    detail_search = request.args.get("detail_q", request.args.get("q", "")).strip()
+    search = request.args.get("q", "").strip()
     data_warnings: list[str] = []
     try:
         detail_overview = safe_web_data(
@@ -4347,6 +4431,39 @@ def integration_detail_page(run_id: int) -> str:
 
 _BIMA_KPRO_REPORT_CACHE: dict[tuple[Any, ...], tuple[float, dict[str, Any], list[str], int, int]] = {}
 
+from report_read_model import SnapshotUnavailable
+
+
+@app.errorhandler(SnapshotUnavailable)
+def report_snapshot_unavailable(exc):
+    if request.path.startswith('/api/'):
+        return jsonify(ok=False, state='WAITING', error='Snapshot lengkap belum tersedia untuk filter ini.'), 503, {'Retry-After':'15','Cache-Control':'private, no-store'}
+    return render_template('report_snapshot_waiting.html', **build_page_context(parse_selected_date(request.args.get('date')))), 503, {'Retry-After':'15','Cache-Control':'private, no-store'}
+
+
+@app.get('/api/report-snapshot/status')
+def report_snapshot_status():
+    import web_app as web
+    from report_read_model import SnapshotStore, directory, request_view, query_for_view, queue_worker, observed_revision
+    cache=SnapshotStore(directory());view=request_view(web)
+    item=cache.metadata(view)
+    job=cache.read(cache.root/(cache.digest(view)+'.job')) or {}
+    startup_error=cache.read(cache.root/'worker.error') or {}
+    state='WAITING'
+    try:
+        revision,health=observed_revision(web)
+        state='READY' if item and item['revision']==revision else 'UPDATING'
+    except SnapshotUnavailable:
+        state='UPDATING' if item else 'WAITING'
+    except Exception:
+        state='ERROR'
+    if job.get('state')=='ERROR' and state!='READY':state='ERROR'
+    if startup_error.get('finished_at',0)>job.get('finished_at',0) and state!='READY':state='ERROR'
+    if state in {'WAITING','UPDATING'} or request.args.get('retry')=='1':
+        cache.request(view,query_for_view(view));queue_worker()
+    return jsonify(state=state, token=item.get('token') if item else None,
+                   published_at=item.get('published_at') if item else None),200,{'Cache-Control':'private, no-store'}
+
 
 def _build_bima_kpro_report_from_args() -> tuple[dict[str, Any], dict[str, Any], list[str], int, int]:
     page = build_page_context(parse_selected_date(request.args.get("date")))
@@ -4365,11 +4482,8 @@ def _build_bima_kpro_report_from_args() -> tuple[dict[str, Any], dict[str, Any],
     except ValueError:
         target_rate_percent = 85.0
     target_rate = max(1.0, min(target_rate_percent, 100.0)) / 100.0
-    try:
-        limit = int(request.args.get("limit", "50000") or "50000")
-    except ValueError:
-        limit = 50000
-    limit = max(100, min(limit, 50000))
+    # Reports must include complete source snapshots; paginate the detail UI separately.
+    limit = None
     cache_key = (
         page["selected_date_value"],
         tuple(transaction),
@@ -4379,68 +4493,125 @@ def _build_bima_kpro_report_from_args() -> tuple[dict[str, Any], dict[str, Any],
         target_rate,
         limit,
     )
-    cache_ttl = max(15, int(os.getenv("BIMA_KPRO_REPORT_CACHE_SECONDS", "90") or "90"))
+    if not getattr(g, 'report_snapshot_worker', False):
+        from report_read_model import SnapshotStore, SnapshotUnavailable, directory, query_for_view, queue_worker
+        cache = SnapshotStore(directory())
+        # Scope is explicit even though current web reports share Branch access.
+        scope = SnapshotStore.digest([session.get('web_username'), session.get('web_role'), session.get('web_authenticated')])
+        view = [cache_key, scope, ReportSnapshotCache('').code_version(Path(__file__).resolve().parent)]
+        query = query_for_view(view)
+        cache.request(view, query)
+        token = request.args.get('report_snapshot')
+        item = cache.latest(view, token=token)
+        if item is None:
+            queue_worker()
+            raise SnapshotUnavailable('Snapshot belum tersedia untuk filter ini')
+        report, warnings, bima_count, kpro_count = item['payload']
+        metadata = dict(token=item['token'], published_at=item['published_at'], revision=item['revision'])
+        g.report_snapshot = metadata
+        # Enqueue only; HTTP readers never parse sources or aggregate history.
+        job = cache.read(cache.root/(cache.digest(view)+'.job')) or {}
+        if time.time()-job.get('finished_at',0)>60:
+            queue_worker()
+        report = dict(report, read_snapshot=metadata)
+        return report, page, list(warnings), bima_count, kpro_count
+    revision = None
+    freshness = None
+    if postgres_store:
+        try:
+            revision = postgres_store.fetch_bima_kpro_report_revision()
+            freshness = {source: _source_freshness([{'imported_at': stamp}])
+                         for source, stamp in revision['latest_at'].items()}
+            cache_key += (json.dumps(revision['versions'], default=str),
+                          tuple((source, data['status']) for source, data in freshness.items()),
+                          ReportSnapshotCache('').code_version(Path(__file__).resolve().parent))
+        except Exception as exc:
+            revision = None
+            freshness = None
+            bot.logger.warning('Versi snapshot report belum bisa dibaca; cache bersama dilewati: %s', exc)
+    cache_ttl = max(15, int(os.getenv('BIMA_KPRO_REPORT_CACHE_SECONDS', '90') or '90'))
     cached = _BIMA_KPRO_REPORT_CACHE.get(cache_key)
     if cached and time.monotonic() - cached[0] <= cache_ttl:
         _, report, warnings, bima_count, kpro_count = cached
+        if freshness:
+            report = dict(report, source_freshness=freshness)
         return report, page, list(warnings), bima_count, kpro_count
 
-    data_warnings: list[str] = []
-    bima_rows: list[dict[str, Any]] = []
-    kpro_rows: list[dict[str, Any]] = []
-    kpro_mapping_rows: list[dict[str, Any]] | None = None
-    if postgres_store:
-        try:
-            bima_rows = postgres_store.fetch_latest_integration_data_rows(
-                [
-                    "BIMA",
-                    "WFM",
-                    "BIMA/WFM",
-                    "WFM/BIMA",
-                    "WFM_DOWNLOAD",
-                    "BIMA_DOWNLOAD",
-                    "AUTO_WFM_DOWNLOAD",
-                ],
-                limit=limit,
-            )
-            bima_rows = postgres_store.fetch_reporting_fixed_rows(source="BIMA") + bima_rows
-        except Exception as exc:
-            data_warnings.append(f"Data BIMA belum bisa dibaca dari database: {exc}")
-        try:
-            kpro_rows = postgres_store.fetch_latest_integration_data_rows(
-                [
-                    "KPRO",
-                    "KPRO_DOWNLOAD",
-                    "KPRO_ENDSTATE",
-                    "KPRO_ENDSTATED",
-                    "KPRO_FULFILLMENT_ENDSTATE",
-                    "AUTO_KPRO_UPDATE",
-                ],
-                limit=limit,
-            )
-            kpro_rows = postgres_store.fetch_reporting_fixed_rows(source="KPRO") + kpro_rows
-            kpro_mapping_rows = postgres_store.fetch_kpro_endstated_order_mapping()
-        except Exception as exc:
-            data_warnings.append(f"Data KPRO belum bisa dibaca dari database: {exc}")
-    else:
-        data_warnings.append("Database belum aktif, report BIMA+KPRO belum bisa membaca data.")
+    def build_snapshot():
+        data_warnings: list[str] = []
+        bima_rows: list[dict[str, Any]] = []
+        kpro_rows: list[dict[str, Any]] = []
+        kpro_mapping_rows: list[dict[str, Any]] | None = None
+        if postgres_store:
+            try:
+                bima_rows = postgres_store.fetch_latest_integration_data_rows(
+                    [
+                        "BIMA",
+                        "WFM",
+                        "BIMA/WFM",
+                        "WFM/BIMA",
+                        "WFM_DOWNLOAD",
+                        "BIMA_DOWNLOAD",
+                        "AUTO_WFM_DOWNLOAD",
+                    ],
+                    limit=limit,
+                )
+                bima_rows = postgres_store.fetch_reporting_fixed_rows(source="BIMA") + bima_rows
+            except Exception as exc:
+                data_warnings.append(f"Data BIMA belum bisa dibaca dari database: {exc}")
+            try:
+                kpro_rows = postgres_store.fetch_latest_integration_data_rows(
+                    [
+                        "KPRO",
+                        "KPRO_DOWNLOAD",
+                        "KPRO_ENDSTATE",
+                        "KPRO_ENDSTATED",
+                        "KPRO_FULFILLMENT_ENDSTATE",
+                        "AUTO_KPRO_UPDATE",
+                    ],
+                    limit=limit,
+                )
+                kpro_rows = postgres_store.fetch_reporting_fixed_rows(source="KPRO") + kpro_rows
+                kpro_mapping_rows = postgres_store.fetch_kpro_endstated_order_mapping()
+            except Exception as exc:
+                data_warnings.append(f"Data KPRO belum bisa dibaca dari database: {exc}")
+        else:
+            data_warnings.append("Database belum aktif, report BIMA+KPRO belum bisa membaca data.")
+    
+        report = build_bima_kpro_report(
+            bima_rows,
+            kpro_rows,
+            kpro_mapping_rows=kpro_mapping_rows,
+            report_date=page["target_date"],
+            target_rate=target_rate,
+            transaction=transaction,
+            product=product,
+            crm_order_type=crm_order_type,
+            order_category=order_category,
+        )
+        from saldo_report_layout import enrich_saldo
+        enrich_saldo(report)
+        return report, data_warnings, len(bima_rows), len(kpro_rows)
 
-    report = build_bima_kpro_report(
-        bima_rows,
-        kpro_rows,
-        kpro_mapping_rows=kpro_mapping_rows,
-        report_date=page["target_date"],
-        target_rate=target_rate,
-        transaction=transaction,
-        product=product,
-        crm_order_type=crm_order_type,
-        order_category=order_category,
-    )
-    _BIMA_KPRO_REPORT_CACHE[cache_key] = (time.monotonic(), report, list(data_warnings), len(bima_rows), len(kpro_rows))
+    if revision:
+        cache = ReportSnapshotCache(Path(__file__).resolve().parent / 'run' / 'bima_kpro_report_cache')
+        try:
+            (report, data_warnings, bima_count, kpro_count), hit = cache.get_or_build(cache_key, build_snapshot)
+            bot.logger.info('BIMA KPRO report cache shared_hit=%s bima=%s kpro=%s', hit, bima_count, kpro_count)
+        except (OSError, ValueError, TypeError) as exc:
+            bot.logger.warning('Cache bersama report gagal; membentuk langsung: %s', exc)
+            report, data_warnings, bima_count, kpro_count = build_snapshot()
+    else:
+        report, data_warnings, bima_count, kpro_count = build_snapshot()
+    if freshness and not data_warnings:
+        report = dict(report, source_freshness=freshness)
+    if not data_warnings:
+        _BIMA_KPRO_REPORT_CACHE[cache_key] = (time.monotonic(), report, [], bima_count, kpro_count)
     if len(_BIMA_KPRO_REPORT_CACHE) > 8:
         oldest_key = min(_BIMA_KPRO_REPORT_CACHE, key=lambda key: _BIMA_KPRO_REPORT_CACHE[key][0])
         _BIMA_KPRO_REPORT_CACHE.pop(oldest_key, None)
-    return report, page, data_warnings, len(bima_rows), len(kpro_rows)
+    return report, page, data_warnings, bima_count, kpro_count
+
 
 
 @app.route("/bima-kpro-report")
@@ -4463,7 +4634,7 @@ def bima_kpro_report_page() -> str:
             return "Belum ada"
         latest = max(
             candidates,
-            key=lambda row: row.get("run_time") or datetime.min.replace(tzinfo=LOCAL_TIMEZONE),
+            key=lambda row: row.get("run_time") or datetime.min.replace(tzinfo=bot.LOCAL_TIMEZONE),
         )
         run_time = latest.get("run_time")
         return run_time.strftime("%d/%m/%Y %H:%M") if run_time else "Belum ada"
@@ -4493,15 +4664,28 @@ def bima_kpro_report_page() -> str:
 
     bima_age = age_minutes(latest_bima_cycle.get("run_time"))
     kpro_age = age_minutes(latest_kpro_job.get("completed_at") or latest_kpro_job.get("updated_at"))
-    if bima_age is not None and bima_age > 40 and bima_cycle_status == "SUCCESS":
-        bima_cycle_status = "STALE"
+    hybrid_state = __import__('bima_hybrid_store').health(postgres_store) if postgres_store else {'enabled':False}
+    inject_active = hybrid_state.get('primary_source') == 'INJECT' and hybrid_state.get('ready')
+    bima_source_at = max(
+        (value for value in (hybrid_state.get('download_at'), hybrid_state.get('inject_at')) if isinstance(value, datetime)),
+        default=None,
+    )
+    if inject_active:
+        bima_age = age_minutes(bima_source_at)
+        bima_cycle_status = 'RUNNING' if hybrid_state['status'] == 'PROCESSING' else 'SUCCESS' if hybrid_state['status'] == 'READY' else 'PARTIAL' if hybrid_state.get('last_error') == 'INJECT_ROWS_QUARANTINED' else 'ERROR'
+        bima_cycle_id = 'INJECT-' + str(hybrid_state['generation'])
+    if bima_age is not None and bima_cycle_status == "SUCCESS":
+        if bima_age > 90:
+            bima_cycle_status = "STALE"
+        elif bima_age > 40:
+            bima_cycle_status = "LATE"
     if kpro_age is not None and kpro_age > 40 and kpro_cycle_status == "SUCCESS":
         kpro_cycle_status = "STALE"
-    if bima_cycle_id and bima_cycle_id == kpro_cycle_id and bima_cycle_status == "SUCCESS" and kpro_cycle_status == "SUCCESS":
+    if (inject_active or bima_cycle_id and bima_cycle_id == kpro_cycle_id) and bima_cycle_status == "SUCCESS" and kpro_cycle_status == "SUCCESS":
         combined_sync_status = "SYNCED"
     elif bima_cycle_status == "RUNNING" or kpro_cycle_status in {"PENDING", "RUNNING"}:
         combined_sync_status = "PROCESSING"
-    elif bima_cycle_status in {"ERROR", "SKIPPED", "STALE"} or kpro_cycle_status in {"ERROR", "STALE"}:
+    elif bima_cycle_status in {"ERROR", "SKIPPED", "STALE", "PARTIAL"} or kpro_cycle_status in {"ERROR", "STALE"}:
         combined_sync_status = "FAILED" if bima_cycle_status == "ERROR" and kpro_cycle_status == "ERROR" else "PARTIAL"
     else:
         combined_sync_status = "UNKNOWN"
@@ -4510,12 +4694,14 @@ def bima_kpro_report_page() -> str:
         "bima_kpro_report.html",
         **page,
         report=report,
+        technicians=postgres_store.fetch_active_technicians() if postgres_store and web_db_read_enabled() else [],
         data_warnings=data_warnings,
         bima_count=bima_count,
         kpro_count=kpro_count,
         reporting_periods=reporting_periods,
+        hybrid_health=hybrid_state,
         latest_runs=latest_runs,
-        bima_last_update=latest_run_text(
+        bima_last_update=bima_source_at.strftime('%d/%m/%Y %H:%M WIB') if inject_active and bima_source_at else latest_run_text(
             ("BIMA", "WFM", "BIMA/WFM", "WFM/BIMA", "WFM_DOWNLOAD", "BIMA_DOWNLOAD", "AUTO_WFM_DOWNLOAD")
         ),
         kpro_last_update=latest_run_text(
@@ -4534,6 +4720,63 @@ def bima_kpro_report_page() -> str:
     )
 
 
+def include_scheduled_productivity_rows(
+    productive_rows: list[dict[str, Any]],
+    schedule_rows: list[dict[str, Any]],
+    technicians: list[dict[str, Any]],
+    schedule_date: date,
+) -> list[dict[str, Any]]:
+    """Keep PS metrics intact and include zero-PS members of the dated roster."""
+    profiles = {postgres_store.normalize_nik(t.get("nik")): t for t in technicians if postgres_store.normalize_nik(t.get("nik")) and t.get("active", True) and not t.get("archived_at")}
+    rows = [dict(row) for row in productive_rows]
+    by_nik = {postgres_store.normalize_nik(row.get("technician_nik")): row for row in rows}
+    latest: dict[str, dict[str, Any]] = {}
+    for entry in schedule_rows:
+        if str(entry.get("schedule_date"))[:10] != schedule_date.isoformat():
+            continue
+        nik = postgres_store.normalize_nik(entry.get("nik"))
+        if nik not in profiles:
+            continue
+        previous = latest.get(nik)
+        def version(item: dict[str, Any]) -> tuple[str, int]:
+            return (str(item.get("input_timestamp") or item.get("updated_at") or ""), int(item.get("id") or 0))
+        if previous is None or version(entry) > version(previous):
+            latest[nik] = entry
+    for nik, entry in latest.items():
+        status = str(entry.get("status") or "").strip().upper()
+        if status not in {"M", "MASUK", "H", "HADIR", "PRESENT"}:
+            continue
+        if nik in by_nik:
+            by_nik[nik]["scheduled_on_h"] = True
+            continue
+        profile = profiles.get(nik, {})
+        row = {
+            "technician_nik": nik,
+            "technician_name": profile.get("full_name") or entry.get("full_name") or nik,
+            "service_area": normalize_branch_service_area(profile.get("service_area")),
+            "sto": profile.get("sto") or "",
+            "ps_count": 0, "ao_count": 0, "mo_count": 0, "pda_count": 0, "sc_count": 0,
+            "active_days": 0, "scheduled_on_h": True,
+        }
+        rows.append(row)
+        by_nik[nik] = row
+    return sorted(rows, key=lambda row: (-int(row.get("ps_count") or 0), str(row.get("technician_name") or ""), str(row.get("technician_nik") or "")))
+
+
+def productivity_range_category(ps_count: int, days: int) -> str:
+    days = max(1.0, float(days))
+    ps_count = max(0, int(ps_count or 0))
+    if ps_count == 0:
+        return "Perlu konseling"
+    if ps_count < 2 * days:
+        return "Peringatan keras"
+    if ps_count < 3 * days:
+        return "Kurang produktif"
+    if ps_count <= 3 * days:
+        return "Sesuai target"
+    return "Mantap jiwa"
+
+
 @app.route("/performance")
 def performance_dashboard_page() -> str:
     selected = parse_selected_date(request.args.get("date")) or datetime.now(bot.LOCAL_TIMEZONE)
@@ -4546,7 +4789,7 @@ def performance_dashboard_page() -> str:
     order_categories = selected_values("order_category")
     crm_order_types = selected_values("crm_order_type")
     period = str(request.args.get("period") or "month").strip().lower()
-    if period not in {"year", "month", "day"}:
+    if period not in {"year", "month", "day", "custom"}:
         period = "month"
     try:
         target_rate = max(0.0, min(float(request.args.get("target_rate", "85") or "85") / 100, 1.0))
@@ -4567,6 +4810,21 @@ def performance_dashboard_page() -> str:
         end_date = date(selected.year, selected.month, calendar.monthrange(selected.year, selected.month)[1])
         grain = "day"
         period_label = selected.strftime("%B %Y")
+
+    requested_start = str(request.args.get("start_date") or "").strip()
+    requested_end = str(request.args.get("end_date") or "").strip()
+    if requested_start or requested_end or period == "custom":
+        try:
+            start_date = date.fromisoformat(requested_start)
+            end_date = date.fromisoformat(requested_end)
+        except ValueError:
+            abort(400, description="Tanggal awal dan akhir wajib diisi dengan tanggal yang valid.")
+        if end_date < start_date:
+            abort(400, description="Tanggal akhir tidak boleh sebelum tanggal awal.")
+        period = "custom"
+        grain = "two_hour" if start_date == end_date else ("month" if (end_date - start_date).days > 366 else "day")
+        period_label = f"{start_date:%d/%m/%Y} – {end_date:%d/%m/%Y}"
+        selected = datetime.combine(end_date, datetime.min.time()).replace(tzinfo=bot.LOCAL_TIMEZONE)
 
     dashboard: dict[str, Any] = {
         "summary": {},
@@ -4596,16 +4854,36 @@ def performance_dashboard_page() -> str:
     else:
         data_warnings.append("PostgreSQL belum aktif; dashboard performansi belum memiliki sumber canonical.")
 
+    schedule_date = end_date
+    scheduled_only = request.args.get("scheduled_only") == "1"
+    if postgres_store and web_db_read_enabled():
+        try:
+            from manual_productivity import load as load_manual_jobs, merge as merge_manual_jobs
+            dashboard['technician_rows'] = merge_manual_jobs(dashboard.get('technician_rows') or [], load_manual_jobs(start_date,end_date))
+        except Exception:
+            app.logger.warning('Pekerjaan manual belum dapat dibaca',exc_info=True)
+            data_warnings.append('Pekerjaan manual belum dapat dihitung; PS otomatis tetap ditampilkan.')
+    if (start_date == end_date or scheduled_only) and postgres_store and web_db_read_enabled():
+        try:
+            schedule_rows = postgres_store.fetch_jadwal_kehadiran_for_month(schedule_date.year, schedule_date.month)
+            dashboard["technician_rows"] = include_scheduled_productivity_rows(
+                dashboard.get("technician_rows") or [], schedule_rows,
+                postgres_store.fetch_technicians(active_only=False, include_archived=True), schedule_date,
+            )
+        except Exception as exc:
+            app.logger.warning("Jadwal produktivitas gagal dibaca: %s", exc, exc_info=True)
+            data_warnings.append("Teknisi terjadwal belum dapat ditambahkan karena jadwal gagal dibaca.")
+
     for row in dashboard.get("trends", []):
         period_start = row.get("period_start")
         if not isinstance(period_start, datetime):
             row["label"] = str(period_start or "-")
         elif grain == "month":
-            row["label"] = period_start.strftime("%b")
+            row["label"] = period_start.strftime("%b %Y")
         elif grain == "two_hour":
             row["label"] = f"{period_start:%H}:00"
         else:
-            row["label"] = period_start.strftime("%d")
+            row["label"] = period_start.strftime("%d/%m/%Y")
         row["period_iso"] = period_start.isoformat() if hasattr(period_start, "isoformat") else ""
 
     summary = dashboard.get("summary") or {}
@@ -4617,6 +4895,21 @@ def performance_dashboard_page() -> str:
     else:
         refreshed_label = "Belum tersedia"
 
+    if scheduled_only:
+        dashboard["technician_rows"] = [r for r in dashboard.get("technician_rows", []) if r.get("scheduled_on_h")]
+    from performance_range import working_days
+    range_days = working_days(start_date, end_date)
+    range_target_ps = round(3 * range_days, 2)
+    for technician_row in dashboard.get('technician_rows',[]):
+        technician_row.setdefault('manual_count',0)
+        technician_row.setdefault('total_productivity',int(technician_row.get('ps_count') or 0)+technician_row['manual_count'])
+    dashboard['technician_rows'] = sorted(dashboard.get('technician_rows') or [],key=lambda r:(-r['total_productivity'],-int(r.get('ps_count') or 0),str(r.get('technician_nik') or '')))
+    dashboard['top_technicians'] = dashboard['technician_rows'][:10]
+    for technician_row in dashboard.get("technician_rows", []):
+        technician_row["range_category"] = productivity_range_category(technician_row['total_productivity'], range_days)
+        technician_row["range_ps_per_day"] = technician_row['total_productivity'] / range_days
+    daily_ps_rows = [dict(row, category=row["range_category"]) for row in dashboard.get("technician_rows", [])]
+    daily_ps_categories = [{"label": label, "rows": [r for r in daily_ps_rows if r["category"] == label]} for label in ["Perlu konseling", "Peringatan keras", "Kurang produktif", "Sesuai target", "Mantap jiwa"]]
     page = build_page_context(selected)
     return render_template(
         "performance_dashboard.html",
@@ -4625,6 +4918,12 @@ def performance_dashboard_page() -> str:
         summary=summary,
         period=period,
         period_label=period_label,
+        schedule_date=schedule_date,
+        scheduled_only=scheduled_only,
+        daily_ps_rows=daily_ps_rows,
+        daily_ps_categories=daily_ps_categories,
+        range_days=range_days,
+        range_target_ps=range_target_ps,
         start_date=start_date,
         end_date=end_date,
         target_percent=round(target_rate * 100, 1),
@@ -4636,6 +4935,24 @@ def performance_dashboard_page() -> str:
         selected_order_categories=order_categories,
         selected_crm_order_types=crm_order_types,
     )
+
+
+@app.get("/api/performance/technician-ps")
+def performance_technician_ps_details():
+    try:
+        start = date.fromisoformat(request.args.get("start_date", ""))
+        end = date.fromisoformat(request.args.get("end_date", ""))
+    except ValueError:
+        abort(400, description="Tanggal tidak valid")
+    if end < start: abort(400, description="Rentang tanggal tidak valid")
+    nik = postgres_store.normalize_nik(request.args.get("nik"))
+    if not nik: abort(400, description="NIK wajib diisi")
+    from performance_range import fetch_details
+    try:
+        return jsonify(fetch_details(start, end, nik, {name: request.args.getlist(name) for name in ["transaction", "product", "order_category", "crm_order_type"]}))
+    except Exception:
+        app.logger.exception("Rincian PS teknisi gagal dibaca")
+        return jsonify(error="Rincian PS belum dapat dibaca."), 503
 
 
 @app.route("/ffg-warranty")
@@ -5122,7 +5439,7 @@ def ffg_warranty_details_excel():
         return Response(f"Export gagal: {exc}", status=400, mimetype="text/plain")
 
 
-def _report_source_rows(limit: int = 50000) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
+def _report_source_rows(limit: int | None = None) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
     if postgres_store is None:
         raise RuntimeError("PostgreSQL belum aktif")
     bima = postgres_store.fetch_latest_integration_data_rows(
@@ -5185,6 +5502,19 @@ def reopen_bima_kpro_period():
         return jsonify({"ok": False, "error": str(exc)}), 400
 
 
+@app.get("/api/bima-kpro-report/bima-status")
+def bima_download_status_api():
+    info = bot.bima_download_health()
+    if postgres_store and postgres_store.is_read_enabled():
+        jobs = postgres_store.fetch_latest_integration_jobs(["WFM_DOWNLOAD_MANUAL"], limit=1)
+        if jobs:
+            job = jobs[0]
+            info["web_sync"] = {"id": job["id"], "status": job["status"]}
+    response = jsonify(info)
+    response.headers["Cache-Control"] = "private, no-store"
+    return response
+
+
 @app.post("/api/bima-kpro-report/sync")
 def enqueue_bima_kpro_manual_sync():
     if postgres_store is None or not postgres_store.is_write_enabled():
@@ -5228,14 +5558,19 @@ def _filtered_bima_kpro_detail_rows() -> tuple[list[dict[str, Any]], dict[str, A
         area=request.args.get("area", ""),
         manja=request.args.get("manja", ""),
         re_period=request.args.get("re_period", ""),
-        technician_nik=request.args.get("technician_nik", ""),
+        technician_nik="",
     )
+    from popup_assignment import attach_assignments
+    attach_assignments(rows)
+    selected_nik = request.args.get("technician_nik", "").strip()
+    if selected_nik:
+        rows = [row for row in rows if selected_nik in row.get("assigned_technician_niks", [])]
     facet_fields = ("source", "service_area", "sto", "final_status", "manja", "crm_order_type", "order_category")
     facets = {field: sorted({str(row.get(field) or "") for row in rows if row.get(field)}) for field in facet_fields}
     exact_fields = set(facet_fields)
     filter_fields = (
         "order_no", "work_order_no", "source", "service_area", "sto", "area", "final_status", "date_created",
-        "date_modified", "schedule_date", "manja", "overdue_days", "technician", "customer", "crm_order_type", "kendala",
+        "date_modified", "schedule_date", "manja", "overdue_days", "technician", "field_status", "customer", "crm_order_type", "kendala",
         "suberrorcode", "catatan_teknisi", "measurement", "activity", "engineer_memo", "evidence",
         "order_category", "data_conflicts",
     )
@@ -5253,6 +5588,43 @@ def _filtered_bima_kpro_detail_rows() -> tuple[list[dict[str, Any]], dict[str, A
     return rows, report, facets
 
 
+@app.get("/api/bima-kpro-report/re-distribution")
+def re_distribution_api():
+    from re_distribution import validate_range, fetch_distribution
+    try:
+        first, last = validate_range(request.args.get("start", ""), request.args.get("end", ""))
+    except ValueError as exc:
+        return jsonify(error=str(exc)), 400
+    try:
+        result = jsonify(fetch_distribution(postgres_store, first, last))
+        result.headers["Cache-Control"] = "private, no-store"
+        return result
+    except Exception:
+        app.logger.warning("RE distribution aggregate unavailable", exc_info=True)
+        return jsonify(error="Agregat RE belum tersedia. Silakan coba lagi."), 503
+
+
+@app.get("/api/bima-kpro-report/re-distribution/details")
+def re_distribution_details_api():
+    from re_distribution import validate_range, fetch_details, detail_conditions
+    try:
+        first,last=validate_range(request.args.get("start", ""),request.args.get("end", ""))
+        metric=request.args.get("metric", "RE").upper()
+        area=request.args.get("sa", "").strip();sto=request.args.get("sto", "").strip()
+        flag=request.args.get("flag", "").strip();search=request.args.get("q", "").strip()
+        page=max(1,min(int(request.args.get("page", "1")),2000))
+        detail_conditions(first,last,metric,area,sto,flag,search)
+    except ValueError as exc:
+        return jsonify(error=str(exc)),400
+    try:
+        result=jsonify(fetch_details(postgres_store,first,last,metric,area,sto,flag,search,page))
+        result.headers["Cache-Control"]="private, no-store"
+        return result
+    except Exception:
+        app.logger.warning("RE distribution details unavailable",exc_info=True)
+        return jsonify(error="Rincian WO belum tersedia. Silakan coba lagi."),503
+
+
 @app.route("/api/bima-kpro-report/details")
 def bima_kpro_report_details_api():
     def multi_values(name: str, default: str) -> list[str]:
@@ -5260,6 +5632,8 @@ def bima_kpro_report_details_api():
         return values or [default]
 
     try:
+        if request.args.get('report_snapshot'):
+            raise LookupError('Pinned snapshot uses immutable report details')
         selected_date = parse_selected_date(request.args.get("date"))
         page_number = max(1, int(request.args.get("page", "1") or "1"))
         per_page = max(10, min(100, int(request.args.get("per_page", "10") or "10")))
@@ -5290,9 +5664,12 @@ def bima_kpro_report_details_api():
         if canonical_page is not None:
             canonical_page["report_date"] = selected_date.isoformat()
             canonical_page["query_source"] = "POSTGRESQL_CANONICAL"
+            from saldo_report_layout import attach_work_order_ids
+            attach_work_order_ids(canonical_page.get("rows", []))
             return jsonify(canonical_page)
     except Exception:
-        app.logger.warning("Query canonical gagal; memakai kompatibilitas report lama", exc_info=True)
+        if not request.args.get('report_snapshot'):
+            app.logger.warning("Query canonical gagal; memakai kompatibilitas report lama", exc_info=True)
 
     rows, report, facets = _filtered_bima_kpro_detail_rows()
     sort_key = request.args.get("sort", "date_created")
@@ -5334,6 +5711,8 @@ def bima_kpro_report_details_excel():
     selected_date = parse_selected_date(request.args.get("date"))
     canonical_page = None
     try:
+        if request.args.get('report_snapshot'):
+            raise LookupError('Pinned snapshot uses immutable report export')
         canonical_page = postgres_store.fetch_bima_kpro_reporting_details(
             report_date=selected_date,
             metric=request.args.get("metric", "RE_HI"),
@@ -5354,12 +5733,13 @@ def bima_kpro_report_details_excel():
                 if key.startswith("filter_") and str(value).strip()
             },
             page=1,
-            per_page=50000,
+            per_page=None,
             sort_key=request.args.get("sort", "date_created"),
             sort_order=request.args.get("order", "desc"),
         )
     except Exception:
-        app.logger.warning("Export canonical gagal; memakai kompatibilitas report lama", exc_info=True)
+        if not request.args.get('report_snapshot'):
+            app.logger.warning("Export canonical gagal; memakai kompatibilitas report lama", exc_info=True)
     if canonical_page is not None:
         rows = canonical_page["rows"]
         report = {"date": selected_date}
@@ -5375,6 +5755,7 @@ def bima_kpro_report_details_excel():
         ("date_created", "Date Created"), ("date_modified", "Date Modified"),
         ("schedule_date", "TGL_MANJA / Booking Date"), ("manja", "Kategori MANJA"),
         ("overdue_days", "Umur Terlambat (hari)"), ("technician", "Teknisi"),
+        ("field_status", "STATUS LAPANGAN"),
         ("technician_nik", "NIK Teknisi"), ("customer", "Pelanggan"), ("kendala", "Kendala"),
         ("suberrorcode", "SUBERRORCODE (KPRO)"), ("catatan_teknisi", "CATATAN_TEKNISI (KPRO)"),
         ("measurement", "Measurement"), ("activity", "Description / Aktivitas"),
@@ -5763,9 +6144,9 @@ def dispatch_final_status_class(value: Any) -> str:
 
 @app.route("/work-orders")
 @app.route("/dispatch")
-def work_orders_page() -> str:
+def work_orders_page(_context_only=False) -> str:
     page = build_page_context(parse_selected_date(request.args.get("date")))
-    today_value = datetime.now(bot.LOCAL_TIMEZONE).strftime("%Y-%m-%d")
+    selected_ps_date = page["selected_date_value"]
     search = request.args.get("q", "").strip()
     start_date = request.args.get("start_date", "").strip()
     end_date = request.args.get("end_date", "").strip()
@@ -5779,6 +6160,9 @@ def work_orders_page() -> str:
     order_category = [value.strip() for value in request.args.getlist("order_category") if value.strip()]
     crm_order_type = [value.strip() for value in request.args.getlist("crm_order_type") if value.strip()]
     technician_id = request.args.get("technician_id", "").strip()
+    dispatch_group = request.args.get("dispatch_group", "").strip().upper()
+    if dispatch_group not in CATEGORIES:
+        dispatch_group = ""
     try:
         limit = max(10, min(int(request.args.get("limit", "100") or "100"), 500))
     except ValueError:
@@ -5792,6 +6176,7 @@ def work_orders_page() -> str:
     try:
         work_orders = postgres_store.fetch_work_orders(
             search=search,
+            active_queue_only=not bool(search),
             start_date=start_date,
             end_date=end_date,
             branch=branch,
@@ -5804,14 +6189,10 @@ def work_orders_page() -> str:
             order_category=order_category,
             crm_order_type=crm_order_type,
             technician_id=int(technician_id) if technician_id.isdigit() else None,
-            limit=500,
+            limit=None,
             offset=offset,
         )
         filter_options = postgres_store.fetch_work_order_filter_options()
-        progress_by_flag = postgres_store.fetch_work_order_progress_by_flag(today_value)
-        progress_by_sa_sto = postgres_store.fetch_work_order_progress_by_sa_sto(today_value)
-        progress_by_sa_sto_category = postgres_store.fetch_work_order_progress_by_sa_sto_category(today_value)
-        ps_by_technician = postgres_store.fetch_work_order_ps_by_technician(today_value)
         ps_work_orders = postgres_store.fetch_work_orders(
             search=search,
             start_date=start_date,
@@ -5820,13 +6201,16 @@ def work_orders_page() -> str:
             service_area=service_area,
             sto2=sto2,
             final_status="COMPWORK",
+            assignment_status=assignment_status,
+            technician_id=int(technician_id) if technician_id.isdigit() else None,
             order_prefix=order_prefix or ["AO", "MO", "PDA", "SC"],
             product=product,
             order_category=order_category,
             crm_order_type=crm_order_type,
             active_queue_only=False,
-            ps_date=today_value,
-            limit=500,
+            date_basis="PS",
+            ps_date=None if start_date or end_date else selected_ps_date,
+            limit=None,
             offset=0,
         )
         technicians = postgres_store.fetch_active_technicians()
@@ -5841,6 +6225,27 @@ def work_orders_page() -> str:
         ps_by_technician = []
         ps_work_orders = {"rows": []}
         technicians = []
+    # Derive every visible total from the same complete, deduplicated population.
+    search_results = list(work_orders.get("rows") or []) if search else []
+    if dispatch_group:
+        search_results = [r for r in search_results if classify_order(r) == dispatch_group]
+    all_active = [r for r in work_orders.get("rows") or []
+                  if not search or str(r.get("kpro_status") or "").upper() == "STARTWORK"]
+    all_completed = [r for r in ps_work_orders.get("rows") or []
+                     if _normalize_dispatch_service_area(r.get("service_area")) in {"SA PALANGKARAYA", "SA MUARA TEWEH"}]
+    if final_status and "COMPWORK" not in final_status:
+        all_completed = []
+    card_snapshot = summarize_dispatch(all_active, all_completed)
+    snapshot = summarize_dispatch(
+        [r for r in all_active if not dispatch_group or classify_order(r) == dispatch_group],
+        [r for r in all_completed if not dispatch_group or classify_order(r) == dispatch_group],
+    )
+    work_orders.update(rows=snapshot["active"], total=len(snapshot["active"]), summary=snapshot["summary"])
+    ps_work_orders.update(rows=snapshot["completed"], total=len(snapshot["completed"]))
+    progress_by_flag = [dict(saldo_active=len(snapshot["active"]))]
+    progress_by_sa_sto = snapshot["sto"]
+    progress_by_sa_sto_category = snapshot["categories"]
+    ps_by_technician = snapshot["technicians"]
     total = int(work_orders.get("total") or 0)
     roadmap_saldo = sum(int(row.get("saldo_active") or 0) for row in progress_by_flag)
     work_orders.setdefault("summary", {})["ps_today"] = int(ps_work_orders.get("total") or 0)
@@ -5874,6 +6279,7 @@ def work_orders_page() -> str:
     ps_rows = ps_work_orders.get("rows") or []
     monitoring_rows = [*active_rows, *ps_rows]
     for row in monitoring_rows:
+        row["dispatch_category"] = classify_order(row)
         row["service_area"] = _normalize_dispatch_service_area(row.get("service_area"))
         manja_value = row.get("booking_date") or row.get("tgl_manja") or row.get("target_date")
         manja_date = manja_value.date() if isinstance(manja_value, datetime) else manja_value
@@ -5915,8 +6321,7 @@ def work_orders_page() -> str:
         ) if row["is_kendala"] else ""
 
     # KPI bagian atas harus mengikuti populasi antrean yang sedang difilter.
-    # Ringkasan Branch canonical di bawahnya sengaja tetap lintas filter agar
-    # pengguna dapat membandingkan hasil filter dengan kondisi Branch penuh.
+    # Ringkasan Branch dan individual memakai snapshot serta filter yang sama.
     filtered_summary = work_orders.setdefault("summary", {})
     filtered_rows = work_orders.get("rows") or []
     actionable_statuses = {"ASSIGNED", "ACCEPTED", "OTW", "ON_SITE", "PROGRESS"}
@@ -5950,14 +6355,26 @@ def work_orders_page() -> str:
         for value in (
             search, start_date, end_date, branch, service_area, sto2,
             assignment_status, final_status, order_prefix, product,
-            order_category, crm_order_type, technician_id,
+            order_category, crm_order_type, technician_id, dispatch_group,
         )
     )
+
+    # Orders with no active technician are operationally different from a
+    # technician's progress.  Keep them in their own table and exclude them
+    # from the individual-technician hierarchy.
+    unassigned_rows = [
+        row for row in active_rows
+        if str(row.get("assignment_status") or "UNASSIGNED").upper() == "UNASSIGNED"
+    ]
+    individual_monitoring_rows = [
+        row for row in monitoring_rows
+        if row.get("is_ps_order") or str(row.get("assignment_status") or "UNASSIGNED").upper() != "UNASSIGNED"
+    ]
 
     individual_sections: list[dict[str, Any]] = []
     for section_service_area in ("SA PALANGKARAYA", "SA MUARA TEWEH"):
         groups: dict[str, dict[str, Any]] = {}
-        for row in monitoring_rows:
+        for row in individual_monitoring_rows:
             if row.get("service_area") != section_service_area:
                 continue
             nik = str(
@@ -5988,13 +6405,15 @@ def work_orders_page() -> str:
                     "nik": nik,
                     "name": name,
                     "orders": [],
-                    "ps": ps_lookup.get((section_service_area, nik), 0),
+                    "ps": 0,
                     "active_count": 0,
                     "partner_names": [],
                 },
             )
             group["orders"].append(row)
-            if not row.get("is_ps_order"):
+            if row.get("is_ps_order"):
+                group["ps"] += 1
+            else:
                 group["active_count"] += 1
             partner_name = str(row.get("partner_technician_name") or "").strip()
             if partner_name and partner_name not in group["partner_names"]:
@@ -6043,16 +6462,51 @@ def work_orders_page() -> str:
     )
     expected_ps_total = int(branch_total.get("ps") or 0)
 
+    from dispatch_compact import enrich_sections, scheduled_kpis
+    technician_kpis = {"available":False,"date":selected_ps_date,"scheduled":0,"no_wo":[],"no_ps":[]}
+    try:
+        schedule_day = (parse_selected_date(selected_ps_date) or now_local).date()
+        schedules = postgres_store.fetch_jadwal_kehadiran_for_month(schedule_day.year, schedule_day.month)
+        enrich_sections(individual_sections, technicians, schedules, schedule_day, service_area, sto2,
+                        include_idle=not any((search, technician_id, assignment_status, final_status,
+                                              order_prefix, product, order_category, crm_order_type, dispatch_group)))
+        # These two roster KPIs describe real workload across categories/statuses,
+        # not apparent idle caused by a narrowed order filter.
+        if any((search,start_date,end_date,service_area,sto2,assignment_status,final_status,order_prefix,product,order_category,crm_order_type,technician_id)):
+            roster_active=postgres_store.fetch_work_orders(service_area=["SA PALANGKARAYA","SA MUARA TEWEH"],limit=None,offset=0).get("rows",[])
+            roster_ps=postgres_store.fetch_work_orders(service_area=["SA PALANGKARAYA","SA MUARA TEWEH"],final_status="COMPWORK",
+                order_prefix=["AO","MO","PDA","SC"],active_queue_only=False,date_basis="PS",ps_date=selected_ps_date,limit=None,offset=0).get("rows",[])
+        else:
+            roster_active=all_active;roster_ps=all_completed
+        technician_kpis=scheduled_kpis(technicians,schedules,schedule_day,roster_active,roster_ps,service_area,sto2)
+    except Exception:
+        app.logger.warning("Jadwal compact dispatch belum tersedia", exc_info=True)
+        enrich_sections(individual_sections, technicians, [], (parse_selected_date(selected_ps_date) or now_local).date(), service_area, sto2, include_idle=False)
+    for row in monitoring_rows:
+        updated = row.get("status_updated_at") or row.get("assigned_at")
+        row["dispatch_stale"] = (str(row.get("assignment_status") or "").upper() in actionable_statuses
+            and isinstance(updated, datetime)
+            and (now_local - (updated.replace(tzinfo=bot.LOCAL_TIMEZONE) if updated.tzinfo is None else updated.astimezone(bot.LOCAL_TIMEZONE))).total_seconds() >= 7200)
+
+    if _context_only:
+        return {"individual_sections": individual_sections, "data_warnings": warnings,
+                "monitoring_last_update": datetime.now(bot.LOCAL_TIMEZONE).isoformat()}
+
     return render_template(
         "work_orders.html",
         **page,
         work_orders=work_orders,
+        dispatch_search_results=search_results,
+        dispatch_group=dispatch_group,
+        dispatch_cards=card_snapshot["cards"],
+        technician_kpis=technician_kpis,
         filter_options=filter_options,
         progress_by_flag=progress_by_flag,
         sa_progress_sections=sa_progress_sections,
         branch_progress_total=branch_total,
         active_filter_count=active_filter_count,
         individual_sections=individual_sections,
+        unassigned_rows=unassigned_rows,
         individual_ps_validation={
             "expected": expected_ps_total,
             "actual": individual_ps_total,
@@ -6124,21 +6578,23 @@ def work_order_detail_page(work_order_id: int) -> str:
     )
 
 
+@app.route("/api/bima-kpro-report/<int:work_order_id>/assign", methods=["POST"], endpoint="bima_kpro_report_assign_api")
 @app.route("/work-orders/<int:work_order_id>/assign", methods=["POST"])
 def work_order_assign(work_order_id: int) -> Any:
+    api_request = request.endpoint == "bima_kpro_report_assign_api"
+    return_to = str(request.form.get("return_to", "")).strip()
+    redirect_target = return_to if return_to.startswith("/dispatch") and not return_to.startswith("//") else url_for("work_order_detail_page", work_order_id=work_order_id)
     detail = postgres_store.get_work_order_detail(work_order_id)
     if not detail:
         abort(404)
-    completeness = bot.evaluate_work_order_dispatch_completeness({}, detail)
-    if not completeness["complete"]:
-        flash("Assignment ditahan: data belum valid/lengkap — " + ", ".join(completeness["missing_fields"]), "error")
-        return redirect(url_for("work_order_detail_page", work_order_id=work_order_id))
     main_technician_id = request.form.get("main_technician_id", "").strip()
     partner_technician_id = request.form.get("partner_technician_id", "").strip()
     notify_telegram = request.form.get("notify_telegram", "").strip() == "1"
     if not main_technician_id.isdigit():
+        if api_request:
+            return jsonify(ok=False, error="Pilih teknisi utama terlebih dahulu."), 400
         flash("Pilih teknisi utama terlebih dahulu.", "error")
-        return redirect(url_for("work_order_detail_page", work_order_id=work_order_id))
+        return redirect(redirect_target)
     try:
         assignment = postgres_store.create_work_order_assignment(
             work_order_id,
@@ -6154,6 +6610,7 @@ def work_order_assign(work_order_id: int) -> Any:
             if notify_telegram
             else {"sent": 0, "skipped": True}
         )
+        group_result = send_work_order_assignment_group_notification(assignment)
         if not notify_telegram:
             flash(
                 "WO berhasil di-assign untuk kontrol Admin/Korlap tanpa notifikasi Telegram.",
@@ -6169,17 +6626,26 @@ def work_order_assign(work_order_id: int) -> Any:
                 "WO berhasil di-assign, tetapi chat ID teknisi belum tersedia atau Telegram belum bisa dikirimi pesan.",
                 "warn",
             )
+        if group_result.get("sent"):
+            flash(f"WO juga dikirim ke grup topik {group_result['detail']}.", "success")
+        elif group_result.get("detail") not in {"Pengiriman grup dinonaktifkan", "Routing topik STO/Area belum tersedia"}:
+            flash(f"Assignment tersimpan, tetapi pengiriman grup gagal: {group_result.get('detail')}", "warn")
         log_web_action(
             "WORK_ORDER_ASSIGN",
             "SUCCESS",
             f"work_order_id={work_order_id}; assignment_id={assignment['id']}; "
-            f"notify_telegram={int(notify_telegram)}; sent={notify_result.get('sent', 0)}",
+            f"notify_telegram={int(notify_telegram)}; sent={notify_result.get('sent', 0)}; "
+            f"group_sent={int(bool(group_result.get('sent')))}; group={group_result.get('detail', '')}",
         )
+        if api_request:
+            return jsonify(ok=True, assignment_id=assignment["id"], telegram_sent=notify_result.get("sent", 0), group_sent=bool(group_result.get("sent")), group_detail=group_result.get("detail", ""))
     except Exception as exc:
         app.logger.exception("Assign work order gagal")
         flash(f"Assign WO gagal: {str(exc)[:300]}", "error")
         log_web_action("WORK_ORDER_ASSIGN", "ERROR", str(exc)[:500])
-    return redirect(url_for("work_order_detail_page", work_order_id=work_order_id))
+        if api_request:
+            return jsonify(ok=False, error="Assignment gagal disimpan. Periksa log server."), 500
+    return redirect(redirect_target)
 
 
 def send_work_order_release_notification(assignment: dict[str, Any]) -> dict[str, Any]:
@@ -6212,8 +6678,10 @@ def send_work_order_release_notification(assignment: dict[str, Any]) -> dict[str
     return result
 
 
+@app.route("/api/bima-kpro-report/<int:work_order_id>/release", methods=["POST"], endpoint="work_order_release_api")
 @app.route("/work-orders/<int:work_order_id>/release", methods=["POST"])
 def work_order_release(work_order_id: int) -> Any:
+    api_request = request.endpoint == "work_order_release_api"
     # This panel uses one shared Admin/Korlap login; never allow anonymous release,
     # including installations where the general web login switch is disabled.
     if session.get("web_authenticated") is not True or session.get("web_username") != WEB_LOGIN_USERNAME:
@@ -6223,6 +6691,8 @@ def work_order_release(work_order_id: int) -> Any:
         abort(403)
     assignment_id = request.form.get("assignment_id", "")
     if not assignment_id.isdigit() or request.form.get("confirm_release") != "1":
+        if api_request:
+            return jsonify(ok=False,error="Konfirmasi pelepasan assignment diperlukan."),400
         flash("Konfirmasi pelepasan assignment diperlukan.", "error")
         return redirect(url_for("work_order_detail_page", work_order_id=work_order_id))
     try:
@@ -6231,6 +6701,8 @@ def work_order_release(work_order_id: int) -> Any:
             reason=request.form.get("reason", ""), actor=str(session["web_username"]),
         )
     except (ValueError, RuntimeError) as exc:
+        if api_request:
+            return jsonify(ok=False,error=str(exc)),409
         flash(str(exc), "error")
     else:
         # Notification errors must not imply that a committed release failed.
@@ -6243,6 +6715,8 @@ def work_order_release(work_order_id: int) -> Any:
         if result["failed"] or not assignment.get("main_technician_chat_id") or (assignment.get("partner_technician_id") and not assignment.get("partner_technician_chat_id")):
             flash("Sebagian teknisi belum menerima notifikasi Telegram. Periksa chat ID/koneksi dan informasikan pelepasan kepada tim.", "warn")
         log_web_action("WORK_ORDER_RELEASE", "SUCCESS", f"work_order_id={work_order_id}; assignment_id={assignment_id}; notify={result}")
+        if api_request:
+            return jsonify(ok=True,status="RELEASED",telegram_sent=result["sent"],telegram_failed=result["failed"])
     return redirect(url_for("work_order_detail_page", work_order_id=work_order_id))
 
 
@@ -6251,7 +6725,9 @@ def work_order_admin_update(work_order_id: int) -> Any:
     detail = postgres_store.get_work_order_detail(work_order_id)
     assignment = (detail or {}).get("active_assignment") or {}
     status_code = request.form.get("status_code", "").strip().upper()
-    allowed = {"ACCEPTED", "REJECTED", "OTW", "ON_SITE", "PROGRESS", "AHR_DONE", "QUEUE", "BLOCKED", "PS", "CANCELLED"}
+    return_to = str(request.form.get("return_to", "")).strip()
+    redirect_target = return_to if return_to.startswith("/dispatch") and not return_to.startswith("//") else url_for("work_order_detail_page", work_order_id=work_order_id)
+    allowed = {"PROGRESS", "AHR_DONE", "BLOCKED"}
     if not assignment:
         flash("Order belum memiliki assignment aktif.", "error")
     elif status_code not in allowed:
@@ -6273,7 +6749,7 @@ def work_order_admin_update(work_order_id: int) -> Any:
         except Exception as exc:
             app.logger.exception("Update status real WO gagal")
             flash(f"Update status gagal: {str(exc)[:300]}", "error")
-    return redirect(url_for("work_order_detail_page", work_order_id=work_order_id))
+    return redirect(redirect_target)
 
 
 @app.route("/ai", methods=["GET", "POST"])
@@ -6379,6 +6855,16 @@ def health():
 if postgres_store is not None:
     WEB_PUBLIC_ENDPOINTS.update(init_kpro_worker_api(app, bot, postgres_store))
     WEB_PUBLIC_ENDPOINTS.update(init_ffg_worker_api(app, postgres_store))
+    from kegiatan_app import register as register_kegiatan_app
+    WEB_PUBLIC_ENDPOINTS.update(register_kegiatan_app(app, bot))
+    from technician_evaluation_web import register as register_technician_evaluation
+    WEB_PUBLIC_ENDPOINTS.update(register_technician_evaluation(app, bot))
+    from manual_productivity_web import register as register_manual_productivity
+    WEB_PUBLIC_ENDPOINTS.update(register_manual_productivity(app,bot))
+    from mapping_review_web import register as register_mapping_review
+    WEB_PUBLIC_ENDPOINTS.update(register_mapping_review(app, bot, postgres_store))
+    from bima_hybrid_web import register as register_bima_hybrid
+    register_bima_hybrid(app, postgres_store)
 
 
 if __name__ == "__main__":

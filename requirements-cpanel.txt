@@ -12,3 +12,4 @@ PyMySQL>=1.1.1
 openpyxl>=3.1.5
 Telethon>=1.40.0
 playwright>=1.60.0
+pyotp>=2.9.0,<3.0

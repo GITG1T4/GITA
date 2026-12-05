@@ -1,0 +1,16 @@
+const assert=require('node:assert/strict');
+const stats=require('../static/re_trend_stats.js');
+const v=stats.daily([{re:10,ps:5},{re:10,ps:10},{re:0,ps:0},{re:20,ps:10}]);
+assert.equal(v.re.mean,10);assert.deepEqual(v.re.modes,[10]);
+assert.equal(v.ps.mean,6.25);assert.deepEqual(v.ps.modes,[10]);
+assert.equal(v.ratio.count,3);assert.deepEqual(v.ratio.modes,[50]);assert.ok(Math.abs(v.ratio.mean-66.6666666667)<1e-6);
+assert.deepEqual(stats.describe([1,2,3]).modes,[]);
+assert.deepEqual(stats.describe([1,1,2,2]).modes,[1,2]);
+assert.deepEqual(stats.describe([0,0]).modes,[0]);
+assert.equal(stats.daily([{re:0,ps:5}]).ratio.mean,null);
+assert.deepEqual(stats.describe([49.96,50.04],1).modes,[50]);
+assert.equal(stats.ratioClass(17,20),'re-rate-good');
+assert.equal(stats.ratioClass(84,100),'re-rate-bad');
+assert.equal(stats.ratioClass(0,5),'re-rate-bad');
+assert.equal(stats.ratioClass(10,0),'re-rate-neutral');
+console.log('Daily mean/mode: zeros, multimode, no mode, ratios and rounding passed');

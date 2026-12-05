@@ -20,10 +20,14 @@ echo "Deploying SA Palangkaraya web..."
 root_files=(
     "passenger_wsgi.py"
     "web_app.py"
+    "report_snapshot_cache.py"
     "bot.py"
     "postgres_store.py"
     "bima_client.py"
     "kpro_client.py"
+    "kpro_otp_relay.py"
+    "kpro_n8n_bot.py"
+    "kpro_n8n_sync.py"
     "tactical_client.py"
     "wfm_downloader.py"
     "otp_relay.py"
@@ -57,6 +61,7 @@ PLAYWRIGHT_BROWSERS_PATH="${PLAYWRIGHT_BROWSERS_PATH}" \
     "${DEPLOY_PATH}/passenger_wsgi.py" \
     "${DEPLOY_PATH}/web_app.py" \
     "${DEPLOY_PATH}/bot.py" \
+    "${DEPLOY_PATH}/kpro_otp_relay.py" \
     "${DEPLOY_PATH}/postgres_store.py"
 
 /bin/mkdir -p "${DEPLOY_PATH}/tmp"

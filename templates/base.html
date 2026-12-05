@@ -1,11 +1,13 @@
 <!doctype html>
-<html lang="id">
+<html lang="id" data-theme="dark">
 <head>
     <meta charset="utf-8">
+    <script src="{{ url_for('static',filename='operational_date.js',v='20261114-1') }}"></script>
     <meta name="viewport" content="width=device-width, initial-scale=1">
     <title>{{ app_title }}</title>
     <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect width='64' height='64' rx='16' fill='%2322d3ee'/%3E%3Ctext x='32' y='41' text-anchor='middle' font-family='Arial' font-size='24' font-weight='700' fill='%2307111b'%3EBR%3C/text%3E%3C/svg%3E">
-    <link rel="stylesheet" href="{{ url_for('static', filename='web.css', v='20260825-monthly-attendance') }}">
+    <link rel="stylesheet" href="{{ url_for('static', filename='web.css', v='20261002-theme-fix-v3') }}">
+    <link rel="stylesheet" href="{{ url_for('static', filename='control_center.css', v='20261030') }}">
 </head>
 <body>
     <div class="ambient ambient-one"></div>
@@ -13,7 +15,7 @@
     <div class="ambient-grid"></div>
 
     <div class="page-shell">
-        <aside class="sidebar">
+        <aside class="sidebar" id="appSidebar">
             <div class="brand">
                 <div class="brand-mark">BR</div>
                 <div>
@@ -26,10 +28,13 @@
                 <div class="nav-section-label">Workspace Utama</div>
                 <a href="{{ url_for('dashboard', date=selected_date_value) }}" class="nav-link unified-entry {% if request.endpoint in ['dashboard', 'master_teknisi_page', 'teknisi_edit', 'teknisi_detail_by_id', 'teknisi_list', 'jadwal_kehadiran_page', 'tactical_monthly_attendance_page', 'work_orders_page', 'work_order_detail_page', 'ops_page', 'ops_detail_page', 'ops_capture_page', 'surat_tugas_page', 'surat_tugas_detail_page'] %}active{% endif %}"><span class="nav-icon">⌁</span><span>Operasi Terpadu<small>Ringkasan · Personel · Kehadiran · Pekerjaan · Dokumen</small></span></a>
 
+                <a href="/peta-wo" class="nav-link unified-entry {% if request.endpoint == 'wo_map_page' %}active{% endif %}"><span class="nav-icon">⌖</span><span>Peta WO &amp; Rute<small>Assignment · Basecamp · Jarak jalan</small></span></a>
                 <div class="branch-tree" aria-label="Hirarki wilayah operasional">
                     <div class="branch-node"><span>▼</span><div><strong>BRANCH PALANGKARAYA</strong><small>Wilayah operasional</small></div></div>
-                    <a class="sa-node active" href="{{ url_for('dashboard', date=selected_date_value, sa='SA PALANGKARAYA') }}"><span class="scope-dot live"></span><div><strong>SA Palangkaraya</strong><small>Sumber utama</small></div></a>
-                    <a class="sa-node" href="{{ url_for('dashboard', date=selected_date_value, sa='SA MUARA TEWEH') }}"><span class="scope-dot manual"></span><div><strong>SA Muara Teweh</strong><small>Belum ada data · input manual</small></div></a>
+                    {% for area_name, area_label in [('SA PALANGKARAYA','SA Palangkaraya'),('SA MUARA TEWEH','SA Muara Teweh')] %}
+                    {% set area = region_status.get(area_name) if region_status is defined else none %}
+                    <a class="sa-node" href="{{ url_for('dashboard', date=selected_date_value, sa=area_name) }}"><span class="scope-dot {{ 'live' if area and area.has_data else 'manual' }}"></span><div><strong>{{ area_label }}</strong><small>{{ 'Data tersedia' if area and area.has_data else ('Sumber belum tersedia' if area else 'Lihat ringkasan wilayah') }}</small></div></a>
+                    {% endfor %}
                 </div>
 
                 <details class="legacy-menu">
@@ -52,6 +57,8 @@
                         <a href="{{ url_for('kpro_analysis_page', date=selected_date_value) }}" class="{% if request.endpoint == 'kpro_analysis_page' %}active{% endif %}">KPRO Analysis</a>
                         <a href="{{ url_for('bima_kpro_report_page', date=selected_date_value) }}" class="{% if request.endpoint == 'bima_kpro_report_page' %}active{% endif %}">BIMA+KPRO Report</a>
                         <a href="{{ url_for('performance_dashboard_page', date=selected_date_value) }}" class="{% if request.endpoint == 'performance_dashboard_page' %}active{% endif %}">Dashboard Performansi</a>
+                        <a href="/siklus-provisioning">Siklus Provisioning</a>
+                        <a href="/ranking-teknisi">Ranking &amp; Penilaian Teknisi</a>
                         <a href="{{ url_for('ffg_warranty_page', date=selected_date_value) }}" class="{% if request.endpoint == 'ffg_warranty_page' %}active{% endif %}">FFG Garansi</a>
                         <a href="{{ url_for('command_center_page', date=selected_date_value) }}" class="{% if request.endpoint == 'command_center_page' %}active{% endif %}">Command Center</a>
                         <a href="{{ url_for('log_monitor_page', date=selected_date_value) }}" class="{% if request.endpoint in ['log_monitor_page', 'integration_detail_page'] %}active{% endif %}">Log Monitor</a>
@@ -69,9 +76,9 @@
             <div class="sidebar-card compact">
                 <div class="eyebrow">Status Sistem</div>
                 <div class="sidebar-list">
-                    <div><span>AI Live</span><strong>{{ "AKTIF" if real_ai_enabled else "LOKAL" }}</strong></div>
+                    <div><span>AI</span><strong>{{ "Terpasang · belum diuji" if real_ai_enabled and real_ai_model and real_ai_model != '-' else "Belum terverifikasi" }}</strong></div>
                     <div><span>Provider</span><strong>{{ real_ai_provider }}</strong></div>
-                    <div><span>Model</span><strong>{{ real_ai_model }}</strong></div>
+                    <div><span>Model</span><strong>{{ real_ai_model or 'Belum tersedia' }}</strong></div><div><span>Uji kemampuan</span><strong>Belum dilakukan</strong></div>
                 </div>
             </div>
 
@@ -88,6 +95,12 @@
 
         <main class="main-content">
             <header class="topbar">
+                <div class="topbar-navigation-controls">
+                    <button type="button" class="sidebar-toggle" id="sidebarToggle" aria-controls="appSidebar" aria-expanded="true" title="Minimalkan menu samping">
+                        <span aria-hidden="true">☰</span><span class="visually-hidden">Minimalkan menu samping</span>
+                    </button>
+                    <button type="button" class="theme-toggle" id="themeToggle" title="Gunakan tema terang"><span aria-hidden="true">☀</span><span class="visually-hidden">Gunakan tema terang</span></button>
+                </div>
                 <div>
                     <div class="eyebrow">Monitoring Real-Time</div>
                     <h2>{% block page_title %}{% endblock %}</h2>
@@ -153,6 +166,51 @@
 
     <script>
         (function () {
+            function readPreference(key) {
+                try { return window.localStorage.getItem(key); } catch (_) { return null; }
+            }
+            function writePreference(key, value) {
+                try { window.localStorage.setItem(key, value); } catch (_) {}
+            }
+            const sidebarToggle = document.getElementById("sidebarToggle");
+            const pageShell = document.querySelector(".page-shell");
+            const sidebarStateKey = "sa1-sidebar-minimized";
+
+            function setSidebarState(minimized) {
+                if (!pageShell || !sidebarToggle) return;
+                pageShell.classList.toggle("sidebar-minimized", minimized);
+                sidebarToggle.setAttribute("aria-expanded", String(!minimized));
+                const label = minimized ? "Tampilkan menu samping" : "Minimalkan menu samping";
+                sidebarToggle.setAttribute("title", label);
+                sidebarToggle.querySelector(".visually-hidden").textContent = label;
+            }
+
+            if (pageShell && sidebarToggle) {
+                setSidebarState(readPreference(sidebarStateKey) === "1");
+                sidebarToggle.addEventListener("click", () => {
+                    const minimized = !pageShell.classList.contains("sidebar-minimized");
+                    writePreference(sidebarStateKey, minimized ? "1" : "0");
+                    setSidebarState(minimized);
+                });
+            }
+
+            const themeToggle = document.getElementById("themeToggle");
+            const themeKey = "sa1-theme-v3";
+            function setTheme(theme) {
+                document.documentElement.dataset.theme = theme;
+                if (!themeToggle) return;
+                const light = theme === "light";
+                const label = light ? "Gunakan tema gelap" : "Gunakan tema terang";
+                themeToggle.title = label;
+                themeToggle.querySelector("[aria-hidden]").textContent = light ? "☾" : "☀";
+                themeToggle.querySelector(".visually-hidden").textContent = label;
+            }
+            setTheme(readPreference(themeKey) === "light" ? "light" : "dark");
+            if (themeToggle) themeToggle.addEventListener("click", () => {
+                const next = document.documentElement.dataset.theme === "light" ? "dark" : "light";
+                setTheme(next); writePreference(themeKey, next);
+            });
+
             const timeNode = document.getElementById("liveClockTime");
             const dateNode = document.getElementById("liveClockDate");
             const statusNode = document.getElementById("autoRefreshStatus");
@@ -254,7 +312,11 @@
                 }, 1000);
 
                 reloadTimer = window.setTimeout(() => {
-                    window.location.reload();
+                    if (window.SAReportUI && !window.SAReportUI.canRefresh()) { startAutoRefresh(); return; }
+                    if (!document.hidden) {
+                        if (window.SAReportSnapshot) { window.SAReportSnapshot.refresh(); startAutoRefresh(); }
+                        else window.location.reload();
+                    }
                 }, minutes * 60 * 1000);
             }
 
@@ -289,6 +351,14 @@
             }
 
             tick();
+            document.addEventListener('visibilitychange', () => {
+                if (document.hidden) {
+                    if (reloadTimer) window.clearTimeout(reloadTimer);
+                    if (countdownTimer) window.clearInterval(countdownTimer);
+                    reloadTimer = null; countdownTimer = null;
+                    if (statusNode) statusNode.textContent = 'Auto refresh dijeda: tab tidak aktif';
+                } else if (window.localStorage.getItem(storageEnabledKey) === '1') startAutoRefresh();
+            });
             window.setInterval(tick, 1000);
             if (isEnabled() && readMinutes() > 0) {
                 startAutoRefresh();
@@ -297,5 +367,10 @@
             }
         })();
     </script>
+
+{% include 'partials/sa_visual_companion.html' %}
+{% include 'partials/assign_attendance_assets.html' %}
+<link rel="stylesheet" href="{{ url_for('static',filename='release_assignment.css',v='20261113-1') }}">
+<script src="{{ url_for('static',filename='release_assignment.js',v='20261113-1') }}" defer></script>
 </body>
 </html>

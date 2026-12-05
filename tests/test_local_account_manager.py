@@ -35,7 +35,6 @@ def test_archive_paths_moves_existing_file(tmp_path: Path):
     source.write_text("session", encoding="utf-8")
 
     # archive_paths itself accepts resolved, already-validated paths.
-    from local_account_manager import BACKUP_ROOT
     import local_account_manager
 
     previous = local_account_manager.BACKUP_ROOT

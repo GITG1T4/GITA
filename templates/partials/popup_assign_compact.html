@@ -1,0 +1,26 @@
+<link rel="stylesheet" href="{{ url_for('static', filename='assign_compact.css') }}">
+<dialog class="assign-dialog" id="popupAssignDialog">
+  <div class="assign-head"><div><div class="eyebrow">Dispatch Control</div><h3>Assign Teknisi</h3></div><button type="button" class="ghost-btn slim-btn" id="popupAssignClose">Tutup</button></div>
+  <div class="assign-body">
+    <div class="assign-order"><div><span>Order</span><strong id="popupAssignOrder">-</strong></div><div><span>STO</span><strong id="popupAssignSto">-</strong></div><div><span>Pelanggan</span><strong id="popupAssignCustomer">-</strong></div><div><span>MANJA</span><strong id="popupAssignManja">-</strong></div><div style="grid-column:1/-1"><span>Lokasi</span><strong id="popupAssignLocation">-</strong></div></div>
+    <iframe class="assign-map" id="popupAssignMap" title="Peta lokasi order" loading="lazy"></iframe>
+    <form method="post" class="assign-form" id="popupAssignForm">
+      
+      <label><span>Teknisi Utama</span><div class="tech-picker"><input id="popupAssignMainSearch" autocomplete="off" placeholder="Ketik nama atau NIK teknisi" aria-autocomplete="list" required><input type="hidden" name="main_technician_id" id="popupAssignMain"><div id="popupAssignMainResults" class="tech-results" hidden></div></div></label>
+      <label><span>Teknisi Pendamping</span><div class="tech-picker"><input id="popupAssignPartnerSearch" autocomplete="off" placeholder="Solo atau ketik nama/NIK teknisi"><input type="hidden" name="partner_technician_id" id="popupAssignPartner"><div id="popupAssignPartnerResults" class="tech-results" hidden></div></div></label>
+      <label><span>Prioritas</span><select name="priority" id="popupAssignPriority"><option>NORMAL</option><option>HIGH</option><option>URGENT</option></select></label>
+      <label><span>Target</span><input type="date" name="target_date" value="{{ report.date.isoformat() }}"></label>
+      <label><span>Catatan Korlap / Admin</span><textarea name="note" rows="3" placeholder="Akses lokasi, koordinasi, material"></textarea></label>
+      <label class="notify-choice"><span class="notify-copy"><strong id="popupNotifyLabel">Kirim ke Telegram teknisi</strong><small id="popupNotifyHint">ON · Teknisi menerima order dan tombol progres.</small></span><span class="notify-switch"><input type="checkbox" name="notify_telegram" value="1" id="popupAssignNotify" checked><span class="notify-slider"></span></span></label>
+      <div class="assign-foot"><button class="primary-btn" type="submit" id="popupAssignSubmit">Assign & Kirim Telegram</button><button class="ghost-btn" type="button" id="popupAssignCancel">Batal</button></div>
+    </form>
+    <form method="post" class="assign-form" id="popupAssignStatusForm" hidden style="margin-top:14px;border-top:1px solid var(--line);padding-top:14px">
+      <input type="hidden" name="assignment_id">
+      <label><span>Catatan pembaruan</span><textarea name="note" rows="2" placeholder="Kondisi aktual atau tindak lanjut"></textarea></label>
+      <div class="assign-foot"><button type="submit" class="ghost-btn" data-assign-status="PROGRESS">📝 Progress</button><button type="submit" class="ghost-btn" data-assign-status="BLOCKED">⚠️ Kendala</button><button type="submit" class="ghost-btn" data-assign-status="AHR_DONE">✅ DONE AHR</button></div>
+    </form>
+    <p class="source-note" id="popupAssignResult" role="status" aria-live="polite"></p>
+  </div>
+</dialog>
+<script type="application/json" id="popupAssignTechnicians">[{% for tech in technicians %}{{ {'id':tech.id,'full_name':tech.full_name,'nik':tech.nik,'sto':tech.sto}|tojson }}{% if not loop.last %},{% endif %}{% endfor %}]</script>
+<script src="{{ url_for('static',filename='popup_assign_compact.js',v='20261113-release-v1') }}"></script>
