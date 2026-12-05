@@ -39,3 +39,8 @@ docs/audit/
 *.zip
 *.bak
 *.before-*
+
+.codex/
+.claude/settings.local.json
+.agents/
+docs/maintenance/laptop-optimization/
