@@ -99,8 +99,10 @@ from kpro_otp_relay import (
     validate_session_id as validate_kpro_otp_relay_session_id,
 )
 from tactical_client import TacticalLoginSession, TacticalSummaryClient
-from tactical_auto_login import complete_login_automatically as complete_tactical_login_automatically
+from auto_login import complete_login_automatically
+from captcha_ocr import read_kpro_captcha
 from tactical_auto_login import is_ollama_captcha_enabled
+from tactical_auto_login import read_captcha as read_tactical_captcha
 from tactical_auto_login import recover as recover_tactical_login
 from tactical_monthly import parse_tactical_monthly_presence
 
@@ -569,6 +571,8 @@ KPRO_ENDSTATED_BRANCH_DB_SYNC_FIRST_SECONDS = max(
 KPRO_GSHEET_CHUNK_SIZE = parse_env_int("KPRO_GSHEET_CHUNK_SIZE", 1000)
 KPRO_AUTO_UPDATE_ENABLED = parse_env_bool("KPRO_AUTO_UPDATE_ENABLED", True)
 KPRO_REMOTE_WORKER_ENABLED = parse_env_bool("KPRO_REMOTE_WORKER_ENABLED", False)
+KPRO_CAPTCHA_ENGINE = os.getenv("KPRO_CAPTCHA_ENGINE", "manual").strip().lower()
+KPRO_AUTO_CAPTCHA_ATTEMPTS = parse_env_int("KPRO_AUTO_CAPTCHA_ATTEMPTS", 3)
 BIMA_KPRO_AUTO_CHAIN_ENABLED = parse_env_bool("BIMA_KPRO_AUTO_CHAIN_ENABLED", True)
 KPRO_REMOTE_WORKER_JOB_TYPE = (
     os.getenv("KPRO_REMOTE_WORKER_JOB_TYPE", "KPRO_ENDSTATE").strip().upper() or "KPRO_ENDSTATE"
@@ -14903,8 +14907,13 @@ async def tactical_login_command(update: Update, context: ContextTypes.DEFAULT_T
     if is_ollama_captcha_enabled() and result.status == "captcha_required":
         await update.message.reply_text("🤖 Membaca captcha dan menunggu OTP secara otomatis...")
         try:
-            result = await complete_tactical_login_automatically(
-                session, result, step_timeout_seconds=TACTICAL_STEP_TIMEOUT_SECONDS
+            result = await complete_login_automatically(
+                session,
+                result,
+                read_tactical_captcha,
+                "TACTICALPRO",
+                TACTICAL_USERNAME,
+                step_timeout_seconds=TACTICAL_STEP_TIMEOUT_SECONDS,
             )
         except Exception as exc:
             await cleanup_tactical_session(session_key)
@@ -15653,6 +15662,39 @@ async def kpro_login_command(update: Update, context: ContextTypes.DEFAULT_TYPE)
         )
         await send_kpro_endstate_capture(update, context, command_name="/kprologin")
         return ConversationHandler.END
+
+    if KPRO_CAPTCHA_ENGINE == "ollama" and result.status == "captcha_required":
+        await update.message.reply_text("🤖 Membaca captcha dan menunggu OTP KPRO secara otomatis...")
+        try:
+            result = await complete_login_automatically(
+                session,
+                result,
+                read_kpro_captcha,
+                "KPRO",
+                "",
+                captcha_attempts=KPRO_AUTO_CAPTCHA_ATTEMPTS,
+                step_timeout_seconds=KPRO_PAGE_TIMEOUT_SECONDS + 30,
+            )
+        except Exception as exc:
+            await cleanup_kpro_session(session_key)
+            context.user_data.pop("kpro_session_id", None)
+            logger.warning("Login KPRO otomatis gagal: %s", type(exc).__name__)
+            await update.message.reply_text("❌ Login KPRO otomatis gagal dan browser sudah ditutup. Ulangi /kprologin.")
+            return ConversationHandler.END
+        if result.status == "success":
+            await cleanup_kpro_session(session_key)
+            context.user_data.pop("kpro_session_id", None)
+            await update.message.reply_text(
+                "✅ Login KPRO otomatis berhasil.\n"
+                "Session sudah disimpan. Saya lanjut capture Fulfillment Endstate."
+            )
+            await log_bot_usage(update, "/kprologin", status="SUCCESS", detail="Login otomatis Ollama + relay OTP", bot=context.bot)
+            await send_kpro_endstate_capture(update, context, command_name="/kprologin")
+            return ConversationHandler.END
+        if result.status == "otp_required":
+            await update.message.reply_text("⚠️ OTP KPRO belum diterima otomatis. Kirim OTP KPRO manual.")
+            return STATE_KPRO_OTP
+        await update.message.reply_text("⚠️ Captcha KPRO belum terbaca otomatis. Lanjut manual.")
 
     if result.captcha_path and result.captcha_path.exists():
         with result.captcha_path.open("rb") as photo:

@@ -18,17 +18,24 @@ def write(path, value):
     os.replace(temporary, path)
 
 
-def begin(nik):
-    request = {'id': uuid.uuid4().hex, 'nik': str(nik), 'started': time.time()}
-    write(directory() / 'request.json', request)
+SUPPORTED_APPS = ('TACTICALPRO', 'KPRO')
+
+
+def request_path(app):
+    return directory() / ('request.json' if app == 'TACTICALPRO' else f'request-{app.lower()}.json')
+
+
+def begin(nik, app='TACTICALPRO'):
+    request = {'id': uuid.uuid4().hex, 'nik': str(nik), 'app': app, 'started': time.time()}
+    write(request_path(app), request)
     return request
 
 
 def deliver(nik, app, otp, message_timestamp):
-    if app != 'TACTICALPRO' or len(otp) != 6 or not otp.isdigit():
+    if app not in SUPPORTED_APPS or len(otp) != 6 or not otp.isdigit():
         return False
     try:
-        request = json.loads((directory() / 'request.json').read_text(encoding='utf-8'))
+        request = json.loads(request_path(app).read_text(encoding='utf-8'))
     except (OSError, ValueError):
         return False
     now = time.time()
@@ -54,7 +61,7 @@ def consume(request):
 
 
 def cancel(request):
-    path = directory() / 'request.json'
+    path = request_path(request.get('app', 'TACTICALPRO'))
     try:
         current = json.loads(path.read_text(encoding='utf-8'))
         if current['id'] == request['id']:

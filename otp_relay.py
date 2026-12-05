@@ -13,7 +13,8 @@ from dotenv import load_dotenv
 from telethon import TelegramClient, events
 from telethon.errors import PasswordHashInvalidError
 from hcm_otp import parse_hcm_otp
-from tactical_otp_inbox import deliver as deliver_tactical_otp
+from tactical_otp_inbox import SUPPORTED_APPS as AUTO_LOGIN_OTP_APPS
+from tactical_otp_inbox import deliver as deliver_auto_login_otp
 
 
 ROOT_DIR = Path(__file__).resolve().parent
@@ -287,8 +288,8 @@ async def run_relay(config: RelayConfig) -> None:
             )
             return
 
-        if app == 'TACTICALPRO':
-            deliver_tactical_otp(nik, app, otp, event.message.date.timestamp())
+        if app in AUTO_LOGIN_OTP_APPS:
+            deliver_auto_login_otp(nik, app, otp, event.message.date.timestamp())
         text = _relay_text(nik, app, otp)
         try:
             delivered = 0
