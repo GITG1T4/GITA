@@ -77,6 +77,8 @@ File ini **tidak ada di GitHub**. Salin manual dari server/laptop lama (pakai `s
 - `credentials.json`
 - folder `sessions/`
 - `run/bima_account.json` (kalau ada)
+- `report_font.ttf` (font gambar laporan Daily PS)
+- folder `uploads/` dan `exports/` (file kiriman pengguna)
 - folder ONT (kalau ONT dipakai)
 
 Login WFM/BIMA **harus diulang sekali** di server baru.

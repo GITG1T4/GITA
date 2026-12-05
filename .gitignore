@@ -44,3 +44,5 @@ docs/audit/
 .claude/settings.local.json
 .agents/
 docs/maintenance/laptop-optimization/
+exports/
+report_font.ttf
