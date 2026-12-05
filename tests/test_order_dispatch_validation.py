@@ -93,13 +93,14 @@ class DispatchValidationTests(unittest.TestCase):
         assignment = {"id": 11, "work_order_id": 9, "wonum": "WO-1", "main_technician_name": "Teknisi KKN"}
         with patch.object(web, "postgres_store", store), \
              patch.object(web.bot, "WORK_ORDER_NEW_GROUP_CHAT_ID", "-100123"), \
+             patch("wo_live_messages.track_assignment_message"), \
              patch.object(web, "run_telegram_task", side_effect=run_task):
             result = web.send_work_order_assignment_group_notification(assignment)
 
         self.assertEqual(result, {"sent": True, "detail": "WO KURUN"})
         telegram.send_message.assert_awaited_once()
         keyboard = telegram.send_message.call_args.kwargs["reply_markup"]
-        self.assertEqual([b.callback_data for row in keyboard.inline_keyboard for b in row], ["wo:update:11:PROGRESS", "wo:update:11:BLOCKED", "wo:update:11:AHR_DONE"])
+        self.assertEqual([b.callback_data for row in keyboard.inline_keyboard for b in row], ["wo:reassign:11", "wo:update:11:PROGRESS", "wo:update:11:BLOCKED", "wo:update:11:AHR_DONE"])
         store.get_work_order_assignment.assert_called_once_with(11)
         self.assertIn("Telegram : @GUVI_84", telegram.send_message.call_args.kwargs["text"])
         self.assertIn("Telegram partner : @partner_test", telegram.send_message.call_args.kwargs["text"])
@@ -115,11 +116,14 @@ class DispatchValidationTests(unittest.TestCase):
         store = MagicMock()
         store.get_work_order_assignment.return_value = {"id": 11, "main_technician_chat_id": "111", "partner_technician_chat_id": "222"}
         telegram = SimpleNamespace(send_message=AsyncMock())
-        with patch.object(web, "postgres_store", store), patch.object(web, "run_telegram_task", side_effect=lambda f: asyncio.run(f(telegram))):
+        with patch.object(web, "postgres_store", store), \
+             patch("wo_live_messages.track_assignment_message"), \
+             patch("technician_location.send_prompt", AsyncMock()), \
+             patch.object(web, "run_telegram_task", side_effect=lambda f: asyncio.run(f(telegram))):
             result = web.send_work_order_assignment_notification(11)
         self.assertEqual(result["sent"], 2)
         for call in telegram.send_message.await_args_list:
-            self.assertEqual(len([b for row in call.kwargs["reply_markup"].inline_keyboard for b in row]), 3)
+            self.assertEqual(len([b for row in call.kwargs["reply_markup"].inline_keyboard for b in row]), 4)
 
     def test_assignment_mentions_user_without_username(self):
         text = web.build_work_order_assignment_message({"main_technician_name": "A & B", "main_technician_chat_id": "12345", "partner_technician_name": "Partner", "partner_technician_chat_id": "-100123"})

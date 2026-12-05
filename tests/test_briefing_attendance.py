@@ -104,16 +104,21 @@ class BriefingAttendanceTests(unittest.TestCase):
         self.assertEqual(cells, {"telkom_ta": 1, "wahana_freelance": 1, "wahana_mitra": 1, "other": 2})
         self.assertEqual(sum(cells.values()), branch_row["total"])
 
+    @patch("attendance_control.activity_rows", return_value=[])
+    @patch("web_app.postgres_store.fetch_jadwal_kehadiran_for_month", return_value=[
+        {"id": 1, "nik": "1001", "schedule_date": "2026-08-20", "status": "M"},
+        {"id": 2, "nik": "1002", "schedule_date": "2026-08-20", "status": "M"},
+    ])
     @patch("web_app.postgres_store.fetch_latest_tactical_master_rows", return_value=(None, []))
     @patch("web_app.postgres_store.fetch_briefing_attendance_for_date")
     @patch("web_app.bot.fetch_valid_db_tacc_technicians")
     @patch("web_app.build_web_absen_stats")
     def test_real_job_overview_uses_master_sto_and_separates_briefing(
-        self, stats_mock, technicians_mock, briefing_mock, _tactical_master_mock
+        self, stats_mock, technicians_mock, briefing_mock, _tactical_master_mock, _schedule_mock, _activity_mock
     ):
         technicians_mock.return_value = [
-            {"id": 1, "full_name": "TEKNISI A", "service_area": "SA PALANGKARAYA", "sto": "PLK", "job_id_real": "TEKNISI_PROVISIONING"},
-            {"id": 2, "full_name": "TEKNISI B", "service_area": "SA PALANGKARAYA", "sto": "PYM", "job_id_real": "TEKNISI_B2C"},
+            {"id": 1, "nik": "1001", "full_name": "TEKNISI A", "service_area": "SA PALANGKARAYA", "sto": "PLK", "job_id_real": "TEKNISI_PROVISIONING"},
+            {"id": 2, "nik": "1002", "full_name": "TEKNISI B", "service_area": "SA PALANGKARAYA", "sto": "PYM", "job_id_real": "TEKNISI_B2C"},
         ]
         stats_mock.return_value = {
             "status_terisi_set": {"TEKNISI A"},
