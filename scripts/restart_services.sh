@@ -3,7 +3,7 @@ set -euo pipefail
 
 MODE="${1:-all}"
 DELAY_SECONDS="${2:-5}"
-APP_DIR="${SA_APP_DIR:-/home/telkomak/public_html/apps_ta_palangkaraya}"
+source "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/app_paths.sh"
 CPANEL_SERVICE_SCRIPT="${APP_DIR}/scripts/cpanel_service.sh"
 
 sleep "${DELAY_SECONDS}"

@@ -1,9 +1,10 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-DEPLOY_PATH="/home/telkomak/public_html/apps_ta_palangkaraya"
-VENV_PATH="/home/telkomak/virtualenv/public_html/apps_ta_palangkaraya/3.11"
-PLAYWRIGHT_BROWSERS_PATH="${PLAYWRIGHT_BROWSERS_PATH:-/home/telkomak/.cache/ms-playwright}"
+DEPLOY_PATH="${SA_APP_DIR:-${HOME}/public_html/apps_ta_palangkaraya}"
+SA_APP_DIR="${DEPLOY_PATH}"
+source "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/app_paths.sh"
+VENV_PATH="${VENV_DIR}"
 
 if [[ ! -d "${DEPLOY_PATH}" ]]; then
     echo "Application root tidak ditemukan: ${DEPLOY_PATH}" >&2
@@ -18,19 +19,7 @@ fi
 echo "Deploying SA Palangkaraya web..."
 
 root_files=(
-    "passenger_wsgi.py"
-    "web_app.py"
-    "report_snapshot_cache.py"
-    "bot.py"
-    "postgres_store.py"
-    "bima_client.py"
-    "kpro_client.py"
-    "kpro_otp_relay.py"
-    "kpro_n8n_bot.py"
-    "kpro_n8n_sync.py"
-    "tactical_client.py"
-    "wfm_downloader.py"
-    "otp_relay.py"
+    *.py
     "requirements-cpanel.txt"
     ".env.cpanel.example"
     "WEB_GUIDE.md"
@@ -43,7 +32,7 @@ for file in "${root_files[@]}"; do
     fi
 done
 
-for directory in static templates migrations scripts; do
+for directory in static templates migrations scripts ont_mission; do
     if [[ -d "${directory}" ]]; then
         /bin/rm -rf "${DEPLOY_PATH:?}/${directory}"
         /bin/cp -a "${directory}" "${DEPLOY_PATH}/${directory}"
@@ -67,6 +56,7 @@ PLAYWRIGHT_BROWSERS_PATH="${PLAYWRIGHT_BROWSERS_PATH}" \
 /bin/mkdir -p "${DEPLOY_PATH}/tmp"
 /bin/mkdir -p "${DEPLOY_PATH}/run" "${DEPLOY_PATH}/logs"
 /bin/chmod 700 \
+    "${DEPLOY_PATH}/scripts/app_paths.sh" \
     "${DEPLOY_PATH}/scripts/cpanel_service.sh" \
     "${DEPLOY_PATH}/scripts/cpanel_watchdog.sh" \
     "${DEPLOY_PATH}/scripts/restart_services.sh"

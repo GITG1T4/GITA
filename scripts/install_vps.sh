@@ -6,7 +6,7 @@ if [[ "${EUID}" -ne 0 ]]; then
     exit 1
 fi
 
-APP_DIR="/opt/sa-palangkaraya"
+APP_DIR="${SA_APP_DIR:-/opt/sa-palangkaraya}"
 SOURCE_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 APP_USER="${SA_APP_USER:-${SUDO_USER:-ubuntu}}"
 
@@ -61,7 +61,7 @@ sudo -H -u "${APP_USER}" "${APP_DIR}/.venv/bin/python" -m playwright install chr
 
 echo "[5/7] Pasang systemd service..."
 for service in sa-bot sa-otp-relay sa-web; do
-    sed "s/__APP_USER__/${APP_USER}/g" \
+    sed -e "s/__APP_USER__/${APP_USER}/g" -e "s#__APP_DIR__#${APP_DIR}#g" \
         "${APP_DIR}/deploy/systemd/${service}.service" \
         > "/etc/systemd/system/${service}.service"
 done

@@ -70,9 +70,9 @@ def database_backend_info() -> dict[str, str]:
     elif "supabase" in hostname:
         provider = "supabase"
         label = "Supabase PostgreSQL"
-    elif hostname in {"localhost", "127.0.0.1", "::1"} or "arenhost" in hostname or "dirgantara" in hostname:
-        provider = "arenhost"
-        label = "PostgreSQL ArenHost"
+    elif hostname in {"localhost", "127.0.0.1", "::1"}:
+        provider = "local"
+        label = "PostgreSQL lokal"
     else:
         provider = "postgresql"
         label = "PostgreSQL eksternal"
@@ -5371,7 +5371,7 @@ def replace_integration_data_rows(
                 replace_source_snapshot=replace_source_snapshot,
             )
         except Exception:
-            logger.warning("Gagal upsert histori KPRO endstated branch ke PostgreSQL ArenHost", exc_info=True)
+            logger.warning("Gagal upsert histori KPRO endstated branch ke PostgreSQL", exc_info=True)
     return inserted
 
 

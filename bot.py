@@ -373,7 +373,7 @@ def db_write_available() -> bool:
     )
 
 
-def mark_db_read_error(exc: Exception, label: str = "PostgreSQL ArenHost read") -> None:
+def mark_db_read_error(exc: Exception, label: str = "PostgreSQL read") -> None:
     global DB_READ_DISABLED_UNTIL
     DB_READ_DISABLED_UNTIL = max(
         DB_READ_DISABLED_UNTIL,
@@ -382,7 +382,7 @@ def mark_db_read_error(exc: Exception, label: str = "PostgreSQL ArenHost read") 
     logger.warning("%s gagal; DB read cooldown %ss", label, DB_READ_CIRCUIT_BREAK_SECONDS, exc_info=exc)
 
 
-def mark_db_write_error(exc: Exception, label: str = "PostgreSQL ArenHost write") -> None:
+def mark_db_write_error(exc: Exception, label: str = "PostgreSQL write") -> None:
     global DB_WRITE_DISABLED_UNTIL
     DB_WRITE_DISABLED_UNTIL = max(
         DB_WRITE_DISABLED_UNTIL,
@@ -2141,7 +2141,7 @@ def sync_teknisi_contact_after_isi(nama_teknisi: str, username: str, chat_id: st
         try:
             postgres_store.update_technician_contact(nama_teknisi, username=username, chat_id=chat_id)
         except Exception as exc:
-            mark_db_write_error(exc, "Kontak teknisi PostgreSQL ArenHost")
+            mark_db_write_error(exc, "Kontak teknisi PostgreSQL")
             logger.warning("Gagal update kontak Telegram di Postgres", exc_info=True)
 
     if DATA_CONTACT_SYNC_ENABLED:
@@ -2258,8 +2258,8 @@ def get_teknisi_master_records() -> list[dict[str, Any]]:
                 save_data_master_records_cache(db_records)
                 return prepare_teknisi_records(db_records)
         except Exception as exc:
-            mark_db_read_error(exc, "Master teknisi PostgreSQL ArenHost")
-            logger.warning("Gagal membaca master teknisi dari PostgreSQL ArenHost, fallback ke cache/Sheets", exc_info=exc)
+            mark_db_read_error(exc, "Master teknisi PostgreSQL")
+            logger.warning("Gagal membaca master teknisi dari PostgreSQL, fallback ke cache/Sheets", exc_info=exc)
 
     cached_records = load_data_master_records_cache(DATA_MASTER_CACHE_TTL_SECONDS)
     if cached_records:
@@ -2326,8 +2326,8 @@ def get_teknisi_options(
                     hadir_keys.add(mapped_name or tactical_name)
             return [nama for nama in cleaned if postgres_store.normalize_name(nama) not in hadir_keys]
         except Exception as exc:
-            mark_db_read_error(exc, "Filter teknisi tersedia PostgreSQL ArenHost")
-            logger.warning("Gagal filter teknisi tersedia dari PostgreSQL ArenHost, fallback cache/Sheets", exc_info=exc)
+            mark_db_read_error(exc, "Filter teknisi tersedia PostgreSQL")
+            logger.warning("Gagal filter teknisi tersedia dari PostgreSQL, fallback cache/Sheets", exc_info=exc)
 
     if not GSHEET_READ_FALLBACK_ENABLED:
         return cleaned
@@ -2827,8 +2827,8 @@ def get_pending_approval_entries() -> list[dict[str, str]]:
             db_rows = postgres_store.fetch_pending_account_approvals(limit=300)
             return [build_pending_approval_entry_from_db_row(row) for row in db_rows]
         except Exception as exc:
-            mark_db_read_error(exc, "Pending approval akun PostgreSQL ArenHost")
-            logger.warning("Gagal membaca pending approval akun dari PostgreSQL ArenHost, fallback LOG bila aktif", exc_info=exc)
+            mark_db_read_error(exc, "Pending approval akun PostgreSQL")
+            logger.warning("Gagal membaca pending approval akun dari PostgreSQL, fallback LOG bila aktif", exc_info=exc)
 
     if not GSHEET_READ_FALLBACK_ENABLED:
         return []
@@ -3072,8 +3072,8 @@ def find_teknisi_by_telegram_identity(chat_id: str = "", username: str = "") -> 
             if names:
                 return list(dict.fromkeys(names))
         except Exception as exc:
-            mark_db_read_error(exc, "Telegram identity PostgreSQL ArenHost")
-            logger.warning("Gagal cocokkan Telegram identity dari PostgreSQL ArenHost, fallback master/cache", exc_info=exc)
+            mark_db_read_error(exc, "Telegram identity PostgreSQL")
+            logger.warning("Gagal cocokkan Telegram identity dari PostgreSQL, fallback master/cache", exc_info=exc)
 
     for record in get_teknisi_master_records():
         nama = str(record.get("_display_nama") or find_record_value(record, "nama teknisi", "nama", "teknisi")).strip()
@@ -3135,8 +3135,8 @@ async def find_teknisi_by_telegram_identity_async(chat_id: str = "", username: s
             if names:
                 return list(dict.fromkeys(names))
         except Exception as exc:
-            mark_db_read_error(exc, "Telegram identity PostgreSQL ArenHost async")
-            logger.warning("Gagal cocokkan Telegram identity dari PostgreSQL ArenHost async, fallback master/cache", exc_info=exc)
+            mark_db_read_error(exc, "Telegram identity PostgreSQL async")
+            logger.warning("Gagal cocokkan Telegram identity dari PostgreSQL async, fallback master/cache", exc_info=exc)
 
     records = await get_teknisi_master_records_async()
     for record in records:
@@ -3252,8 +3252,8 @@ async def get_latest_absen_for_teknisi_async(nama_teknisi: str) -> dict[str, str
                     "stream": str(row.get("stream") or ""),
                 }
         except Exception as exc:
-            mark_db_read_error(exc, "Absen terakhir PostgreSQL ArenHost async")
-            logger.warning("Gagal membaca absen terakhir dari PostgreSQL ArenHost async, fallback FORM/cache", exc_info=exc)
+            mark_db_read_error(exc, "Absen terakhir PostgreSQL async")
+            logger.warning("Gagal membaca absen terakhir dari PostgreSQL async, fallback FORM/cache", exc_info=exc)
 
     if not GSHEET_READ_FALLBACK_ENABLED:
         return {
@@ -3522,8 +3522,8 @@ async def submit_pending_approval_request(
         try:
             await asyncio.to_thread(postgres_store.upsert_pending_account_approval, pending_payload)
         except Exception as exc:
-            mark_db_write_error(exc, "Pending approval akun PostgreSQL ArenHost")
-            logger.warning("Gagal menyimpan pending approval akun ke PostgreSQL ArenHost", exc_info=exc)
+            mark_db_write_error(exc, "Pending approval akun PostgreSQL")
+            logger.warning("Gagal menyimpan pending approval akun ke PostgreSQL", exc_info=exc)
 
     await log_bot_usage(
         update,
@@ -3916,8 +3916,8 @@ def persist_rekap_snapshot_to_db(target_date: datetime | None = None, source: st
         postgres_store.upsert_rekap_daily_snapshot(payload)
         return True
     except Exception as exc:
-        mark_db_write_error(exc, "Snapshot REKAP PostgreSQL ArenHost")
-        logger.warning("Gagal menyimpan snapshot REKAP ke PostgreSQL ArenHost", exc_info=exc)
+        mark_db_write_error(exc, "Snapshot REKAP PostgreSQL")
+        logger.warning("Gagal menyimpan snapshot REKAP ke PostgreSQL", exc_info=exc)
         return False
 
 
@@ -4126,8 +4126,8 @@ def build_group_status_report(target_date: datetime | None = None) -> str:
                 sections.append(report_section(group_name, "\n".join(lines)))
             return "\n\n".join(sections) if sections else "- Tidak ada data grup."
         except Exception as exc:
-            mark_db_read_error(exc, "Status grup PostgreSQL ArenHost")
-            logger.warning("Gagal build status per grup dari PostgreSQL ArenHost, fallback FORM/cache", exc_info=exc)
+            mark_db_read_error(exc, "Status grup PostgreSQL")
+            logger.warning("Gagal build status per grup dari PostgreSQL, fallback FORM/cache", exc_info=exc)
 
     if not GSHEET_READ_FALLBACK_ENABLED or not FORM_ABSEN_LIVE_READ_ENABLED:
         return "- Data grup belum tersedia."
@@ -4721,14 +4721,14 @@ def persist_integration_values_to_db(
                                 "error": "File tersimpan, tetapi publikasi snapshot BIMA belum berhasil."}
         return {"enabled": True, "run_id": run_id, "rows_written": written}
     except Exception as exc:
-        mark_db_write_error(exc, f"{integration} PostgreSQL ArenHost")
+        mark_db_write_error(exc, f"{integration} PostgreSQL")
         try:
             postgres_store.insert_integration_run(
                 {**payload, "status": "ERROR", "detail": str(exc)[:500], "rows_written": 0}
             )
         except Exception:
             logger.debug("Gagal menandai run %s sebagai ERROR", integration, exc_info=True)
-        logger.warning("Gagal menyimpan hasil %s ke PostgreSQL ArenHost", integration, exc_info=exc)
+        logger.warning("Gagal menyimpan hasil %s ke PostgreSQL", integration, exc_info=exc)
         return {"enabled": True, "error": str(exc)}
 
 
@@ -4764,7 +4764,7 @@ def cleanup_integration_data_storage() -> dict[str, Any]:
             integrations=INTEGRATION_DATA_CLEANUP_INTEGRATIONS,
         )
     except Exception as exc:
-        mark_db_write_error(exc, "Integration cleanup PostgreSQL ArenHost")
+        mark_db_write_error(exc, "Integration cleanup PostgreSQL")
         return {"enabled": True, "error": str(exc), "rows_deleted": 0, "runs_deleted": 0}
 
 
@@ -4808,7 +4808,7 @@ async def cleanup_storage_command(update: Update, context: ContextTypes.DEFAULT_
         f"Run integrasi lama dihapus: {db_result.get('runs_deleted', 0)}",
     ]
     if db_result.get("error"):
-        lines.append(f"PostgreSQL ArenHost belum bisa cleanup: {str(db_result['error'])[:300]}")
+        lines.append(f"PostgreSQL belum bisa cleanup: {str(db_result['error'])[:300]}")
     await update.message.reply_text("\n".join(lines))
 
 
@@ -5035,7 +5035,7 @@ async def sync_wfm_download_to_gsheet_async(
             source="wfm_download",
         )
     except Exception as exc:
-        logger.warning("Gagal menyimpan hasil WFM ke PostgreSQL ArenHost sebelum sync GSheet", exc_info=exc)
+        logger.warning("Gagal menyimpan hasil WFM ke PostgreSQL sebelum sync GSheet", exc_info=exc)
         db_result = {"enabled": True, "error": str(exc)}
 
     from bima_hybrid import enabled as hybrid_enabled
@@ -5055,11 +5055,11 @@ def build_wfm_gsheet_caption_line(sync_result: dict[str, Any] | None, sync_error
     db_result = sync_result.get("db_result") if sync_result else None
     if isinstance(db_result, dict):
         if db_result.get("error"):
-            lines.append(f"PostgreSQL ArenHost: {str(db_result['error'])[:160]}")
+            lines.append(f"PostgreSQL: {str(db_result['error'])[:160]}")
         elif db_result.get("rows_written"):
-            lines.append(f"PostgreSQL ArenHost: tersimpan {db_result['rows_written']} data")
+            lines.append(f"PostgreSQL: tersimpan {db_result['rows_written']} data")
         elif db_result.get("enabled") is False:
-            lines.append("PostgreSQL ArenHost: nonaktif")
+            lines.append("PostgreSQL: nonaktif")
     if sync_result and sync_result.get("enabled") is False:
         lines.append("Google Sheet backup: sync nonaktif")
     elif sync_result and sync_result.get("worksheet"):
@@ -5332,7 +5332,7 @@ async def sync_kpro_endstated_branch_snapshot_job(context: ContextTypes.DEFAULT_
             return
         logger.info("Sync snapshot ENDSTATED_BRANCH selesai: %s", result)
     except Exception:
-        logger.warning("Gagal sync periodik snapshot ENDSTATED_BRANCH ke PostgreSQL ArenHost", exc_info=True)
+        logger.warning("Gagal sync periodik snapshot ENDSTATED_BRANCH ke PostgreSQL", exc_info=True)
 
 
 async def sync_kpro_values_to_gsheet_async(
@@ -5373,7 +5373,7 @@ async def sync_kpro_values_to_gsheet_async(
             sync_result["endstated_branch_db_result"] = await sync_kpro_endstated_branch_snapshot_to_db_async()
         except Exception as exc:
             sync_result["endstated_branch_db_error"] = str(exc)[:300]
-            logger.warning("Gagal sync snapshot ENDSTATED_BRANCH ke PostgreSQL ArenHost", exc_info=True)
+            logger.warning("Gagal sync snapshot ENDSTATED_BRANCH ke PostgreSQL", exc_info=True)
     elif db_result:
         sync_result = {"db_result": db_result}
     return sync_result, sync_error
@@ -5417,8 +5417,8 @@ async def record_kpro_no_download_async(
     try:
         await asyncio.to_thread(postgres_store.insert_integration_run, payload)
     except Exception as exc:
-        mark_db_write_error(exc, "KPRO no-download PostgreSQL ArenHost")
-        logger.warning("Gagal mencatat KPRO no-download ke PostgreSQL ArenHost", exc_info=exc)
+        mark_db_write_error(exc, "KPRO no-download PostgreSQL")
+        logger.warning("Gagal mencatat KPRO no-download ke PostgreSQL", exc_info=exc)
 
 
 def build_kpro_gsheet_caption_line(sync_result: dict[str, Any] | None, sync_error: str | None) -> str:
@@ -5426,11 +5426,11 @@ def build_kpro_gsheet_caption_line(sync_result: dict[str, Any] | None, sync_erro
     db_result = sync_result.get("db_result") if sync_result else None
     if isinstance(db_result, dict):
         if db_result.get("error"):
-            lines.append(f"PostgreSQL ArenHost: {str(db_result['error'])[:160]}")
+            lines.append(f"PostgreSQL: {str(db_result['error'])[:160]}")
         elif db_result.get("rows_written"):
-            lines.append(f"PostgreSQL ArenHost: tersimpan {db_result['rows_written']} data")
+            lines.append(f"PostgreSQL: tersimpan {db_result['rows_written']} data")
         elif db_result.get("enabled") is False:
-            lines.append("PostgreSQL ArenHost: nonaktif")
+            lines.append("PostgreSQL: nonaktif")
     if sync_result and sync_result.get("enabled") is False:
         lines.append("Google Sheet backup: sync nonaktif")
     elif sync_result and sync_result.get("worksheet"):
@@ -6649,7 +6649,7 @@ async def append_wfm_gsheet_status_to_caption(
         caption = f"{caption}\n{sync_line}"
     db_result = sync_result.get("db_result") if isinstance(sync_result, dict) else None
     if isinstance(db_result, dict) and db_result.get("error"):
-        db_error = f"PostgreSQL ArenHost: {str(db_result['error'])[:500]}"
+        db_error = f"PostgreSQL: {str(db_result['error'])[:500]}"
         sync_error = f"{sync_error}; {db_error}" if sync_error else db_error
     return caption, sync_error
 
@@ -7162,8 +7162,8 @@ def get_next_surat_tugas_request_id() -> str:
             current_count = postgres_store.count_surat_tugas_requests_with_prefix(prefix)
             return f"{prefix}{current_count + 1:03d}"
         except Exception as exc:
-            mark_db_read_error(exc, "Nomor surat tugas PostgreSQL ArenHost")
-            logger.warning("Gagal hitung nomor surat tugas dari PostgreSQL ArenHost, fallback Sheets", exc_info=exc)
+            mark_db_read_error(exc, "Nomor surat tugas PostgreSQL")
+            logger.warning("Gagal hitung nomor surat tugas dari PostgreSQL, fallback Sheets", exc_info=exc)
 
     if not GSHEET_READ_FALLBACK_ENABLED:
         return f"{prefix}001"
@@ -7292,8 +7292,8 @@ def get_surat_tugas_headers_and_rows() -> tuple[list[str], list[list[str]]]:
             )
             return SURAT_TUGAS_HEADERS, rows
         except Exception as exc:
-            mark_db_read_error(exc, "Surat tugas PostgreSQL ArenHost")
-            logger.warning("Gagal membaca surat tugas dari PostgreSQL ArenHost, fallback Sheets", exc_info=exc)
+            mark_db_read_error(exc, "Surat tugas PostgreSQL")
+            logger.warning("Gagal membaca surat tugas dari PostgreSQL, fallback Sheets", exc_info=exc)
 
     if not GSHEET_READ_FALLBACK_ENABLED:
         return SURAT_TUGAS_HEADERS, [SURAT_TUGAS_HEADERS]
@@ -7443,8 +7443,8 @@ def get_jadwal_kehadiran_headers_and_rows(target_month: datetime | None = None) 
             )
             return JADWAL_KEHADIRAN_HEADERS, rows
         except Exception as exc:
-            mark_db_read_error(exc, "Jadwal kehadiran PostgreSQL ArenHost")
-            logger.warning("Gagal membaca jadwal kehadiran dari PostgreSQL ArenHost, fallback Sheets", exc_info=exc)
+            mark_db_read_error(exc, "Jadwal kehadiran PostgreSQL")
+            logger.warning("Gagal membaca jadwal kehadiran dari PostgreSQL, fallback Sheets", exc_info=exc)
 
     if not GSHEET_READ_FALLBACK_ENABLED:
         return JADWAL_KEHADIRAN_HEADERS, [JADWAL_KEHADIRAN_HEADERS]
@@ -8883,8 +8883,8 @@ def get_next_sbb_request_id() -> str:
             current_count = postgres_store.count_ops_requests_with_prefix(prefix)
             return f"{prefix}{current_count + 1:03d}"
         except Exception as exc:
-            mark_db_read_error(exc, "Nomor request OPS PostgreSQL ArenHost")
-            logger.warning("Gagal hitung nomor request OPS dari PostgreSQL ArenHost, fallback Sheets", exc_info=exc)
+            mark_db_read_error(exc, "Nomor request OPS PostgreSQL")
+            logger.warning("Gagal hitung nomor request OPS dari PostgreSQL, fallback Sheets", exc_info=exc)
 
     if not GSHEET_READ_FALLBACK_ENABLED:
         return f"{prefix}001"
@@ -9038,8 +9038,8 @@ def upsert_sbb_request_payload(payload: dict[str, str]) -> None:
             postgres_store.upsert_ops_request(payload)
             saved_db = True
         except Exception as exc:
-            mark_db_write_error(exc, "OPS PostgreSQL ArenHost")
-            logger.warning("Gagal menyimpan request OPS ke PostgreSQL ArenHost, fallback Sheets bila tersedia", exc_info=exc)
+            mark_db_write_error(exc, "OPS PostgreSQL")
+            logger.warning("Gagal menyimpan request OPS ke PostgreSQL, fallback Sheets bila tersedia", exc_info=exc)
 
     if saved_db and not OPS_GSHEET_WRITE_BACKUP_ENABLED:
         return
@@ -9129,8 +9129,8 @@ def get_sbb_headers_and_rows() -> tuple[list[str], list[list[str]]]:
             )
             return SBB_HEADERS, rows
         except Exception as exc:
-            mark_db_read_error(exc, "OPS PostgreSQL ArenHost")
-            logger.warning("Gagal membaca OPS dari PostgreSQL ArenHost, fallback Sheets", exc_info=exc)
+            mark_db_read_error(exc, "OPS PostgreSQL")
+            logger.warning("Gagal membaca OPS dari PostgreSQL, fallback Sheets", exc_info=exc)
 
     if not GSHEET_READ_FALLBACK_ENABLED:
         return SBB_HEADERS, [SBB_HEADERS]
@@ -9162,8 +9162,8 @@ def get_sbb_request_entry(request_id: str) -> dict[str, Any] | None:
             if row:
                 return build_ops_entry_from_db_row(row)
         except Exception as exc:
-            mark_db_read_error(exc, "Detail OPS PostgreSQL ArenHost")
-            logger.warning("Gagal membaca detail OPS dari PostgreSQL ArenHost, fallback Sheets", exc_info=exc)
+            mark_db_read_error(exc, "Detail OPS PostgreSQL")
+            logger.warning("Gagal membaca detail OPS dari PostgreSQL, fallback Sheets", exc_info=exc)
 
     if not GSHEET_READ_FALLBACK_ENABLED:
         return None
@@ -10067,10 +10067,10 @@ def update_sbb_row_fields(request_id: str, updates: dict[str, str]) -> bool:
                         {"updates": updates, "detail": ", ".join(updates.keys())},
                     )
                 except Exception:
-                    logger.debug("Gagal mencatat event OPS PostgreSQL ArenHost", exc_info=True)
+                    logger.debug("Gagal mencatat event OPS PostgreSQL", exc_info=True)
         except Exception as exc:
-            mark_db_write_error(exc, "Update OPS PostgreSQL ArenHost")
-            logger.warning("Gagal update OPS di PostgreSQL ArenHost, fallback Sheets bila tersedia", exc_info=exc)
+            mark_db_write_error(exc, "Update OPS PostgreSQL")
+            logger.warning("Gagal update OPS di PostgreSQL, fallback Sheets bila tersedia", exc_info=exc)
 
     if saved_db and not OPS_GSHEET_WRITE_BACKUP_ENABLED:
         return True
@@ -10852,7 +10852,7 @@ async def log_bot_usage(
             try:
                 await asyncio.to_thread(postgres_store.insert_bot_log, payload)
             except Exception as exc:
-                mark_db_write_error(exc, "LOG bot PostgreSQL ArenHost")
+                mark_db_write_error(exc, "LOG bot PostgreSQL")
                 logger.warning("Gagal menulis LOG bot ke Postgres", exc_info=True)
 
         if not LOG_SHEET_WRITE_ENABLED:
@@ -11131,8 +11131,8 @@ def is_duplicate_teknisi_on_same_date(
                 for row in postgres_store.fetch_attendance_for_date(tanggal_absen)
             )
         except Exception as exc:
-            mark_db_read_error(exc, "Duplicate teknisi PostgreSQL ArenHost")
-            logger.warning("Gagal cek duplicate teknisi dari PostgreSQL ArenHost, fallback FORM/cache", exc_info=exc)
+            mark_db_read_error(exc, "Duplicate teknisi PostgreSQL")
+            logger.warning("Gagal cek duplicate teknisi dari PostgreSQL, fallback FORM/cache", exc_info=exc)
 
     nama_column = get_nama_teknisi_column_index(headers)
     tanggal_column = get_tanggal_absen_column_index(headers)
@@ -11171,8 +11171,8 @@ def get_telegram_user_absen_for_date(
                         "tanggal_absen": str(row.get("attendance_date_text") or tanggal_absen),
                     }
         except Exception as exc:
-            mark_db_read_error(exc, "Duplicate Telegram PostgreSQL ArenHost")
-            logger.warning("Gagal cek duplicate Telegram dari PostgreSQL ArenHost, fallback FORM/cache", exc_info=exc)
+            mark_db_read_error(exc, "Duplicate Telegram PostgreSQL")
+            logger.warning("Gagal cek duplicate Telegram dari PostgreSQL, fallback FORM/cache", exc_info=exc)
 
     _, chat_id_column = get_telegram_columns_from_form(headers)
     nama_column = get_nama_teknisi_column_index(headers)
@@ -11243,8 +11243,8 @@ def count_late_submissions_for_teknisi(
                 )
             )
         except Exception as exc:
-            mark_db_read_error(exc, "Hitung telat PostgreSQL ArenHost")
-            logger.warning("Gagal hitung telat dari PostgreSQL ArenHost, fallback FORM/cache", exc_info=exc)
+            mark_db_read_error(exc, "Hitung telat PostgreSQL")
+            logger.warning("Gagal hitung telat dari PostgreSQL, fallback FORM/cache", exc_info=exc)
 
     nama_column = get_nama_teknisi_column_index(headers)
     timestamp_column = get_timestamp_column_index(headers)
@@ -11290,8 +11290,8 @@ def build_late_ranking(headers: list[str]) -> list[tuple[str, int]]:
             ranking.sort(key=lambda item: (-item[1], item[0]))
             return ranking
         except Exception as exc:
-            mark_db_read_error(exc, "Ranking telat PostgreSQL ArenHost")
-            logger.warning("Gagal build ranking telat dari PostgreSQL ArenHost, fallback FORM/cache", exc_info=exc)
+            mark_db_read_error(exc, "Ranking telat PostgreSQL")
+            logger.warning("Gagal build ranking telat dari PostgreSQL, fallback FORM/cache", exc_info=exc)
 
     nama_column = get_nama_teknisi_column_index(headers)
     timestamp_column = get_timestamp_column_index(headers)
@@ -11357,8 +11357,8 @@ async def get_teknisi_master_records_async() -> list[dict[str, Any]]:
                 await asyncio.to_thread(save_data_master_records_cache, db_records)
                 return prepare_teknisi_records(db_records)
         except Exception as exc:
-            mark_db_read_error(exc, "Master teknisi PostgreSQL ArenHost async")
-            logger.warning("Gagal membaca master teknisi PostgreSQL ArenHost async, fallback ke cache/Sheets", exc_info=exc)
+            mark_db_read_error(exc, "Master teknisi PostgreSQL async")
+            logger.warning("Gagal membaca master teknisi PostgreSQL async, fallback ke cache/Sheets", exc_info=exc)
 
     cached_records = await asyncio.to_thread(load_data_master_records_cache, DATA_MASTER_CACHE_TTL_SECONDS)
     if cached_records:
@@ -11439,8 +11439,8 @@ async def get_teknisi_options_async(
             }
             return [nama for nama in cleaned if postgres_store.normalize_name(nama) not in hadir_keys]
         except Exception as exc:
-            mark_db_read_error(exc, "Filter teknisi tersedia PostgreSQL ArenHost async")
-            logger.warning("Gagal filter teknisi tersedia dari PostgreSQL ArenHost async, fallback cache/Sheets", exc_info=exc)
+            mark_db_read_error(exc, "Filter teknisi tersedia PostgreSQL async")
+            logger.warning("Gagal filter teknisi tersedia dari PostgreSQL async, fallback cache/Sheets", exc_info=exc)
 
     if not FORM_ABSEN_LIVE_READ_ENABLED:
         return cleaned
@@ -11481,8 +11481,8 @@ async def get_telegram_user_absen_for_date_async(
                         "tanggal_absen": str(row.get("attendance_date_text") or tanggal_absen),
                     }
         except Exception as exc:
-            mark_db_read_error(exc, "Duplicate Telegram PostgreSQL ArenHost async")
-            logger.warning("Gagal cek duplicate Telegram dari PostgreSQL ArenHost async, fallback FORM/cache", exc_info=exc)
+            mark_db_read_error(exc, "Duplicate Telegram PostgreSQL async")
+            logger.warning("Gagal cek duplicate Telegram dari PostgreSQL async, fallback FORM/cache", exc_info=exc)
 
     _, chat_id_column = get_telegram_columns_from_form(headers)
     nama_column = get_nama_teknisi_column_index(headers)
@@ -11526,8 +11526,8 @@ async def is_duplicate_teknisi_on_same_date_async(
                 for row in rows
             )
         except Exception as exc:
-            mark_db_read_error(exc, "Duplicate teknisi PostgreSQL ArenHost async")
-            logger.warning("Gagal cek duplicate teknisi dari PostgreSQL ArenHost async, fallback FORM/cache", exc_info=exc)
+            mark_db_read_error(exc, "Duplicate teknisi PostgreSQL async")
+            logger.warning("Gagal cek duplicate teknisi dari PostgreSQL async, fallback FORM/cache", exc_info=exc)
 
     nama_column = get_nama_teknisi_column_index(headers)
     tanggal_column = get_tanggal_absen_column_index(headers)
@@ -11678,8 +11678,8 @@ def build_absen_stats(
                 "valid_db_tacc": True,
             }
         except Exception as exc:
-            mark_db_read_error(exc, "Statistik absen PostgreSQL ArenHost")
-            logger.warning("Gagal build statistik absen dari PostgreSQL ArenHost, fallback FORM/cache", exc_info=exc)
+            mark_db_read_error(exc, "Statistik absen PostgreSQL")
+            logger.warning("Gagal build statistik absen dari PostgreSQL, fallback FORM/cache", exc_info=exc)
 
     if not GSHEET_READ_FALLBACK_ENABLED:
         semua_teknisi = get_teknisi_options()
@@ -12596,7 +12596,7 @@ def build_ai_help_message() -> str:
         f"{report_title('🤖 AI ABSEN LENSA')}\n\n"
         f"{REPORT_SEPARATOR}\n"
         f"Mode aktif: {escape(mode_label)}\n"
-        "Saya bisa bantu jawab dari database PostgreSQL ArenHost (teknisi, absensi, rekap, OPS, log), Google Drive, dan fallback Sheet bila diperlukan.\n\n"
+        "Saya bisa bantu jawab dari database PostgreSQL (teknisi, absensi, rekap, OPS, log), Google Drive, dan fallback Sheet bila diperlukan.\n\n"
         "Contoh pertanyaan:\n"
         f"{contoh}"
     )
@@ -12683,8 +12683,8 @@ def build_leaderboard_message(limit: int = 10) -> str:
                         f"{report_section('PERINGKAT TEKNISI PALING DISIPLIN', ranking_text)}"
                     )
         except Exception as exc:
-            mark_db_read_error(exc, "Leaderboard PostgreSQL ArenHost")
-            logger.warning("Gagal membaca leaderboard dari PostgreSQL ArenHost, fallback FORM/cache", exc_info=exc)
+            mark_db_read_error(exc, "Leaderboard PostgreSQL")
+            logger.warning("Gagal membaca leaderboard dari PostgreSQL, fallback FORM/cache", exc_info=exc)
 
     if not GSHEET_READ_FALLBACK_ENABLED:
         return (
@@ -12785,8 +12785,8 @@ def build_riwayat_saya_message(chat_id: str, username: str, limit: int = 7) -> s
                 ]
                 return f"{report_title('🗂️ RIWAYAT ABSEN SAYA')}\n\n" + "\n\n".join(sections)
         except Exception as exc:
-            mark_db_read_error(exc, "Riwayat saya PostgreSQL ArenHost")
-            logger.warning("Gagal membaca riwayat saya dari PostgreSQL ArenHost, fallback FORM/cache", exc_info=exc)
+            mark_db_read_error(exc, "Riwayat saya PostgreSQL")
+            logger.warning("Gagal membaca riwayat saya dari PostgreSQL, fallback FORM/cache", exc_info=exc)
 
     if not GSHEET_READ_FALLBACK_ENABLED:
         return (
@@ -12888,8 +12888,8 @@ def get_latest_absen_for_teknisi(nama_teknisi: str) -> dict[str, str]:
                     "evident": str(row.get("evident_file_name") or row.get("evident_filename") or row.get("evident_path") or ""),
                 }
         except Exception as exc:
-            mark_db_read_error(exc, "Absen terakhir PostgreSQL ArenHost")
-            logger.warning("Gagal membaca absen terakhir dari PostgreSQL ArenHost, fallback FORM/cache", exc_info=exc)
+            mark_db_read_error(exc, "Absen terakhir PostgreSQL")
+            logger.warning("Gagal membaca absen terakhir dari PostgreSQL, fallback FORM/cache", exc_info=exc)
 
     if not GSHEET_READ_FALLBACK_ENABLED:
         return {}
@@ -14236,7 +14236,7 @@ async def simpan_evident(update: Update, context: ContextTypes.DEFAULT_TYPE) -> 
                     raw_row=raw_row,
                 ))
             except Exception as exc:
-                mark_db_write_error(exc, "Absen /isi PostgreSQL ArenHost")
+                mark_db_write_error(exc, "Absen /isi PostgreSQL")
                 logger.warning("Gagal menulis absen /isi ke Postgres", exc_info=True)
 
         insert_index: int | str = "-"
@@ -14277,7 +14277,7 @@ async def simpan_evident(update: Update, context: ContextTypes.DEFAULT_TYPE) -> 
             storage_note=(
                 f"✅ Data berhasil disimpan di baris {insert_index}."
                 if gsheet_saved
-                else "✅ Data berhasil disimpan di database PostgreSQL ArenHost. Google Sheet sedang lambat."
+                else "✅ Data berhasil disimpan di database PostgreSQL. Google Sheet sedang lambat."
             ),
         )
 
@@ -15362,7 +15362,7 @@ async def send_kpro_endstate_capture(
     if KPRO_REMOTE_WORKER_ENABLED:
         if postgres_store is None or not postgres_store.is_write_enabled():
             await update.message.reply_text(
-                "❌ Worker KPRO lokal aktif, tetapi antrean PostgreSQL ArenHost belum tersedia."
+                "❌ Worker KPRO lokal aktif, tetapi antrean PostgreSQL belum tersedia."
             )
             return False
         chat_id = str(update.effective_chat.id) if update.effective_chat else ""
@@ -15415,7 +15415,7 @@ async def send_kpro_endstate_capture(
             "🖥️ KPRO dialihkan ke worker laptop VPN.\n"
             f"Antrean #{queued['id']} {queue_text}.\n"
             "Tugas akan berjalan otomatis saat laptop dan VPN aktif. "
-            "Hasil capture, file, PostgreSQL ArenHost, dan Google Sheet akan dikirim dari worker."
+            "Hasil capture, file, PostgreSQL, dan Google Sheet akan dikirim dari worker."
         )
         return True
 
@@ -15573,7 +15573,7 @@ async def kpro_login_command(update: Update, context: ContextTypes.DEFAULT_TYPE)
         await update.message.reply_text(
             "🔐 LOGIN KPRO MENGGUNAKAN WORKER VPN LOKAL\n\n"
             "Domain KPRO hanya dapat dibuka dari jaringan Telkom/VPN laptop, "
-            "sehingga login tidak dijalankan dari server ArenHost.\n\n"
+            "sehingga login tidak dijalankan dari server.\n\n"
             "Di laptop jalankan:\n"
             "D:\\PROJECT BOT\\SA 1\\login_kpro_local.bat\n\n"
             "Isi captcha dan OTP sampai muncul:\n"
@@ -15786,7 +15786,7 @@ async def sync_kpro_snapshot_command(update: Update, context: ContextTypes.DEFAU
         return
 
     await log_bot_usage(update, "/synckprosnapshot", bot=context.bot)
-    await update.message.reply_text("⏳ Sync snapshot ENDSTATED_BRANCH ke PostgreSQL ArenHost sedang dijalankan...")
+    await update.message.reply_text("⏳ Sync snapshot ENDSTATED_BRANCH ke PostgreSQL sedang dijalankan...")
     try:
         result = await sync_kpro_endstated_branch_snapshot_to_db_async()
     except Exception as exc:
@@ -16610,7 +16610,7 @@ async def approve_pending_account(update: Update, context: ContextTypes.DEFAULT_
             technician = await asyncio.to_thread(postgres_store.get_technician_by_nik, pending_entry["nik"])
             if technician is None:
                 await update.message.reply_text(
-                    f"❌ NIK {pending_entry['nik']} tidak ditemukan di PostgreSQL ArenHost technicians."
+                    f"❌ NIK {pending_entry['nik']} tidak ditemukan di PostgreSQL technicians."
                 )
                 return
 
@@ -16637,7 +16637,7 @@ async def approve_pending_account(update: Update, context: ContextTypes.DEFAULT_
                 pending_entry.get("chat_id", ""),
             )
             if not updated:
-                await update.message.reply_text("❌ Kontak teknisi belum berhasil diupdate di PostgreSQL ArenHost.")
+                await update.message.reply_text("❌ Kontak teknisi belum berhasil diupdate di PostgreSQL.")
                 return
             matched_name = str(technician.get("full_name") or "").strip() or pending_entry["nik"]
             await asyncio.to_thread(
@@ -16775,8 +16775,8 @@ async def reject_pending_account(update: Update, context: ContextTypes.DEFAULT_T
                     actor_full_name=update.effective_user.full_name if update.effective_user else "",
                 )
             except Exception as exc:
-                mark_db_write_error(exc, "Reject pending approval akun PostgreSQL ArenHost")
-                logger.warning("Gagal update status pending approval akun di PostgreSQL ArenHost", exc_info=exc)
+                mark_db_write_error(exc, "Reject pending approval akun PostgreSQL")
+                logger.warning("Gagal update status pending approval akun di PostgreSQL", exc_info=exc)
 
         rejection_detail = (
             f"NIK: {pending_entry['nik']} | CHAT ID: {pending_entry.get('chat_id', '')} | "
@@ -17246,8 +17246,8 @@ async def surat_tugas_confirm(update: Update, context: ContextTypes.DEFAULT_TYPE
             await asyncio.to_thread(postgres_store.upsert_surat_tugas_request, payload)
             saved_db = True
         except Exception as exc:
-            mark_db_write_error(exc, "Surat tugas PostgreSQL ArenHost")
-            logger.warning("Gagal menyimpan surat tugas ke PostgreSQL ArenHost, fallback Sheets bila tersedia", exc_info=exc)
+            mark_db_write_error(exc, "Surat tugas PostgreSQL")
+            logger.warning("Gagal menyimpan surat tugas ke PostgreSQL, fallback Sheets bila tersedia", exc_info=exc)
 
     if not saved_db or SURAT_TUGAS_GSHEET_WRITE_BACKUP_ENABLED:
         await asyncio.to_thread(ensure_surat_tugas_sheet_headers)
@@ -19048,7 +19048,7 @@ async def rekap_telat(update: Update, context: ContextTypes.DEFAULT_TYPE) -> Non
             try:
                 headers = await async_sheet_call("row_values", 1)
             except Exception as header_exc:
-                logger.warning("Gagal membaca header FORM untuk /rekaptelat; pakai PostgreSQL ArenHost/default", exc_info=header_exc)
+                logger.warning("Gagal membaca header FORM untuk /rekaptelat; pakai PostgreSQL/default", exc_info=header_exc)
         message = await asyncio.to_thread(build_pretty_rekap_telat_message, headers)
         await update.message.reply_text(
             message,
@@ -19069,7 +19069,7 @@ async def sync_rekap_manual(update: Update, context: ContextTypes.DEFAULT_TYPE) 
         await log_bot_usage(update, "/syncrekap", bot=context.bot)
         await asyncio.to_thread(sync_absent_to_rekap)
         await update.message.reply_text(
-            "✅ Snapshot REKAP PostgreSQL ArenHost berhasil diperbarui. Export Google Sheets berjalan hanya jika backup Sheet diaktifkan."
+            "✅ Snapshot REKAP PostgreSQL berhasil diperbarui. Export Google Sheets berjalan hanya jika backup Sheet diaktifkan."
         )
     except Exception as exc:
         logger.exception("Gagal sinkron REKAP manual", exc_info=exc)
@@ -19437,7 +19437,7 @@ async def _send_wfm_auto_download_unlocked(context: ContextTypes.DEFAULT_TYPE) -
             date_end=dynamic_end,
             region_site=WFM_REGION_SITE,
         )
-        if sync_error and "PostgreSQL ArenHost:" in sync_error:
+        if sync_error and "PostgreSQL:" in sync_error:
             raise RuntimeError(sync_error)
         bima_status = "SUCCESS"
         cycle_file_name = file_path.name
@@ -22617,8 +22617,11 @@ def main() -> None:
         from pathlib import Path as OntPath
         ont_app_root = OntPath(__file__).resolve().parent
         ont_config = ont_dotenv_values(ont_app_root / '.env')
+        ont_admin_cc_upload_dir = OntPath(
+            ont_config.get('ONT_ADMIN_CC_UPLOAD_DIR') or OntPath.home() / 'ont_private' / 'admin_cc_upload'
+        )
         register_admin_cc(app, int(ont_config['TELEGRAM_OWNER_CHAT_ID']),
-                          OntPath('/home/telkomak/ont_private/admin_cc_upload'),
+                          ont_admin_cc_upload_dir,
                           ont_app_root / (ont_config.get('CREDENTIALS_FILE') or 'credentials.json'))
         logger.info('ONT Admin CC upload registered')
     except Exception:
@@ -22643,8 +22646,11 @@ def main() -> None:
         logger.warning('ONT technician commands registration failed')
     try:
         from ont_mission.tactical_menu import register_tactical_menu
-        register_tactical_menu(app, int(ont_config['TELEGRAM_OWNER_CHAT_ID']),
-                               '/home/telkomak/ont_priority70k_20261120/run_scheduled.sh')
+        ont_tactical_schedule_script = (
+            ont_config.get('ONT_TACTICAL_SCHEDULE_SCRIPT')
+            or str(OntPath.home() / 'ont_priority70k_20261120' / 'run_scheduled.sh')
+        )
+        register_tactical_menu(app, int(ont_config['TELEGRAM_OWNER_CHAT_ID']), ont_tactical_schedule_script)
         logger.info('ONT Tactical owner menu registered')
     except Exception:
         logger.warning('ONT Tactical owner menu registration failed')

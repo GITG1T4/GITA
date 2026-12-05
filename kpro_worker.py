@@ -107,7 +107,7 @@ def resolved_kpro_filters(payload: dict[str, Any]) -> dict[str, str]:
 
 def worker_api_request(path: str, payload: dict[str, Any], *, gzip_payload: bool = False) -> dict[str, Any]:
     if not WORKER_API_BASE_URL or not WORKER_API_TOKEN:
-        raise RuntimeError("KPRO worker API ArenHost belum dikonfigurasi")
+        raise RuntimeError("KPRO worker API server belum dikonfigurasi")
     headers = {"Authorization": f"Bearer {WORKER_API_TOKEN}"}
     if gzip_payload:
         body = gzip.compress(json.dumps(payload, ensure_ascii=False, default=str).encode("utf-8"))
@@ -374,9 +374,9 @@ async def process_kpro_job(telegram_bot: Bot, job: dict[str, Any]) -> dict[str, 
             result.download_path.stat().st_size / (1024 * 1024),
         )
         values = await asyncio.to_thread(bot_app.load_wfm_xlsx_values, result.download_path)
-        logger.info("KPRO job #%s XLS terbaca %s baris; menyimpan ke ArenHost", job_id, len(values))
+        logger.info("KPRO job #%s XLS terbaca %s baris; menyimpan ke database", job_id, len(values))
         db_result = await asyncio.to_thread(persist_kpro_to_primary_database, values, payload)
-        logger.info("KPRO job #%s tersimpan ke ArenHost: %s", job_id, db_result)
+        logger.info("KPRO job #%s tersimpan ke database: %s", job_id, db_result)
         if bot_app.KPRO_SYNC_TO_GSHEET:
             sync_result, sync_error = await bot_app.run_gsheet_sync_with_retry(
                 "KPRO", bot_app.sync_kpro_values_to_gsheet, values
@@ -469,7 +469,7 @@ async def process_kpro_job(telegram_bot: Bot, job: dict[str, Any]) -> dict[str, 
                     (
                         f"File detail KPRO berhasil diunduh ({document_size_mb:.1f} MB), "
                         f"tetapi tidak diunggah ke Telegram karena melebihi batas "
-                        f"{max_document_mb} MB. Data tetap diproses ke PostgreSQL ArenHost."
+                        f"{max_document_mb} MB. Data tetap diproses ke PostgreSQL."
                     ),
                     kwargs.get("message_thread_id"),
                 )

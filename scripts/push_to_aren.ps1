@@ -138,11 +138,14 @@ function Invoke-ArenDeploy {
     }
     $sshTarget = Get-EnvOrDefault $EnvMap @("AREN_SSH_TARGET", "ARENHOST_SSH_TARGET", "DEPLOY_SSH_TARGET", "CPANEL_SSH_TARGET", "SSH_TARGET") ""
     $sshKeyPath = Get-EnvOrDefault $EnvMap @("AREN_SSH_KEY_PATH", "ARENHOST_SSH_KEY_PATH", "DEPLOY_SSH_KEY_PATH") ""
-    $appDir = Get-EnvOrDefault $EnvMap @("AREN_APP_DIR", "ARENHOST_APP_DIR", "DEPLOY_PATH", "CPANEL_APP_DIR") "/home/telkomak/public_html/apps_ta_palangkaraya"
-    $venvActivate = Get-EnvOrDefault $EnvMap @("AREN_VENV_ACTIVATE", "ARENHOST_VENV_ACTIVATE", "CPANEL_VENV_ACTIVATE") "/home/telkomak/virtualenv/public_html/apps_ta_palangkaraya/3.11/bin/activate"
+    $appDir = Get-EnvOrDefault $EnvMap @("AREN_APP_DIR", "ARENHOST_APP_DIR", "DEPLOY_PATH", "CPANEL_APP_DIR", "SA_APP_DIR") ""
+    $venvActivate = Get-EnvOrDefault $EnvMap @("AREN_VENV_ACTIVATE", "ARENHOST_VENV_ACTIVATE", "CPANEL_VENV_ACTIVATE") ""
 
     if (!$sshTarget) {
         throw "SSH target belum ada. Isi .env dengan AREN_SSH_TARGET=user@host atau hostname : user@host."
+    }
+    if (!$appDir) {
+        throw "Folder aplikasi di server belum ada. Isi .env dengan AREN_APP_DIR=/path/aplikasi."
     }
     if ($sshKeyPath -and !(Test-Path -LiteralPath $sshKeyPath)) {
         throw "SSH private key tidak ditemukan: $sshKeyPath"
@@ -157,7 +160,7 @@ git pull --ff-only origin "$TargetBranch"
 if [ -f "$venvActivate" ]; then . "$venvActivate"; fi
 python -m py_compile bot.py web_app.py postgres_store.py tactical_client.py kpro_worker.py
 python scripts/apply_database_migrations.py
-chmod 700 scripts/cpanel_service.sh scripts/restart_services.sh scripts/cpanel_watchdog.sh || true
+chmod 700 scripts/app_paths.sh scripts/cpanel_service.sh scripts/restart_services.sh scripts/cpanel_watchdog.sh || true
 mkdir -p tmp run logs
 touch tmp/restart.txt
 if [ -x scripts/cpanel_service.sh ]; then
@@ -166,7 +169,7 @@ fi
 git log -1 --oneline
 "@
 
-    Invoke-Step "Deploy ke ArenHost via SSH: $sshTarget" {
+    Invoke-Step "Deploy ke server via SSH: $sshTarget" {
         $sshArgs = @("-o", "BatchMode=yes", "-o", "ConnectTimeout=15")
         if ($sshKeyPath) {
             $sshArgs += @("-i", $sshKeyPath)
@@ -176,13 +179,14 @@ git log -1 --oneline
         $sshArgs += @($sshTarget, "echo '$remoteBase64' | base64 -d | bash")
         & ssh @sshArgs
         if ($LASTEXITCODE -ne 0) {
-            throw "Deploy SSH gagal. Pastikan public key laptop sudah di-import dan di-authorize pada cPanel ArenHost."
+            throw "Deploy SSH gagal. Pastikan public key laptop sudah diizinkan di server tujuan."
         }
     }
 }
 
 function Invoke-HealthCheck {
-    $url = "https://sa-palangkaraya.telkomakses-borneo.id/health"
+    $baseUrl = Get-EnvOrDefault $envMap @("WEB_PUBLIC_BASE_URL") "https://sa-palangkaraya.telkomakses-borneo.id"
+    $url = $baseUrl.TrimEnd("/") + "/health"
     Invoke-Step "Health check $url" {
         try {
             $res = Invoke-WebRequest -Uri $url -UseBasicParsing -TimeoutSec 20
@@ -195,12 +199,12 @@ function Invoke-HealthCheck {
 
 function Show-Menu {
     Write-Host ""
-    Write-Host "SA PALANGKARAYA - Push ke ArenHost" -ForegroundColor Green
+    Write-Host "SA PALANGKARAYA - Push ke server" -ForegroundColor Green
     Write-Host "1. Cek status Git"
     Write-Host "2. Compile check"
     Write-Host "3. Commit + push ke GitHub"
-    Write-Host "4. Deploy ArenHost saja"
-    Write-Host "5. Full: compile + commit/push + deploy ArenHost"
+    Write-Host "4. Deploy server saja"
+    Write-Host "5. Full: compile + commit/push + deploy server"
     Write-Host "6. Health check web"
     Write-Host "0. Keluar"
 }

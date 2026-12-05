@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 set -u
 
-APP_DIR="${SA_APP_DIR:-/home/telkomak/public_html/apps_ta_palangkaraya}"
+source "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/app_paths.sh"
 SERVICE_SCRIPT="${APP_DIR}/scripts/cpanel_service.sh"
 ENV_FILE="${APP_DIR}/.env"
 

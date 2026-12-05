@@ -20,6 +20,8 @@ git pull --ff-only origin main
 "${APP_DIR}/.venv/bin/python" -m py_compile \
     bot.py web_app.py postgres_store.py otp_relay.py
 
+"${APP_DIR}/.venv/bin/python" scripts/apply_database_migrations.py
+
 sudo -n /bin/systemctl restart \
     sa-bot.service sa-web.service sa-otp-relay.service
 

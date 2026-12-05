@@ -7,10 +7,10 @@ Wants=network-online.target
 Type=simple
 User=__APP_USER__
 Group=__APP_USER__
-WorkingDirectory=/opt/sa-palangkaraya
-EnvironmentFile=/opt/sa-palangkaraya/.env
+WorkingDirectory=__APP_DIR__
+EnvironmentFile=__APP_DIR__/.env
 Environment=PYTHONUNBUFFERED=1
-ExecStart=/opt/sa-palangkaraya/.venv/bin/python /opt/sa-palangkaraya/otp_relay.py
+ExecStart=__APP_DIR__/.venv/bin/python __APP_DIR__/otp_relay.py
 Restart=always
 RestartSec=8
 TimeoutStopSec=30

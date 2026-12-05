@@ -160,7 +160,7 @@ async def sync_snapshot(start, end, *, load_values, persist, cycle_id='', upstre
             }
             result = await asyncio.to_thread(persist, integration='KPRO', command='KPRO_ENDSTATE',
                 values=values, filters=filters, source='kpro_download',
-                detail='Excel melalui server n8n; sesi tersimpan', sync_targets=['PostgreSQL ArenHost'])
+                detail='Excel melalui server n8n; sesi tersimpan', sync_targets=['PostgreSQL'])
             if (not result.get('enabled') or result.get('error')
                     or result.get('validation_status') == 'INVALID'
                     or result.get('rows_written') != len(values) - 1):

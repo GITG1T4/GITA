@@ -7,10 +7,10 @@ Wants=network-online.target
 Type=simple
 User=__APP_USER__
 Group=__APP_USER__
-WorkingDirectory=/opt/sa-palangkaraya
-EnvironmentFile=/opt/sa-palangkaraya/.env
+WorkingDirectory=__APP_DIR__
+EnvironmentFile=__APP_DIR__/.env
 Environment=PYTHONUNBUFFERED=1
-ExecStart=/opt/sa-palangkaraya/.venv/bin/gunicorn web_app:app --bind 127.0.0.1:5000 --workers 2 --timeout 120
+ExecStart=__APP_DIR__/.venv/bin/gunicorn web_app:app --bind 127.0.0.1:5000 --workers 2 --timeout 120
 Restart=always
 RestartSec=8
 TimeoutStopSec=30

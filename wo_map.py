@@ -1,6 +1,7 @@
 import hashlib
 import json
 import math
+import os
 import secrets
 from datetime import date, datetime
 from zoneinfo import ZoneInfo
@@ -138,7 +139,7 @@ def road_route(store, origin, destination, fetch=requests.get):
         try:
             url = ROUTER + f'{start[1]},{start[0]};{end[1]},{end[0]}'
             response = fetch(url, params={'overview': 'simplified', 'geometries': 'geojson', 'steps': 'false', 'radiuses': '1000;1000'},
-                             headers={'User-Agent': 'SA-Palangkaraya-WOMap/1.0 (https://sa-palangkaraya.telkomakses-borneo.id)'}, timeout=(4, 12))
+                             headers={'User-Agent': f"SA-Palangkaraya-WOMap/1.0 ({os.getenv('WEB_PUBLIC_BASE_URL', 'https://sa-palangkaraya.telkomakses-borneo.id').strip().rstrip('/')})"}, timeout=(4, 12))
             response.raise_for_status()
             body = response.json()
             if body.get('code') != 'Ok' or not body.get('routes'):

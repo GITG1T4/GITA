@@ -1,5 +1,6 @@
 import asyncio
 import html
+import os
 from datetime import datetime
 import postgres_store
 
@@ -83,7 +84,8 @@ def capture_web_report(day, timestamp):
     root = Path(__file__).resolve().parent
     with web_app.app.test_request_context('/performance?start_date=' + day.isoformat() + '&end_date=' + day.isoformat() + '&scheduled_only=1'):
         document = web_app.performance_dashboard_page()
-    document = document.replace('<head>', '<head><base href="https://sa-palangkaraya.telkomakses-borneo.id/">', 1)
+    public_base_url = os.getenv('WEB_PUBLIC_BASE_URL', 'https://sa-palangkaraya.telkomakses-borneo.id').strip().rstrip('/')
+    document = document.replace('<head>', f'<head><base href="{html.escape(public_base_url, quote=True)}/">', 1)
     font = base64.b64encode((root / 'report_font.ttf').read_bytes()).decode('ascii')
     profiles = {postgres_store.normalize_nik(t.get('nik')): t for t in postgres_store.fetch_technicians(active_only=False, include_archived=True)}
     with sync_playwright() as p:

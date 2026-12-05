@@ -1,13 +1,11 @@
 #!/usr/bin/env bash
 set -u
 
-APP_DIR="${SA_APP_DIR:-/home/telkomak/public_html/apps_ta_palangkaraya}"
-VENV_DIR="${SA_VENV_DIR:-/home/telkomak/virtualenv/public_html/apps_ta_palangkaraya/3.11}"
+source "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/app_paths.sh"
 PYTHON="${VENV_DIR}/bin/python"
 RUN_DIR="${APP_DIR}/run"
 LOG_DIR="${APP_DIR}/logs"
 ENV_FILE="${APP_DIR}/.env"
-export PLAYWRIGHT_BROWSERS_PATH="${PLAYWRIGHT_BROWSERS_PATH:-/home/telkomak/.cache/ms-playwright}"
 
 mkdir -p "${RUN_DIR}" "${LOG_DIR}"
 
