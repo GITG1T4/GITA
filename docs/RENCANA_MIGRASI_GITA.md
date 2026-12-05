@@ -45,6 +45,9 @@ Target struktur: `docs/STRUKTUR_GITA.md`. Pemetaan fungsi: `docs/STRUKTUR_GITA_P
 |---|---|
 | 0 | selesai lokal: `gita/`, `gita/shared/` |
 | 1 | selesai lokal: 308 konstanta + `parse_env_*` → `gita/config.py`; 36 nama tetap di `bot.py` (status runtime, berbasis `__file__`, atau bergantung fungsi bot) |
-| 2–6 | belum |
+| 2 | selesai sebagian (urutan dibalik: utilitas bersama dulu): `gita/shared/text.py` (10 fungsi), `gita/shared/timezone.py`, `gita/assistant/provider.py` (19 fungsi + status percakapan AI). `build_ai_response`, `build_local_ai_response`, perintah `/ai*` tetap di `bot.py` sampai fitur absensi/teknisi/Drive pindah |
+| 3–6 | belum |
+
+Catatan urutan: fitur hanya boleh pindah setelah semua fungsi yang dipanggilnya pindah. Modul di `gita/` tidak boleh `import bot` (saat bot berjalan sebagai `__main__`, itu memuat `bot.py` kedua kalinya dengan status terpisah). Alat analisis dependensi menentukan himpunan fungsi yang tertutup sebelum dipindah.
 
 Verifikasi Tahap 0–1: 403 nilai `bot.*` identik sebelum/sesudah (kecuali stempel waktu `LOG_HEADERS_LAST_CHECK_AT`); test 672 lulus; `import bot, web_app` OK; pyflakes tanpa nama tak terdefinisi baru. Belum di-commit/deploy.

@@ -122,9 +122,8 @@ except Exception as exc:
     logging.getLogger(__name__).warning("Postgres store tidak aktif: %s", exc)
 
 
+from gita.shared.timezone import LOCAL_TIMEZONE
 from gita.config import (
-    AI_MESSAGE_HISTORY,
-    AI_PREVIOUS_RESPONSE_IDS,
     AI_PROVIDER,
     ALLOW_UNLINKED_ISI_MANUAL_SELECTION,
     APPROVAL_REMINDER_HOURS,
@@ -432,6 +431,42 @@ from gita.config import (
     parse_env_int,
     parse_env_int_tuple,
 )
+from gita.shared.text import (
+    format_rupiah,
+    image_file_to_base64,
+    normalize_name_key,
+    normalize_text,
+    parse_positive_integer,
+    report_section,
+    report_title,
+    safe_parse_json_object,
+    split_telegram_text,
+    strip_html_report,
+)
+from gita.assistant.provider import (
+    AI_MESSAGE_HISTORY,
+    AI_PREVIOUS_RESPONSE_IDS,
+    LAST_AI_ERROR,
+    append_ai_message_history,
+    build_ai_conversation_key,
+    build_ai_diagnostic_message,
+    build_ai_help_message,
+    build_live_ai_context_prompt,
+    call_ollama_live_ai,
+    call_openai_live_ai,
+    clear_ai_conversation,
+    extract_openai_text,
+    format_live_ai_message,
+    get_ai_system_instructions,
+    get_last_ai_error,
+    get_live_ai_base_url,
+    get_live_ai_model,
+    get_live_ai_provider,
+    get_live_ai_provider_label,
+    is_real_ai_enabled,
+    sanitize_ai_question,
+    set_last_ai_error,
+)
 
 
 BOT_ROOT = Path(__file__).resolve().parent
@@ -475,7 +510,6 @@ OPS_LIMITED_REPORT_CHAT_IDS = tuple(
     for chat_id in os.getenv("OPS_LIMITED_REPORT_CHAT_IDS", "-5142566938").split(",")
     if chat_id.strip()
 )
-LOCAL_TIMEZONE = ZoneInfo("Asia/Jakarta")
 DB_READ_DISABLED_UNTIL = 0.0
 DB_WRITE_DISABLED_UNTIL = 0.0
 DATA_MASTER_MEMORY_RECORDS: list[dict[str, Any]] = []
@@ -594,7 +628,6 @@ SESSION_WATCHDOG_TARGET_CHAT_IDS = tuple(
 LOG_HEADERS_CACHE: list[str] = list(LOG_HEADERS)
 LOG_HEADERS_LAST_CHECK_AT = time.monotonic()
 LOG_SHEET_DISABLED_UNTIL = 0.0
-LAST_AI_ERROR = ""
 
 
 def get_google_credentials() -> Credentials:
@@ -1250,14 +1283,6 @@ def jadwal_kehadiran_sheet_call(method_name: str, *args: Any, **kwargs: Any) -> 
         *args,
         **kwargs,
     )
-
-
-def normalize_text(value: str) -> str:
-    return " ".join(value.strip().split())
-
-
-def normalize_name_key(value: str) -> str:
-    return normalize_text(value).upper()
 
 
 def normalize_nik_key(value: str) -> str:
@@ -3757,14 +3782,6 @@ def slugify_file_part(value: str, limit: int = 40) -> str:
     return cleaned[:limit] or "FILE"
 
 
-def report_title(title: str) -> str:
-    return f"<b>{escape(title)}</b>"
-
-
-def report_section(title: str, body: str) -> str:
-    return f"{REPORT_SEPARATOR}\n{report_title(title)}\n{body}"
-
-
 def get_wfm_download_dir() -> Path:
     target_dir = UPLOAD_DIR / "wfm"
     target_dir.mkdir(parents=True, exist_ok=True)
@@ -5786,25 +5803,6 @@ def build_kpro_report_capture_payload() -> tuple[list[tuple[str, Path]], str, st
     return image_paths, build_kpro_report_text(text_values), fingerprint
 
 
-def split_telegram_text(text: str, limit: int = 3800) -> list[str]:
-    if len(text) <= limit:
-        return [text]
-    chunks: list[str] = []
-    current: list[str] = []
-    current_len = 0
-    for line in text.splitlines():
-        extra = len(line) + 1
-        if current and current_len + extra > limit:
-            chunks.append("\n".join(current))
-            current = []
-            current_len = 0
-        current.append(line)
-        current_len += extra
-    if current:
-        chunks.append("\n".join(current))
-    return chunks
-
-
 async def send_kpro_report_capture_to_targets(
     bot_instance: Any,
     *,
@@ -6966,25 +6964,9 @@ async def send_surat_tugas_notifications(
             logger.warning("Gagal mengirim surat tugas ke %s (%s)", chat_id, label, exc_info=exc)
 
 
-def format_rupiah(value: int | str) -> str:
-    digits = int(re.sub(r"\D+", "", str(value)) or "0")
-    return f"Rp {digits:,}".replace(",", ".")
-
-
 def format_display_value(value: Any, fallback: str = "Belum diisi") -> str:
     cleaned = normalize_text(str(value)) if value is not None else ""
     return cleaned or fallback
-
-
-def parse_positive_integer(value: str) -> int | None:
-    digits = re.sub(r"\D+", "", value or "")
-    if not digits:
-        return None
-    try:
-        parsed = int(digits)
-    except ValueError:
-        return None
-    return parsed if parsed > 0 else None
 
 
 SURAT_TUGAS_MONTHS = {
@@ -7480,29 +7462,6 @@ def parse_request_date_only(request_date_text: str) -> datetime | None:
         except ValueError:
             continue
     return None
-
-
-def safe_parse_json_object(text: str) -> dict[str, Any]:
-    cleaned = normalize_text(text)
-    if not cleaned:
-        return {}
-    try:
-        payload = json.loads(cleaned)
-        return payload if isinstance(payload, dict) else {}
-    except Exception:
-        pass
-    match = re.search(r"\{.*\}", cleaned, flags=re.DOTALL)
-    if not match:
-        return {}
-    try:
-        payload = json.loads(match.group(0))
-        return payload if isinstance(payload, dict) else {}
-    except Exception:
-        return {}
-
-
-def image_file_to_base64(file_path: str) -> str:
-    return base64.b64encode(Path(file_path).read_bytes()).decode("utf-8")
 
 
 def get_ops_vision_provider() -> str:
@@ -11762,315 +11721,6 @@ def build_ai_drive_search_message(query: str) -> str:
     return (
         f"{report_title('🤖 HASIL AI GOOGLE DRIVE')}\n\n"
         f"{report_section(f'HASIL PENCARIAN: {escape(query)}', body)}"
-    )
-
-
-def is_real_ai_enabled() -> bool:
-    return bool(get_live_ai_provider())
-
-
-def get_live_ai_provider() -> str:
-    provider = AI_PROVIDER
-    if provider == "local":
-        return ""
-    if provider == "ollama":
-        return "ollama" if OLLAMA_MODEL else ""
-    if provider == "openai":
-        return "openai" if OPENAI_API_KEY else ""
-    if OLLAMA_MODEL:
-        return "ollama"
-    if OPENAI_API_KEY:
-        return "openai"
-    return ""
-
-
-def get_live_ai_model() -> str:
-    provider = get_live_ai_provider()
-    if provider == "ollama":
-        return OLLAMA_MODEL or "-"
-    if provider == "openai":
-        return OPENAI_MODEL or "-"
-    return "-"
-
-
-def get_live_ai_base_url() -> str:
-    provider = get_live_ai_provider()
-    if provider == "ollama":
-        return OLLAMA_BASE_URL
-    if provider == "openai":
-        return OPENAI_API_BASE_URL
-    return "-"
-
-
-def get_live_ai_provider_label() -> str:
-    provider = get_live_ai_provider()
-    if provider == "ollama":
-        return "Ollama"
-    if provider == "openai":
-        return "OpenAI"
-    return "AI Lokal"
-
-
-def set_last_ai_error(message: str = "") -> None:
-    global LAST_AI_ERROR
-    LAST_AI_ERROR = normalize_text(message).strip()
-
-
-def get_last_ai_error() -> str:
-    return LAST_AI_ERROR
-
-
-def build_ai_diagnostic_message() -> str:
-    provider = get_live_ai_provider()
-    active_status = "YA" if provider else "TIDAK"
-    key_preview = "-"
-    if OPENAI_API_KEY:
-        key_preview = f"{OPENAI_API_KEY[:7]}...{OPENAI_API_KEY[-4:]}" if len(OPENAI_API_KEY) >= 12 else "***"
-    last_error = escape(get_last_ai_error() or "- belum ada error yang terekam")
-    lines = [
-        f"🔌 AI live aktif: {active_status}",
-        f"⚙️ Konfigurasi provider: {escape(AI_PROVIDER)}",
-        f"🧭 Provider aktif: {escape(get_live_ai_provider_label())}",
-        f"🤖 Model aktif: {escape(get_live_ai_model())}",
-        f"🌐 Base URL: {escape(get_live_ai_base_url())}",
-        f"🧾 Error terakhir: {last_error}",
-    ]
-    if OPENAI_API_KEY:
-        lines.append(f"🔑 OpenAI key terdeteksi: {escape(key_preview)}")
-    if OLLAMA_MODEL:
-        lines.append(f"🦙 Ollama model terdeteksi: {escape(OLLAMA_MODEL)}")
-    body = "\n".join(lines)
-    hint = (
-        "Kalau AI live masih gagal, penyebab paling sering adalah Ollama belum jalan, model Ollama belum di-pull, "
-        "API key OpenAI tidak valid, atau quota OpenAI habis."
-    )
-    return (
-        f"{report_title('🧪 DIAGNOSA AI LIVE')}\n\n"
-        f"{report_section('STATUS', body)}\n\n"
-        f"{report_section('CATATAN', hint)}"
-    )
-
-
-def sanitize_ai_question(question: str) -> str:
-    cleaned = normalize_text(question)
-    cleaned = re.sub(r"(?i)^/ai\s*", "", cleaned).strip()
-    return cleaned
-
-
-def strip_html_report(text: str) -> str:
-    without_breaks = text.replace("<br>", "\n").replace("<br/>", "\n").replace("<br />", "\n")
-    without_tags = re.sub(r"<[^>]+>", "", without_breaks)
-    return unescape(without_tags).strip()
-
-
-def format_live_ai_message(text: str) -> str:
-    safe = re.sub(r"\*\*(.+?)\*\*", r"<b>\1</b>", escape(text))
-    provider_label = get_live_ai_provider_label()
-    return f"{report_title(f'🤖 AI LIVE - {provider_label.upper()}')}\n\n{safe}"
-
-
-def clear_ai_conversation(conversation_key: str | None) -> None:
-    if not conversation_key:
-        return
-    AI_PREVIOUS_RESPONSE_IDS.pop(conversation_key, None)
-    AI_MESSAGE_HISTORY.pop(conversation_key, None)
-
-
-def build_ai_conversation_key(
-    chat_id: int | str | None,
-    user_id: int | str | None = None,
-    thread_id: int | str | None = None,
-) -> str:
-    return f"chat:{chat_id or 'unknown'}:user:{user_id or 'unknown'}:thread:{thread_id or 0}"
-
-
-def extract_openai_text(payload: dict[str, Any]) -> str:
-    output_text = str(payload.get("output_text", "")).strip()
-    if output_text:
-        return output_text
-
-    chunks: list[str] = []
-    for item in payload.get("output", []):
-        if item.get("type") != "message":
-            continue
-        for content in item.get("content", []):
-            content_type = str(content.get("type", "")).lower()
-            if content_type in {"output_text", "text"}:
-                text = str(content.get("text", "")).strip()
-                if text:
-                    chunks.append(text)
-    return "\n".join(chunks).strip()
-
-
-def get_ai_system_instructions() -> str:
-    return (
-        "Anda adalah AI operasional untuk sistem Absen Lensa. "
-        "Gunakan Bahasa Indonesia yang natural, singkat, jelas, dan terasa seperti asisten yang benar-benar bisa diajak ngobrol. "
-        "Gunakan hanya fakta dari bagian KONTEKS LOKAL untuk menjawab pertanyaan yang terkait absensi, teknisi, Google Drive, rekap, username, atau data internal. "
-        "Jika konteks lokal tidak cukup untuk menjawab dengan pasti, katakan keterbatasannya secara jujur dan beri saran pertanyaan lanjutan yang lebih spesifik. "
-        "Jangan mengarang jumlah, nama, tanggal, username, status, link Drive, atau data teknisi. "
-        "Untuk sapaan ringan atau pertanyaan umum, tetap jawab hangat dan to the point."
-    )
-
-
-def build_live_ai_context_prompt(question: str, context_text: str) -> str:
-    return (
-        f"Waktu lokal: {datetime.now(LOCAL_TIMEZONE).strftime('%d/%m/%Y %H:%M:%S')} WIB\n\n"
-        f"KONTEKS LOKAL:\n{context_text}\n\n"
-        f"PERTANYAAN USER:\n{question}"
-    )
-
-
-def append_ai_message_history(conversation_key: str | None, role: str, content: str) -> None:
-    if not conversation_key:
-        return
-    history = AI_MESSAGE_HISTORY.get(conversation_key, [])
-    history.append({"role": role, "content": content})
-    AI_MESSAGE_HISTORY[conversation_key] = history[-12:]
-
-
-def call_ollama_live_ai(question: str, context_text: str, conversation_key: str | None = None) -> str:
-    system_prompt = (
-        f"{get_ai_system_instructions()}\n\n"
-        f"KONTEKS LOKAL TERBARU:\n{context_text}"
-    )
-    messages: list[dict[str, str]] = [{"role": "system", "content": system_prompt}]
-    messages.extend(AI_MESSAGE_HISTORY.get(conversation_key or "", []))
-    messages.append({"role": "user", "content": question})
-
-    payload: dict[str, Any] = {
-        "model": OLLAMA_MODEL,
-        "messages": messages,
-        "stream": False,
-        "think": False,
-        "options": {
-            "temperature": 0.2,
-        },
-    }
-    try:
-        response = requests.post(
-            f"{OLLAMA_BASE_URL}/api/chat",
-            json=payload,
-            timeout=OLLAMA_TIMEOUT_SECONDS,
-        )
-        response.raise_for_status()
-        response_payload = response.json()
-        message = response_payload.get("message") or {}
-        text = str(message.get("content", "")).strip()
-        if not text:
-            raise ValueError("Ollama tidak mengembalikan teks jawaban.")
-        append_ai_message_history(conversation_key, "user", question)
-        append_ai_message_history(conversation_key, "assistant", text)
-        set_last_ai_error("")
-        return text
-    except requests.HTTPError as exc:
-        status_code = exc.response.status_code if exc.response is not None else "?"
-        response_text = ""
-        if exc.response is not None:
-            try:
-                response_text = exc.response.text[:500]
-            except Exception:
-                response_text = ""
-        detail = f"HTTP {status_code}"
-        if response_text:
-            detail = f"{detail} - {response_text}"
-        set_last_ai_error(detail)
-        raise
-    except requests.RequestException as exc:
-        set_last_ai_error(str(exc))
-        raise
-    except Exception as exc:
-        set_last_ai_error(str(exc))
-        raise
-
-
-def call_openai_live_ai(question: str, context_text: str, conversation_key: str | None = None) -> str:
-    headers = {
-        "Authorization": f"Bearer {OPENAI_API_KEY}",
-        "Content-Type": "application/json",
-    }
-    instructions = get_ai_system_instructions()
-    prompt = build_live_ai_context_prompt(question, context_text)
-
-    payload: dict[str, Any] = {
-        "model": OPENAI_MODEL,
-        "instructions": instructions,
-        "input": prompt,
-    }
-    previous_response_id = AI_PREVIOUS_RESPONSE_IDS.get(conversation_key or "")
-    if previous_response_id:
-        payload["previous_response_id"] = previous_response_id
-
-    try:
-        response = requests.post(
-            f"{OPENAI_API_BASE_URL}/responses",
-            headers=headers,
-            json=payload,
-            timeout=OPENAI_TIMEOUT_SECONDS,
-        )
-        response.raise_for_status()
-        response_payload = response.json()
-        text = extract_openai_text(response_payload)
-        if not text:
-            raise ValueError("AI live tidak mengembalikan teks jawaban.")
-
-        response_id = str(response_payload.get("id", "")).strip()
-        if conversation_key and response_id:
-            AI_PREVIOUS_RESPONSE_IDS[conversation_key] = response_id
-        set_last_ai_error("")
-        return text
-    except requests.HTTPError as exc:
-        status_code = exc.response.status_code if exc.response is not None else "?"
-        response_text = ""
-        if exc.response is not None:
-            try:
-                response_text = exc.response.text[:500]
-            except Exception:
-                response_text = ""
-        detail = f"HTTP {status_code}"
-        if response_text:
-            detail = f"{detail} - {response_text}"
-        set_last_ai_error(detail)
-        raise
-    except requests.RequestException as exc:
-        set_last_ai_error(str(exc))
-        raise
-    except Exception as exc:
-        set_last_ai_error(str(exc))
-        raise
-
-
-def build_ai_help_message() -> str:
-    contoh = "\n".join(
-        [
-            "- /ai siapa yang belum absen hari ini",
-            "- /ai tampilkan rekap absen hari ini",
-            "- /ai siapa yang paling sering telat",
-            "- /ai cari NIK 25030220",
-            "- /ai data NUGROHO ATMOJO",
-            "- /ai evident NUGROHO ATMOJO",
-            "- /ai anggota B2C",
-            "- /ai sto PLK, PYM",
-            "- /ai drive SOP LENSA",
-            "- /ai ringkas dokumen drive SOP LENSA",
-            "- /aireset untuk reset sesi obrolan AI",
-            "- /aidiag untuk cek status AI live",
-        ]
-    )
-    provider = get_live_ai_provider()
-    if provider == "ollama":
-        mode_label = f"AI Live (Ollama - {OLLAMA_MODEL})"
-    elif provider == "openai":
-        mode_label = f"AI Live (OpenAI - {OPENAI_MODEL})"
-    else:
-        mode_label = "AI Lokal (rule-based)"
-    return (
-        f"{report_title('🤖 AI ABSEN LENSA')}\n\n"
-        f"{REPORT_SEPARATOR}\n"
-        f"Mode aktif: {escape(mode_label)}\n"
-        "Saya bisa bantu jawab dari database PostgreSQL (teknisi, absensi, rekap, OPS, log), Google Drive, dan fallback Sheet bila diperlukan.\n\n"
-        "Contoh pertanyaan:\n"
-        f"{contoh}"
     )
 
 
