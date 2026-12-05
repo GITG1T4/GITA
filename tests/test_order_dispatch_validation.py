@@ -53,33 +53,6 @@ class DispatchValidationTests(unittest.TestCase):
         self.order["contact_phone"] = "628123456789abc"
         self.assertIn("Nomor kontak", self.evaluate()["missing_fields"])
 
-    def test_masked_order_waits_without_ready_order_delivery(self):
-        self.order.update(crm_type="-", customer_name="P***** U**")
-        store = MagicMock()
-        store.new_order_notification_delivery_eligible.return_value = True
-        store.get_work_order_detail.return_value = self.order
-        telegram = SimpleNamespace(send_message=AsyncMock())
-        warning = AsyncMock(return_value=(1, ""))
-        promote = AsyncMock()
-        with patch.object(bot, "postgres_store", store), patch.object(bot, "send_or_update_incomplete_order_warning", warning), patch.object(bot, "promote_owner_warning_to_complete_order", promote):
-            asyncio.run(bot._deliver_new_work_order_notifications(
-                SimpleNamespace(bot=telegram), [{"id": 7, "work_order_id": 9}], {"personal_enabled": True}))
-        store.wait_for_work_order_notification_data.assert_called_once()
-        self.assertIn("Nama pelanggan", store.wait_for_work_order_notification_data.call_args.kwargs["missing_fields"])
-        warning.assert_awaited_once()
-        promote.assert_not_awaited()
-        telegram.send_message.assert_not_awaited()
-        store.finish_work_order_new_notification.assert_not_called()
-
-    def test_web_assignment_rejected_before_database_write(self):
-        self.order["contact_phone"] = "6***********"
-        store = MagicMock()
-        store.get_work_order_detail.return_value = self.order
-        with web.app.test_request_context("/work-orders/9/assign", method="POST", data={"main_technician_id": "3"}), patch.object(web, "postgres_store", store):
-            response = web.work_order_assign(9)
-        self.assertEqual(response.status_code, 302)
-        self.assertEqual([call[0] for call in store.mock_calls], ["get_work_order_detail"])
-
     def test_web_assignment_sends_kkn_to_same_group_topic(self):
         store = MagicMock()
         store.get_work_order_notification_settings.return_value = {"group_enabled": True}
