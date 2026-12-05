@@ -28,7 +28,7 @@ class WebTests(unittest.TestCase):
     def login(self,name='admin',csrf=True):
         with self.client.session_transaction() as s:
             s['web_authenticated']=True;s['web_username']=name
-            if csrf:s['wo_map_csrf']='test-csrf'
+            if csrf:s['csrf_token']='test-csrf'
 
     def post(self,path,data):
         return self.client.post(path,json=data,headers={'X-CSRF-Token':'test-csrf'})

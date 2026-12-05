@@ -5,6 +5,7 @@ from unittest.mock import patch
 from flask import Flask
 import technician_evaluation as e
 import technician_evaluation_web as web
+import web_security
 
 
 class FormulaTests(unittest.TestCase):
@@ -65,11 +66,11 @@ class FormulaTests(unittest.TestCase):
 class AuthTests(unittest.TestCase):
     def setUp(self):
         self.api=SimpleNamespace(TOKEN='test',get_primary_owner_chat_id=lambda:'147679171')
-        self.app=Flask(__name__,template_folder='../templates');self.app.secret_key='test';web.register(self.app,self.api);self.client=self.app.test_client()
+        self.app=Flask(__name__,template_folder='../templates');self.app.secret_key='test';web_security.install(self.app);web.register(self.app,self.api);self.client=self.app.test_client()
     def test_anonymous_cannot_read(self):self.assertEqual(self.client.get('/api/ranking-teknisi').status_code,403)
     def test_web_reader_cannot_impersonate_evaluator(self):
         with self.client.session_transaction() as s:s['web_authenticated']=True
-        self.assertEqual(self.client.post('/api/ranking-teknisi/penilaian',json={'role':'HSA','actor':'147679171'}).status_code,403)
+        self.assertEqual(self.client.post('/api/ranking-teknisi/penilaian',json={'role':'HSA','actor':'147679171'},headers={'Origin':'http://localhost'}).status_code,403)
     def test_signed_viewer_cannot_write(self):
         with patch.object(web,'validate_init_data',return_value=123),patch.object(web,'identity',return_value=('123','VIEWER')):
             r=self.client.post('/api/ranking-teknisi/penilaian',json={},headers={'X-Telegram-Init-Data':'signed'})

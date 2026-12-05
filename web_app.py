@@ -27,6 +27,8 @@ import bot
 import attendance_control
 from bima_kpro_analysis import build_bima_kpro_report, build_reporting_month_snapshot, select_bima_kpro_detail_rows, _source_freshness
 from report_snapshot_cache import ReportSnapshotCache
+import web_security
+from web_security import LoginThrottle, client_fingerprint, csrf_token, security_logger
 from ffg_worker_api import init_ffg_worker_api
 from kpro_worker_api import init_kpro_worker_api
 
@@ -41,6 +43,7 @@ load_dotenv()
 app = Flask(__name__)
 web_secret_key = os.getenv("WEB_SECRET_KEY")
 if not web_secret_key:
+    security_logger.warning("WEB_SECRET_KEY kosong; sesi web tidak bertahan setelah restart dan tidak konsisten antar worker.")
     web_secret_key = secrets.token_hex(32)
 app.config["SECRET_KEY"] = web_secret_key
 app.config["TEMPLATES_AUTO_RELOAD"] = True
@@ -52,9 +55,11 @@ app.config["SESSION_COOKIE_SECURE"] = os.getenv("WEB_SESSION_COOKIE_SECURE", "fa
     "yes",
     "on",
 }
-app.config["PERMANENT_SESSION_LIFETIME"] = timedelta(
-    hours=max(1, int(os.getenv("WEB_SESSION_HOURS", "12") or "12"))
-)
+WEB_SESSION_ABSOLUTE_SECONDS = min(24, max(1, int(os.getenv("WEB_SESSION_HOURS", "12") or "12"))) * 3600
+WEB_SESSION_IDLE_SECONDS = min(480, max(5, int(os.getenv("WEB_SESSION_IDLE_MINUTES", "480") or "480"))) * 60
+WEB_SESSION_TOUCH_INTERVAL_SECONDS = 60
+app.config["PERMANENT_SESSION_LIFETIME"] = timedelta(seconds=WEB_SESSION_ABSOLUTE_SECONDS)
+WEB_LOGIN_THROTTLE = LoginThrottle()
 
 WEB_AUTH_ENABLED = os.getenv("WEB_AUTH_ENABLED", "false").strip().lower() in {"1", "true", "yes", "on"}
 WEB_LOGIN_USERNAME = os.getenv("WEB_LOGIN_USERNAME", "").strip()
@@ -134,7 +139,7 @@ def web_auth_is_configured() -> bool:
 
 
 def is_safe_login_target(target: str) -> bool:
-    if not target:
+    if not target or "\\" in target or target.startswith("//") or any(ord(char) < 32 for char in target):
         return False
     parsed = urlsplit(target)
     return not parsed.scheme and not parsed.netloc and target.startswith("/")
@@ -164,9 +169,27 @@ def require_web_login():
             "WEB_LOGIN_PASSWORD_HASH atau WEB_LOGIN_PASSWORD.",
             503,
         )
-    if session.get("web_authenticated") is True:
+    if session.get("web_authenticated") is True and web_session_is_valid():
         return None
     return redirect(url_for("login", next=request.full_path.rstrip("?")))
+
+
+web_security.install(app)
+
+
+def web_session_is_valid() -> bool:
+    now = int(time.time())
+    started_at = int(session.get("web_started_at") or 0)
+    last_seen_at = int(session.get("web_last_seen_at") or 0)
+    expired = now - started_at > WEB_SESSION_ABSOLUTE_SECONDS or now - last_seen_at > WEB_SESSION_IDLE_SECONDS
+    foreign_client = session.get("web_client") != client_fingerprint()
+    if expired or foreign_client:
+        session.clear()
+        flash("Sesi berakhir. Silakan masuk kembali.", "success")
+        return False
+    if now - last_seen_at >= WEB_SESSION_TOUCH_INTERVAL_SECONDS:
+        session["web_last_seen_at"] = now
+    return True
 
 
 @app.after_request
@@ -188,23 +211,35 @@ def login():
             login_error="Login belum dikonfigurasi oleh administrator.",
             next_url="",
         ), 503
-    if session.get("web_authenticated") is True:
+    if session.get("web_authenticated") is True and web_session_is_valid():
         return redirect(url_for("dashboard"))
 
     next_url = request.values.get("next", "")
     login_error = ""
     if request.method == "POST":
-        username = request.form.get("username", "")
-        password = request.form.get("password", "")
-        if verify_web_credentials(username, password):
+        username = request.form.get("username", "")[:120]
+        password = request.form.get("password", "")[:256]
+        client_ip = request.remote_addr or "-"
+        locked_seconds = WEB_LOGIN_THROTTLE.seconds_until_unlocked(username, client_ip)
+        if locked_seconds:
+            login_error = f"Terlalu banyak percobaan gagal. Coba lagi dalam {locked_seconds // 60 + 1} menit."
+        elif verify_web_credentials(username, password):
+            WEB_LOGIN_THROTTLE.record_success(username, client_ip)
+            now = int(time.time())
             session.clear()
             session.permanent = True
             session["web_authenticated"] = True
             session["web_username"] = WEB_LOGIN_USERNAME
             session["web_login_at"] = datetime.now(bot.LOCAL_TIMEZONE).isoformat()
+            session["web_started_at"] = now
+            session["web_last_seen_at"] = now
+            session["web_client"] = client_fingerprint()
+            security_logger.info("Login web berhasil untuk %s", WEB_LOGIN_USERNAME)
             return redirect(next_url if is_safe_login_target(next_url) else url_for("dashboard"))
-        app.logger.warning("Percobaan login web gagal dari IP %s", request.remote_addr or "-")
-        login_error = "Username atau password tidak sesuai."
+        else:
+            WEB_LOGIN_THROTTLE.record_failure(username, client_ip)
+            security_logger.warning("Percobaan login web gagal untuk username %r dari IP %s", username.strip()[:60], client_ip)
+            login_error = "Username atau password tidak sesuai."
 
     return render_template(
         "login.html",
@@ -3845,7 +3880,6 @@ def teknisi_detail_by_id(technician_id: int) -> str:
     )
     latest = db_attendance_to_web_entry(attendance_rows[0]) if attendance_rows else {}
     recent_entries = [db_attendance_to_web_entry(row) for row in attendance_rows]
-    stats = build_web_absen_stats(page["target_date"])
     tactical_today = profile_360.get("tactical_today") or {}
     clean_nik = postgres_store.normalize_nik(technician.get("nik"))
     current_status = (
@@ -4209,7 +4243,6 @@ def jadwal_kehadiran_page() -> str:
     matrix_filters = {"search":request.args.get("search", "").strip()[:100],"schedule_status":request.args.get("schedule_status","ALL"),
         "comparison":request.args.get("comparison","ALL"),"activity":request.args.get("activity","ALL"),
         "compare_day":request.args.get("compare_day", type=int)}
-    session.setdefault("schedule_csrf", secrets.token_urlsafe(32))
     warnings = []
     try:
         overview = attendance_control.month_matrix(target, selected_sa, selected_job, selected_sto, **matrix_filters)
@@ -4219,13 +4252,11 @@ def jadwal_kehadiran_page() -> str:
         overview = None
     return render_template("jadwal_kehadiran.html", **build_page_context(datetime.combine(target, datetime.min.time(), bot.LOCAL_TIMEZONE)), attendance=overview,
         selected_month=target.strftime("%Y-%m"), selected_job=selected_job, selected_sa=selected_sa, selected_sto=selected_sto,
-        schedule_csrf=session["schedule_csrf"], data_warnings=warnings, matrix_filters=matrix_filters)
+        schedule_csrf=csrf_token(), data_warnings=warnings, matrix_filters=matrix_filters)
 
 
 @app.route("/jadwal-kehadiran/edit", methods=["POST"])
 def schedule_edit():
-    if not secrets.compare_digest(str(session.get("schedule_csrf") or ""), request.form.get("csrf_token", "")) or not session.get("schedule_csrf"):
-        abort(403)
     try:
         attendance_control.update_schedule(int(request.form["technician_id"]), request.form["date"], request.form["status"],
             request.form.get("reason", ""), str(session.get("web_username") or "WEB"), request.form.get("replacement_date"),
@@ -6538,13 +6569,12 @@ def work_order_detail_page(work_order_id: int) -> str:
     if not detail:
         abort(404)
     technicians = postgres_store.fetch_active_technicians()
-    session.setdefault("release_assignment_csrf", secrets.token_urlsafe(32))
     return render_template(
         "work_order_detail.html",
         **page,
         work_order=detail,
         technicians=technicians,
-        release_assignment_csrf=session["release_assignment_csrf"],
+        release_assignment_csrf=csrf_token(),
         data_warnings=[],
     )
 
@@ -6654,9 +6684,6 @@ def send_work_order_release_notification(assignment: dict[str, Any]) -> dict[str
 def work_order_release(work_order_id: int) -> Any:
     api_request = request.endpoint == "work_order_release_api"
     if session.get("web_authenticated") is not True or session.get("web_username") != WEB_LOGIN_USERNAME:
-        abort(403)
-    token = str(session.get("release_assignment_csrf") or "")
-    if not token or not secrets.compare_digest(token, request.form.get("csrf_token", "")):
         abort(403)
     assignment_id = request.form.get("assignment_id", "")
     if not assignment_id.isdigit() or request.form.get("confirm_release") != "1":

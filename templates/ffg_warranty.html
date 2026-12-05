@@ -77,7 +77,7 @@
   <footer class="ffg-modal-foot"><button class="ffg-modal-page" id="ffg-modal-prev" type="button">Sebelumnya</button><span id="ffg-modal-page-info">Halaman 1 / 1</span><button class="ffg-modal-page" id="ffg-modal-next" type="button">Berikutnya</button></footer>
  </section>
 </div>
-<script>
+<script nonce="{{ csp_nonce() }}">
 (() => {
  const measureEndpoint = {{ url_for('enqueue_ffg_warranty_measurement')|tojson }};
  const monitoringEndpoint = {{ url_for('update_ffg_warranty_monitoring')|tojson }};

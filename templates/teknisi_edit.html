@@ -122,7 +122,7 @@
             </tbody>
         </table>
     </div>
-    <form method="post" action="{{ url_for('teknisi_merge_legacy', technician_id=technician.id) }}" class="form-actions" onsubmit="return confirm('Tautkan NIK lama {{ merge_preview.legacy_nik }} ke NIK aktif {{ merge_preview.active_nik }}? Histori lama tidak akan dihapus.');">
+    <form method="post" action="{{ url_for('teknisi_merge_legacy', technician_id=technician.id) }}" class="form-actions" data-confirm="Tautkan NIK lama {{ merge_preview.legacy_nik }} ke NIK aktif {{ merge_preview.active_nik }}? Histori lama tidak akan dihapus.">
         <input type="hidden" name="legacy_technician_id" value="{{ merge_preview.legacy_technician_id }}">
         <button type="submit" class="primary-btn">Konfirmasi Tautkan NIK Lama</button>
     </form>

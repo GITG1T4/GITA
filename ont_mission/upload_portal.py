@@ -2,13 +2,13 @@ from dataclasses import dataclass
 from pathlib import Path
 import hmac
 import os
-import secrets
 import tempfile
 import time
 from flask import Blueprint,abort,jsonify,render_template,request,session
 from werkzeug.formparser import parse_form_data
 from werkzeug.exceptions import RequestEntityTooLarge
 from .tsel import parse,InvalidWorkbook,XLSX_MIME
+from web_security import csrf_token
 
 
 @dataclass(frozen=True)
@@ -46,7 +46,7 @@ def blueprint(repository,settings,authorize,queue=None):
 
     @bp.get('/ont/upload')
     def form():
-        session['ont_upload_csrf']=secrets.token_urlsafe(32);session['ont_upload_csrf_at']=int(time.time())
+        session['ont_upload_csrf']=csrf_token();session['ont_upload_csrf_at']=int(time.time())
         return render_template('ont_upload.html',csrf=session['ont_upload_csrf'],limit_mb=settings.max_file_bytes//(1024*1024))
 
     @bp.get('/ont/jobs/<int:job_id>')

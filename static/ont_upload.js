@@ -34,7 +34,7 @@
     button.disabled = true;
     result.textContent = 'File sedang dikirim ke penyimpanan privat…';
     try {
-      const response = await fetch('/ont/upload', {method: 'POST', credentials: 'same-origin', headers: {'X-ONT-CSRF': form.dataset.csrf}, body: new FormData(form)});
+      const response = await fetch('/ont/upload', {method: 'POST', credentials: 'same-origin', headers: {'X-ONT-CSRF': form.dataset.csrf, 'X-CSRF-Token': form.dataset.csrf}, body: new FormData(form)});
       const data = await response.json();
       if (!response.ok || !data.ok) { result.textContent = 'Belum berhasil: ' + (data.error || 'SERVER_ERROR'); return; }
       result.textContent = `Job ${data.job_id} · ${data.state}${data.duplicate ? ' · file sudah diterima sebelumnya' : ''}`;

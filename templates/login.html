@@ -35,6 +35,7 @@
             {% endif %}
 
             <form method="post" class="login-form" autocomplete="on">
+                <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
                 <input type="hidden" name="next" value="{{ next_url }}">
                 <label>
                     <span>Username</span>
@@ -67,7 +68,7 @@
             <p class="login-footnote">Aktivitas akses dicatat untuk keamanan operasional.</p>
         </section>
     </main>
-    <script>
+    <script nonce="{{ csp_nonce() }}">
         const toggle = document.getElementById("togglePassword");
         const password = document.getElementById("loginPassword");
         toggle?.addEventListener("click", () => {

@@ -221,13 +221,13 @@
     <label>Filter SA untuk kategori rentang <select id="dailyPsSa"><option value="ALL">Semua SA</option></select></label>
     <div style="display:flex;flex-wrap:wrap;gap:12px">{% for item in daily_ps_categories %}<button type="button" class="ghost-btn daily-ps-category ps-category-badge" data-category="{{ item.label }}" data-index="{{ loop.index0 }}">{{ item.label }} <strong style="display:block;font-size:28px">{{ item.rows|length }}</strong></button>{% endfor %}</div>
   </section>
-  <dialog id="dailyPsDialog" style="background:#0b1c27;color:#edf6fc;border:1px solid #365465;border-radius:16px;max-width:90vw;width:900px"><button type="button" class="ghost-btn" id="closeDailyPs">Tutup</button><h3 id="dailyPsTitle"></h3><div class="table-wrap"><table><thead><tr><th>Teknisi / NIK</th><th>STO</th><th>Total produktivitas rentang</th><th>Keterangan</th></tr></thead><tbody id="dailyPsBody"></tbody></table></div></dialog>
+  <dialog id="dailyPsDialog" class="app-dialog" aria-labelledby="dailyPsTitle"><button type="button" class="ghost-btn" id="closeDailyPs">Tutup</button><h3 id="dailyPsTitle"></h3><div class="table-wrap"><table><thead><tr><th>Teknisi / NIK</th><th>STO</th><th>Total produktivitas rentang</th><th>Keterangan</th></tr></thead><tbody id="dailyPsBody"></tbody></table></div></dialog>
   <section class="surface-card">
     <div class="section-heading">
       <div><div class="eyebrow">PS + MANUAL · Rincian teknisi</div><h3>Produktivitas teknisi per kategori</h3><p>{% if start_date == end_date %}Termasuk teknisi terjadwal MASUK pada {{ schedule_date.strftime('%d/%m/%Y') }}, meskipun PS masih nol.{% else %}Total produktivitas kumulatif teknisi pada rentang terpilih, termasuk yang tidak terdaftar di jadwal.{% endif %}</p></div>
       <span class="pill">{{ dashboard.technician_rows|length }} teknisi</span><a class="primary-btn" href="{{ url_for('manual_productivity_page') }}">Pekerjaan manual</a>
     </div>
-    <label class="scheduled-only-switch" style="display:flex;gap:10px;align-items:center;margin:14px 0"><input type="checkbox" role="switch" name="scheduled_only" value="1" form="performanceFilters" {% if scheduled_only %}checked{% endif %} onchange="document.getElementById('performanceFilters').requestSubmit()">Hanya teknisi terjadwal MASUK · {{ schedule_date.strftime('%d/%m/%Y') }}</label>
+    <label class="scheduled-only-switch" style="display:flex;gap:10px;align-items:center;margin:14px 0"><input type="checkbox" role="switch" name="scheduled_only" value="1" form="performanceFilters" {% if scheduled_only %}checked{% endif %} data-submit-form="performanceFilters">Hanya teknisi terjadwal MASUK · {{ schedule_date.strftime('%d/%m/%Y') }}</label>
     <details class="column-picker"><summary>Pilih teknisi yang ditampilkan</summary><button type="button" class="secondary-btn" id="showAllProductivityNames">Tampilkan semua</button><div id="productivityNameChecklist" class="column-picker-grid"></div><small>Pilihan ini hanya memengaruhi tabel dashboard. Laporan BEST selalu mengikuti jadwal MASUK terbaru.</small></details>
     <div class="productivity-table-filter" aria-label="Filter tabel produktivitas teknisi">
       <label>Cari teknisi atau NIK<input id="productivitySearch" type="search" placeholder="Nama atau NIK teknisi"></label>
@@ -269,7 +269,7 @@
   </section>
 </div>
 
-<script>
+<script nonce="{{ csp_nonce() }}">
 (() => {
   const update = container => {
     const inputs = [...container.querySelectorAll('input[type="checkbox"]')];
@@ -362,7 +362,7 @@
 </script>
 
 {% if dashboard.trends %}
-<script>
+<script nonce="{{ csp_nonce() }}">
 (() => {
   const data = {{ dashboard.trends|tojson }};
   const svg = document.getElementById("performanceTrendChart");
@@ -405,7 +405,7 @@
 </script>
 {% endif %}
 
-<script>
+<script nonce="{{ csp_nonce() }}">
 (() => {
   const form = document.querySelector('.performance-filter');
   const period = form.querySelector('[name="period"]');
@@ -429,7 +429,7 @@
 })();
 </script>
 
-<script>
+<script nonce="{{ csp_nonce() }}">
 (() => {
   const groups = {{ daily_ps_categories|tojson }};
   const dialog = document.getElementById('dailyPsDialog');
@@ -466,8 +466,8 @@
 .ps-category-badge[data-category="Mantap jiwa"] { background:#154e79; color:#b8e8ff; }
 .ps-total-button { background:transparent; border:1px solid #365465; color:#40e4a0; cursor:pointer; font-weight:700; padding:7px 12px; border-radius:8px; }
 </style>
-<dialog id="rangePsDialog" style="background:#0b1c27;color:#edf6fc;border:1px solid #365465;border-radius:16px;max-width:90vw;width:1000px"><button type="button" class="ghost-btn" id="closeRangePs">Tutup</button><h3 id="rangePsTitle"></h3><p id="rangePsInfo"></p><div class="table-wrap"><table><thead><tr><th>Order</th><th>WO</th><th>Kategori</th><th>Waktu PS</th><th>STO</th><th>Produk</th></tr></thead><tbody id="rangePsBody"></tbody></table></div></dialog>
-<script>
+<dialog id="rangePsDialog" class="app-dialog app-dialog-wide" aria-labelledby="rangePsTitle"><button type="button" class="ghost-btn" id="closeRangePs">Tutup</button><h3 id="rangePsTitle"></h3><p id="rangePsInfo"></p><div class="table-wrap"><table><thead><tr><th>Order</th><th>WO</th><th>Kategori</th><th>Waktu PS</th><th>STO</th><th>Produk</th></tr></thead><tbody id="rangePsBody"></tbody></table></div></dialog>
+<script nonce="{{ csp_nonce() }}">
 (() => {
  const dialog = document.getElementById('rangePsDialog'); let requestId = 0;
  document.querySelectorAll('.ps-total-button').forEach(button => button.addEventListener('click', async () => {

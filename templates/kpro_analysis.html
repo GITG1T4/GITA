@@ -577,7 +577,7 @@
 
 </div>
 
-<script>
+<script nonce="{{ csp_nonce() }}">
     (function () {
         function escapeHtml(value) {
             return String(value || "").replace(/[&<>"']/g, function (char) {

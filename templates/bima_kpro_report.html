@@ -297,9 +297,9 @@
     <div class="table-wrap"><table class="dense-table report-table"><thead><tr><th>Service Area</th><th>STO2</th><th>Area</th><th>RE H−</th><th>RE HI</th>{% if report.saldo_mapping_audit.re_unknown %}<th>RE belum valid</th>{% endif %}<th>Total Saldo</th><th>Lewat MANJA</th><th>MANJA HI</th><th>MANJA H+</th><th>Belum MANJA</th></tr></thead><tbody>
     {% for section in report.saldo_area_sections %}
     {% set sa_key = 'SALDO_SA_' ~ loop.index %}{% set section_index = loop.index %}
-    <tr class="saldo-sa-row"><td colspan="3"><button type="button" class="tree-toggle" aria-expanded="true" data-tree-toggle="{{ sa_key }}">▼</button>{{ section.service_area }}</td>{{ saldo_cells(section,section.service_area) }}</tr>
+    <tr class="saldo-sa-row"><td colspan="3"><button type="button" class="tree-toggle" aria-expanded="true" aria-label="Buka atau tutup rincian" data-tree-toggle="{{ sa_key }}">▼</button>{{ section.service_area }}</td>{{ saldo_cells(section,section.service_area) }}</tr>
     {% for group in section.sto_groups %}{% set sto_key='SALDO_STO_' ~ section_index ~ '_' ~ loop.index %}
-    <tr class="saldo-sto-row" data-tree-parent="{{ sa_key }}"><td>{{ section.service_area }}</td><td class="saldo-sto-label"><button type="button" class="tree-toggle" aria-expanded="false" data-tree-toggle="{{ sto_key }}">▼</button>{{ group.sto }}</td><td>Semua Area</td>{{ saldo_cells(group,section.service_area,group.sto) }}</tr>
+    <tr class="saldo-sto-row" data-tree-parent="{{ sa_key }}"><td>{{ section.service_area }}</td><td class="saldo-sto-label"><button type="button" class="tree-toggle" aria-expanded="false" aria-label="Buka atau tutup rincian" data-tree-toggle="{{ sto_key }}">▼</button>{{ group.sto }}</td><td>Semua Area</td>{{ saldo_cells(group,section.service_area,group.sto) }}</tr>
     {% for row in group.rows %}<tr class="tree-child" hidden data-tree-parent="{{ sto_key }}"><td></td><td>{{ row.sto }}</td><td class="saldo-area-label">{{ row.area }}</td>{{ saldo_cells(row,row.service_area,row.sto,row.area) }}</tr>{% endfor %}
     {% endfor %}{% else %}<tr><td colspan="11">Belum ada SALDO WO.</td></tr>{% endfor %}
     <tr class="grand-total-row"><td colspan="3">BRANCH PALANGKARAYA</td>{{ saldo_cells(report.saldo_mapping_audit) }}</tr>
@@ -314,7 +314,7 @@
                     <tr><th>Dini hari</th><th>Pagi</th><th>Siang</th><th>Sore</th><th>Malam</th><th>Total RE</th></tr>
                 </thead>
                 <tbody>
-                    <tr class="branch-total branch-root"><td><button type="button" class="tree-toggle" aria-expanded="true" data-branch-toggle="reportTree">▼</button>BRANCH PALANGKARAYA</td>
+                    <tr class="branch-total branch-root"><td><button type="button" class="tree-toggle" aria-expanded="true" aria-label="Buka atau tutup rincian" data-branch-toggle="reportTree">▼</button>BRANCH PALANGKARAYA</td>
                         <td>{{ report_detail(report.dashboard_totals.re_dini_hari, 'RE_DINI_HARI', 'RE Dini hari Branch') }}</td>
                         <td>{{ report_detail(report.dashboard_totals.re_pagi, 'RE_PAGI', 'RE Pagi Branch') }}</td>
                         <td>{{ report_detail(report.dashboard_totals.re_siang, 'RE_SIANG', 'RE Siang Branch') }}</td>
@@ -330,7 +330,7 @@
                     {% for row in report.dashboard_rows %}
                         {% if row.row_type == 'branch-total' %}
                         {% elif row.row_type == 'section' %}
-                            <tr class="section-row report-tree-row"><td colspan="15"><button type="button" class="tree-toggle" aria-expanded="true" data-tree-toggle="{{ row.label }}">▼</button>{{ row.label }}</td></tr>
+                            <tr class="section-row report-tree-row"><td colspan="15"><button type="button" class="tree-toggle" aria-expanded="true" aria-label="Buka atau tutup rincian" data-tree-toggle="{{ row.label }}">▼</button>{{ row.label }}</td></tr>
                         {% else %}
                             <tr class="{{ row.row_type }} report-tree-row {% if row.row_type == 'sto' and not row.re_total and not row.ps %}zero-row{% endif %}{% if row.row_type in ['sto', 'service-total'] %} tree-child{% endif %}"{% if row.row_type in ['sto', 'service-total'] %} data-tree-parent="{{ row.service_area }}"{% endif %}>
                                 <td class="{% if row.row_type == 'sto' %}tree-sto-label{% endif %}">{{ row.label }}</td>
@@ -364,7 +364,7 @@
                     <tbody>
                         <tr class="grand-total-row"><td>BRANCH PALANGKARAYA</td>{% for status in report.final_status_columns %}<td>{{ report_detail(report.final_status_totals[status], 'FINAL_STATUS_' ~ status, 'Final Status ' ~ status ~ ' · Branch Palangkaraya') }}</td>{% endfor %}<td>{{ num(report.final_status_sections|sum(attribute='total')) }}</td></tr>
                         {% for section in report.final_status_sections %}
-                        <tr class="section-row"><td><button type="button" class="tree-toggle" aria-expanded="false" data-tree-toggle="STATUS_{{ section.service_area }}">▼</button>{{ section.service_area }}</td>{% for status in report.final_status_columns %}<td>{{ report_detail(section.counts[status], 'FINAL_STATUS_' ~ status, status ~ ' · ' ~ section.service_area, section.service_area) }}</td>{% endfor %}<td>{{ num(section.total) }}</td></tr>
+                        <tr class="section-row"><td><button type="button" class="tree-toggle" aria-expanded="false" aria-label="Buka atau tutup rincian" data-tree-toggle="STATUS_{{ section.service_area }}">▼</button>{{ section.service_area }}</td>{% for status in report.final_status_columns %}<td>{{ report_detail(section.counts[status], 'FINAL_STATUS_' ~ status, status ~ ' · ' ~ section.service_area, section.service_area) }}</td>{% endfor %}<td>{{ num(section.total) }}</td></tr>
                         {% for row in section.rows %}<tr class="tree-child" hidden data-tree-parent="STATUS_{{ section.service_area }}"><td class="tree-sto-label">{{ row.sto }}</td>{% for status in report.final_status_columns %}<td>{{ report_detail(row.counts[status], 'FINAL_STATUS_' ~ status, status ~ ' · ' ~ section.service_area ~ ' / ' ~ row.sto, section.service_area, row.sto) }}</td>{% endfor %}<td>{{ num(row.total) }}</td></tr>{% endfor %}
                         {% endfor %}
                     </tbody>
@@ -378,7 +378,7 @@
                     <thead><tr><th>Branch / SA / STO</th>{% for activity in report.activity_columns %}<th>{{ activity|title }}</th>{% endfor %}<th>Total beraktivitas</th></tr></thead>
                     <tbody>
                         {% for section in report.activity_sections %}
-                        <tr class="section-row"><td><button type="button" class="tree-toggle" aria-expanded="false" data-tree-toggle="ACTIVITY_{{ section.service_area }}">▼</button>{{ section.service_area }}</td>{% for activity in report.activity_columns %}<td>{{ report_detail(section.counts[activity], 'ACTIVITY_' ~ activity|replace(' ', '_'), activity|title ~ ' · ' ~ section.service_area, section.service_area) }}</td>{% endfor %}<td>{{ num(section.counts.values()|sum) }}</td></tr>
+                        <tr class="section-row"><td><button type="button" class="tree-toggle" aria-expanded="false" aria-label="Buka atau tutup rincian" data-tree-toggle="ACTIVITY_{{ section.service_area }}">▼</button>{{ section.service_area }}</td>{% for activity in report.activity_columns %}<td>{{ report_detail(section.counts[activity], 'ACTIVITY_' ~ activity|replace(' ', '_'), activity|title ~ ' · ' ~ section.service_area, section.service_area) }}</td>{% endfor %}<td>{{ num(section.counts.values()|sum) }}</td></tr>
                         {% for row in section.rows %}<tr class="tree-child" hidden data-tree-parent="ACTIVITY_{{ section.service_area }}"><td class="tree-sto-label">{{ row.sto }}</td>{% for activity in report.activity_columns %}<td>{{ report_detail(row.counts[activity], 'ACTIVITY_' ~ activity|replace(' ', '_'), activity|title ~ ' · ' ~ section.service_area ~ ' / ' ~ row.sto, section.service_area, row.sto) }}</td>{% endfor %}<td>{{ num(row.counts.values()|sum) }}</td></tr>{% endfor %}
                         {% endfor %}
                     </tbody>
@@ -408,12 +408,12 @@
             <table class="dense-table report-table trend-branch-table">
                 <thead><tr><th>Branch / SA / STO</th>{% for period in report.trend_branch %}<th>{{ period.range }}<br><small>{{ period.label }}</small></th>{% endfor %}<th>Total RE</th></tr></thead>
                 <tbody>
-                    <tr class="grand-total-row"><td><button type="button" class="tree-toggle" aria-expanded="true" data-branch-toggle="TREND_BRANCH">▼</button>BRANCH PALANGKARAYA</td>
+                    <tr class="grand-total-row"><td><button type="button" class="tree-toggle" aria-expanded="true" aria-label="Buka atau tutup rincian" data-branch-toggle="TREND_BRANCH">▼</button>BRANCH PALANGKARAYA</td>
                         {% for period in report.trend_branch %}<td>{{ trend_detail(period.total, 'RE Branch Palangkaraya · ' ~ period.range, period.key) }}</td>{% endfor %}
                         <td>{{ trend_detail(report.dashboard_totals.re_total, 'Total RE Branch Palangkaraya', '') }}</td></tr>
                     {% for section in report.trend_sections %}
                     {% set section_index = loop.index %}
-                    <tr class="section-row report-tree-row"><td><button type="button" class="tree-toggle" aria-expanded="true" data-tree-toggle="TREND_{{ loop.index }}">▼</button>{{ section.service_area }}</td>
+                    <tr class="section-row report-tree-row"><td><button type="button" class="tree-toggle" aria-expanded="true" aria-label="Buka atau tutup rincian" data-tree-toggle="TREND_{{ loop.index }}">▼</button>{{ section.service_area }}</td>
                         {% for period in section.rows %}<td>{{ trend_detail(period.total, 'RE ' ~ section.service_area ~ ' · ' ~ period.range, period.key, section.service_area) }}</td>{% endfor %}
                         <td>{{ trend_detail(section.total, 'Total RE ' ~ section.service_area, '', section.service_area) }}</td></tr>
                     {% for sto in section.stos %}
@@ -429,7 +429,7 @@
 
     <dialog class="report-detail-dialog" id="reportDetailDialog">
         <div class="detail-modal-head"><div><div class="eyebrow">Detail order</div><h3 id="detailModalTitle">Detail</h3></div><div class="report-filter-actions"><a class="primary-btn" id="detailExcelLink" href="#">Download Excel</a><button type="button" class="ghost-btn detail-close" id="detailCloseButton">Tutup</button></div></div>
-        <div class="detail-modal-tools"><label>Baris <select id="detailPerPage"><option>10</option><option>25</option><option>50</option><option>100</option></select></label><span class="pill" id="detailTotal">Siap</span><input class="detail-modal-search" id="detailSearch" type="search" placeholder="Cari nomor order, STO, status, teknisi...">
+        <div class="detail-modal-tools"><label>Baris <select id="detailPerPage"><option>10</option><option>25</option><option>50</option><option>100</option></select></label><span class="pill" id="detailTotal">Siap</span><input class="detail-modal-search" id="detailSearch" type="search" aria-label="Cari detail order" placeholder="Cari nomor order, STO, status, teknisi...">
             <details class="column-picker" id="detailColumnPicker"><summary>Tampilkan Kolom</summary><div class="column-picker-menu"><span class="column-picker-note">Pilihan tersimpan otomatis di browser ini.</span>
                 {% set detail_columns = [('order','Order ID',true),('source','Sumber',true),('service_area','Service Area',true),('sto','STO',true),('area','Area',false),('address','Alamat',true),('odp','ODP_NAME',true),('status','Final Status',true),('crm','CRM Order Type',false),('created','Tanggal',true),('modified','Date Modified',false),('schedule','Booking/MANJA',false),('manja','MANJA',true),('age','Umur',false),('technician','Teknisi',true),('field_status','STATUS LAPANGAN',true),('customer','Pelanggan',true),('measurement','Measurement',false),('activity','Aktivitas',false),('kendala','Kendala',true),('suberror','SUBERRORCODE',false),('memo','Engineer Memo',false),('note','Catatan Teknisi',false),('evidence','Evidence',false),('conflicts','Perbedaan Data',false),('action','Aksi',true)] %}
                 {% for key,label,visible in detail_columns %}<label><input type="checkbox" data-column-key="{{ key }}" {% if visible %}checked{% endif %}>{{ label }}</label>{% endfor %}
@@ -440,29 +440,29 @@
                 <thead>
                     <tr><th data-column="order" data-sort="order_no">Canonical Order ID</th><th data-column="source" data-sort="source">Sumber</th><th data-column="service_area" data-sort="service_area">Service Area</th><th data-column="sto" data-sort="sto">STO2</th><th data-column="area" data-sort="area">Area</th><th data-column="address">Alamat</th><th data-column="odp">ODP_NAME</th><th data-column="status" data-sort="final_status">Final Status</th><th data-column="crm" data-sort="crm_order_type">CRM Order Type</th><th data-column="created" data-sort="date_created">Date Created</th><th data-column="modified" data-sort="date_modified">Date Modified</th><th data-column="schedule" data-sort="schedule_date">TGL_MANJA / Booking</th><th data-column="manja" data-sort="manja">MANJA</th><th data-column="age">Umur</th><th data-column="technician">Teknisi</th><th data-column="field_status" data-sort="field_status">STATUS LAPANGAN</th><th data-column="customer">Pelanggan</th><th data-column="measurement">Measurement</th><th data-column="activity">Description / Aktivitas</th><th data-column="kendala">Error / Kendala</th><th data-column="suberror">SUBERRORCODE</th><th data-column="memo">Engineer Memo</th><th data-column="note">CATATAN_TEKNISI</th><th data-column="evidence">Evidence</th><th data-column="conflicts" data-sort="data_conflicts">Perbedaan Data</th><th data-column="action">Aksi</th></tr>
                     <tr class="detail-filter-row">
-                        <th data-column="order"><input class="detail-column-filter" data-filter="order_no" placeholder="Filter order"></th>
-                        <th data-column="source"><select class="detail-column-filter" data-filter="source"><option value="">Semua</option></select></th>
-                        <th data-column="service_area"><select class="detail-column-filter" data-filter="service_area"><option value="">Semua</option></select></th>
-                        <th data-column="sto"><select class="detail-column-filter" data-filter="sto"><option value="">Semua</option></select></th>
-                        <th data-column="area"><input class="detail-column-filter" data-filter="area" placeholder="Area"></th><th data-column="address"></th><th data-column="odp"></th>
-                        <th data-column="status"><select class="detail-column-filter" data-filter="final_status"><option value="">Semua</option></select></th>
-                        <th data-column="crm"><select class="detail-column-filter" data-filter="crm_order_type"><option value="">Semua</option></select></th>
-                        <th data-column="created"><input class="detail-column-filter" data-filter="date_created" placeholder="Tanggal/jam"></th>
-                        <th data-column="modified"><input class="detail-column-filter" data-filter="date_modified" placeholder="Tanggal/jam"></th>
-                        <th data-column="schedule"><input class="detail-column-filter" data-filter="schedule_date" placeholder="Tanggal/jam"></th>
-                        <th data-column="manja"><select class="detail-column-filter" data-filter="manja"><option value="">Semua</option></select></th>
-                        <th data-column="age"><input class="detail-column-filter" data-filter="overdue_days" placeholder="Hari"></th>
-                        <th data-column="technician"><input class="detail-column-filter" data-filter="technician" placeholder="Teknisi"></th>
-                        <th data-column="field_status"><input class="detail-column-filter" data-filter="field_status" placeholder="Status / keterangan"></th>
-                        <th data-column="customer"><input class="detail-column-filter" data-filter="customer" placeholder="Pelanggan"></th>
-                        <th data-column="measurement"><input class="detail-column-filter" data-filter="measurement" placeholder="Measurement"></th>
-                        <th data-column="activity"><input class="detail-column-filter" data-filter="activity" placeholder="Aktivitas"></th>
-                        <th data-column="kendala"><input class="detail-column-filter" data-filter="kendala" placeholder="Kendala"></th>
-                        <th data-column="suberror"><input class="detail-column-filter" data-filter="suberrorcode" placeholder="Suberror"></th>
-                        <th data-column="memo"><input class="detail-column-filter" data-filter="engineer_memo" placeholder="Engineer memo"></th>
-                        <th data-column="note"><input class="detail-column-filter" data-filter="catatan_teknisi" placeholder="Catatan"></th>
-                        <th data-column="evidence"><input class="detail-column-filter" data-filter="evidence" placeholder="Evidence"></th>
-                        <th data-column="conflicts"><input class="detail-column-filter" data-filter="data_conflicts" placeholder="Kolom berbeda"></th><th data-column="action"></th>
+                        <th data-column="order"><input class="detail-column-filter" data-filter="order_no" placeholder="Filter order" aria-label="Filter Filter order"></th>
+                        <th data-column="source"><select class="detail-column-filter" data-filter="source" aria-label="Filter source"><option value="">Semua</option></select></th>
+                        <th data-column="service_area"><select class="detail-column-filter" data-filter="service_area" aria-label="Filter service area"><option value="">Semua</option></select></th>
+                        <th data-column="sto"><select class="detail-column-filter" data-filter="sto" aria-label="Filter sto"><option value="">Semua</option></select></th>
+                        <th data-column="area"><input class="detail-column-filter" data-filter="area" placeholder="Area" aria-label="Filter Area"></th><th data-column="address"></th><th data-column="odp"></th>
+                        <th data-column="status"><select class="detail-column-filter" data-filter="final_status" aria-label="Filter final status"><option value="">Semua</option></select></th>
+                        <th data-column="crm"><select class="detail-column-filter" data-filter="crm_order_type" aria-label="Filter crm order type"><option value="">Semua</option></select></th>
+                        <th data-column="created"><input class="detail-column-filter" data-filter="date_created" placeholder="Tanggal/jam" aria-label="Filter Tanggal/jam"></th>
+                        <th data-column="modified"><input class="detail-column-filter" data-filter="date_modified" placeholder="Tanggal/jam" aria-label="Filter Tanggal/jam"></th>
+                        <th data-column="schedule"><input class="detail-column-filter" data-filter="schedule_date" placeholder="Tanggal/jam" aria-label="Filter Tanggal/jam"></th>
+                        <th data-column="manja"><select class="detail-column-filter" data-filter="manja" aria-label="Filter manja"><option value="">Semua</option></select></th>
+                        <th data-column="age"><input class="detail-column-filter" data-filter="overdue_days" placeholder="Hari" aria-label="Filter Hari"></th>
+                        <th data-column="technician"><input class="detail-column-filter" data-filter="technician" placeholder="Teknisi" aria-label="Filter Teknisi"></th>
+                        <th data-column="field_status"><input class="detail-column-filter" data-filter="field_status" placeholder="Status / keterangan" aria-label="Filter Status / keterangan"></th>
+                        <th data-column="customer"><input class="detail-column-filter" data-filter="customer" placeholder="Pelanggan" aria-label="Filter Pelanggan"></th>
+                        <th data-column="measurement"><input class="detail-column-filter" data-filter="measurement" placeholder="Measurement" aria-label="Filter Measurement"></th>
+                        <th data-column="activity"><input class="detail-column-filter" data-filter="activity" placeholder="Aktivitas" aria-label="Filter Aktivitas"></th>
+                        <th data-column="kendala"><input class="detail-column-filter" data-filter="kendala" placeholder="Kendala" aria-label="Filter Kendala"></th>
+                        <th data-column="suberror"><input class="detail-column-filter" data-filter="suberrorcode" placeholder="Suberror" aria-label="Filter Suberror"></th>
+                        <th data-column="memo"><input class="detail-column-filter" data-filter="engineer_memo" placeholder="Engineer memo" aria-label="Filter Engineer memo"></th>
+                        <th data-column="note"><input class="detail-column-filter" data-filter="catatan_teknisi" placeholder="Catatan" aria-label="Filter Catatan"></th>
+                        <th data-column="evidence"><input class="detail-column-filter" data-filter="evidence" placeholder="Evidence" aria-label="Filter Evidence"></th>
+                        <th data-column="conflicts"><input class="detail-column-filter" data-filter="data_conflicts" placeholder="Kolom berbeda" aria-label="Filter Kolom berbeda"></th><th data-column="action"></th>
                     </tr>
                 </thead>
                 <tbody id="detailTableBody"></tbody>
@@ -474,7 +474,7 @@
     {% include 'partials/popup_assign_compact.html' %}
 </div>
 
-<script>
+<script nonce="{{ csp_nonce() }}">
 window.SAReportDetailInit = () => {
     window.SAReportLifecycle ||= new AbortController();
     const signal = window.SAReportLifecycle?.signal;

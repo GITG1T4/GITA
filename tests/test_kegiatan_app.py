@@ -6,6 +6,7 @@ from types import SimpleNamespace
 from flask import Flask
 from PIL import Image
 import kegiatan_app as k
+import web_security
 
 TOKEN='test-token-not-production'
 def signed(uid=123,auth_date=1000):
@@ -74,14 +75,14 @@ class RulesTests(unittest.TestCase):
   self.assertTrue(data['can_present']);self.assertTrue(data['evidence_late'])
 
 class RouteTests(unittest.TestCase):
- def setUp(self):self.app=Flask(__name__,template_folder='../templates');self.app.config['TESTING']=True;k.register(self.app,SimpleNamespace(TOKEN=TOKEN));self.client=self.app.test_client()
+ def setUp(self):self.app=Flask(__name__,template_folder='../templates');self.app.config['TESTING']=True;web_security.install(self.app);k.register(self.app,SimpleNamespace(TOKEN=TOKEN));self.client=self.app.test_client()
  def test_page_bundles_camera_code_without_gallery(self):
   response=self.client.get('/miniapp/kegiatan')
   self.assertEqual(response.status_code,200);self.assertIn(b'getUserMedia',response.data);self.assertNotIn(b'type="file"',response.data)
  def test_anonymous_context_denied(self):self.assertEqual(self.client.post('/api/kegiatan/context').status_code,400)
  def test_submit_calls_bound_identity_not_client_id(self):
   with patch.object(k,'current_user',return_value=123),patch.object(k.store,'is_read_enabled',return_value=True),patch.object(k,'submit',return_value={'ok':True,'message':'saved'}) as save:
-   response=self.client.post('/api/kegiatan/submit',data={'token':'t','status':'ABSENT','note':'sakit','user_id':'999'})
+   response=self.client.post('/api/kegiatan/submit',data={'token':'t','status':'ABSENT','note':'sakit','user_id':'999'},headers={'X-Telegram-Init-Data':'signed'})
   self.assertEqual(response.status_code,200);self.assertEqual(save.call_args.args[0],123)
  def test_no_gallery_input_in_page(self):
   from pathlib import Path

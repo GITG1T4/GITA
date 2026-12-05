@@ -1,5 +1,5 @@
-from flask import jsonify,request,session
-import secrets
+from flask import jsonify,request
+from web_security import csrf_token
 
 
 def register(app,store,actor,log_action):
@@ -10,7 +10,6 @@ def register(app,store,actor,log_action):
         order=store.get_work_order_detail(work_order_id)
         if not order:return jsonify(ok=False,error='Order tidak ditemukan.'),404
         team=order.get('active_assignment') or {}
-        session.setdefault('release_assignment_csrf',secrets.token_urlsafe(32))
         terminal={'PS','COMPWORK','COMPLETE','COMPLETED','DONE','CANCELLED','CANCLWORK'}
         def date_text(value):return value.isoformat() if hasattr(value,'isoformat') else str(value or '')
         response=jsonify(ok=True,order={
@@ -21,7 +20,7 @@ def register(app,store,actor,log_action):
             'coordinates':order.get('coordinates'),
         },assignment={k:team.get(k) for k in ['id','main_technician_id','partner_technician_id','priority','note','status']},
           target_date=date_text(team.get('target_date')),
-          release_csrf=session['release_assignment_csrf'],
+          release_csrf=csrf_token(),
           can_release=bool(team.get('id')) and str(team.get('status') or '').upper() not in terminal
             and str(order.get('kpro_status') or '').upper() not in terminal)
         response.headers['Cache-Control']='private, no-store'

@@ -65,9 +65,10 @@ class TechnicianArchiveCleanupTests(unittest.TestCase):
             with client.session_transaction() as session:
                 session["web_authenticated"] = True
                 session["web_username"] = "owner"
+                session["csrf_token"] = "test-token"
             response = client.post(
                 "/master-teknisi/archive",
-                data={"technician_id": ["1"], "reason": "Duplikat tervalidasi"},
+                data={"technician_id": ["1"], "reason": "Duplikat tervalidasi", "csrf_token": "test-token"},
             )
         self.assertEqual(response.status_code, 302)
         archive_mock.assert_called_once_with(1, reason="Duplikat tervalidasi", changed_by="owner")
@@ -75,7 +76,9 @@ class TechnicianArchiveCleanupTests(unittest.TestCase):
     def test_permanent_delete_is_owner_gated(self):
         with patch.object(web_app, "WEB_AUTH_ENABLED", False):
             client = web_app.app.test_client()
-            response = client.post("/master-teknisi/2/delete")
+            with client.session_transaction() as session:
+                session["csrf_token"] = "test-token"
+            response = client.post("/master-teknisi/2/delete", data={"csrf_token": "test-token"})
         self.assertEqual(response.status_code, 403)
 
 

@@ -13,5 +13,5 @@
 <div class="actions"><button id="reviewButton" class="primary" type="button">Periksa Laporan</button></div></section>
 <section id="review" class="card" hidden><h2 style="font-size:19px">Periksa sebelum kirim</h2><p id="reviewSummary"></p><img id="reviewPhoto" alt="Evidence laporan" hidden><div class="actions"><button id="back" type="button">Kembali</button><button id="submitButton" class="primary" type="button">Kirim Laporan</button></div></section>
 <section id="success" class="card" hidden><h2>Laporan tersimpan</h2><p id="successText"></p><button id="close" type="button">Tutup</button></section>
-</main><script>{{ camera_script|safe }}</script>{% include 'partials/sa_visual_companion.html' %}
+</main><script nonce="{{ csp_nonce() }}">{{ camera_script|safe }}</script>{% include 'partials/sa_visual_companion.html' %}
 </body></html>

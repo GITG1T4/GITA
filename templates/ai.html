@@ -44,7 +44,7 @@
     <form class="ai-form" method="post" enctype="multipart/form-data">
         <input type="hidden" name="date" value="{{ selected_date_value }}">
         <div class="composer-shell">
-            <textarea id="aiPromptInput" name="q" rows="4" placeholder="Tulis pertanyaan, minta ringkasan dokumen, atau lanjutkan obrolan sebelumnya...">{{ query }}</textarea>
+            <textarea id="aiPromptInput" name="q" rows="4" aria-label="Pertanyaan untuk asisten AI" placeholder="Tulis pertanyaan, minta ringkasan dokumen, atau lanjutkan obrolan sebelumnya...">{{ query }}</textarea>
             <label class="upload-box">
                 <span>Upload Dokumen</span>
                 <input type="file" name="attachment" accept=".txt,.md,.csv,.json,.log,.pdf">
@@ -100,7 +100,7 @@
 </section>
 {% endif %}
 
-<script>
+<script nonce="{{ csp_nonce() }}">
     (function () {
         const prompt = document.getElementById("aiPromptInput");
         const button = document.getElementById("voiceInputBtn");

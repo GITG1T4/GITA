@@ -2,6 +2,9 @@
 <html lang="id" data-theme="dark">
 <head>
     <meta charset="utf-8">
+    <meta name="csrf-token" content="{{ csrf_token() }}">
+    <script src="{{ url_for('static',filename='csrf.js',v='20261205-1') }}"></script>
+    <script src="{{ url_for('static',filename='page_actions.js',v='20261205-1') }}"></script>
     <script src="{{ url_for('static',filename='operational_date.js',v='20261114-1') }}"></script>
     <meta name="viewport" content="width=device-width, initial-scale=1">
     <title>{{ app_title }}</title>
@@ -165,7 +168,7 @@
         </main>
     </div>
 
-    <script>
+    <script nonce="{{ csp_nonce() }}">
         (function () {
             function readPreference(key) {
                 try { return window.localStorage.getItem(key); } catch (_) { return null; }

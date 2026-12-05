@@ -53,14 +53,14 @@
     <div><div class="eyebrow">Monitoring Real-Time</div><h2>Work Order Dispatch</h2><p class="source-note">Assignment teknisi, progres aktual lapangan, dan Final Status BIMA/KPRO dalam satu kendali.</p></div>
     <div class="dispatch-actions">
       <form method="post" action="{{ url_for('work_orders_sync') }}"><button class="ghost-btn" type="submit">↻ Sinkronkan Order</button></form>
-      <button class="primary-btn" type="button" onclick="document.getElementById('dispatchFilter').scrollIntoView({behavior:'smooth'})">Filter Antrean</button>
+      <button class="primary-btn" type="button" data-scroll-to="dispatchFilter">Filter Antrean</button>
     </div>
   </header>
 
   <div class="dispatch-category-note"><span>Kelompok aktif: <strong>{{ dispatch_group or 'SEMUA' }}</strong> · Indibiz terverifikasi termasuk MO Indibiz. Satu order dihitung sekali.</span><button type="button" class="ghost-btn" data-dispatch-group="">Semua kelompok</button></div>
   <section class="dispatch-categories" aria-label="Kelompok pekerjaan">
     {% for card in dispatch_cards %}
-    <button type="button" class="dispatch-category {{ 'selected' if dispatch_group == card.category else '' }}" data-dispatch-group="{{ card.category }}" style="--category-color:{{ {'INDIHOME':'#48baff','INDIBIZ':'#b38aff','ORBIT':'#54d6b0','MO':'#ffb454','PDA':'#42ddd0'}.get(card.category,'#aab6c4') }}">
+    <button type="button" class="dispatch-category {{ 'selected' if dispatch_group == card.category else '' }}" data-dispatch-group="{{ card.category }}" data-category="{{ card.category }}">
       <h3>{{ card.category }}</h3><div class="numbers"><div><strong>{{ card.saldo }}</strong><small>Saldo aktif</small></div><div><strong>{{ card.unassigned }}</strong><small>Belum assign</small></div><div><strong>{{ card.kendala }}</strong><small>Kendala</small></div></div>
       <small>{{ 'Termasuk MO Indibiz' if card.category == 'INDIBIZ' else ('Non-Indibiz' if card.category == 'MO' else 'Sesuai filter antrean') }} · PS/Selesai hari ini: {{ card.ps }}</small>
     </button>{% endfor %}
@@ -106,11 +106,11 @@
           {% for key in ['saldo','unassigned','assigned','accepted','otw','on_site','in_progress','kendala','done_ahr','ps'] %}{% set value=branch_progress_total[key] %}<td><span class="{% if not value %}metric-zero{% elif key == 'kendala' %}metric-danger{% elif key in ['done_ahr','ps'] %}metric-done{% elif key == 'in_progress' %}metric-warn{% else %}metric-link{% endif %}">{{ value }}</span></td>{% endfor %}
         </tr>
         {% for section in sa_progress_sections %}{% set section_index=loop.index %}
-          <tr class="hierarchy-row"><td><button class="hierarchy-toggle" type="button" data-target="sa-sto-{{ section_index }}">⌄</button>▣ &nbsp; {{ section.service_area }}</td>
+          <tr class="hierarchy-row"><td><button class="hierarchy-toggle" type="button" aria-label="Buka atau tutup rincian" data-target="sa-sto-{{ section_index }}">⌄</button>▣ &nbsp; {{ section.service_area }}</td>
             {% for key in ['saldo','unassigned','assigned','accepted','otw','on_site','in_progress','kendala','done_ahr','ps'] %}{% set value=section.total[key] %}<td><span class="{% if not value %}metric-zero{% elif key == 'kendala' %}metric-danger{% elif key in ['done_ahr','ps'] %}metric-done{% elif key == 'in_progress' %}metric-warn{% else %}metric-link{% endif %}">{{ value }}</span></td>{% endfor %}
           </tr>
           {% for row in section.rows %}{% set sto_index=loop.index %}
-          <tr class="sto-row sa-sto-{{ section_index }}"><td><button class="hierarchy-toggle" type="button" data-target="sto-category-{{ section_index }}-{{ sto_index }}">›</button>{{ row.sto or 'BELUM TERDETEKSI' }}</td>
+          <tr class="sto-row sa-sto-{{ section_index }}"><td><button class="hierarchy-toggle" type="button" aria-label="Buka atau tutup rincian" data-target="sto-category-{{ section_index }}-{{ sto_index }}">›</button>{{ row.sto or 'BELUM TERDETEKSI' }}</td>
             {% for key in ['saldo','unassigned','assigned','accepted','otw','on_site','in_progress','kendala','done_ahr','ps'] %}{% set value=row[key] %}<td><span class="{% if not value %}metric-zero{% elif key == 'kendala' %}metric-danger{% elif key in ['done_ahr','ps'] %}metric-done{% elif key == 'in_progress' %}metric-warn{% else %}metric-link{% endif %}">{{ value }}</span></td>{% endfor %}
           </tr>
             {% for category in row.categories or [] %}
@@ -139,7 +139,7 @@
       <thead><tr><th>ORDER / PELANGGAN</th><th>FLAG</th><th>STO / AREA</th><th>DATE CREATE</th><th>MANJA</th><th>STATUS REAL</th><th>FINAL STATUS</th><th>UPDATE / DURASI</th><th>PRIORITAS</th><th>AKSI</th></tr></thead><tbody>
       {% for row in unassigned_rows %}<tr class="order-row" data-sa="{{ row.service_area }}" data-sto="{{ row.sto2 or '' }}" data-flag="{{ row.dispatch_category or '' }}" data-display-flag="{{ row.dispatch_category or 'PERLU VALIDASI' }}" data-manja="{{ row.manja_label }}" data-stale="{{ 'true' if row.dispatch_stale else 'false' }}" data-status="{{ row.monitoring_status or '' }}" data-final="{{ row.kpro_status or '-' }}">
         <td><span class="order-primary">▣ &nbsp; {{ row.order_code or row.sc_order or row.order_key }}{% if row.wonum %} · WONUM {{ row.wonum }}{% endif %}</span>{% if row.customer_name %}<span class="order-secondary">{{ row.customer_name }}</span>{% endif %}</td>
-        <td><span class="flag-badge" style="color:{{ {'INDIBIZ':'#c4a0ff','ORBIT':'#54d6b0','INDIHOME':'#67caff','MO':'#ffbc66','PDA':'#57e4dc'}.get(row.dispatch_category, '#b2bbc7') }}">{{ row.dispatch_category or 'PERLU VALIDASI' }}</span><span class="order-secondary">Jenis: {{ row.order_prefix or '-' }} · {{ row.product or '-' }} · {{ row.crm_type or '-' }}</span></td><td><span class="order-primary">{{ row.sto2 or '—' }}</span><span class="order-secondary">{{ row.area or 'BELUM TERMAPPING' }}</span></td>
+        <td><span class="flag-badge" data-category="{{ row.dispatch_category or '' }}">{{ row.dispatch_category or 'PERLU VALIDASI' }}</span><span class="order-secondary">Jenis: {{ row.order_prefix or '-' }} · {{ row.product or '-' }} · {{ row.crm_type or '-' }}</span></td><td><span class="order-primary">{{ row.sto2 or '—' }}</span><span class="order-secondary">{{ row.area or 'BELUM TERMAPPING' }}</span></td>
         <td>{{ row.order_date_display or "—" }}</td><td><span class="cell-stack"><span>{{ row.manja_display }}</span>{% if row.manja_label %}<span class="manja-tag">{{ row.manja_label }}</span>{% endif %}</span></td><td><span class="dispatch-status unassigned">UNASSIGNED</span></td><td><span class="dispatch-status final {{ row.final_status_class }}">{{ row.kpro_status or '-' }}</span></td><td><span class="cell-stack"><span>{{ row.update_display }}</span><span class="order-secondary">{{ row.duration_display }}</span></span></td><td><span class="priority-tag {{ (row.priority or 'NORMAL')|lower }}">{{ row.priority or 'NORMAL' }}</span></td>
         <td><div class="row-actions"><a class="icon-action action-more" href="{{ url_for('work_order_detail_page', work_order_id=row.id) }}">•••</a><button type="button" class="icon-action assign-trigger" title="Assign teknisi" data-id="{{ row.id }}" data-order="{{ row.order_code or row.sc_order or row.wonum or row.order_key }}" data-customer="{{ row.customer_name or '-' }}" data-location="{{ row.area or row.customer_address or '-' }}" data-sto="{{ row.sto2 or '-' }}" data-manja="{{ row.booking_date or row.tgl_manja or '-' }}" data-coordinates="{{ row.coordinates or '' }}" data-map-url="{{ row.maps_url or '' }}" data-main="" data-partner="" data-priority="{{ row.priority or 'NORMAL' }}">✎</button></div></td>
       </tr>{% else %}<tr><td colspan="10">Tidak ada WO belum assign pada filter aktif.</td></tr>{% endfor %}</tbody></table></div>
@@ -158,13 +158,13 @@
       <thead><tr><th>TEKNISI / ORDER</th><th>FLAG</th><th>STO / AREA</th><th>DATE CREATE</th><th>MANJA</th><th>STATUS REAL</th><th>FINAL STATUS</th><th>UPDATE / DURASI</th><th>PRIORITAS</th><th>AKSI</th></tr></thead>
       <tbody>
       {% for section in individual_sections %}{% set section_index=loop.index %}
-        <tr class="hierarchy-row individual-sa" data-sa="{{ section.service_area }}"><td><button class="hierarchy-toggle" type="button" data-target="individual-sa-{{ section_index }}">⌄</button>▥ &nbsp; {{ section.service_area }}</td><td colspan="9"></td></tr>
+        <tr class="hierarchy-row individual-sa" data-sa="{{ section.service_area }}"><td><button class="hierarchy-toggle" type="button" aria-label="Buka atau tutup rincian" data-target="individual-sa-{{ section_index }}">⌄</button>▥ &nbsp; {{ section.service_area }}</td><td colspan="9"></td></tr>
         {% for tech in section.technicians %}{% set tech_key='tech-' ~ section_index ~ '-' ~ loop.index %}{% set tech_open=loop.first %}
-          <tr class="technician-row individual-sa-{{ section_index }}" data-sa="{{ section.service_area }}"><td><button class="hierarchy-toggle" type="button" data-target="{{ tech_key }}">{% if tech_open %}⌄{% else %}›{% endif %}</button>♙ &nbsp; {{ tech.name }}{% if tech.nik %} · NIK {{ tech.nik }}{% endif %} · {{ tech.active_count }} WO aktif{% if tech.partner_names %}<span class="partner-copy"> · Pendamping: {{ tech.partner_names|join(', ') }}</span>{% endif %} · <span class="metric-done">{{ tech.ps }} PS</span></td><td colspan="8"></td><td><button class="icon-action action-more" type="button">•••</button></td></tr>
+          <tr class="technician-row individual-sa-{{ section_index }}" data-sa="{{ section.service_area }}"><td><button class="hierarchy-toggle" type="button" aria-label="Buka atau tutup rincian" data-target="{{ tech_key }}">{% if tech_open %}⌄{% else %}›{% endif %}</button>♙ &nbsp; {{ tech.name }}{% if tech.nik %} · NIK {{ tech.nik }}{% endif %} · {{ tech.active_count }} WO aktif{% if tech.partner_names %}<span class="partner-copy"> · Pendamping: {{ tech.partner_names|join(', ') }}</span>{% endif %} · <span class="metric-done">{{ tech.ps }} PS</span></td><td colspan="8"></td><td><button class="icon-action action-more" type="button">•••</button></td></tr>
           {% for row in tech.orders %}
 <tr class="order-row individual-sa-{{ section_index }} {{ tech_key }}" data-sa="{{ section.service_area }}" data-sto="{{ row.sto2 or '' }}" data-flag="{{ row.dispatch_category or '' }}" data-display-flag="{{ row.dispatch_category or 'PERLU VALIDASI' }}" data-manja="{{ row.manja_label }}" data-stale="{{ 'true' if row.dispatch_stale else 'false' }}" data-status="{{ row.monitoring_status or '' }}" data-final="{{ row.kpro_status or '-' }}" {% if not tech_open %}style="display:none"{% endif %}>
             <td><span class="order-primary">▣ &nbsp; {{ row.order_code or row.sc_order or row.order_key }}{% if row.wonum %} · WONUM {{ row.wonum }}{% endif %}</span>{% if row.customer_name %}<span class="order-secondary">{{ row.customer_name }}</span>{% endif %}{% if row.is_kendala %}<span class="order-kendala"><strong>Kendala:</strong> {{ row.kendala_note }}</span>{% endif %}</td>
-            <td><span class="flag-badge" style="color:{{ {'INDIBIZ':'#c4a0ff','ORBIT':'#54d6b0','INDIHOME':'#67caff','MO':'#ffbc66','PDA':'#57e4dc'}.get(row.dispatch_category, '#b2bbc7') }}">{{ row.dispatch_category or 'PERLU VALIDASI' }}</span><span class="order-secondary">Jenis: {{ row.order_prefix or '-' }} · {{ row.product or '-' }} · {{ row.crm_type or '-' }}</span></td>
+            <td><span class="flag-badge" data-category="{{ row.dispatch_category or '' }}">{{ row.dispatch_category or 'PERLU VALIDASI' }}</span><span class="order-secondary">Jenis: {{ row.order_prefix or '-' }} · {{ row.product or '-' }} · {{ row.crm_type or '-' }}</span></td>
             <td><span class="order-primary">{{ row.sto2 or '—' }}</span><span class="order-secondary">{{ row.area or 'BELUM TERMAPPING' }}</span></td>
             <td>{{ row.order_date_display or "—" }}</td><td><span class="cell-stack"><span>{{ row.manja_display }}</span>{% if row.manja_label %}<span class="manja-tag">{{ row.manja_label }}</span>{% endif %}</span></td>
             <td><span class="dispatch-status {% if row.is_ps_order %}ps{% elif row.is_kendala %}blocked{% else %}{{ row.assignment_status|lower }}{% endif %}">{% if row.is_ps_order %}PS{% elif row.is_kendala %}KENDALA{% else %}{{ row.assignment_status }}{% endif %}</span>{% if row.is_ps_order %}<span class="order-secondary">Assign: {{ row.technician_reconciliation.assigned_name }}<br>Aktual: {{ row.technician_reconciliation.actual_name }}<br><strong>{{ row.technician_reconciliation.status }}</strong>{% if row.technician_reconciliation.assignment_display_status == 'CLOSED_BY_OTHER' %} · CLOSED_BY_OTHER{% endif %}</span>{% endif %}</td><td><span class="dispatch-status final {{ row.final_status_class }}">{{ row.kpro_status or '-' }}</span></td>
@@ -201,7 +201,7 @@
     </form>
   </div>
 </dialog>
-<script>
+<script nonce="{{ csp_nonce() }}">
 document.querySelectorAll('[data-dispatch-group]').forEach(button => button.addEventListener('click', () => {
   const url = new URL(window.location.href);
   if (button.dataset.dispatchGroup) url.searchParams.set('dispatch_group', button.dataset.dispatchGroup);
@@ -302,22 +302,25 @@ document.querySelectorAll('[data-dispatch-group]').forEach(button => button.addE
   }
   document.querySelectorAll('.hierarchy-toggle[data-target]').forEach(button=>{
     button.dataset.open=button.textContent.trim()==='⌄'?'true':'false';
+    button.setAttribute('aria-expanded',button.dataset.open);
     button.addEventListener('click',()=>{
       if(button.closest('.individual-table')){
         button.dataset.open=button.dataset.open==='false'?'true':'false';
         button.textContent=button.dataset.open==='true'?'⌄':'›';
+        button.setAttribute('aria-expanded',button.dataset.open);
         applyMonitoringFilters();
       }else{
         const rows=[...document.querySelectorAll('.'+button.dataset.target)];
         const willOpen=rows.some(row=>row.style.display==='none');
         rows.forEach(row=>row.style.display=willOpen?'table-row':'none');
         button.textContent=willOpen?'⌄':'›';
+        button.setAttribute('aria-expanded',String(willOpen));
       }
     });
   });
   document.querySelectorAll('[data-monitor-filter]').forEach(control=>control.addEventListener('change',()=>{
     document.querySelectorAll('.individual-table .hierarchy-toggle').forEach(button=>{
-      button.dataset.open='true';button.textContent='⌄';
+      button.dataset.open='true';button.textContent='⌄';button.setAttribute('aria-expanded','true');
     });
     applyMonitoringFilters();
   }));

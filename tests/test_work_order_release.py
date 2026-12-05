@@ -94,13 +94,13 @@ class ReleaseTests(unittest.TestCase):
             if auth:
                 session["web_authenticated"] = True
                 session["web_username"] = web.WEB_LOGIN_USERNAME
-            session["release_assignment_csrf"] = "test-token"
+            session["csrf_token"] = "test-token"
         return client
 
     def test_csrf_and_anonymous_requests_cannot_release(self):
         with patch.object(web, "WEB_AUTH_ENABLED", False), patch.object(store, "release_work_order_assignment") as release:
-            self.assertEqual(self.client(False).post("/work-orders/1/release").status_code, 403)
-            self.assertEqual(self.client().post("/work-orders/1/release", data={"csrf_token": "wrong"}).status_code, 403)
+            self.assertEqual(self.client(False).post("/work-orders/1/release", data={"csrf_token": "test-token"}).status_code, 403)
+            self.assertEqual(self.client().post("/work-orders/1/release", data={"csrf_token": "wrong"}).status_code, 303)
             release.assert_not_called()
 
     def test_confirmation_required(self):
@@ -146,7 +146,7 @@ class ReleaseTests(unittest.TestCase):
             release.assert_called_once_with(1,assignment_id=2,reason='Rotasi',actor=web.WEB_LOGIN_USERNAME)
         with patch.object(web,'WEB_AUTH_ENABLED',False),patch.object(store,'release_work_order_assignment') as release:
             self.assertEqual(self.client().post('/api/bima-kpro-report/1/release',data={**payload,'confirm_release':'0'}).status_code,400)
-            self.assertEqual(self.client().post('/api/bima-kpro-report/1/release',data={**payload,'csrf_token':'wrong'}).status_code,403)
+            self.assertEqual(self.client().post('/api/bima-kpro-report/1/release',data={**payload,'csrf_token':'wrong'}).status_code,400)
             self.assertEqual(self.client(False).post('/api/bima-kpro-report/1/release',data=payload).status_code,403)
             release.assert_not_called()
 

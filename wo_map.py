@@ -10,6 +10,8 @@ import requests
 from flask import jsonify, render_template, request, session
 from psycopg import sql
 
+from web_security import CSRF_SESSION_KEY, csrf_token
+
 TZ = ZoneInfo('Asia/Jakarta')
 STOS = {'PLK', 'PYM', 'KRI', 'KSO', 'KKN', 'AMP', 'BNT', 'PPS', 'MTW', 'KKP', 'PRC', 'TML'}
 ROUTER = 'https://routing.openstreetmap.de/routed-car/route/v1/driving/'
@@ -183,7 +185,7 @@ def register(app, store, context_builder, date_parser, admin_username):
     def payload():
         if request.mimetype != 'application/json' or (request.content_length or 0) > 4096:
             raise ValueError('Permintaan tidak valid.')
-        token = session.get('wo_map_csrf')
+        token = session.get(CSRF_SESSION_KEY)
         if not token or not secrets.compare_digest(token, request.headers.get('X-CSRF-Token', '')):
             raise PermissionError('Sesi berubah. Muat ulang halaman peta.')
         data = request.get_json(silent=True)
@@ -194,9 +196,8 @@ def register(app, store, context_builder, date_parser, admin_username):
     @app.get('/peta-wo')
     def wo_map_page():
         authenticated()
-        session.setdefault('wo_map_csrf', secrets.token_urlsafe(32))
         return render_template('wo_map.html', **context_builder(date_parser(request.args.get('date'))),
-                               map_csrf=session['wo_map_csrf'], map_can_edit=session.get('web_username') == admin_username)
+                               map_csrf=csrf_token(), map_can_edit=session.get('web_username') == admin_username)
 
     @app.get('/api/wo-map')
     def wo_map_data():

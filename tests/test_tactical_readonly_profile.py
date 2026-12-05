@@ -63,9 +63,11 @@ class TacticalReadonlyProfileTests(unittest.TestCase):
             client = web_app.app.test_client()
             with client.session_transaction() as session:
                 session["web_authenticated"] = True
+                session["csrf_token"] = "test-token"
             response = client.post(
                 "/teknisi/id/7/edit",
                 data={
+                    "csrf_token": "test-token",
                     "full_name": "FORGED NAME",
                     "nik": "999",
                     "job_tactical": "FORGED CRAFT",

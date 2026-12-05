@@ -30,7 +30,7 @@
             <div class="eyebrow">Rekonsiliasi Database + Tactical</div>
             <h3>Snapshot Tactical {{ tactical_date.strftime('%d/%m/%Y') if tactical_date else 'belum tersedia' }}</h3>
         </div>
-        <button type="button" class="primary-btn" onclick="document.getElementById('newTechnician').toggleAttribute('hidden')">Tambah Teknisi</button>
+        <button type="button" class="primary-btn" data-toggle-hidden="newTechnician" aria-controls="newTechnician">Tambah Teknisi</button>
     </div>
     <nav class="master-visibility-tabs" aria-label="Tampilan data master">
         {% for value, label, count in [('active','Aktif',summary.master_active), ('review','Perlu diperiksa',summary.berbeda + summary.nik_kosong + summary.master_saja + summary.tactical_saja), ('archived','Arsip',summary.archived), ('all','Semua',summary.master + summary.tactical_saja)] %}
@@ -189,7 +189,7 @@
     </nav>
     <p class="subtle-meta">Detail lengkap tersedia melalui Edit. Kolom pembanding hanya dimuat jika dipilih.</p>
 </section>
-<script>
+<script nonce="{{ csp_nonce() }}">
 (() => {
     const table = document.getElementById("masterCompareTable");
     const picker = document.getElementById("masterColumnPicker");
