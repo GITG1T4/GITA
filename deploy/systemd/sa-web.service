@@ -8,9 +8,10 @@ Type=simple
 User=__APP_USER__
 Group=__APP_USER__
 WorkingDirectory=__APP_DIR__
+Environment=WEB_BIND=127.0.0.1:5000
 EnvironmentFile=__APP_DIR__/.env
 Environment=PYTHONUNBUFFERED=1
-ExecStart=__APP_DIR__/.venv/bin/gunicorn web_app:app --bind 127.0.0.1:5000 --workers 2 --timeout 120
+ExecStart=__APP_DIR__/.venv/bin/gunicorn web_app:app --bind ${WEB_BIND} --workers 2 --timeout 120
 Restart=always
 RestartSec=8
 TimeoutStopSec=30
