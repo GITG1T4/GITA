@@ -32,7 +32,11 @@ async def complete_login_automatically(
             try:
                 captcha = await asyncio.to_thread(read_captcha, result.captcha_path)
             except RuntimeError:
-                return result
+                refresh_captcha = getattr(session, 'refresh_captcha', None)
+                if refresh_captcha is None:
+                    return result
+                result = await asyncio.wait_for(refresh_captcha(), timeout=step_timeout_seconds)
+                continue
             if request:
                 cancel(request)
             request = begin(otp_nik, otp_app)

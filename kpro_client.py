@@ -113,6 +113,22 @@ class KproLoginSession:
             current_url=self.page.url,
         )
 
+    async def refresh_captcha(self) -> KproAuthResult:
+        if self.page is None:
+            return KproAuthResult("error", "Session KPRO belum dimulai.")
+
+        await self.page.goto(self.login_url, wait_until="domcontentloaded", timeout=self.timeout_ms)
+        await self._wait_after_navigation()
+        await self._fill_login_form()
+        await self._accept_terms_if_present()
+        captcha_path = await self.capture_captcha()
+        return KproAuthResult(
+            "captcha_required",
+            "Captcha KPRO baru sudah siap.",
+            captcha_path=captcha_path,
+            current_url=self.page.url,
+        )
+
     async def submit_captcha(self, captcha_text: str) -> KproAuthResult:
         if self.page is None:
             return KproAuthResult("error", "Session KPRO belum dimulai.")

@@ -45,6 +45,21 @@ class AutomaticLoginTests(unittest.IsolatedAsyncioTestCase):
         self.assertIs(result, started)
         session.submit_captcha.assert_not_awaited()
 
+    async def test_uncertain_captcha_is_refreshed_instead_of_submitted(self):
+        with tempfile.TemporaryDirectory() as directory:
+            fresh = SimpleNamespace(status='captcha_required', captcha_path=Path('fresh.png'))
+            session = SimpleNamespace(
+                refresh_captcha=AsyncMock(return_value=fresh),
+                submit_captcha=AsyncMock(return_value=SimpleNamespace(status='success')),
+            )
+            started = SimpleNamespace(status='captcha_required', captcha_path=Path('captcha.png'))
+            read_captcha = Mock(side_effect=[RuntimeError('ragu'), '96208'])
+            with patch('tactical_otp_inbox.directory', return_value=Path(directory)):
+                result = await complete_login_automatically(session, started, read_captcha, 'KPRO', '', captcha_attempts=3)
+            self.assertEqual(result.status, 'success')
+            session.refresh_captcha.assert_awaited_once()
+            session.submit_captcha.assert_awaited_once_with('96208')
+
     def test_kpro_otp_is_kept_apart_from_tactical(self):
         with tempfile.TemporaryDirectory() as directory, patch('tactical_otp_inbox.directory', return_value=Path(directory)):
             tactical = begin('12345678')
