@@ -1,4 +1,3 @@
-"""Transactional PostgreSQL adapter. No automatic DDL, deployment or data backfill."""
 from contextlib import contextmanager
 import json,hashlib
 from psycopg import sql
@@ -26,7 +25,6 @@ class Repository:
         self.execute(cur,'INSERT INTO {s}.mapping_review_events(case_id,actor,actor_role,event_type,detail) VALUES (%s,%s,%s,%s,%s::jsonb)',(case,actor.uid,actor.role,kind,json.dumps(data,default=str)))
 
     def create(self,actor,ident,data):
-        # Lock the technician before queue rows on every write to avoid lock inversions.
         with self.transaction() as cur:
             tech=self.tech(cur,ident);rules.authorize(actor,tech)
             request_id=rules.token(data.get('request_id'))
@@ -51,7 +49,6 @@ class Repository:
         action=data.get('decision');reason=str(data.get('reason') or '').strip();request_id=rules.token(data.get('request_id'))
         if action not in {'approve','reject'} or not 5<=len(reason)<=1000:raise ValueError('Keputusan dan keterangan wajib diisi.')
         with self.transaction() as cur:
-            # Unlocked ID lookup only; technician and case are re-read under locks below.
             rows=self.execute(cur,'SELECT technician_id FROM {s}.mapping_review_cases WHERE id=%s',(ident,))
             if not rows:raise ValueError('Usulan tidak ditemukan.')
             tech=self.tech(cur,rows[0]['technician_id'])
@@ -66,7 +63,6 @@ class Repository:
             if action=='approve':
                 if rules.revision(tech)!=case['master_revision']:raise rules.Conflict('Master berubah sejak usulan dibuat. Tolak usulan lama dan buat ulang setelah pemeriksaan.')
                 rules.proposal(dict(field=case['field_name'],value=case['proposed_value'],reason=case['reason'],evidence=case['evidence'],revision=case['master_revision'],request_id=case['request_id']),actor,tech)
-                # Column is chosen from a closed whitelist, never from interpolated user text.
                 query='UPDATE {s}.technicians SET sto=%s,updated_at=now() WHERE id=%s' if case['field_name']=='sto' else 'UPDATE {s}.technicians SET job_id_real=%s,updated_at=now() WHERE id=%s'
                 self.execute(cur,query,(case['proposed_value'],tech['id']))
             self.execute(cur,"UPDATE {s}.mapping_review_cases SET status=%s,decided_by=%s,decision_reason=%s,decision_request_id=%s,decided_at=now() WHERE id=%s",(status,actor.uid,reason,request_id,ident))
@@ -94,7 +90,6 @@ class Repository:
             return result
 
     def listing(self,actor,page=1):
-        # Reads need no write-enabled flag; all response fields are whitelisted.
         with self.store.get_connection() as conn,conn.cursor() as cur:
             rows=self.execute(cur,"""SELECT c.id,c.technician_id,t.full_name,t.service_area,t.sto,c.field_name,c.old_value,c.proposed_value,
                 c.master_revision,c.reason,c.evidence,c.pic,c.status,c.created_at,c.decided_at,c.decided_by,c.decision_reason

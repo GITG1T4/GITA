@@ -1,4 +1,3 @@
-"""Expire abandoned n8n jobs without retrying exports or affecting other workers."""
 from psycopg import sql
 
 

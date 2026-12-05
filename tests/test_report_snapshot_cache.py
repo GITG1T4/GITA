@@ -59,7 +59,7 @@ class SnapshotCacheTests(unittest.TestCase):
             exec(compiled, env)
             get = env['_build_bima_kpro_report_from_args']
             first = get()
-            env['_BIMA_KPRO_REPORT_CACHE'].clear()  # Another worker or restart.
+            env['_BIMA_KPRO_REPORT_CACHE'].clear()
             second = get()
             self.assertEqual(first, second)
             self.assertEqual(build.call_count, 1)
@@ -68,7 +68,7 @@ class SnapshotCacheTests(unittest.TestCase):
             get()
             self.assertEqual(build.call_count, 2)
             revision['latest_at'] = {'BIMA': now - timedelta(hours=3), 'KPRO': now}
-            get()  # Crossing freshness boundaries must rebuild quarantine/merge rules.
+            get()
             self.assertEqual(build.call_count, 3)
             import os
             web_path = Path(root) / 'web_app.py'

@@ -933,8 +933,6 @@ def navigate_to_workorder_via_portal(
         print(f"Masih berada di halaman auth/login: {page.url}")
         return False
 
-    # Kunci rute sesuai alur manual: OSS welcome -> klik B.I.M.A ->
-    # WFM welcome -> klik WORKORDER -> Workorder List.
     if not is_oss_welcome_page(page) and not is_wfm_welcome_page(page):
         goto_best_effort(page, oss_welcome_url, timeout_ms, "halaman OSS Incident welcome")
         if is_wfm_otp_page(page):

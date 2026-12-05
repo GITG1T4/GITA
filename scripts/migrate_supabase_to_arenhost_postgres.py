@@ -281,9 +281,6 @@ def copy_table(
     source_total = table_count(source, schema, table)
     copied = 0
     while copied < source_total:
-        # Supabase transaction pooler can leave a long-running shared-hosting
-        # connection stuck after a successful read. A short connection per page
-        # prevents one stale socket from freezing the entire migration.
         with source_connection() as page_source:
             with page_source.cursor() as source_cur:
                 source_cur.execute(select_page_query, (batch_size, copied))

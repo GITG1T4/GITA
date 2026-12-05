@@ -27,7 +27,6 @@ def is_login_url(url: str) -> bool:
 
 
 async def autofill_login(page) -> bool:
-    """Fill the verified Ukur Massal login form when local credentials exist."""
     username = os.getenv("FFG_USERNAME", "").strip()
     password = os.getenv("FFG_PASSWORD", "").strip()
     if not username or not password or not is_login_url(page.url):
@@ -47,7 +46,6 @@ async def autofill_login(page) -> bool:
 
 
 async def wait_for_authenticated_page(context, initial_page, timeout_seconds: int = 600):
-    """Wait until the login flow reaches a non-login page in this browser profile."""
     loop = asyncio.get_running_loop()
     deadline = loop.time() + timeout_seconds
     expected_host = urlparse(MASS_URL).hostname

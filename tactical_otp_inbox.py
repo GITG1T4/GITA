@@ -1,4 +1,3 @@
-"""One-use local handoff between the verified HCM relay and Tactical login."""
 import json
 import os
 import time

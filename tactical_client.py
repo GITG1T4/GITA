@@ -27,12 +27,6 @@ class TacticalCaptureResult:
 
 
 class TacticalLoginSession:
-    """Small Playwright wrapper for Tactical login + captcha + OTP.
-
-    Captcha and OTP are intentionally handled by the real user. The automation
-    only transports the prompts between Tactical and Telegram, then stores the
-    authenticated browser storage state for later bot-side data access.
-    """
 
     def __init__(
         self,
@@ -294,7 +288,6 @@ class TacticalLoginSession:
         return path
 
     async def _fill_login_form(self) -> None:
-        # Explicitly select SSO rather than depending on the site's default.
         selected = await self.page.evaluate("""() => {
             for (const select of document.querySelectorAll('select')) {
                 const option = [...select.options].find(o =>
@@ -370,7 +363,6 @@ class TacticalLoginSession:
     async def _fill_otp(self, value: str) -> None:
         if not re.fullmatch(r"\d{6}", value):
             raise ValueError("OTP Tactical harus tepat 6 digit.")
-        # Check split inputs before generic OTP selectors: each box accepts one digit.
         boxes = self.page.locator("input[maxlength='1']:visible")
         if await boxes.count() == 6:
             for index, digit in enumerate(value):
@@ -793,7 +785,6 @@ class TacticalSummaryClient:
             await self.close()
 
     async def fetch_technician_master(self) -> TacticalCaptureResult:
-        """Download the New Tactical > Manajemen Teknisi master workbook."""
         if not self.storage_state_path.exists():
             return TacticalCaptureResult(
                 "needs_login",
@@ -885,7 +876,6 @@ class TacticalSummaryClient:
             return False
 
     async def _open_palangka_technician_detail(self) -> bool:
-        """Open the PALANGKARAYA technician drill-down from the regional summary."""
         if self.page is None:
             return False
         if "summary3" not in (self.page.url or "").lower():
@@ -1338,7 +1328,6 @@ class TacticalSummaryClient:
             return []
 
     async def _download_technician_excel(self) -> Path | None:
-        """Download the DataTables Excel export when the technician page provides it."""
         if self.page is None:
             return None
         selectors = (

@@ -1,4 +1,3 @@
-"""Web ranking reader and individually authenticated Telegram evaluation UI."""
 import json
 from datetime import datetime
 from pathlib import Path
@@ -12,7 +11,7 @@ ROOT = Path(__file__).resolve().parent
 def identity(uid, api):
     if str(uid) == str(api.get_primary_owner_chat_id()):
         return str(uid), 'HSA'
-    if str(uid) == '178398311':  # Existing designated Decky Korlap identity.
+    if str(uid) == '178398311':
         return str(uid), 'KORLAP'
     matches = [r for r in scoring.store.get_technician_by_telegram_identity(str(uid),'')
                if r.get('active') and not r.get('archived_at')]
@@ -85,7 +84,6 @@ def register(app, api):
             month = request.args.get('month') or datetime.now(scoring.TZ).strftime('%Y-%m')
             data = scoring.dashboard(month)
             data.update(actor=who,role=role,review_role=review_identity()[1])
-            # Decimal/date serialization has one explicit conversion at the API boundary.
             response=app.response_class(json.dumps(data,default=str,ensure_ascii=False),mimetype='application/json')
             response.headers['Cache-Control']='no-store'
             return response
@@ -98,7 +96,6 @@ def register(app, api):
     @app.post('/api/ranking-teknisi/penilaian')
     def technician_evaluation_save():
         try:
-            # A shared web login alone never authorizes an evaluator identity.
             who, role=actor(write=True)
             if request.content_length and request.content_length > 16000:
                 raise ValueError('Data penilaian terlalu besar.')

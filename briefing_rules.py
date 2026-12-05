@@ -1,4 +1,3 @@
-"""Effective-dated briefing cutoffs. Existing historical scores keep their original deadlines."""
 from datetime import date,datetime,time
 from zoneinfo import ZoneInfo
 TZ=ZoneInfo('Asia/Jakarta')

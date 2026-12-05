@@ -1,4 +1,3 @@
-"""Keep three days of downloads and the latest export of each month."""
 import json
 import re
 import time

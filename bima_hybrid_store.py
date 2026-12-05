@@ -1,4 +1,3 @@
-"""Materialized BIMA read model. No auto-DDL; legacy raw imports remain immutable."""
 from collections import Counter
 from datetime import datetime,timedelta
 import json,time
@@ -103,7 +102,6 @@ class Repository:
                 else:
                     download_stats = Counter()
                     try:
-                        # Roll back all writes from an invalid export before applying inject.
                         with conn.transaction():
                             count=self.execute(cur,'SELECT count(*) AS n FROM {s}.integration_data_rows WHERE run_id=%s',(run['id'],))[0]['n']
                             if count!=run['rows_written']:raise RuntimeError('BASELINE_ROW_COUNT_MISMATCH')
@@ -162,7 +160,6 @@ def source_revision(store):
 
 
 def project_stable(store,result,force=False):
-    """Retry a moving KPRO snapshot immediately while retaining the worker lock."""
     for attempt in range(2):
         revision=source_revision(store);current=health(store)
         if not (force or attempt or revision!=current.get('projected_revision') or result['generation']!=result['projected_generation'] or current.get('projection_pending')):

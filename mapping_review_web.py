@@ -1,4 +1,3 @@
-"""Mapping review endpoints: signed personal identity for every write."""
 from flask import request,jsonify,render_template
 from psycopg.errors import UndefinedTable,UniqueViolation
 from kegiatan_app import validate_init_data,ActivityError
@@ -39,7 +38,6 @@ def register(app,api,store):
 
     @app.get('/mapping-review')
     def mapping_review_page():
-        # Normal web authentication remains in force; this page is read-only without signed identity.
         return render_template('mapping_review.html',miniapp=False)
 
     @app.get('/miniapp/mapping-review')

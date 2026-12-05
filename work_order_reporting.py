@@ -1,4 +1,3 @@
-"""Shared presentation rules for dispatch web and Telegram; no network side effects."""
 from html import escape
 
 CATEGORIES = ("INDIHOME", "INDIBIZ", "ORBIT", "MO", "PDA", "PERLU VALIDASI")
@@ -17,7 +16,6 @@ def unique_orders(rows):
 
 
 def summarize_dispatch(active, completed):
-    """Same population for category cards, STO totals and technician PS totals."""
     completed = unique_orders(completed)
     completed_ids = {str(r.get("canonical_order_id") or r.get("order_key") or r.get("id")) for r in completed}
     active = [r for r in unique_orders(active) if str(r.get("canonical_order_id") or r.get("order_key") or r.get("id")) not in completed_ids]
@@ -60,7 +58,6 @@ def summarize_dispatch(active, completed):
 def classify_order(row):
     product = str(row.get("product") or "").strip().upper()
     prefix = str(row.get("order_prefix") or "").strip().upper()
-    # Only explicit source product labels qualify; prefix SC alone is not proof.
     if product in {"INDIBIZ", "ORBIT"}:
         return product
     if prefix in {"MO", "PDA"}:
@@ -71,11 +68,6 @@ def classify_order(row):
 
 
 def build_dispatch_report(rows, *, report_time, events_by_order=None):
-    """Render a supplied complete snapshot. Caller owns scope and pagination.
-
-    Events must contain recorded `at` and `status` labels in display order.
-    No synthetic transitions or elapsed times are inferred from final status.
-    """
     events_by_order = events_by_order or {}
     groups = {}
     seen = set()

@@ -1,4 +1,3 @@
-"""Private immutable report generations. HTTP readers never build source reports."""
 from __future__ import annotations
 import hashlib,json,os,subprocess,sys,time,tempfile,gzip
 from pathlib import Path
@@ -17,7 +16,6 @@ class SnapshotStore:
         return hashlib.sha256(json.dumps(value,default=str,sort_keys=True).encode()).hexdigest()
 
     def write(self,path,value):
-        # Several request threads may create the same view simultaneously.
         descriptor,name=tempfile.mkstemp(prefix=path.stem+'.',suffix='.tmp',dir=path.parent)
         os.close(descriptor)
         temp=Path(name)
@@ -55,10 +53,8 @@ class SnapshotStore:
             self.write(self.root/(key+'.active'),{k:previous[k] for k in ('token','revision','published_at')})
             return previous
         self.cleanup()
-        # A full cache must not consume unbounded hosting space or evict live readers.
         item={'complete':True,'view_key':key,'token':token,'revision':revision,
               'published_at':time.time(),'payload':payload}
-        # Readers either see the old complete pointer or the new complete pointer.
         self.write(self.root/(token+'.snapshot'),item)
         if sum(p.stat().st_size for p in self.root.glob('*.snapshot'))>int(os.getenv('REPORT_SNAPSHOT_MAX_BYTES','268435456')):
             (self.root/(token+'.snapshot')).unlink(missing_ok=True)
@@ -69,7 +65,6 @@ class SnapshotStore:
     def request(self,view,query):
         path=self.root/(self.digest(view)+'.request')
         try:
-            # Nonblocking: one request creates the manifest, the others just read.
             with _locked(path.with_suffix('.request.lock'),blocking=False):
                 if not path.exists():self.write(path,{'view':view,'query':query})
                 elif time.time()-path.stat().st_mtime>60:path.touch()
@@ -83,7 +78,6 @@ class SnapshotStore:
         now=now or time.time()
         active={x.get('token') for p in self.root.glob('*.active') if (x:=self.read(p))}
         for p in self.root.glob('*.snapshot'):
-            # Pin support: retain previous generations for at least 30 minutes.
             if p.stem not in active and now-p.stat().st_mtime>1800:p.unlink(missing_ok=True)
         indexes=sorted(self.root.glob('*.active'),key=lambda p:p.stat().st_mtime,reverse=True)
         for p in indexes[16:]:
@@ -116,12 +110,10 @@ def request_view(web):
     return [key,scope,ReportSnapshotCache('').code_version(Path(web.__file__).resolve().parent)]
 
 def queue_worker():
-    """One spawned worker including startup/import time, across web processes."""
     root=directory();root.mkdir(parents=True,exist_ok=True,mode=0o700)
     claim=root/'worker.lock'
     try:
         with _locked(claim,blocking=False):
-            # Launch via a short-lived lease; worker takes the OS lock immediately.
             lease=root/'launch.lease'
             try:
                 if time.time()-lease.stat().st_mtime<30:return False
@@ -147,7 +139,6 @@ def revision_stamp(web):
 
 
 def observed_revision(web,ttl=10):
-    """Share the expensive raw-source version check across viewers, never builders."""
     cache=SnapshotStore(directory());path=cache.root/'source-observation.meta'
     def valid():
         value=cache.read(path)
@@ -171,7 +162,6 @@ def observed_revision(web,ttl=10):
 
 
 def active_requests(cache, now=None):
-    """Only refresh views recently requested by a reader; old archives are on demand."""
     now = time.time() if now is None else now
     return sorted((p for p in cache.root.glob('*.request')
                    if now-p.stat().st_mtime <= 15*60),
@@ -224,7 +214,6 @@ def run_worker():
                         error_type=type(exc).__name__,reason=reason,finished_at=time.time(),
                         duration_seconds=round(time.monotonic()-started,3)))
                     web.app.logger.warning('REPORT_SNAPSHOT_FAILED type=%s reason=%s',type(exc).__name__,reason)
-                    # A moving source affects every view: do not repeat expensive checks/builds.
                     if transient:break
             cache.cleanup()
     except (BlockingIOError,OSError):return
@@ -233,6 +222,5 @@ if __name__=='__main__':
     try:
         run_worker()
     except Exception as exc:
-        # Startup failures must be observable without recording credentials or SQL.
         cache=SnapshotStore(directory())
         cache.write(cache.root/'worker.error',{'state':'ERROR','error_type':type(exc).__name__,'finished_at':time.time()})

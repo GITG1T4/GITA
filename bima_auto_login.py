@@ -1,4 +1,3 @@
-"""Bounded BIMA session recovery; TOTP material stays outside the app tree."""
 import asyncio
 import json
 import os
@@ -15,7 +14,6 @@ def enabled():
     return configured in {"1", "true", "yes", "on"} and secret_path().is_file()
 
 def attempt_path(path):
-    # Keep the existing account-1 cooldown; isolate additional profiles.
     return path.with_name('bima_totp_attempt.json' if path.name == 'bima_totp.json' else path.stem + '_attempt.json')
 
 
@@ -39,7 +37,6 @@ async def recover(config):
         username=config['WFM_USERNAME'], password=config['WFM_PASSWORD'], user_data_dir=config['WFM_USER_DATA_DIR'],
         screenshot_dir=config['WFM_LOGIN_SCREENSHOT_DIR'], browser_name=config['WFM_BROWSER'],
         headless=True, timeout_ms=config['WFM_PAGE_TIMEOUT_SECONDS'] * 1000)
-    # Never capture a page that could contain an entered OTP.
     async def no_capture(label):
         return None
     session.capture_page = no_capture
@@ -79,5 +76,4 @@ async def run_with_recovery(operation, config):
             except Exception:
                 pass
         raise RuntimeError('Pemulihan otomatis BIMA gagal; periksa /bimalogin.') from None
-    # Preserve the actual export failure after a successful session recovery.
     return await operation()

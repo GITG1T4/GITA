@@ -1,4 +1,3 @@
-"""Deliver activity evidence through the existing durable notification outbox."""
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent

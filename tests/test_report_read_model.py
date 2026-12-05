@@ -82,7 +82,6 @@ class SnapshotTests(unittest.TestCase):
         self.cache.request(other,'date=2026-11-04')
         self.assertEqual(len(active_requests(self.cache)),1)
         self.assertNotEqual(active_requests(self.cache)[0],old)
-        # Opening the old archive explicitly makes it eligible again.
         self.cache.request(self.view,'date=2026-11-03')
         self.assertIn(old,active_requests(self.cache))
         self.assertEqual(len(active_requests(self.cache)),2)

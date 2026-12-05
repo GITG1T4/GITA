@@ -760,8 +760,6 @@ function buildKproExtraLookup_(ss) {
 
     const tanggalPs = getCellByColumnLetter_(row, 'AH') || getCell_(row, headerMap, 'STATUSDATE');
 
-    // Sesuai request: Product Name dari kolom AK KPRO.
-    // Jika hasilnya tidak sesuai, ganti 'AK' menjadi 'AQ'.
     const productName = getCellByColumnLetter_(row, 'AK') || getCell_(row, headerMap, 'PRODUCT') || getCell_(row, headerMap, 'PACKAGE_NAME');
 
     const data = {
@@ -1088,7 +1086,6 @@ function writeRowsInChunks_(sheet, startRow, startCol, rows, colCount, chunkSize
   }
 }
 
-/* ===== GABUNG BIMA KPRO REVISION 2026-06-21 ===== */
 
 const GABUNG_BIMA_KPRO_CONFIG = {
   bimaSheetName: 'DOWNLOAD BIMA',

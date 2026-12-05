@@ -1,4 +1,3 @@
-"""Edit delivered WO messages when source facts change; never alter assignments."""
 import asyncio
 import hashlib
 import json
@@ -30,7 +29,6 @@ def track_assignment_message(assignment, chat_id, message_id):
 def candidates():
     schema=sql.Identifier(store._schema_name())
     with store.get_connection() as conn:
-        # Existing notification messages have durable Telegram IDs. Register once, never resend.
         conn.execute(sql.SQL('''INSERT INTO {t} (chat_id,message_id,work_order_id,notification_id)
             SELECT d.chat_id,d.telegram_message_id,n.work_order_id,n.id
             FROM {s}.work_order_notification_deliveries d

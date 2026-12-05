@@ -1,4 +1,3 @@
-"""Private, shared report cache; source revisions control invalidation."""
 from __future__ import annotations
 
 import hashlib
@@ -29,7 +28,6 @@ def _decode(value):
 
 @contextmanager
 def _locked(path, *, blocking=True):
-    # OS locks are released even when a worker exits during a build.
     with path.open("a+b") as handle:
         if os.name == "nt":
             import msvcrt
@@ -57,7 +55,6 @@ class ReportSnapshotCache:
         self.directory = Path(directory)
 
     def code_version(self, root):
-        # Any reporting-code deployment invalidates old results, not just data imports.
         return tuple((name, (Path(root) / name).stat().st_mtime_ns)
                      for name in ('web_app.py', 'bima_kpro_analysis.py', 'report_snapshot_cache.py', 'report_read_model.py', 'saldo_report_layout.py')
                      if (Path(root) / name).exists())
@@ -77,13 +74,11 @@ class ReportSnapshotCache:
         cached = read_cached()
         if cached is not None:
             return cached, True
-        # One shared lock prevents multiple web workers rebuilding the same data.
         with _locked(self.directory / "build.lock"):
             cached = read_cached()
             if cached is not None:
                 return cached, True
             payload = build()
-            # Never persist partial reports when a source could not be read.
             if payload[1]:
                 return payload, False
             temporary = path.with_suffix(f".{os.getpid()}.tmp")
@@ -106,7 +101,6 @@ class ReportSnapshotCache:
                 views_tmp.write_text(json.dumps(views), encoding='utf-8')
                 os.chmod(views_tmp, 0o600)
                 os.replace(views_tmp, views_path)
-            # Bound disk use across filters and revisions, including old snapshots.
             entries = sorted(self.directory.glob("*.json"), key=lambda p: p.stat().st_mtime, reverse=True)
             for old in entries[8:]:
                 old.unlink(missing_ok=True)
@@ -114,7 +108,6 @@ class ReportSnapshotCache:
 
 
 def queue_report_prewarm():
-    """Prepare recent views after a BIMA/KPRO cycle without blocking the bot."""
     from report_read_model import queue_worker
     queue_worker()
 
@@ -136,7 +129,6 @@ def _prewarm():
                 views = [[today, ['NEW SALES'], ['INDIHOME'], ['ALL'], ['ALL'], 0.85]]
             queries = set()
             for view in views:
-                # Prepare today's active views; historical filters are calculated on demand.
                 pairs = [('date', today), ('target_rate', str(float(view[5]) * 100))]
                 for name, values in zip(('transaction', 'product', 'crm_order_type', 'order_category'), view[1:5]):
                     pairs.extend((name, value) for value in values)

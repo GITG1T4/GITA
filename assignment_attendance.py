@@ -1,4 +1,3 @@
-"""Read-only daily activity/Lensa indicators for assignment pickers (Jakarta time)."""
 from __future__ import annotations
 from collections import defaultdict
 from datetime import date,datetime,time
@@ -41,7 +40,6 @@ def activity_indicator(check,proof,ready,target):
         return indicator('unverified','Perlu verifikasi')
     if present or explicit=='PRESENT':return indicator('present','Hadir')
     if absent or explicit=='ABSENT' or proof.get('absence_reason'):return indicator('absent','Tidak hadir')
-    # A valid evidence photo alone is not proof of a recorded attendance choice.
     if not ready:return indicator('unverified','Belum terverifikasi')
     if target.weekday()==6:return indicator('not_scheduled','Tidak dijadwalkan')
     return indicator('not_recorded','Belum tercatat')
@@ -85,7 +83,6 @@ def read_activities(store,target):
         return [dict(zip([d.name for d in cur.description],row)) for row in cur.fetchall()]
 
 def read_lensa(store,target):
-    # Use the same daily/monthly Tactical projection as the schedule page.
     from attendance_control import merge_tactical
     tactical = merge_tactical(store.fetch_tactical_status_for_date(target),
                               store.fetch_tactical_monthly_presence(target.replace(day=1)))
@@ -122,7 +119,6 @@ def collect(store,now=None,activity_reader=None):
 def register(app,store,clock=None,activity_reader=None):
     @app.get('/api/dispatch/technician-attendance')
     def assignment_attendance_status():
-        # The application's existing before_request authentication applies to this endpoint.
         try:payload=collect(store,now=clock() if clock else None,activity_reader=activity_reader);status=200
         except Exception:
             logging.getLogger(__name__).warning('Assignment attendance snapshot unavailable')

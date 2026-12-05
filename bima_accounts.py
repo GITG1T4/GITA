@@ -1,4 +1,3 @@
-"""Explicit BIMA profile selection; never rotate accounts on export rejection."""
 import hashlib
 import json
 import os
@@ -53,8 +52,6 @@ def initialize(config):
             ['WFM_USERNAME', 'WFM_PASSWORD', 'WFM_USER_DATA_DIR', 'WFM_LOGIN_SCREENSHOT_DIR']}
     base['WFM_STORAGE_STATE'] = os.getenv('WFM_STORAGE_STATE') or str(Path(base['WFM_USER_DATA_DIR']) / 'storage_state.json')
     base['BIMA_TOTP_CONFIG_FILE'] = os.getenv('BIMA_TOTP_CONFIG_FILE') or str(Path.home() / '.config/sa1/bima_totp.json')
-    # apply() mutates the active process environment. A later import of bot must
-    # reconstruct account 1 from the immutable .env file, never from account 2.
     source = ROOT / '.env'
     if source.is_file():
         from dotenv import dotenv_values
@@ -80,7 +77,6 @@ def initialize(config):
 
 
 def quota_path(username=None):
-    # Separate by credential identity, not slot, so moving slots never resets a limit.
     identity = (os.getenv('WFM_USERNAME', '') if username is None else username).strip().casefold()
     key = hashlib.sha256(identity.encode()).hexdigest()[:24]
     return ROOT / 'run' / ('bima_export_quota_' + key + '.json')
@@ -112,7 +108,6 @@ def record_export_success(username=None):
 
 
 def export_has_data_rows(path, username=None):
-    """Read only the first two worksheet rows, not the entire large XML tree."""
     import zipfile
     from xml.etree import ElementTree
     validate_export(path, username)
@@ -154,7 +149,6 @@ async def account_command(update, context, config):
         return
     args = context.args or []
     if args:
-        # No await between busy checks and configuration switch.
         locks = [config.get(k) for k in ['BROWSER_AUTOMATION_LOCK', 'WFM_SYNC_LOCK', 'SESSION_WATCHDOG_LOCK']]
         if config.get('BIMA_LOGIN_SESSIONS') or any(lock and lock.locked() for lock in locks):
             await update.effective_message.reply_text('BIMA/browser sedang dipakai. Selesaikan proses atau /bimaclose sebelum memilih akun.')

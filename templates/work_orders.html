@@ -213,8 +213,6 @@ document.querySelectorAll('[data-dispatch-group]').forEach(button => button.addE
   function restoreDispatchFiltersFromUrl(){
     if(!dispatchFilterForm)return;
     const params=new URLSearchParams(window.location.search);
-    // Browser dapat memulihkan nilai select dari halaman sebelumnya walaupun
-    // URL sudah bersih. URL menjadi satu-satunya sumber filter yang berlaku.
     dispatchFilterForm.querySelectorAll('[name]').forEach(control=>{
       const name=control.name;
       if(!name)return;
@@ -237,7 +235,6 @@ document.querySelectorAll('[data-dispatch-group]').forEach(button => button.addE
     const label=tech=>`${tech.full_name||'-'}${tech.nik?` · ${tech.nik}`:''}${tech.sto?` · STO ${tech.sto}`:''}`;
     const choose=tech=>{hidden.value=tech?String(tech.id):'';input.value=tech?label(tech):'';results.hidden=true;window.SAAssignAttendance?.selection(hidden);};
     const render=()=>{const term=normalized(input.value); const matches=technicianData.filter(tech=>{const text=normalized(`${tech.full_name||''}${tech.nik||''}`);return !term||text.includes(term)||isCloseMatch(term,text);}).slice(0,12); results.replaceChildren(); if(allowSolo&&!term){const solo=document.createElement('button');solo.type='button';solo.className='tech-result';solo.textContent='Solo';solo.onclick=()=>choose(null);results.append(solo);} matches.forEach(tech=>{const button=document.createElement('button');button.type='button';button.className='tech-result';button.dataset.technicianId=String(tech.id);button.textContent=tech.full_name||'-';const meta=document.createElement('small');meta.textContent=`NIK ${tech.nik||'-'}${tech.sto?` · STO ${tech.sto}`:''}`;button.append(meta);button.onclick=()=>choose(tech);results.append(button);});results.hidden=!matches.length&&!(allowSolo&&!term);};
-    // Keep focus while pressing an option, so the list survives until click.
     results.addEventListener('pointerdown',event=>event.preventDefault());
     const picker=input.closest('.tech-picker');
     picker.addEventListener('focusout',event=>{if(!picker.contains(event.relatedTarget))results.hidden=true;});

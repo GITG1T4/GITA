@@ -73,16 +73,10 @@ WORKER_LOCK_HANDLE: Any = None
 
 
 class KproSessionExpiredError(RuntimeError):
-    """KPRO requires an interactive login and must not be retried automatically."""
+    pass
 
 
 def resolved_kpro_filters(payload: dict[str, Any]) -> dict[str, str]:
-    """Return the filter profile used by the VPN worker.
-
-    Production queues may contain stale filters from an older ArenHost
-    deployment. By default the local VPN worker owns the canonical KPRO
-    profile so queued payloads cannot silently switch back to CREATE/INDIHOME.
-    """
     force_defaults = os.getenv("KPRO_WORKER_FORCE_DEFAULT_FILTERS", "true").strip().lower() in {
         "1",
         "true",
@@ -212,7 +206,6 @@ def heartbeat_job(job_id: int) -> bool:
 
 
 async def keep_job_alive(job_id: int) -> None:
-    """Keep long browser, XLS parsing and database stages from becoming stale."""
     while True:
         await asyncio.sleep(HEARTBEAT_SECONDS)
         try:

@@ -1,4 +1,3 @@
-"""Bounded Tactical recovery using a verified HCM relay and conservative OCR."""
 import asyncio
 import re
 import time
@@ -73,7 +72,6 @@ async def recover(session, day):
         pass
     request = None
     try:
-        # A failed preparation also stops recovery for this day; no browser loop.
         write(guard, {'day': str(day), 'phase': 'preparing'})
         result = await session.start()
         if result.status == 'success':

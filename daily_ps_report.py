@@ -1,4 +1,3 @@
-"""Daily PS target, live roster and BEST screenshot reports."""
 import asyncio
 import html
 from datetime import datetime
@@ -76,7 +75,6 @@ def capture_table(document):
         return image
 
 def capture_web_report(day, timestamp):
-    """Capture the actual performance dashboard table with the live roster switch."""
     import web_app
     from pathlib import Path
     import base64, mimetypes

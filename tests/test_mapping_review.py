@@ -6,7 +6,6 @@ import mapping_review as rules
 from mapping_review_store import Repository
 
 class SQLiteRepository(Repository):
-    """Exercise transactions in a real local DB; PostgreSQL row locks still require staging."""
     def __init__(self,path):self.path=path;self.fail_event=False
     @contextmanager
     def transaction(self):

@@ -1,4 +1,3 @@
-"""Deterministic UI contracts. No IO, inferred mapping, or compliance penalties."""
 from math import ceil
 
 
@@ -25,7 +24,6 @@ def activity_state(target, scheduled, actual, evidence, checkin):
         return False, 'Tidak wajib kegiatan'
     if scheduled != 'M':
         return None, 'Jadwal belum terverifikasi'
-    # Do not silently exempt a planned M when Tactical conflicts: require review.
     if str(actual).upper() in {'LIBUR','IZIN','SAKIT','CUTI'}:
         return None, 'Perbedaan roster/status: perlu verifikasi'
     validation = str(evidence.get('validation_status') or 'NOT_SUBMITTED').upper()

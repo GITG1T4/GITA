@@ -7,7 +7,7 @@ assert.deepEqual(rank(source,{sa:'PLK'}).map(r=>[r.id,r.rank]),[[2,1],[4,2],[1,3
 assert.deepEqual(rank(source,{sa:'PLK',sto:'KSO'}).map(r=>[r.id,r.rank]),[[1,1],[5,2]]);
 assert.deepEqual(rank(source,{search:'n4'}).map(r=>r.rank),[1]);
 assert.deepEqual(rank(source,{sa:'missing'}),[]);
-assert.equal(source[0].rank,99); // Filtering never overwrites the full dataset.
+assert.equal(source[0].rank,99);
 const ties=[row(1,'A','X',80,false,60,100),row(2,'A','X',80,true,60,100),row(3,'A','X',80,false,55,100)];
 assert.deepEqual(rank(ties).map(r=>r.rank),[1,1,3]);
 assert.deepEqual(rank([row(1,'A','X',80,false,60,null),row(2,'A','X',80,true,60,0)]).map(r=>r.id),[2,1]);

@@ -1,27 +1,3 @@
-/*
-Patch Apps Script untuk error:
-- Service Spreadsheets failed while accessing document
-- Unexpected token '}' setelah replace function tidak utuh
-
-Cara pakai:
-1. Buka Apps Script.
-2. Cari: function buildMasterWoAnalysis_() {
-3. Hapus mulai dari function buildMasterWoAnalysis_() sampai tepat sebelum:
-   function processBimaRows_(...)
-4. Paste blok function buildMasterWoAnalysis_() dari file ini.
-5. Cari dan hapus helper lama:
-   function ensureSheetSize_(...)
-   function writeRowsInChunks_(...)
-6. Paste helper dari bagian bawah file ini.
-7. Save, lalu run runBuildMasterWoAnalysis atau trigger existing.
-
-Catatan:
-- Patch ini sengaja tidak mengubah processBimaRows_, processKproRows_,
-  finalizeMasterRow_, buildHeaderMap_, dan formatMasterSheet_.
-- Tujuannya mengurangi beban Spreadsheet API: baca hanya used range, clear
-  hanya area berisi data, tulis batch kecil + retry, dan pakai lock supaya
-  tidak ada proses paralel menabrak sheet yang sama.
-*/
 
 function buildMasterWoAnalysis_() {
   const lock = LockService.getScriptLock();

@@ -1,4 +1,3 @@
-"""Role-scoped Telegram reassignment; old assignment history is retained."""
 import asyncio
 import time
 from html import escape
@@ -82,8 +81,6 @@ def create_handler(api):
         if not allowed(api,update):
             await update.callback_query.answer('Hanya owner, Fachry, dan Decky.',show_alert=True);return ConversationHandler.END
         assignment=await asyncio.to_thread(store.get_work_order_assignment,int(update.callback_query.data.rsplit(':',1)[1]))
-        # Group messages can outlive a reassignment from Telegram or the web.
-        # Resolve only the latest active team of the very same work order.
         if assignment and not assignment.get('active') and assignment.get('work_order_id'):
             order=await asyncio.to_thread(store.get_work_order_detail,int(assignment['work_order_id']))
             latest_id=order.get('latest_assignment_id') if isinstance(order,dict) else None

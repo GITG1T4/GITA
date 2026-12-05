@@ -1,4 +1,3 @@
-"""Presentation data for compact dispatch, without changing assignment ownership."""
 def enrich_sections(sections, technicians, schedules, day, service_areas=(), stos=(), include_idle=True):
     def nik(value):
         return str(value or '').strip()
@@ -50,7 +49,6 @@ def enrich_sections(sections, technicians, schedules, day, service_areas=(), sto
 
 
 def scheduled_kpis(technicians, schedules, day, active_rows, ps_rows, service_areas=(), stos=()):
-    """Roster-scoped actual workload, including partner WO; PS belongs to actual NIK."""
     latest = {}
     for row in schedules:
         if str(row.get('schedule_date'))[:10] != day.isoformat():

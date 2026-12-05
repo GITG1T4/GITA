@@ -1,4 +1,3 @@
-/* Local control-center audit: compact operational layout, no framework rewrite. */
 .pagination-bar{display:flex;gap:12px;align-items:center;justify-content:flex-end;flex-wrap:wrap;margin:14px 0}
 .pagination-bar a:focus-visible,button:focus-visible,input:focus-visible,select:focus-visible,summary:focus-visible{outline:2px solid #67e8f9;outline-offset:3px}
 .topbar{padding-block:12px;gap:12px}.topbar h2{font-size:22px}.live-clock-card{padding:10px 14px;min-width:190px}.live-clock-time{font-size:22px}.live-clock-date{font-size:12px}

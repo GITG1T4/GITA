@@ -1,4 +1,3 @@
-"""Immutable group counseling sessions with individual participant histories."""
 from datetime import date,datetime
 from uuid import UUID
 from zoneinfo import ZoneInfo
@@ -59,7 +58,6 @@ def save(body,actor,role):
  if role not in {'HSA','KORLAP'}:raise PermissionError('Konseling hanya dapat dicatat HSA/Korlap.')
  if not store.is_write_enabled():raise ValueError('Penyimpanan belum aktif.')
  data=validated(body);digest=hashlib.sha256(json.dumps(data,default=str,sort_keys=True).encode()).hexdigest();s=sql.Identifier(store._schema_name())
- # Facts are calculated by the server, never accepted as allegations from the client.
  from technician_evaluation import dashboard
  current=dashboard(data['period'].strftime('%Y-%m'));techs={row['id']:row for row in current['rows']}
  if any(p['id'] not in techs for p in data['participants']):raise ValueError('Ada peserta yang bukan teknisi provisioning aktif.')

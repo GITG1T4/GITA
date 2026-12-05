@@ -1,4 +1,3 @@
-"""Instant low-WO transitions and hourly recaps for the current MASUK roster."""
 import asyncio
 import json
 import logging
@@ -83,7 +82,6 @@ def pages(rows,now,hourly):
 
 def read_state():
     if not STATE_PATH.exists():return {}
-    # Invalid state must fail visibly, never generate a fresh mass alert.
     return json.loads(STATE_PATH.read_text(encoding='utf-8'))
 
 

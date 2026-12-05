@@ -1,4 +1,3 @@
-"""Bounded aggregate-only RE trend queries; never returns customer/order details."""
 from collections import OrderedDict
 from datetime import date, datetime, timedelta
 from threading import Lock
@@ -34,7 +33,6 @@ def fetch_distribution(store, first, last):
         if cached and monotonic()-cached[0] < 90:
             return cached[1]
         schema = sql.Identifier(store._schema_name())
-        # Half-open timestamp bounds preserve the existing timestamp indexes.
         query = sql.SQL('''WITH events AS (
           SELECT re_at::date AS day, service_area, sto, order_prefix, product,
             count(*) FILTER(WHERE extract(hour FROM re_at)<10)::int AS morning,
@@ -113,7 +111,6 @@ def detail_conditions(first, last, metric, area='', sto='', flag='', search=''):
             ELSE 'PERLU VALIDASI' END)=%s"""));params.append(flag)
     if search.strip():
         clauses.append(sql.SQL('(canonical_order_id ILIKE %s OR work_order_no ILIKE %s)'))
-        # Treat typed %/_ as literal characters, not wildcards.
         term=search.strip()[:100].replace('\\','\\\\').replace('%','\\%').replace('_','\\_')
         params.extend(['%'+term+'%']*2)
     return sql.SQL(' AND ').join(clauses),params,column

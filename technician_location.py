@@ -1,4 +1,3 @@
-"""Voluntary Telegram Live Location: one latest fix, never device polling."""
 import asyncio
 import logging
 import math
@@ -8,7 +7,7 @@ from psycopg import sql
 
 PROMPT = '📋 Anda menerima WO baru\n📍 Bagikan lokasi live'
 HELP = 'Ketuk 📎 → Lokasi → Bagikan Lokasi Live, lalu pilih durasi. Untuk berhenti, hentikan berbagi lokasi di Telegram.'
-MAX_AGE = 180  # An old fix must never be presented as a current live position.
+MAX_AGE = 180
 logger = logging.getLogger(__name__)
 
 
@@ -54,7 +53,6 @@ def reserve_prompt(store, assignment_id, chat_id):
         return False
     s=sql.Identifier(store._schema_name())
     with store._connect() as conn,conn.cursor() as cur:
-        # Do not repeat the request while this recipient already shares a fresh fix.
         cur.execute(sql.SQL('''SELECT 1 FROM {s}.technician_live_locations
            WHERE telegram_user_id=%s AND expires_at>now()
              AND observed_at>now()-interval '3 minutes' LIMIT 1''').format(s=s),(str(chat_id),))
@@ -67,7 +65,6 @@ def reserve_prompt(store, assignment_id, chat_id):
 
 
 async def send_prompt(bot, store, assignment, chat_id):
-    """Notification failure must not turn successful WO delivery into a failure."""
     reserved=False
     try:
         reserved=await asyncio.to_thread(reserve_prompt,store,int(assignment['id']),str(chat_id))
@@ -102,8 +99,6 @@ def timing(message, now):
     observed=(message.edit_date or message.date).astimezone(timezone.utc)
     period=getattr(message.location,'live_period',None)
     if not period:return started,observed,None
-    # Telegram supports indefinite live sharing; require a fresh fix after restart
-    # and never retain an old coordinate for more than 24 hours after its last event.
     expires=started+timedelta(seconds=int(period)) if int(period)!=2147483647 else observed+timedelta(hours=24)
     if observed>now+timedelta(seconds=60):raise ValueError('Waktu lokasi tidak valid.')
     return started,observed,min(expires,observed+timedelta(hours=24))
@@ -116,7 +111,6 @@ def receive(store,uid,message,now=None):
     t=resolve_technician(store,uid);started,observed,expires=timing(message,now)
     s=sql.Identifier(store._schema_name())
     if not expires or expires<=now:
-        # A normal pin is not a live fix. A stop edit clears only the matching share.
         if message.edit_date:
             with store._connect() as conn,conn.cursor() as cur:
                 cur.execute(sql.SQL('DELETE FROM {}.technician_live_locations WHERE technician_id=%s AND telegram_user_id=%s AND message_id=%s').format(s),(t['id'],str(uid),message.message_id))

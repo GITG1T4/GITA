@@ -1,4 +1,3 @@
-"""Month-to-date incident counts for the 14:00 attendance report. Read-only."""
 from collections import Counter
 from datetime import date,datetime,time,timedelta
 from zoneinfo import ZoneInfo
@@ -53,15 +52,15 @@ def project(now,technicians,schedules,tactical,lensa,checkins,proofs):
    synced=stamp(source.get('last_sync_at') or source.get('source_synced_at'),date_)
    confirmed_absence=(source.get('is_present') is False and actual_code=='A' and synced is not None and synced>=datetime.combine(date_,time(13,45),TZ) and now>=datetime.combine(date_,time(13,45),TZ))
    if confirmed_absence and local_code!='M' and str(local.get('keterangan') or '').upper() not in {'GAGAL LOGIN','BELUM ADA USER LENSA'}:
-    counts['absent']+=1;continue  # A missing working day is one incident, not three.
+    counts['absent']+=1;continue
    if local_code=='M':
     check_time=stamp(local.get('input_timestamp') or local.get('input_time'),date_)
     if local.get('is_late') is True or (check_time and check_time>datetime.combine(date_,time(7),TZ)) or 'TELAT' in str(local.get('status_absen') or '').upper():counts['late']+=1
    if date_.weekday()==6 or now<datetime.combine(date_,presence_time(date_),TZ):continue
    check=activities.get(key,{});proof=evidence.get(key,{});meta=proof.get('metadata') or {};meta=meta if isinstance(meta,dict) else {};explicit=str(meta.get('status') or '').upper();present=bool(check.get('checked_in_at')) or explicit=='PRESENT';absent=bool(check.get('absence_reason') or proof.get('absence_reason')) or explicit=='ABSENT'
-   if present and absent:continue  # Conflicting attendance is unverified.
+   if present and absent:continue
    if not present:
-    if proof.get('submitted_at') and not absent:continue  # Evidence alone cannot establish presence/absence.
+    if proof.get('submitted_at') and not absent:continue
     counts['briefing']+=1;continue
    deadline=datetime.combine(date_,evidence_time(date_),TZ)
    if now<deadline:continue

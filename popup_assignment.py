@@ -1,4 +1,3 @@
-"""Current SA assignment identity for order-detail popups and exports."""
 import json
 from psycopg import sql
 
@@ -6,7 +5,6 @@ UNASSIGNED = 'Belum di-assign'
 
 
 def assignment_join(schema, canonical, wonum):
-    """Exact assignment wins; verified same-service source aliases may retain a unique active team."""
     return sql.SQL("""
         LEFT JOIN LATERAL (
             WITH candidates AS (
@@ -82,7 +80,6 @@ def reporting_source(schema):
 def attach_assignments(rows):
     import postgres_store as store
     if not rows:return rows
-    # Never fall back to a source engineer when assignment data is unavailable.
     for row in rows:
         row.update(technician=UNASSIGNED,technician_nik='',assigned_technician_niks=[],field_status='UNASSIGNED',field_status_at=None)
     targets=[dict(idx=i,canonical=str(r.get('order_no') or r.get('canonical_order_id') or ''),

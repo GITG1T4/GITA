@@ -1,4 +1,3 @@
-"""Reversible pause of scheduled BIMA exports without changing KPRO slots."""
 import os
 from pathlib import Path
 

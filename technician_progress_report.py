@@ -1,4 +1,3 @@
-"""Grouped Telegram progress reports with assignment-specific buttons."""
 import asyncio
 from datetime import datetime, timezone, timedelta
 from html import escape
@@ -87,7 +86,6 @@ def build_messages(rows, report_time, *, ps_by_technician=None, now=None):
             if row.get('_status_note'):
                 lines += ['Catatan : ' + str(row['_status_note'])]
             block = '\n'.join(lines) + '\n\n'
-            # Split at order boundaries; numbering and assignment IDs remain stable.
             if body and len((header + body + block + footer).encode('utf-16-le')) // 2 > 3700:
                 result.append((header + body + footer, buttons))
                 body, buttons = '', []

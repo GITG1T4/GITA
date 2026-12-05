@@ -530,7 +530,6 @@ def build_document(images: dict[str, Path]) -> Document:
     props.author = "SA Palangkaraya"
     props.keywords = "SA Palangkaraya, Absen Lensa, Manual Book, KPRO, BIMA, Tactical, Telegram"
 
-    # Editorial cover
     p = doc.add_paragraph()
     p.paragraph_format.space_before = Pt(58)
     p.alignment = WD_ALIGN_PARAGRAPH.CENTER

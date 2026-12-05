@@ -1,4 +1,3 @@
-"""Monthly technician evaluation and auditable HSA/Korlap adjustments."""
 import calendar
 import json
 from datetime import date, datetime, time
@@ -37,7 +36,7 @@ def calculate(tech, start, end, ps, schedules, actual, lens, activities, evidenc
             continue
         source = actual.get(current)
         code = attendance.code(source.get('attendance_code')) if source else ''
-        if code in {'I', 'S', 'C'}:  # Recorded official exemptions.
+        if code in {'I', 'S', 'C'}:
             continue
         planned += 1
         is_present = bool(source and source.get('is_present') is True)
@@ -67,7 +66,6 @@ def calculate(tech, start, end, ps, schedules, actual, lens, activities, evidenc
                   'activity_score': None}
     incomplete = (not schedules or planned != verified or timed != present or activity_summary['pending']>0)
     if required_activity:
-        # Before the evidence deadline its 40% is not scored yet.
         if proof_due == required_activity:
             components['activity_score'] = 60 * attended / required_activity + 40 * proof_value / proof_due
         else:
@@ -76,7 +74,7 @@ def calculate(tech, start, end, ps, schedules, actual, lens, activities, evidenc
     if not planned:
         applicable.pop('attendance_score'); applicable.pop('punctuality_score')
     elif verified == planned and not present:
-        applicable.pop('punctuality_score')  # Absence is already scored under attendance.
+        applicable.pop('punctuality_score')
     if not required_activity:
         applicable.pop('activity_score')
     available = {key: weight for key, weight in applicable.items() if components[key] is not None}

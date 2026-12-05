@@ -1,4 +1,3 @@
-"""Verified identity, scope and optimistic revisions for master mapping review."""
 from dataclasses import dataclass
 import hashlib,json,re,uuid
 

@@ -1,4 +1,3 @@
-/* One lightweight status request at a time. A complete view swaps atomically. */
 (() => {
   'use strict';
   let banner=document.getElementById('reportSnapshotBanner');
@@ -18,7 +17,7 @@
     if(id!==sequence||signal.aborted)return false;
     if(!fresh||!marker||marker.dataset.token!==token)throw new Error('Snapshot changed while loading');
     const mount=document.getElementById('reportReadMount');
-    if(!mount){location.replace(url.href);return true;} // first complete view, once
+    if(!mount){location.replace(url.href);return true;}
     const scroll=[window.scrollX,window.scrollY];
     const trees=[...mount.querySelectorAll('[data-tree-toggle],[data-branch-toggle]')].map(x=>[x.dataset.treeToggle||x.dataset.branchToggle,x.getAttribute('aria-expanded')]);
     const topbar=document.querySelector('.topbar');

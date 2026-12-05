@@ -1,4 +1,3 @@
-"""Pure BIMA merge: full download baseline + non-destructive incremental inject."""
 from datetime import datetime,date,timedelta
 from decimal import Decimal
 from zoneinfo import ZoneInfo
@@ -49,7 +48,6 @@ def clean(raw):
     return result
 
 def adapt_inject(row):
-    # Candidate identifiers (jmscorrelationid/track_order) deliberately remain unmapped.
     raw={target:row.get(source) for source,target in MAP.items()}
     return clean(raw)
 
@@ -58,13 +56,9 @@ def event_clock(raw,key):
     names=['Status Date','Date Modified','Date Created'] if key in STATUS_FIELDS else ['Measurement Date','Date Modified','Date Created'] if key in {'Measurement','Measurement Date','Measurement Result'} else ['Date Modified','Date Created']
     return next((t for name in names if (t:=parse_time(raw.get(name)))),None)
 
-# Independently confirmed MYIA-to-SC association for this exact WO only.
 VERIFIED_SC_ALIASES={'WO068206431':('MYIA-068138848565','SC1002674944')}
 
 def sc_identity(value):
-    # WFM appends transport metadata after the complete SC identifier.
-    # Only the observed numeric metadata structure is equivalent; never ignore
-    # a changed order prefix, transaction ID or an unrecognized suffix.
     base,separator,suffix=text(value).partition('~')
     if separator and re.fullmatch(r'[0-9]+~[0-9]+~[0-9]+~[0-9]+~[A-Za-z0-9_-]+',suffix):
         return base
@@ -127,7 +121,6 @@ def merge(current,meta,incoming,provider,now=None):
         old_sec=old_clock.replace(microsecond=0) if old_clock else None
         newer=bool(new_sec and (not old_sec or new_sec>old_sec))
         tie=bool(new_sec and old_sec and new_sec==old_sec)
-        # Download owns conflicting contract/identifiers; inject can fill blanks only.
         protected=key in DOWNLOAD_ONLY or key in {'No. Kontrak(KB/KL/P8)','Date Created','SC Order No/Track ID/CSRM No'}
         choose=not old or newer and not (protected and provider=='INJECT') or tie and provider=='DOWNLOAD'
         if old and '*' not in old and '*' in value:choose=False

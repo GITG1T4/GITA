@@ -1,4 +1,3 @@
-/* Voluntarily shared Telegram locations only; never accesses device geolocation. */
 (() => {
  'use strict';
  const runtime=window.WOMapRuntime;if(!runtime)return;

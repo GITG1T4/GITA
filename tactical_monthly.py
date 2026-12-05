@@ -118,8 +118,6 @@ def parse_tactical_monthly_presence(
         "sto": _find_position(headers, "STO"),
         "nik": _find_position(headers, "NIK"),
         "full_name": _find_position(headers, "NAMA TEKNISI", "NAMA"),
-        # XLSX Tactical currently exports the visible UNIT column as CRAFT_ASAL.
-        # Keep UNIT as the primary alias for compatibility with older exports.
         "unit": _find_position(headers, "UNIT", "CRAFT ASAL"),
         "craft": _find_position(headers, "CRAFT"),
     }

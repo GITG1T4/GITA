@@ -35,7 +35,6 @@
     document.getElementById('compactClearOrderSearch').onclick=()=>{orderSearch.value='';form.requestSubmit();};
   }
 
-  // Persist only display preferences. URL filters remain authoritative for shared links.
   const search=document.getElementById('compactTechSearch'),schedule=document.getElementById('compactScheduleFilter');
   search.value=saved.search||'';schedule.value=saved.schedule||'';
   function save(){try{localStorage.setItem(storeKey,JSON.stringify({search:search.value,schedule:schedule.value,tab:currentTab}))}catch(_){}}
@@ -78,6 +77,5 @@
     peopleDialog.showModal();
   }
   const metricMap=['due','stale','blocked','ahr','no_wo','no_ps'];document.querySelectorAll('.dispatch-kpi').forEach((card,i)=>{card.dataset.compactMetric=metricMap[i];card.tabIndex=0;card.setAttribute('role','button');const open=()=>{const metric=metricMap[i];if(metric==='no_wo'||metric==='no_ps'){openPeople(metric,card.querySelector('span').textContent);return;}document.getElementById('compactOrderTitle').textContent=card.querySelector('span').textContent;document.getElementById('compactOrderSubtitle').textContent=(scope?.selectedOptions[0]?.textContent||'Branch Palangkaraya')+' · sesuai filter aktif';originals=[...document.querySelectorAll('.dispatch-source-tech .order-row'),...(unassigned?.querySelectorAll('.order-row')||[])];originals=originals.filter(r=>{const ps=r.dataset.status==='PS',status=r.dataset.status;if(metric==='ps')return ps;if(ps)return false;if(metric==='due')return status==='UNASSIGNED'&&['H-','HI'].includes(r.dataset.manja);if(metric==='stale')return r.dataset.stale==='true';if(metric==='blocked')return ['BLOCKED','QUEUE','REJECTED'].includes(status);if(metric==='ahr')return status==='AHR_DONE';return status!=='UNASSIGNED'});kind=metric==='ps'?'ps':'active';subset='';popupSearch.value='';render();dialog.showModal()};card.onclick=open;card.onkeydown=e=>{if(e.key==='Enter'||e.key===' '){e.preventDefault();open()}}});
-  // Save the current URL filters without overriding explicit query strings.
   try{if(location.search&&!params.has('reset'))localStorage.setItem('sa.dispatch.lastUrl',location.pathname+location.search)}catch(_){}
 })();

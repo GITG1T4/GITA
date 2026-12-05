@@ -73,8 +73,6 @@ class AccountTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as folder:
             export=Path(folder)/'large.xlsx'
             with zipfile.ZipFile(export,'w',compression=zipfile.ZIP_DEFLATED) as z:
-                # Invalid tail would fail a full-tree parse; it must not be read
-                # merely to establish that the worksheet contains two rows.
                 z.writestr('xl/worksheets/sheet1.xml','<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><sheetData><row r="1"/><row r="2"/>'+' '*1000000+'<bad-tail')
             self.assertTrue(a.export_has_data_rows(export))
 

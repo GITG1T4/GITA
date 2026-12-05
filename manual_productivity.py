@@ -1,4 +1,3 @@
-"""Auditable completed manual work; never writes PS or canonical order tables."""
 from datetime import date,datetime
 from uuid import UUID
 from zoneinfo import ZoneInfo

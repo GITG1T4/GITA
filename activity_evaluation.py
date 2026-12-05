@@ -1,4 +1,3 @@
-"""Monthly activity totals and source-bound HSA/Korlap absence reviews."""
 from datetime import date,datetime
 import hashlib,json
 from psycopg import sql
@@ -59,7 +58,6 @@ def save_review(payload,actor,role):
   if not t:raise ValueError('Teknisi provisioning aktif tidak ditemukan.')
   schedule=c.execute(sql.SQL('SELECT status FROM {}.jadwal_kehadiran_entries WHERE nik=%s AND schedule_date=%s').format(s),(t[0],day)).fetchone()
   if not schedule or attendance.code(schedule[0])!='M':raise ValueError('Teknisi tidak dijadwalkan masuk pada tanggal tersebut.')
-  # Lock the technician's source report while binding a decision to its contents.
   check=c.execute(sql.SQL('SELECT checked_in_at,absence_reason FROM {}.activity_checkins WHERE technician_id=%s AND activity_date=%s FOR UPDATE').format(s),(tech,day)).fetchone()
   proof=c.execute(sql.SQL('SELECT absence_note,metadata FROM {}.briefing_attendance WHERE technician_id=%s AND briefing_date=%s FOR UPDATE').format(s),(tech,day)).fetchone()
   check=dict(zip(('checked_in_at','absence_reason'),check or (None,None)));proof=dict(zip(('absence_note','metadata'),proof or (None,None)));current=fingerprint(tech,day,check,proof)

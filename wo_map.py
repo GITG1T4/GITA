@@ -1,8 +1,3 @@
-"""Authenticated WO map, manually maintained origins and on-demand road routes.
-
-No device geolocation is requested or collected. Customer coordinates are sent
-to FOSSGIS only when an authenticated operator explicitly requests a route.
-"""
 import hashlib
 import json
 import math
@@ -29,7 +24,6 @@ def point(lat, lon):
 
 
 def coordinates(store, raw):
-    # Reuse the exact KPRO installation/retag fields used by the WO detail page.
     a, b = store._work_order_coordinates(raw or {})
     try:
         return point(a, b)
@@ -38,7 +32,6 @@ def coordinates(store, raw):
 
 
 def migrate(store):
-    """Explicit deployment migration, never executed by a web request."""
     schema = sql.Identifier(store._schema_name())
     with store._connect() as conn, conn.cursor() as cur:
         for statement in [
@@ -62,7 +55,6 @@ def rows(cur):
 
 
 def catalog(store):
-    # Return only dispatch-relevant identity, never Telegram IDs or master raw payload.
     techs = []
     for t in store.fetch_active_technicians():
         if t.get('archived_at'):
@@ -134,7 +126,6 @@ def road_route(store, origin, destination, fetch=requests.get):
         cached = cur.fetchone()
         if cached:
             return dict(cached[0], cached=True)
-        # Transaction-scoped cross-worker lock and persistent cooldown. No mass routing.
         cur.execute('SELECT pg_try_advisory_xact_lock(726441102)')
         if not cur.fetchone()[0]:
             raise RouteBusy('Layanan rute sedang dipakai. Coba lagi beberapa detik.')
@@ -143,8 +134,6 @@ def road_route(store, origin, destination, fetch=requests.get):
         if recent and recent[0]:
             raise RouteBusy('Tunggu dua detik sebelum menghitung rute berikutnya.')
         cur.execute(sql.SQL('INSERT INTO {}.wo_map_route_gate VALUES(1,clock_timestamp()) ON CONFLICT(id) DO UPDATE SET requested_at=excluded.requested_at').format(s))
-        # Persist the rate gate even if the external request fails. Keep the
-        # transaction lock until the bounded network request has finished.
         error = None
         try:
             url = ROUTER + f'{start[1]},{start[0]};{end[1]},{end[0]}'
@@ -163,7 +152,6 @@ def road_route(store, origin, destination, fetch=requests.get):
                           source='OSRM / FOSSGIS · OpenStreetMap', traffic=False,
                           calculated_at=datetime.now(TZ).isoformat(), cached=False)
             cur.execute(sql.SQL('INSERT INTO {}.wo_map_route_cache(cache_key,payload) VALUES(%s,%s::jsonb) ON CONFLICT(cache_key) DO UPDATE SET payload=excluded.payload,created_at=now()').format(s), (key, json.dumps(result)))
-            # Bounded cleanup, not a growing request log.
             cur.execute(sql.SQL("DELETE FROM {}.wo_map_route_cache WHERE cache_key IN (SELECT cache_key FROM {}.wo_map_route_cache WHERE created_at<now()-interval '7 days' LIMIT 50)").format(s,s))
         except (requests.RequestException, ValueError, KeyError, TypeError) as exc:
             error = exc

@@ -1,4 +1,3 @@
-"""Telegram-authenticated activity reporting with a camera-only Mini App UI."""
 import asyncio
 import hashlib
 import hmac
@@ -138,7 +137,6 @@ def submit(uid,session_token,status,note,image,captured_at,now=None):
                 if challenge.get('request_hash')==request_hash:return challenge['result']
                 raise ActivityError('Sesi ini sudah digunakan. Buka ulang /kegiatan untuk laporan baru.')
             if challenge['activity_date']!=now.date() or challenge['expires_at']<now:raise ActivityError('Sesi laporan kedaluwarsa. Ambil ulang foto.')
-            # Serialize all submissions for this technician/day, including separate Mini App sessions.
             cur.execute('SELECT pg_advisory_xact_lock(%s,%s)',(7241,int(tech['id'])))
             cur.execute(sql.SQL('''SELECT id FROM {}.technicians WHERE active IS TRUE
                 AND (telegram_user_id=%s OR telegram_chat_id=%s OR chat_id=%s) FOR SHARE''').format(schema),(str(uid),str(uid),str(uid)))

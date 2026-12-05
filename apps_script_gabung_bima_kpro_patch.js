@@ -1,19 +1,3 @@
-/*
-Patch Apps Script untuk sheet: GABUNG BIMA KPRO
-
-Tujuan:
-- Menggabungkan semua baris BIMA dan KPRO ke satu sheet output.
-- Kolom output A:AC mengikuti struktur gabungan BIMA.
-- Untuk baris BIMA, output A:AC diambil dari BIMA A:AC.
-- Untuk baris KPRO, output A:AC diambil dari mapping KPRO yang diberikan.
-- Kolom KPRO tambahan D,E,F,H,...BO ditambahkan setelah output AC.
-
-Cara pakai:
-1. Buka Apps Script.
-2. Paste file ini di bawah Code.gs atau file baru misalnya GabungBimaKpro.gs.
-3. Sesuaikan nama sheet di GABUNG_BIMA_KPRO_CONFIG jika berbeda.
-4. Jalankan function: runGabungBimaKpro
-*/
 
 const GABUNG_BIMA_KPRO_CONFIG = {
   bimaSheetName: 'DOWNLOAD BIMA',

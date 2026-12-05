@@ -1,9 +1,3 @@
-"""Safely forward a manually forwarded KPRO OTP to one waiting n8n session.
-
-The Telegram Bot API cannot read a user's chat with another bot.  This module
-therefore accepts only a message *forwarded by an owner* from the configured
-KPRO verification bot.  It never persists or logs the OTP.
-"""
 
 from __future__ import annotations
 
@@ -63,7 +57,6 @@ def validate_session_id(value: str) -> str | None:
 
 
 def validate_callback_url(value: str, *, n8n_base_url: str) -> str | None:
-    """Only accept an HTTPS n8n wait-webhook URL under the configured host."""
     try:
         candidate = urlparse(str(value or "").strip())
         base = urlparse(n8n_base_url)
@@ -102,7 +95,6 @@ def session_is_active(session: KproOtpRelaySession | None, *, now: datetime) -> 
 
 
 def forwarded_source_username(message: Any) -> str:
-    """Return original bot username from a PTB forward-origin object."""
     origin = getattr(message, "forward_origin", None)
     sender = getattr(origin, "sender_user", None)
     username = getattr(sender, "username", None)
@@ -110,7 +102,6 @@ def forwarded_source_username(message: Any) -> str:
 
 
 def deliver_otp(config: KproOtpRelayConfig, session: KproOtpRelaySession, otp: str) -> None:
-    """Deliver the OTP once.  Response content and OTP are deliberately ignored."""
     if not config.n8n_base_url:
         raise RuntimeError("Webhook n8n relay belum dikonfigurasi.")
     try:

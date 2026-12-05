@@ -1,4 +1,3 @@
-"""Authenticated context and status actions for the compact report assignment dialog."""
 from flask import jsonify,request,session
 import secrets
 

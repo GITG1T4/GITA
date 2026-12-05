@@ -1,4 +1,3 @@
-"""Optional assignment instructions shared by Telegram message builders."""
 from html import escape
 
 def assignment_instruction_lines(assignment):

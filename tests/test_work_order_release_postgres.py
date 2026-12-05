@@ -1,4 +1,3 @@
-"""Opt-in SQL smoke test: only connection-local pg_temp tables, always rolled back."""
 import os
 import unittest
 from contextlib import contextmanager

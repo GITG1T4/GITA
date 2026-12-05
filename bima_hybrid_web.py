@@ -1,4 +1,3 @@
-"""Read-only operational health, generation guard and raw BIMA-compatible export."""
 from flask import request,g,jsonify,Response
 from openpyxl import Workbook
 from openpyxl.cell import WriteOnlyCell
@@ -18,7 +17,6 @@ def register(app,store):
     def hybrid_consistent_read():
         if not model.enabled() or request.method!='GET' or not request.path.startswith(PATHS):return None
         state=health(store);g.bima_hybrid_state=state
-        # These routes validate and serve an immutable report snapshot themselves.
         if request.path=='/bima-kpro-report' or (request.path in {'/api/bima-kpro-report/details','/bima-kpro-report/details.xlsx'} and request.args.get('report_snapshot')):
             return None
         if state['status'] in {'PROCESSING','UNAVAILABLE'}:return unavailable()
@@ -47,7 +45,6 @@ def register(app,store):
         if rows is None:return jsonify(ok=False,error='Snapshot gabungan belum tersedia.'),503
         book=Workbook(write_only=True);sheet=book.create_sheet('BIMA')
         def cells(values):
-            # Treat source text as text, including formula-like values.
             for value in values:
                 cell=WriteOnlyCell(sheet,value=str(value or ''));cell.data_type='s';yield cell
         sheet.append(list(cells(model.HEADERS)))

@@ -1,4 +1,3 @@
-"""Parse HCM messages without mixing account numbers with verification codes."""
 import re
 
 

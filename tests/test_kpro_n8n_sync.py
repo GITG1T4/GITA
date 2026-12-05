@@ -133,7 +133,6 @@ class ChainTests(unittest.IsolatedAsyncioTestCase):
                 store.complete_integration_job.assert_called_once()
 
     async def test_bima_success_and_failure_each_trigger_kpro_once(self):
-        # Execute the actual function's try/finally structure with external I/O mocked.
         tree = ast.parse(Path('bot.py').read_text(encoding='utf-8'))
         function = next(n for n in tree.body if isinstance(n, ast.AsyncFunctionDef)
                         and n.name == '_send_wfm_auto_download_unlocked')

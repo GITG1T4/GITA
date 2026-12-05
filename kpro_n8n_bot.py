@@ -1,7 +1,3 @@
-"""Owner-only manual CAPTCHA/OTP conversation; KPRO requests run in n8n.
-
-Disabled unless all bridge configuration is present. Never retries HTTP POST.
-"""
 import asyncio
 import base64
 import csv
@@ -128,7 +124,6 @@ def create_handler(is_owner):
             await update.message.reply_text('Balas kode CAPTCHA saja.' if phase == 'captcha'
                                             else 'OTP harus 6 digit, termasuk nol di depan.')
             return CAPTCHA if phase == 'captcha' else OTP
-        # Consume before sending: transport failure cannot cause an automatic replay.
         context.user_data.pop(KEY, None)
         try:
             checked_url(session['url'], os.getenv('KPRO_N8N_BASE_URL', '').rstrip('/'), True)

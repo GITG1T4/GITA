@@ -1,7 +1,3 @@
-"""Download an existing n8n session's Excel and persist the validated snapshot.
-
-No login, CAPTCHA, OTP, query retry, or Telegram polling is performed here.
-"""
 import asyncio
 import base64
 import json
@@ -24,7 +20,6 @@ class KproSessionExpired(RuntimeError):
 
 
 def session_needs_login(data):
-    # Session lifetime belongs to KPRO; local retention is not expiry evidence.
     return (data.get('http_status') in (301, 302, 303, 401, 403)
             or (data.get('http_status') == 200 and data.get('live_verified') is False
                 and not data.get('verification_error')))
@@ -67,7 +62,6 @@ async def notify_session_expired(telegram_bot, owner_chat_id):
     async with ALERT_LOCK:
         state = _read_alert()
         sent = set(state.get('recipient_ids') or [])
-        # Older alerts were sent only to the primary owner.
         if state.get('notified') and 'recipient_ids' not in state:
             sent.add(recipients[0])
         delivered = False
@@ -109,7 +103,6 @@ async def download_export(start, end):
             'operation': 'endstate', 'date_start': start, 'date_end': end,
             'request_id': request_id}, token, 540)
     except Exception:
-        # A gateway timeout does not cancel n8n. Read the same result only.
         deadline = time.monotonic() + 480
         while True:
             data = await asyncio.to_thread(post_once, url, {
