@@ -7,8 +7,15 @@ from pathlib import Path
 from tactical_otp_inbox import begin, consume, cancel, write
 
 
+CAPTCHA_PATTERN = '[A-Za-z0-9]{3,8}'
+OLLAMA_CAPTCHA_PROMPT = 'Gambar ini CAPTCHA berisi 3 sampai 8 huruf/angka. Abaikan garis pengganggu. Tulis kodenya persis.'
+
+
 def read_captcha(path):
-    if os.getenv('TACTICAL_OCR_ENGINE', 'tesseract') == 'rapidocr':
+    engine = os.getenv('TACTICAL_OCR_ENGINE', 'tesseract')
+    if engine == 'ollama':
+        return read_ollama_captcha(path)
+    if engine == 'rapidocr':
         return read_rapid_captcha(path)
     import pytesseract
     from PIL import Image
@@ -25,6 +32,40 @@ def read_captcha(path):
     if readings[0] != readings[1]:
         raise RuntimeError('Hasil OCR CAPTCHA berbeda; login tidak dikirim.')
     return readings[0]
+
+
+def read_ollama_captcha(path):
+    import base64
+    base_url = os.getenv('OLLAMA_BASE_URL', 'http://127.0.0.1:11434').rstrip('/').removesuffix('/v1')
+    models = [model.strip() for model in os.getenv('TACTICAL_CAPTCHA_OLLAMA_MODELS', 'qwen3.5:4b,qwen3.5:9b').split(',') if model.strip()]
+    image_base64 = base64.b64encode(Path(path).read_bytes()).decode()
+    readings = [_ask_ollama_captcha(base_url, model, image_base64) for model in models]
+    if not readings or len(set(readings)) != 1:
+        raise RuntimeError('Hasil OCR CAPTCHA berbeda; login tidak dikirim.')
+    return readings[0]
+
+
+def _ask_ollama_captcha(base_url, model, image_base64):
+    import json
+    import urllib.request
+    request_body = json.dumps({
+        'model': model,
+        'stream': False,
+        'think': False,
+        'options': {'temperature': 0},
+        'format': {'type': 'object', 'properties': {'captcha': {'type': 'string'}}, 'required': ['captcha']},
+        'messages': [{'role': 'user', 'content': OLLAMA_CAPTCHA_PROMPT, 'images': [image_base64]}],
+    }).encode()
+    request = urllib.request.Request(f'{base_url}/api/chat', data=request_body, headers={'Content-Type': 'application/json'})
+    timeout_seconds = int(os.getenv('TACTICAL_CAPTCHA_OLLAMA_TIMEOUT_SECONDS', '90'))
+    try:
+        with urllib.request.urlopen(request, timeout=timeout_seconds) as response:
+            captcha = json.loads(json.load(response)['message']['content'])['captcha'].strip()
+    except (OSError, ValueError, KeyError, TypeError, AttributeError) as error:
+        raise RuntimeError('OCR CAPTCHA Ollama gagal; login tidak dikirim.') from error
+    if not re.fullmatch(CAPTCHA_PATTERN, captcha):
+        raise RuntimeError('OCR CAPTCHA Ollama belum pasti; login tidak dikirim.')
+    return captcha
 
 
 def read_rapid_captcha(path):
@@ -60,6 +101,44 @@ def _rapid_captcha_worker(path):
     if readings[0] != readings[1]:
         raise RuntimeError('Hasil OCR CAPTCHA berbeda; login tidak dikirim.')
     return readings[0]
+
+
+def is_ollama_captcha_enabled():
+    return os.getenv('TACTICAL_OCR_ENGINE', 'tesseract') == 'ollama'
+
+
+async def wait_for_otp(request, wait_seconds):
+    deadline = time.monotonic() + wait_seconds
+    while time.monotonic() < deadline:
+        otp = consume(request)
+        if otp:
+            return otp
+        await asyncio.sleep(2)
+    return None
+
+
+async def complete_login_automatically(session, result, captcha_attempts=2, step_timeout_seconds=90, otp_wait_seconds=120):
+    request = None
+    try:
+        for _ in range(captcha_attempts):
+            if result.status != 'captcha_required' or not result.captcha_path:
+                break
+            try:
+                captcha = await asyncio.to_thread(read_captcha, result.captcha_path)
+            except RuntimeError:
+                return result
+            if request:
+                cancel(request)
+            request = begin(session.username)
+            result = await asyncio.wait_for(session.submit_captcha(captcha), timeout=step_timeout_seconds)
+        if result.status == 'otp_required' and request:
+            otp = await wait_for_otp(request, otp_wait_seconds)
+            if otp:
+                result = await asyncio.wait_for(session.submit_otp(otp), timeout=step_timeout_seconds)
+        return result
+    finally:
+        if request:
+            cancel(request)
 
 
 async def recover(session, day):

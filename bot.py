@@ -99,6 +99,8 @@ from kpro_otp_relay import (
     validate_session_id as validate_kpro_otp_relay_session_id,
 )
 from tactical_client import TacticalLoginSession, TacticalSummaryClient
+from tactical_auto_login import complete_login_automatically as complete_tactical_login_automatically
+from tactical_auto_login import is_ollama_captcha_enabled
 from tactical_auto_login import recover as recover_tactical_login
 from tactical_monthly import parse_tactical_monthly_presence
 
@@ -14897,6 +14899,29 @@ async def tactical_login_command(update: Update, context: ContextTypes.DEFAULT_T
             "✅ Session Tactical masih aktif dan sudah siap dipakai bot."
         )
         return ConversationHandler.END
+
+    if is_ollama_captcha_enabled() and result.status == "captcha_required":
+        await update.message.reply_text("🤖 Membaca captcha dan menunggu OTP secara otomatis...")
+        try:
+            result = await complete_tactical_login_automatically(
+                session, result, step_timeout_seconds=TACTICAL_STEP_TIMEOUT_SECONDS
+            )
+        except Exception as exc:
+            await cleanup_tactical_session(session_key)
+            context.user_data.pop("tactical_session_id", None)
+            logger.warning("Login Tactical otomatis gagal: %s", type(exc).__name__)
+            await update.message.reply_text("❌ Login Tactical otomatis gagal dan browser sudah ditutup. Ulangi /tacticallogin.")
+            return ConversationHandler.END
+        if result.status == "success":
+            await cleanup_tactical_session(session_key)
+            context.user_data.pop("tactical_session_id", None)
+            await update.message.reply_text("✅ Login Tactical otomatis berhasil. Session sudah disimpan.")
+            await log_bot_usage(update, "/tacticallogin", status="SUCCESS", detail="Login otomatis Ollama + relay OTP", bot=context.bot)
+            return ConversationHandler.END
+        if result.status == "otp_required":
+            await update.message.reply_text("⚠️ OTP belum diterima otomatis. Kirim OTP 6 digit dari HCM BOT.")
+            return STATE_TACTICAL_OTP
+        await update.message.reply_text("⚠️ Captcha belum terbaca otomatis. Lanjut manual.")
 
     if result.captcha_path and result.captcha_path.exists():
         delivered = await send_tactical_captcha_photo(
