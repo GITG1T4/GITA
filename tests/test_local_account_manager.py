@@ -34,7 +34,6 @@ def test_archive_paths_moves_existing_file(tmp_path: Path):
     source = tmp_path / "session.json"
     source.write_text("session", encoding="utf-8")
 
-    # archive_paths itself accepts resolved, already-validated paths.
     import local_account_manager
 
     previous = local_account_manager.BACKUP_ROOT

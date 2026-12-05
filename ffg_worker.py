@@ -88,7 +88,6 @@ async def save_browser_session(context: Any) -> None:
 async def auto_login_ukur_massal(
     context: Any, page: Page, *, reason: str, force_login: bool = False,
 ) -> bool:
-    """Refresh an expired password-only session without exposing credentials in logs."""
     username = os.getenv("FFG_USERNAME", "").strip()
     password = os.getenv("FFG_PASSWORD", "").strip()
     if not AUTO_LOGIN_ENABLED:
@@ -250,8 +249,6 @@ def classify_measurement(payload: dict[str, Any], *, error: str = "") -> str:
     onu_rx = numeric(payload.get("onu_rx_pwr") if "onu_rx_pwr" in payload else payload.get("rx_onu"))
     if onu_rx is None or onu_rx == 0 or onu_rx <= -100:
         return "INVALID_NULL"
-    # Operational FFG rule uses ONU RX only. OLT RX remains informational:
-    # -23.99 dBm is still normal, while -24.00 dBm and below is underspec.
     return "ONLINE_UNDERSPEC" if onu_rx <= -24.0 else "ONLINE_SPEC"
 
 
@@ -387,7 +384,6 @@ async def process_job(page: Page, job: dict[str, Any]) -> dict[str, Any]:
     counts: dict[str, int] = {}
     persisted = 0
     async def persist_los(result):
-        # Do not hold a detected LOS behind other numbers' timeout/retry passes.
         await asyncio.to_thread(
             api_request, "/api/internal/ffg-worker/persist",
             {"job_id": int(job["id"]), "worker_id": WORKER_ID, "results": [result]},

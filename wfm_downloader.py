@@ -910,9 +910,6 @@ def goto_best_effort(page, url: str, timeout_ms: int, label: str) -> None:
     try:
         page.wait_for_load_state("networkidle", timeout=min(timeout_ms, 15_000))
     except Exception:
-        # WFM keeps long-running requests open.  DOM ready is enough for the
-        # subsequent login and Workorder checks; waiting the full timeout here
-        # turns a healthy session into a false login failure.
         print(f"{label} masih memiliki koneksi aktif; lanjut setelah DOM siap.")
     page.wait_for_timeout(1500)
 
@@ -934,8 +931,6 @@ def navigate_to_workorder_via_portal(
         print(f"Masih berada di halaman auth/login: {page.url}")
         return False
 
-    # Kunci rute sesuai alur manual: OSS welcome -> klik B.I.M.A ->
-    # WFM welcome -> klik WORKORDER -> Workorder List.
     if not is_oss_welcome_page(page) and not is_wfm_welcome_page(page):
         goto_best_effort(page, oss_welcome_url, timeout_ms, "halaman OSS Incident welcome")
         if is_wfm_otp_page(page):

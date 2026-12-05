@@ -1,8 +1,6 @@
-"""Single catalog for Telegram slash commands and categorized /menu help."""
 from html import escape
 from telegram import BotCommand, BotCommandScopeDefault, BotCommandScopeChat, BotCommandScopeChatMember, InlineKeyboardButton, InlineKeyboardMarkup
 
-# command, description, category, audience, usage
 CATALOG = []
 def add(category,audience,rows):
     for command,description,*usage in rows:
@@ -73,7 +71,6 @@ def page(role,category='home'):
 async def menu_callback(update,context):
     query=update.callback_query
     if not query:return
-    # A shared group message must not expose the sender's private administration menu.
     if update.effective_chat and update.effective_chat.type!='private':
         await query.answer('Buka /menu di chat pribadi bot untuk menu sesuai akses Anda.',show_alert=True)
         return

@@ -122,9 +122,6 @@ class KproLoginSession:
             return KproAuthResult("captcha_required", "Captcha tidak boleh kosong.")
 
         try:
-            # KPRO reloads the login form after a failed captcha. Always refill the
-            # credentials before submitting a retry so the next attempt is not sent
-            # with empty username/password fields.
             await self._fill_login_form(raise_on_missing=False)
             await self._accept_terms_if_present()
             await self._fill_captcha(captcha_text)
@@ -172,9 +169,6 @@ class KproLoginSession:
                 raise
             await self._wait_after_navigation()
 
-        # KPRO sometimes leaves the browser on the OTP page for a few seconds even
-        # after a valid OTP, then the authenticated cookies become available. Do
-        # not mark OTP as invalid until we have tried opening the protected page.
         for _ in range(3):
             if await self.is_authenticated():
                 break
@@ -577,10 +571,6 @@ class KproEndstateClient:
                     current_url=self.page.url,
                 )
 
-            # KPRO starts a default national query while the page is opening.
-            # Wait until that request and its overlay are fully finished before
-            # changing filters, otherwise its late response can overwrite the
-            # Palangkaraya result after Submit.
             await self._wait_for_kpro_idle(min_wait_ms=1000)
             await self._set_select("Teritory", territory)
             await self._set_select("Area", area)
@@ -595,8 +585,6 @@ class KproEndstateClient:
             await self._set_select("Reseller", reseller)
             await self._set_select("TBG", tbg)
             await self._set_select("HOMEPASSID", homepassid)
-            # Some KPRO dropdowns refresh the form state and reset Start/End to
-            # the current month. Date fields must be written last.
             await self._set_date("Start", date_start, index=0)
             await self._set_date("End", date_end, index=1)
             await self._ensure_date_values(date_start, date_end)
@@ -956,7 +944,6 @@ class KproEndstateClient:
         await self._wait_after_field_change()
 
     async def _fill_date_input_like_user(self, value: str, *, index: int) -> bool:
-        """Fill KPRO date inputs through Playwright so the page framework stores it."""
         try:
             input_index = await self.page.evaluate(
                 """(fallbackIndex) => {
@@ -1050,13 +1037,6 @@ class KproEndstateClient:
         date_start: str,
         date_end: str,
     ) -> None:
-        """Verify the Fulfillment Endstate filter panel before Submit.
-
-        KPRO has several dropdowns with the same option labels. The safest
-        contract for this page is its visual order in the filter panel:
-        Teritory, Area, Regional, Branch, Mode, then Transaksi, Product,
-        Reseller, TBG, HOMEPASSID.
-        """
         script = """([expected, dateStart, dateEnd]) => {
             const clean = (text) => String(text || '').replace(/\\s+/g, ' ').trim();
             const norm = (text) => clean(text).toLowerCase();
@@ -1164,7 +1144,6 @@ class KproEndstateClient:
         await self._wait_after_navigation()
 
     async def _ensure_result_scope(self, branch: str) -> None:
-        """Reject a late national response before attempting the XLS export."""
         if not branch or branch.strip().upper() == "ALL":
             return
         state = await self.page.evaluate(
@@ -1457,10 +1436,6 @@ class KproEndstateClient:
         if x <= 0 or y <= 0:
             return False, None
 
-        # KPRO generates the XLS asynchronously after the exact NASIONAL x
-        # Total click. Large result sets can take several minutes. Click once
-        # only; repeated clicks create concurrent exports and make the result
-        # slower or unreliable.
         try:
             async with self.page.expect_download(timeout=timeout_ms) as download_info:
                 await self.page.mouse.click(x, y)

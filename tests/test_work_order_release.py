@@ -71,7 +71,6 @@ class ReleaseTests(unittest.TestCase):
                 self.release([row])
 
     def test_startwork_with_fallback_ps_date_can_be_released(self):
-        # WO061250327: both sources STARTWORK; ps_at holds Date Modified.
         result, _ = self.release([("STARTWORK", "2026-08-08 11:43:32")])
         self.assertEqual(result["status"], "RELEASED")
         self.assertFalse(result["active"])

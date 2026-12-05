@@ -41,8 +41,6 @@ def init_ffg_worker_api(app: Flask, store: Any) -> set[str]:
             return jsonify({"ok": False, "error": "worker_id wajib diisi"}), 400
         job = store.claim_integration_job(worker_id, job_types=["FFG_MEASURE"])
         if not job:
-            # The worker claims again immediately after completing its last batch.
-            # Scheduling here avoids waiting for the bot's periodic scheduler.
             store.schedule_ffg_continuous_cycle()
             job = store.claim_integration_job(worker_id, job_types=["FFG_MEASURE"])
         return jsonify({"ok": True, "job": job})

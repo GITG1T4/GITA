@@ -14,7 +14,6 @@ import hashlib
 import subprocess
 from datetime import date, datetime, time as dt_time, timedelta
 from html import escape, unescape
-from math import ceil
 from html.parser import HTMLParser
 from pathlib import Path
 from typing import Any
@@ -424,7 +423,6 @@ WFM_DATE_END = os.getenv("WFM_DATE_END", "")
 
 
 def reporting_sync_date_range(configured_start: str = "") -> tuple[str, str]:
-    """Use the earliest ACTIVE month; FIXED months remain in PostgreSQL snapshots."""
     fallback_text = str(configured_start or "").strip() or "2026-01-01"
     try:
         fallback = date.fromisoformat(fallback_text[:10])
@@ -440,19 +438,11 @@ def reporting_sync_date_range(configured_start: str = "") -> tuple[str, str]:
 
 
 def reporting_wfm_sync_date_range(configured_start: str = "") -> tuple[str, str]:
-    """Return WFM's half-open Date Created range.
-
-    The WFM export treats ``date_end`` as an exclusive upper bound.  Passing
-    the operational date itself therefore omits every order created on that
-    date.  Keep the shared reporting range inclusive for KPRO and advance only
-    the WFM upper bound by one day.
-    """
     start, inclusive_end = reporting_sync_date_range(configured_start)
     return start, (date.fromisoformat(inclusive_end) + timedelta(days=1)).isoformat()
 
 
 def wfm_exclusive_end_date(inclusive_end: str) -> str:
-    """Translate an operator supplied inclusive date into WFM's upper bound."""
     value = str(inclusive_end or "").strip()
     if not value:
         return value
@@ -1967,11 +1957,6 @@ def fetch_valid_db_tacc_technicians(
     *,
     service_areas: tuple[str, ...] | None = None,
 ) -> list[dict[str, Any]]:
-    """Active DB technicians in the requested Service Area scope.
-
-    For a dated attendance report, the daily Tactical roster is authoritative.
-    The latest TACC master remains the fallback for pages without daily rows.
-    """
     if postgres_store is None or not db_read_available():
         return []
     technicians = postgres_store.fetch_active_technicians()
@@ -1981,8 +1966,6 @@ def fetch_valid_db_tacc_technicians(
         if is_target_attendance_technician(technician, service_areas)
     ]
     if target_date is not None:
-        # A daily roster must not be derived from attendance rows: doing so
-        # removes precisely the technicians who have not submitted a status.
         return target_technicians
     tactical_rows: list[dict[str, Any]] = []
     if not tactical_rows:
@@ -4314,8 +4297,6 @@ def find_latest_download_files(kind: str, limit: int = 1) -> list[Path]:
     normalized_kind = normalize_text(kind).lower()
     safe_limit = max(1, limit)
     if normalized_kind not in {"wfm", "bima", "kpro"}:
-        # "semua" berarti jumlah per sumber, bukan satu file terbaru global.
-        # Tanpa pemisahan ini file WFM yang lebih baru selalu menutupi KPRO.
         combined = [
             *find_latest_download_files("wfm", limit=safe_limit),
             *find_latest_download_files("kpro", limit=safe_limit),
@@ -4345,7 +4326,6 @@ def find_latest_download_files(kind: str, limit: int = 1) -> list[Path]:
 
 
 def export_latest_kpro_snapshot_file() -> Path | None:
-    """Materialize the newest PostgreSQL KPRO snapshot when the VPN worker file is remote."""
     if postgres_store is None or not postgres_store.is_read_enabled():
         return None
     rows = postgres_store.fetch_latest_integration_snapshot(
@@ -4552,11 +4532,6 @@ def load_html_table_values(file_path: Path) -> list[list[Any]]:
     raw = file_path.read_bytes()
     text = raw.decode("utf-8-sig", errors="replace")
 
-    # KPRO exports an HTML table with an .xls extension. Feeding a 20-30 MB
-    # export character-by-character through HTMLParser can take many minutes
-    # and makes the VPN worker appear stuck. Its rows/cells are regular, so use
-    # a compiled block parser first and retain HTMLParser as a compatibility
-    # fallback for unusual exports.
     row_pattern = re.compile(r"<tr\b[^>]*>(.*?)</tr\s*>", re.IGNORECASE | re.DOTALL)
     cell_pattern = re.compile(r"<t[dh]\b[^>]*>(.*?)</t[dh]\s*>", re.IGNORECASE | re.DOTALL)
     br_pattern = re.compile(r"<br\s*/?>", re.IGNORECASE)
@@ -4593,9 +4568,6 @@ def load_wfm_xlsx_values(file_path: Path) -> list[list[Any]]:
             "Library openpyxl belum tersedia. Jalankan: pip install openpyxl"
         ) from exc
 
-    # Tactical master export is an OpenXML workbook but is served with the
-    # legacy .xls suffix. openpyxl rejects it by suffix when given a path,
-    # so pass a binary stream after verifying the ZIP/OpenXML signature.
     workbook_source: Any = file_path
     try:
         if file_path.suffix.lower() == ".xls" and file_path.read_bytes()[:4] == b"PK\x03\x04":
@@ -4612,8 +4584,6 @@ def load_wfm_xlsx_values(file_path: Path) -> list[list[Any]]:
         if not rows:
             return []
         headers = [str(value).strip().casefold() for value in rows[0]]
-        # BIMA/KPRO exports split large datasets into continuation sheets.
-        # Other workbook formats retain their existing active-sheet behavior.
         if "workorder" in headers or "wonum" in headers:
             for extra_sheet in workbook.worksheets:
                 if extra_sheet is worksheet:
@@ -4721,9 +4691,6 @@ def persist_integration_values_to_db(
                 not hybrid_wfm and INTEGRATION_DB_REPLACE_LATEST_ENABLED
                 and str(integration or "").strip().upper() in INTEGRATION_DB_REPLACE_LATEST_INTEGRATIONS
             ):
-                # Delete the old snapshot only after the replacement is fully
-                # written and validated; a failed import must leave production
-                # canonical data untouched.
                 postgres_store.clear_previous_integration_runs(integration, keep_run_id=run_id)
             if str(integration or "").strip().upper() in {"KPRO", "WFM", "BIMA"}:
                 try:
@@ -5798,7 +5765,6 @@ def render_ffg_completion_image(report: dict[str, Any]) -> Any:
 
 
 async def capture_ffg_dashboard_image(report: dict[str, Any]) -> Any:
-    """Capture the real FFG web dashboard; retain the renderer only as a safe fallback."""
     if not WEB_PUBLIC_BASE_URL or Image is None:
         return render_ffg_completion_image(report)
     try:
@@ -5873,7 +5839,6 @@ async def capture_ffg_dashboard_image(report: dict[str, Any]) -> Any:
 
 
 def build_ffg_completion_workbook(report: dict[str, Any]) -> Any:
-    """Create an auditable dashboard + detail workbook for one exact FFG cycle."""
     from openpyxl import Workbook
     from openpyxl.chart import BarChart, DoughnutChart, Reference
     from openpyxl.chart.label import DataLabelList
@@ -6429,7 +6394,6 @@ async def kpro_report_capture_watch_job(context: ContextTypes.DEFAULT_TYPE) -> N
 
 
 async def scheduled_kpro_report_capture_job(context: ContextTypes.DEFAULT_TYPE) -> None:
-    """Single authoritative Telegram capture, every configured two-hour slot."""
     try:
         await send_kpro_report_capture_to_targets(
             context.bot,
@@ -9217,7 +9181,6 @@ def get_sbb_request_entry(request_id: str) -> dict[str, Any] | None:
 
 
 def get_sbb_request_entry_resilient(request_id: str) -> dict[str, Any] | None:
-    """Resolve an OPS request through direct lookup, then the same list source used by OPS menus."""
     normalized_request_id = normalize_text(request_id).upper()
     if not normalized_request_id:
         return None
@@ -9275,8 +9238,6 @@ def is_ops_entry_open(entry: dict[str, Any]) -> bool:
     if status in OPS_COMPLETED_STATUSES and nota and completed_at:
         return False
 
-    # Any request that is not rejected/cancelled and is not fully closed with nota
-    # must block a new OPS request. This covers older rows with blank/legacy status.
     return True
 
 
@@ -11688,8 +11649,6 @@ def build_absen_stats(
             return {
                 "tanggal_absen": tanggal_absen,
                 "semua_teknisi": semua_teknisi,
-                # Legacy key retained for reminder compatibility: it means a
-                # valid status was submitted, not physical presence.
                 "hadir_set": status_terisi_set,
                 "status_terisi_set": status_terisi_set,
                 "masuk_set": masuk_set,
@@ -13314,8 +13273,6 @@ async def send_personal_belum_absen_reminders(
     bot: Any,
     target_date: datetime | None = None,
 ) -> None:
-    # Personal reminders are fail-closed: never fall back to stale/static contacts
-    # when the active SA Palangkaraya + latest TACC roster cannot be verified.
     target = target_date or get_target_absen_date()
     eligible = await asyncio.to_thread(fetch_valid_db_tacc_technicians, target)
     if not eligible:
@@ -13610,8 +13567,6 @@ async def send_briefing_personal_reminders(
 
 
 async def send_briefing_initial_reminder(context: ContextTypes.DEFAULT_TYPE) -> None:
-    # At 06:00 attendance reminders go to absent technicians; briefing reminders
-    # only go to technicians already present, preventing two simultaneous messages.
     await send_briefing_personal_reminders(context, pending_only=True, present_only=True)
 
 
@@ -13744,7 +13699,6 @@ async def send_final_report_to_group(
 ) -> None:
     rekap_absen_message = await asyncio.to_thread(build_pretty_rekap_absen_message, target_date)
     belum_absen_message = await asyncio.to_thread(build_pretty_belum_absen_message, target_date)
-    # Two concise messages: validated summary, then only actionable names/tags.
     messages = [rekap_absen_message, belum_absen_message]
     for message in messages:
         await bot.send_message(
@@ -14694,7 +14648,6 @@ KPRO_LOGIN_SESSIONS: dict[str, KproLoginSession] = {}
 
 
 def is_primary_owner_user(update: Update) -> bool:
-    """KPRO relay is deliberately restricted to the one primary owner."""
     return bool(
         update.effective_user is not None
         and str(update.effective_user.id).strip() == get_primary_owner_chat_id()
@@ -14702,7 +14655,6 @@ def is_primary_owner_user(update: Update) -> bool:
 
 
 async def kpro_otp_relay_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
-    """Arm one short-lived n8n OTP callback session; this never starts KPRO login."""
     message = update.effective_message
     if message is None:
         return
@@ -14760,7 +14712,6 @@ async def kpro_otp_relay_command(update: Update, context: ContextTypes.DEFAULT_T
 
 
 async def kpro_otp_relay_forwarded_message(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
-    """Accept a forwarded KPRO OTP only for an armed, primary-owner session."""
     message = update.effective_message
     if message is None or not is_primary_owner_user(update):
         return
@@ -14841,7 +14792,6 @@ async def cleanup_tactical_session(session_key: str | None) -> None:
 
 
 async def send_tactical_captcha_photo(message, captcha_path: Path, caption: str) -> bool:
-    """Send a Tactical captcha with one bounded retry on Telegram network errors."""
     for attempt in range(2):
         try:
             with captcha_path.open("rb") as photo:
@@ -16000,7 +15950,6 @@ async def bima_otp_input(update: Update, context: ContextTypes.DEFAULT_TYPE) -> 
         context.user_data.pop("bima_session_id", None)
         await update.message.reply_text("✅ Sesi BIMA tersimpan.")
         await log_bot_usage(update, "/bimalogin", status="SUCCESS", detail="Sesi tersimpan", bot=context.bot)
-        # Use the same pause, quota, locks and publication as a manual export.
         await download_wfm_command(update, context)
         return ConversationHandler.END
 
@@ -16417,9 +16366,6 @@ async def send_tactical_summary_capture(
         TACTICAL_PAGE_TIMEOUT_SECONDS + 30,
     )
     try:
-        # PTB memproses update secara berurutan pada konfigurasi bot ini. Tanpa
-        # batas waktu keras, satu page/screenshot Playwright yang menggantung
-        # akan menahan /ping, /menu, dan semua perintah berikutnya berjam-jam.
         async with BROWSER_AUTOMATION_LOCK:
             result = await asyncio.wait_for(
                 client.capture_summary_teknisi(unit=unit, craft=craft),
@@ -18522,7 +18468,6 @@ async def get_sbb_completion_entry(
     context: ContextTypes.DEFAULT_TYPE,
     request_id: str,
 ) -> dict[str, Any] | None:
-    """Read the latest OPS row, with the row shown to the user as a safe fallback."""
     normalized_request_id = normalize_text(request_id).upper()
     entry = await asyncio.to_thread(get_sbb_request_entry_resilient, normalized_request_id)
     if entry is not None:
@@ -19452,8 +19397,6 @@ async def _send_wfm_auto_download_unlocked(context: ContextTypes.DEFAULT_TYPE) -
     if not target_chat_ids:
         return
 
-    # Scheduled sync only refreshes data. Telegram capture has one dedicated
-    # two-hour scheduler to prevent duplicate reports from WFM, KPRO and watcher.
     capture_report = context.job is None
     cycle_id = build_bima_kpro_sync_cycle_id()
     bima_status = "ERROR"
@@ -19581,7 +19524,6 @@ async def _send_wfm_auto_download_unlocked(context: ContextTypes.DEFAULT_TYPE) -
 
 
 def bima_auto_download_slots() -> tuple[tuple[int, int], ...]:
-    """Explicit hourly BIMA schedule, Jakarta time."""
     return tuple((hour, 0) for hour in range(9, 24))
 
 
@@ -19596,7 +19538,6 @@ def bima_scheduled_account(hour: int) -> str:
 
 
 def original_kpro_chain_slots() -> tuple[tuple[int, int], ...]:
-    """Preserve KPRO's original cadence independently of BIMA exports."""
     return tuple((hour, 0) for hour in (0, 2, 4, 6)) + tuple(
         (hour, minute) for hour in range(7, 24) for minute in (0, 15, 30, 45)
     )
@@ -19630,7 +19571,6 @@ async def send_wfm_auto_download(context: ContextTypes.DEFAULT_TYPE) -> None:
                 await send_kpro_without_bima_export(context)
             return
     async with WFM_SYNC_LOCK:
-        # Account follows the registered slot, not a delayed execution timestamp.
         slot = getattr(getattr(context, "job", None), "data", None)
         if slot and slot.get("bima_account"):
             try:
@@ -19757,7 +19697,7 @@ async def process_manual_wfm_sync_jobs(context: ContextTypes.DEFAULT_TYPE) -> No
                 "bot-wfm-manual",
                 str(exc),
                 retry_delay_seconds=120,
-                retryable=use_inject,  # Never repeat an export after an ambiguous failure.
+                retryable=use_inject,
             )
 
 
@@ -19889,7 +19829,6 @@ async def process_ffg_cycle_report_jobs(context: ContextTypes.DEFAULT_TYPE) -> N
 
 
 def build_ffg_los_alert_caption(detail: dict[str, Any], event_type: str) -> str:
-    """Build a compact owner alert; values are escaped inside one monotype block."""
     event = str(event_type or "CONFIRMED").upper()
     status = str(detail.get("measurement_status") or "-").upper()
     if event == "RECOVERED":
@@ -20704,7 +20643,6 @@ def is_ao_indihome_create_order(notification: dict[str, Any], order: dict[str, A
 
 
 def evaluate_ao_indihome_create_completeness(order: dict[str, Any]) -> dict[str, Any]:
-    """Validate fields required before an AO INDIHOME CREATE is distributed."""
     placeholder_values = {"", "-", "NONE", "NULL", "NAN", "N/A", "TIDAK ADA"}
 
     def clean(key: str) -> str:
@@ -20753,12 +20691,10 @@ def evaluate_ao_indihome_create_completeness(order: dict[str, Any]) -> dict[str,
 
 
 def evaluate_work_order_dispatch_completeness(notification: dict[str, Any], order: dict[str, Any]) -> dict[str, Any]:
-    """Require readable customer data for every category, including missing CRM type."""
     checks = evaluate_ao_indihome_create_completeness(order)["checks"]
     canonical = str(notification.get("canonical_order_id") or order.get("order_code") or order.get("sc_order") or "").strip().upper()
     product = str(order.get("product") or "").strip().upper()
     crm = str(order.get("crm_type") or "").strip().upper()
-    # Missing classification must not bypass the stricter AO requirements.
     full_checks = canonical.startswith("AO") and product in {"", "-", "INDIHOME"} and crm in {"", "-", "CREATE"}
     if not full_checks:
         checks = {label: valid for label, valid in checks.items() if label in {"Nama pelanggan", "Nomor kontak", "Alamat"}}
@@ -20794,7 +20730,6 @@ def build_incomplete_order_message(
 
 
 def build_full_work_order_lines(order: dict[str, Any], canonical_ao: str = "") -> list[str]:
-    """Render all order facts in one compact Telegram monotype block."""
     ao = canonical_ao or _work_order_value(order, "order_code", _work_order_value(order, "sc_order"))
     rows = [
         ("📋 IDENTITAS ORDER", ""),
@@ -20939,7 +20874,6 @@ async def send_or_update_incomplete_order_warning(
     order: dict[str, Any],
     missing_fields: list[str],
 ) -> tuple[int, str]:
-    """Keep one Owner message current while KPRO/BIMA fields are incomplete."""
     notification_id = int(notification["id"])
     owner_chat_id = normalize_text(str(OWNER_CHAT_ID or ""))
     if not owner_chat_id:
@@ -21009,7 +20943,6 @@ async def promote_owner_warning_to_complete_order(
     notification: dict[str, Any],
     order: dict[str, Any],
 ) -> None:
-    """Replace the Owner warning in place so completion never causes a duplicate Owner message."""
     owner_chat_id = normalize_text(str(OWNER_CHAT_ID or ""))
     if not owner_chat_id:
         return
@@ -21041,7 +20974,6 @@ async def promote_owner_warning_to_complete_order(
             disable_web_page_preview=True,
         )
     except TelegramError:
-        # Pesan lama mungkin sudah dihapus. Kirim pengganti dan perbarui delivery yang sama.
         sent = await context.bot.send_message(
             chat_id=owner_chat_id,
             text=message,
@@ -21066,7 +20998,6 @@ async def promote_owner_warning_to_complete_order(
 async def send_assigned_order_to_group(
     context: ContextTypes.DEFAULT_TYPE, notification_id: int
 ) -> tuple[bool, str]:
-    """Publish an order to its STO topic only after the admin assignment is stored."""
     settings = await asyncio.to_thread(postgres_store.get_work_order_notification_settings)
     if not bool(settings.get("group_enabled")):
         return False, "Pengiriman grup dinonaktifkan"
@@ -21788,7 +21719,6 @@ def build_work_order_report_keyboard(assignment_id: int) -> InlineKeyboardMarkup
 async def send_work_order_progress_report(
     bot, chat_id, rows, *, report_time, events_by_order=None, message_kwargs=None
 ):
-    """Group all active orders by technician with one button per assignment."""
     from technician_progress_report import send_grouped_report
     return await send_grouped_report(
         bot, chat_id, rows, report_time=report_time, store=postgres_store,
@@ -21809,7 +21739,6 @@ def partition_work_order_progress_topics(rows: list[dict[str, Any]]) -> tuple[di
 
 
 async def send_scheduled_work_order_progress_report(context: ContextTypes.DEFAULT_TYPE) -> None:
-    """Send the current Palangkaraya WO position to the configured Telegram group."""
     if not WORK_ORDER_PROGRESS_REPORT_TARGET_CHAT_IDS:
         return
     try:
@@ -22087,7 +22016,7 @@ def register_reminder_jobs(app: Application) -> None:
         if BIMA_KPRO_AUTO_CHAIN_ENABLED and KPRO_AUTO_UPDATE_ENABLED:
             for hour, minute in original_kpro_chain_slots():
                 if (hour, minute) in bima_auto_download_slots():
-                    continue  # Existing finally chain runs KPRO after scheduled BIMA.
+                    continue
                 app.job_queue.run_daily(
                     send_kpro_without_bima_export,
                     time=dt_time(hour=hour, minute=minute, second=0, tzinfo=LOCAL_TIMEZONE),
@@ -22180,7 +22109,6 @@ def register_reminder_jobs(app: Application) -> None:
         )
 
     if TACTICAL_ATTENDANCE_SYNC_ENABLED and TACTICAL_TECHNICIAN_URL:
-        # 04:00 through 14:00 WIB, including the final snapshot.
         for hour, minute in [(h, m) for h in range(4, 14) for m in (0, 15, 30, 45)] + [(14, 0)]:
             app.job_queue.run_daily(
                 tactical_attendance_sync_job,
@@ -22224,7 +22152,6 @@ def register_reminder_jobs(app: Application) -> None:
                 name=f"work_order_progress_report_{hour:02d}00",
             )
 
-    # Additional compact AO/non-AO report; existing schedules remain unchanged.
     from hourly_order_report import register_jobs as register_hourly_order_reports
     register_hourly_order_reports(app, tz=LOCAL_TIMEZONE)
 
@@ -22684,7 +22611,6 @@ def main() -> None:
     app.add_handler(tactical_login_handler)
     app.add_handler(create_kpro_n8n_login_handler(is_kpro_operator_user))
     app.add_handler(kpro_login_handler)
-    # ONT Admin CC upload on the existing owner-only Telegram poller.
     try:
         from dotenv import dotenv_values as ont_dotenv_values
         from ont_mission.tsel_admin_bot import register_admin_cc

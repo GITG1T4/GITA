@@ -14,7 +14,7 @@ from datetime import date, datetime, timedelta
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
-from urllib.parse import urlencode, urlsplit
+from urllib.parse import urlsplit
 from work_order_reporting import classify_order, summarize_dispatch, CATEGORIES
 
 from dotenv import load_dotenv
@@ -473,7 +473,6 @@ def _tactical_raw_value(row: dict[str, Any] | None, wanted_key: str) -> str:
 
 
 def build_tactical_readonly_profile(tactical: dict[str, Any]) -> tuple[dict[str, str], set[str]]:
-    """Return latest TACC-owned profile values and fields protected from web edits."""
     if not tactical:
         return {}, set()
     raw = tactical.get("raw") if isinstance(tactical.get("raw"), dict) else {}
@@ -506,7 +505,6 @@ def build_partner_personnel_hierarchy(
     technicians: list[dict[str, Any]],
     tactical_master_rows: list[dict[str, Any]],
 ) -> dict[str, Any]:
-    """Build unique-NIK hierarchy: Branch > SA > STO > Real Job > Mitra > TACC type."""
     tactical_by_nik = {
         postgres_store.normalize_nik(row.get("nik")): row
         for row in tactical_master_rows
@@ -709,8 +707,6 @@ def build_partner_personnel_hierarchy(
             label=area_scope,
             kind="service_area",
             members=area_node["members"],
-            # Service Areas are top-level peers in the visual matrix. The
-            # Branch toggle controls only its Real Job summary, never hides SA.
             parent_id="",
             depth=1,
             service_area_scope=area_scope,
@@ -734,8 +730,6 @@ def build_partner_personnel_hierarchy(
                 label=sto_node["label"],
                 kind="sto",
                 members=sto_node["members"],
-                # STO remains visible when its SA summary is collapsed. The
-                # SA toggle controls only SA-level Real Job rows.
                 parent_id="",
                 depth=2,
                 service_area_scope=area_scope,
@@ -1223,7 +1217,6 @@ def run_telegram_task(task_factory: Any) -> None:
 
 
 def build_work_order_assignment_message(assignment: dict[str, Any]) -> str:
-    """Use one copyable monotype block for order data and plain technician text."""
     def value(key: str, fallback: str = "-") -> str:
         text = str(assignment.get(key) or "").strip()
         return text or fallback
@@ -1319,7 +1312,6 @@ def send_work_order_assignment_notification(assignment_id: int) -> dict[str, Any
 
 
 def send_work_order_assignment_group_notification(assignment: dict[str, Any]) -> dict[str, Any]:
-    """Send a web-created assignment to the same STO topic used by the bot flow."""
     if postgres_store is None:
         return {"sent": False, "detail": "Postgres store tidak aktif"}
     settings = postgres_store.get_work_order_notification_settings()
@@ -1338,8 +1330,6 @@ def send_work_order_assignment_group_notification(assignment: dict[str, Any]) ->
         return {"sent": False, "detail": "Routing topik STO/Area belum tersedia"}
 
     result = {"sent": False, "detail": topic_label}
-    # create_work_order_assignment returns assignment fields only.  Merge the
-    # enriched WO used for routing before rendering the group notification.
     message_order = dict(order)
     message_order.update(assignment)
     assignment_id = int(assignment.get("id") or 0)
@@ -3535,8 +3525,6 @@ def _master_tactical_comparison() -> tuple[list[dict[str, Any]], dict[str, int],
                 **{key: value for key, value in master.items() if value not in (None, "")},
                 "nik": clean_nik,
                 "full_name": master.get("full_name") or attendance.get("full_name") or "",
-                # Operational STO stays sourced from the editable DB master.
-                # Tactical STO remains available only as a TACC reference column.
                 "sto": master.get("sto_bd") or "",
                 "craft": master.get("craft") or attendance.get("craft") or "",
                 "service_area": master.get("service_area") or attendance.get("service_area") or "",
@@ -4465,39 +4453,6 @@ def report_snapshot_status():
                    published_at=item.get('published_at') if item else None),200,{'Cache-Control':'private, no-store'}
 
 
-from report_read_model import SnapshotUnavailable
-
-@app.errorhandler(SnapshotUnavailable)
-def report_snapshot_unavailable(exc):
-    if request.path.startswith('/api/'):
-        return jsonify(ok=False, state='WAITING', error='Snapshot lengkap belum tersedia untuk filter ini.'), 503, {'Retry-After':'15','Cache-Control':'private, no-store'}
-    return render_template('report_snapshot_waiting.html', **build_page_context(parse_selected_date(request.args.get('date')))), 503, {'Retry-After':'15','Cache-Control':'private, no-store'}
-
-
-@app.get('/api/report-snapshot/status')
-def report_snapshot_status():
-    import web_app as web
-    from report_read_model import SnapshotStore, directory, request_view, query_for_view, queue_worker, observed_revision
-    cache=SnapshotStore(directory());view=request_view(web)
-    item=cache.metadata(view)
-    job=cache.read(cache.root/(cache.digest(view)+'.job')) or {}
-    startup_error=cache.read(cache.root/'worker.error') or {}
-    state='WAITING'
-    try:
-        revision,health=observed_revision(web)
-        state='READY' if item and item['revision']==revision else 'UPDATING'
-    except SnapshotUnavailable:
-        state='UPDATING' if item else 'WAITING'
-    except Exception:
-        state='ERROR'
-    if job.get('state')=='ERROR' and state!='READY':state='ERROR'
-    if startup_error.get('finished_at',0)>job.get('finished_at',0) and state!='READY':state='ERROR'
-    if state in {'WAITING','UPDATING'} or request.args.get('retry')=='1':
-        cache.request(view,query_for_view(view));queue_worker()
-    return jsonify(state=state, token=item.get('token') if item else None,
-                   published_at=item.get('published_at') if item else None),200,{'Cache-Control':'private, no-store'}
-
-
 def _build_bima_kpro_report_from_args() -> tuple[dict[str, Any], dict[str, Any], list[str], int, int]:
     page = build_page_context(parse_selected_date(request.args.get("date")))
     def multi_filter_arg(name: str, default: str) -> list[str]:
@@ -4515,7 +4470,6 @@ def _build_bima_kpro_report_from_args() -> tuple[dict[str, Any], dict[str, Any],
     except ValueError:
         target_rate_percent = 85.0
     target_rate = max(1.0, min(target_rate_percent, 100.0)) / 100.0
-    # Reports must include complete source snapshots; paginate the detail UI separately.
     limit = None
     cache_key = (
         page["selected_date_value"],
@@ -4529,7 +4483,6 @@ def _build_bima_kpro_report_from_args() -> tuple[dict[str, Any], dict[str, Any],
     if not getattr(g, 'report_snapshot_worker', False):
         from report_read_model import SnapshotStore, SnapshotUnavailable, directory, query_for_view, queue_worker
         cache = SnapshotStore(directory())
-        # Scope is explicit even though current web reports share Branch access.
         scope = SnapshotStore.digest([session.get('web_username'), session.get('web_role'), session.get('web_authenticated')])
         view = [cache_key, scope, ReportSnapshotCache('').code_version(Path(__file__).resolve().parent)]
         query = query_for_view(view)
@@ -4542,7 +4495,6 @@ def _build_bima_kpro_report_from_args() -> tuple[dict[str, Any], dict[str, Any],
         report, warnings, bima_count, kpro_count = item['payload']
         metadata = dict(token=item['token'], published_at=item['published_at'], revision=item['revision'])
         g.report_snapshot = metadata
-        # Enqueue only; HTTP readers never parse sources or aggregate history.
         job = cache.read(cache.root/(cache.digest(view)+'.job')) or {}
         if time.time()-job.get('finished_at',0)>60:
             queue_worker()
@@ -4759,7 +4711,6 @@ def include_scheduled_productivity_rows(
     technicians: list[dict[str, Any]],
     schedule_date: date,
 ) -> list[dict[str, Any]]:
-    """Keep PS metrics intact and include zero-PS members of the dated roster."""
     profiles = {postgres_store.normalize_nik(t.get("nik")): t for t in technicians if postgres_store.normalize_nik(t.get("nik")) and t.get("active", True) and not t.get("archived_at")}
     rows = [dict(row) for row in productive_rows]
     by_nik = {postgres_store.normalize_nik(row.get("technician_nik")): row for row in rows}
@@ -5399,7 +5350,6 @@ def _build_ffg_excel_workbook_legacy(
 def _build_ffg_excel_workbook(
     rows: list[dict[str, Any]], *, selected: date, metric: str, scope: dict[str, str]
 ) -> Any:
-    """Use the same formula-driven 60-day workbook for web and Telegram exports."""
     from collections import Counter
 
     error_statuses = {"NOT_FOUND", "NO_USAGE", "BUKAN_TREG6", "ERROR"}
@@ -5901,8 +5851,6 @@ def kpro_analysis_page() -> str:
             "page",
         )
     )
-    # Tabel 3 has its own slicers. Do not inherit the main KPRO filters here,
-    # otherwise changing the top section silently changes Daily PS/RE results.
     if not detail_params_present:
         detail_search = main_search
         detail_branch = list(main_branch)
@@ -6116,7 +6064,6 @@ def kpro_analysis_page() -> str:
 
 
 def _normalize_dispatch_service_area(value: Any) -> str:
-    """Normalize known source spelling variants without hiding unknown areas."""
     text = " ".join(str(value or "").strip().upper().split())
     compact = text.replace(" ", "")
     if compact == "SAMUARATAWEH":
@@ -6125,7 +6072,6 @@ def _normalize_dispatch_service_area(value: Any) -> str:
 
 
 def _reconcile_dispatch_technicians(row: dict[str, Any]) -> dict[str, str]:
-    """Keep assignment ownership separate from the technician recorded by BIMA/KPRO."""
     assigned_nik = str(row.get("main_technician_nik") or "").strip()
     assigned_name = str(row.get("main_technician_name") or "").strip()
     partner_nik = str(row.get("partner_technician_nik") or "").strip()
@@ -6258,7 +6204,6 @@ def work_orders_page(_context_only=False) -> str:
         ps_by_technician = []
         ps_work_orders = {"rows": []}
         technicians = []
-    # Derive every visible total from the same complete, deduplicated population.
     search_results = list(work_orders.get("rows") or []) if search else []
     if dispatch_group:
         search_results = [r for r in search_results if classify_order(r) == dispatch_group]
@@ -6353,8 +6298,6 @@ def work_orders_page(_context_only=False) -> str:
             or "Perlu tindak lanjut Korlap"
         ) if row["is_kendala"] else ""
 
-    # KPI bagian atas harus mengikuti populasi antrean yang sedang difilter.
-    # Ringkasan Branch dan individual memakai snapshot serta filter yang sama.
     filtered_summary = work_orders.setdefault("summary", {})
     filtered_rows = work_orders.get("rows") or []
     actionable_statuses = {"ASSIGNED", "ACCEPTED", "OTW", "ON_SITE", "PROGRESS"}
@@ -6392,9 +6335,6 @@ def work_orders_page(_context_only=False) -> str:
         )
     )
 
-    # Orders with no active technician are operationally different from a
-    # technician's progress.  Keep them in their own table and exclude them
-    # from the individual-technician hierarchy.
     unassigned_rows = [
         row for row in active_rows
         if str(row.get("assignment_status") or "UNASSIGNED").upper() == "UNASSIGNED"
@@ -6503,8 +6443,6 @@ def work_orders_page(_context_only=False) -> str:
         enrich_sections(individual_sections, technicians, schedules, schedule_day, service_area, sto2,
                         include_idle=not any((search, technician_id, assignment_status, final_status,
                                               order_prefix, product, order_category, crm_order_type, dispatch_group)))
-        # These two roster KPIs describe real workload across categories/statuses,
-        # not apparent idle caused by a narrowed order filter.
         if any((search,start_date,end_date,service_area,sto2,assignment_status,final_status,order_prefix,product,order_category,crm_order_type,technician_id)):
             roster_active=postgres_store.fetch_work_orders(service_area=["SA PALANGKARAYA","SA MUARA TEWEH"],limit=None,offset=0).get("rows",[])
             roster_ps=postgres_store.fetch_work_orders(service_area=["SA PALANGKARAYA","SA MUARA TEWEH"],final_status="COMPWORK",
@@ -6715,8 +6653,6 @@ def send_work_order_release_notification(assignment: dict[str, Any]) -> dict[str
 @app.route("/work-orders/<int:work_order_id>/release", methods=["POST"])
 def work_order_release(work_order_id: int) -> Any:
     api_request = request.endpoint == "work_order_release_api"
-    # This panel uses one shared Admin/Korlap login; never allow anonymous release,
-    # including installations where the general web login switch is disabled.
     if session.get("web_authenticated") is not True or session.get("web_username") != WEB_LOGIN_USERNAME:
         abort(403)
     token = str(session.get("release_assignment_csrf") or "")
@@ -6738,7 +6674,6 @@ def work_order_release(work_order_id: int) -> Any:
             return jsonify(ok=False,error=str(exc)),409
         flash(str(exc), "error")
     else:
-        # Notification errors must not imply that a committed release failed.
         try:
             result = send_work_order_release_notification(assignment)
         except Exception:
@@ -6899,7 +6834,6 @@ if postgres_store is not None:
     from bima_hybrid_web import register as register_bima_hybrid
     register_bima_hybrid(app, postgres_store)
 
-# BEGIN ONT EXISTING SITE - feature flags OFF by default
 if postgres_store is not None:
     try:
         from ont_mission.integration import install as install_ont_existing
@@ -6907,7 +6841,6 @@ if postgres_store is not None:
         WEB_PUBLIC_ENDPOINTS.update(app.extensions.get('ont_existing_integration', {}).get('public_endpoints', ()))
     except (ValueError, OSError, ImportError):
         app.logger.warning('ONT disabled: invalid ONT configuration; existing website continues')
-# END ONT EXISTING SITE
 
 if __name__ == "__main__":
     app.run(
