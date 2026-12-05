@@ -785,7 +785,7 @@ OLLAMA_MODEL = os.getenv("OLLAMA_MODEL", "").strip()
 OLLAMA_BASE_URL = os.getenv("OLLAMA_BASE_URL", "http://127.0.0.1:11434").rstrip("/")
 if OLLAMA_BASE_URL.endswith("/v1"):
     OLLAMA_BASE_URL = OLLAMA_BASE_URL[:-3].rstrip("/")
-OLLAMA_TIMEOUT_SECONDS = int(os.getenv("OLLAMA_TIMEOUT_SECONDS", "120") or "120")
+OLLAMA_TIMEOUT_SECONDS = int(os.getenv("OLLAMA_TIMEOUT_SECONDS", "180") or "180")
 OPS_VISION_PROVIDER = os.getenv("OPS_VISION_PROVIDER", "auto").strip().lower() or "auto"
 OPS_VISION_OPENAI_MODEL = (
     os.getenv("OPS_VISION_OPENAI_MODEL", OPENAI_MODEL).strip() or OPENAI_MODEL
@@ -8053,6 +8053,7 @@ def analyze_ops_image_with_live_ai(file_path: str, prompt: str) -> dict[str, Any
                         }
                     ],
                     "stream": False,
+                    "think": False,
                     "options": {"temperature": 0.1},
                 },
                 timeout=OLLAMA_TIMEOUT_SECONDS,
@@ -12449,6 +12450,7 @@ def call_ollama_live_ai(question: str, context_text: str, conversation_key: str 
         "model": OLLAMA_MODEL,
         "messages": messages,
         "stream": False,
+        "think": False,
         "options": {
             "temperature": 0.2,
         },
@@ -17119,7 +17121,8 @@ async def sbb_plat_evident(update: Update, context: ContextTypes.DEFAULT_TYPE) -
     file_name, file_path = await save_sbb_file(update, request_id, "plat")
     context.user_data["sbb_data"]["plat_evident"] = file_path
     context.user_data["sbb_data"]["plat_evident_name"] = file_name
-    plat_analysis = analyze_ops_evidence(
+    plat_analysis = await asyncio.to_thread(
+        analyze_ops_evidence,
         file_path=file_path,
         image_kind="PLAT",
         request_date_text=datetime.now(LOCAL_TIMEZONE).strftime("%d/%m/%Y"),
@@ -17279,7 +17282,8 @@ async def sbb_odo_evident(update: Update, context: ContextTypes.DEFAULT_TYPE) ->
     context.user_data["sbb_data"]["odo_sebelum_evident"] = file_path
     context.user_data["sbb_data"]["odo_sebelum_evident_name"] = file_name
     sbb_data = context.user_data.get("sbb_data", {})
-    odo_before_analysis = analyze_ops_evidence(
+    odo_before_analysis = await asyncio.to_thread(
+        analyze_ops_evidence,
         file_path=file_path,
         image_kind="ODO_SEBELUM",
         request_date_text=datetime.now(LOCAL_TIMEZONE).strftime("%d/%m/%Y"),
@@ -17509,7 +17513,7 @@ async def finalize_sbb_submission(
     }
     payload["plat_evident"] = sbb_data.get("plat_evident", "") or existing_entry.get("plat evident", "")
     payload["plat_evident_analysis"] = sbb_data.get("plat_evident_analysis", "") or existing_entry.get("plat evident analysis", "")
-    repeat_request_relevance_text = build_ops_repeat_request_relevance_text(payload)
+    repeat_request_relevance_text = await asyncio.to_thread(build_ops_repeat_request_relevance_text, payload)
 
     await asyncio.to_thread(upsert_sbb_request_payload, payload)
 
@@ -18182,7 +18186,8 @@ async def sbb_complete_odo_evident(update: Update, context: ContextTypes.DEFAULT
         return ConversationHandler.END
 
     file_name, file_path = await save_sbb_file(update, request_id, "odo_sesudah")
-    odo_after_analysis = analyze_ops_evidence(
+    odo_after_analysis = await asyncio.to_thread(
+        analyze_ops_evidence,
         file_path=file_path,
         image_kind="ODO_SESUDAH",
         request_date_text=datetime.now(LOCAL_TIMEZONE).strftime("%d/%m/%Y"),
@@ -18552,7 +18557,7 @@ async def ai_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None
             bot=context.bot,
         )
         await update.message.reply_text(
-            build_ai_response(question, conversation_key=conversation_key),
+            await asyncio.to_thread(build_ai_response, question, conversation_key=conversation_key),
             parse_mode="HTML",
         )
     except Exception as exc:
