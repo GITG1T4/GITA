@@ -25,3 +25,17 @@ backups/
 cache/
 logs/
 .codex-login-preview.pid
+
+.tmp_*
+.scratch/
+.codex_artifacts/
+.playwright-cli/
+tmp/
+run/
+output/
+outputs/
+deliverables/
+docs/audit/
+*.zip
+*.bak
+*.before-*
