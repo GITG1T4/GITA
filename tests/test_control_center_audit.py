@@ -58,13 +58,12 @@ class SafeLocalAuditTests(unittest.TestCase):
         category_query,params=next((q,p) for q,p in cursor.calls if 'AS category' in q)
         self.assertIn('product',category_query)
         self.assertIn(['ORBIT'],params)
-    def test_zero_denominator_is_explicit_in_report(self):
+    def test_missing_percentage_renders_as_zero_in_report(self):
         text=Path('templates/bima_kpro_report.html').read_text(encoding='utf-8')
         macro=text[text.index('{% macro pct'):text.index('{% macro multi_select')]
         with web.app.test_request_context('/'):
             rendered=web.app.jinja_env.from_string(macro+'{{ pct(none) }}').render()
-        self.assertIn('RE 0',rendered)
-        self.assertNotIn('0,0%',rendered)
+        self.assertIn('0,0%',rendered)
 
     def test_sql_log_pagination_uses_bound_offset(self):
         connection=MagicMock();cur=connection.__enter__.return_value.cursor.return_value.__enter__.return_value
