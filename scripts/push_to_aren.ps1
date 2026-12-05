@@ -158,13 +158,19 @@ git fetch origin
 git checkout "$TargetBranch"
 git pull --ff-only origin "$TargetBranch"
 if [ -f "$venvActivate" ]; then . "$venvActivate"; fi
+python -m pip install --disable-pip-version-check -q -r requirements.txt
 python -m py_compile bot.py web_app.py postgres_store.py tactical_client.py kpro_worker.py
 python scripts/apply_database_migrations.py
 chmod 700 scripts/app_paths.sh scripts/cpanel_service.sh scripts/restart_services.sh scripts/cpanel_watchdog.sh || true
 mkdir -p tmp run logs
-touch tmp/restart.txt
-if [ -x scripts/cpanel_service.sh ]; then
-  scripts/cpanel_service.sh restart all || true
+if systemctl cat sa-bot.service >/dev/null 2>&1; then
+  sudo -n /bin/systemctl restart sa-bot.service sa-web.service sa-otp-relay.service
+  systemctl is-active sa-bot.service sa-web.service sa-otp-relay.service
+else
+  touch tmp/restart.txt
+  if [ -x scripts/cpanel_service.sh ]; then
+    scripts/cpanel_service.sh restart all || true
+  fi
 fi
 git log -1 --oneline
 "@
