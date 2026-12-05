@@ -20,9 +20,10 @@ Tidak ada path server yang tertulis di kode. Semua lokasi diatur lewat `.env` at
 ## 2. Pasang aplikasi
 
 ```bash
-sudo git clone git@github.com:GITG1T4/GITA.git /opt/sa-palangkaraya
-cd /opt/sa-palangkaraya
-sudo SA_APP_DIR=/opt/sa-palangkaraya bash scripts/install_vps.sh
+sudo mkdir -p /srv/htdocs
+sudo git clone git@github.com:GITG1T4/GITA.git /srv/htdocs/sa-palangkaraya
+cd /srv/htdocs/sa-palangkaraya
+sudo SA_APP_DIR=/srv/htdocs/sa-palangkaraya bash scripts/install_vps.sh
 ```
 
 `install_vps.sh` memasang paket sistem, virtualenv `.venv`, dependensi Python, Chromium Playwright, dan service systemd `sa-bot`, `sa-web`, `sa-otp-relay`. Service sengaja belum dinyalakan. Folder lain bisa dipakai dengan mengganti `SA_APP_DIR`.
@@ -105,8 +106,8 @@ Satu token Telegram hanya boleh dipakai satu server.
 ## 8. Update berikutnya
 
 ```bash
-cd /opt/sa-palangkaraya
-SA_APP_DIR=/opt/sa-palangkaraya bash scripts/update_vps.sh
+cd /srv/htdocs/sa-palangkaraya
+SA_APP_DIR=/srv/htdocs/sa-palangkaraya bash scripts/update_vps.sh
 ```
 
 Skrip menarik `main`, memasang dependensi, mengecek compile, menjalankan migrasi, lalu me-restart ketiga service.

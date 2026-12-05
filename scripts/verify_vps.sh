@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-APP_DIR="${SA_APP_DIR:-/opt/sa-palangkaraya}"
+APP_DIR="${SA_APP_DIR:-/srv/htdocs/sa-palangkaraya}"
 PYTHON="${APP_DIR}/.venv/bin/python"
 
 if [[ ! -f "${APP_DIR}/.env" ]]; then

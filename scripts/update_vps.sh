@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-APP_DIR="${SA_APP_DIR:-/opt/sa-palangkaraya}"
+APP_DIR="${SA_APP_DIR:-/srv/htdocs/sa-palangkaraya}"
 
 if [[ ! -d "${APP_DIR}/.git" ]]; then
     echo "${APP_DIR} bukan Git repository." >&2

@@ -6,7 +6,7 @@ if [[ "${EUID}" -ne 0 ]]; then
     exit 1
 fi
 
-APP_DIR="${SA_APP_DIR:-/opt/sa-palangkaraya}"
+APP_DIR="${SA_APP_DIR:-/srv/htdocs/sa-palangkaraya}"
 SOURCE_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 APP_USER="${SA_APP_USER:-${SUDO_USER:-ubuntu}}"
 
