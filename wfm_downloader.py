@@ -1156,7 +1156,7 @@ def ensure_logged_in(
             return
         raise RuntimeError(
             "Sesi login WFM belum aktif atau sudah kedaluwarsa. "
-            "Jalankan /bimalogin lewat chat private owner, masukkan OTP, lalu coba /downloadwfm lagi."
+            "Sesi diperbarui melalui n8n; coba /downloadwfm lagi setelah sesi aktif."
         )
 
     if (

@@ -18,9 +18,9 @@ add('monitoring','all',[
 add('kpro','operator',[
  ('kpron8nlogin','Login KPRO melalui bot dengan CAPTCHA dan OTP'),('kpron8nstatus','Cek sesi KPRO n8n'),('kpron8nendstate','Ambil data Endstate melalui KPRO n8n')])
 add('integrasi','owner',[
- ('bimalogin','Login BIMA / WFM melalui bot'),('bimastatus','Cek sesi BIMA / WFM'),('bimaclose','Tutup sesi BIMA / WFM'),('downloadwfm','Unduh data workorder WFM'),('kirimfile','Kirim hasil unduhan terbaru','wfm/kpro/semua'),
+ ('bimastatus','Cek sesi BIMA / WFM'),('downloadwfm','Unduh data workorder WFM'),('kirimfile','Kirim hasil unduhan terbaru','wfm/kpro/semua'),
  ('tacticallogin','Login Tactical melalui bot'),('tacticalstatus','Cek sesi Tactical'),('tacticalsummary','Capture Summary Provisioning'),('tacticalassurance','Capture Summary Assurance'),('tacticalsummaryall','Capture Provisioning dan Assurance'),('tacticalabsensync','Sinkron absensi Tactical','[YYYY-MM-DD]'),('tacticalmonthsync','Sinkron absensi historis bulanan','YYYY-MM'),('tacticalmastersync','Sinkron master teknisi Tactical'),('tacticalsyncall','Sinkron master dan absensi Tactical'),
- ('kprologin','Petunjuk login KPRO worker VPN lokal'),('kprostatus','Cek sesi KPRO worker'),('kproendstate','Capture Fulfillment Endstate KPRO'),('synckprosnapshot','Sinkron snapshot KPRO ke database'),('sessionstatus','Cek sesi layanan integrasi')])
+ ('kprostatus','Cek sesi KPRO worker'),('kproendstate','Capture Fulfillment Endstate KPRO'),('synckprosnapshot','Sinkron snapshot KPRO ke database'),('sessionstatus','Cek sesi layanan integrasi')])
 add('admin','owner',[
  ('ordernotif','Atur notifikasi WO personal dan grup'),('approveops','Setujui OPS dan unggah bukti transfer','REQUEST_ID'),('rejectops','Tolak permintaan OPS','REQUEST_ID alasan'),('rekapops','Lihat rekap permintaan OPS'),('pendingapproval','Lihat akun yang menunggu persetujuan'),('approveakun','Setujui akun teknisi','NIK'),('rejectakun','Tolak akun teknisi','NIK alasan'),('broadcastjob','Broadcast berdasarkan Job ID','JOB_ID pesan'),('syncrekap','Sinkron ulang rekap absensi'),
  ('restartbot','Restart layanan bot'),('restartweb','Muat ulang layanan web'),('restartotp','Restart layanan OTP'),('restartall','Restart seluruh layanan'),('cleanupstorage','Bersihkan penyimpanan sesuai kebijakan'),('testreminder','Kirim uji reminder absensi'),('testlaporanakhir','Kirim uji laporan akhir'),('testkproreport','Uji capture laporan KPRO')])
@@ -29,7 +29,7 @@ add('monitoring','all',[('pekerjaanmanual','Pekerjaan manual produktivitas · HS
 add('monitoring','all',[('validasimapping','Validasi mapping STO / Real Job HSA dan Korlap')])
 add('integrasi','primary',[('bimaakun','Pilih akun BIMA 1 atau 2','[1/2]')])
 add('admin','primary',[('laporanprogres','Lihat laporan progres WO di chat pribadi'),('kprootp','Kelola relay OTP KPRO di chat pribadi')])
-ALIASES={'hadirkegiatan':'kegiatan','alasankegiatan':'kegiatan','briefing':'kegiatan','sbbsaya':'opssaya','rekapsbb':'rekapops','rejectsbb':'rejectops','sbb':'ops','approvesbb':'approveops','sbbselesai':'opsselesai','st':'surattugas','tactical_login':'tacticallogin','kpro_login':'kprologin','wfmlogin':'bimalogin','bima_login':'bimalogin','synctacticalabsen':'tacticalabsensync','lensasummary':'tacticalsummary','lensaassurance':'tacticalassurance'}
+ALIASES={'hadirkegiatan':'kegiatan','alasankegiatan':'kegiatan','briefing':'kegiatan','sbbsaya':'opssaya','rekapsbb':'rekapops','rejectsbb':'rejectops','sbb':'ops','approvesbb':'approveops','sbbselesai':'opsselesai','st':'surattugas','tactical_login':'tacticallogin','synctacticalabsen':'tacticalabsensync','lensasummary':'tacticalsummary','lensaassurance':'tacticalassurance'}
 LABELS={'utama':'Absensi & kegiatan','operasional':'OPS & surat tugas','monitoring':'Monitoring & AI','kpro':'Login KPRO','integrasi':'Integrasi data','admin':'Administrasi & layanan'}
 
 def api_module():

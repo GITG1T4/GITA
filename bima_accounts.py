@@ -31,10 +31,7 @@ def profile(number, base, env=None):
     return dict(number='2', WFM_USERNAME=env.get('WFM_ACCOUNT_2_USERNAME', ''),
                 WFM_PASSWORD=env.get('WFM_ACCOUNT_2_PASSWORD', ''),
                 WFM_USER_DATA_DIR=directory,
-                WFM_STORAGE_STATE=str(directory / 'storage_state.json'),
-                WFM_LOGIN_SCREENSHOT_DIR=ROOT / 'uploads' / 'wfm-login-account2',
-                BIMA_TOTP_CONFIG_FILE=env.get('BIMA_ACCOUNT_2_TOTP_CONFIG_FILE') or
-                str(Path.home() / '.config/sa1/bima_totp_account2.json'))
+                WFM_STORAGE_STATE=str(directory / 'storage_state.json'))
 
 
 def apply(config, chosen):
@@ -49,9 +46,8 @@ def apply(config, chosen):
 
 def initialize(config):
     base = {key: config.get(key, os.getenv(key, '')) for key in
-            ['WFM_USERNAME', 'WFM_PASSWORD', 'WFM_USER_DATA_DIR', 'WFM_LOGIN_SCREENSHOT_DIR']}
+            ['WFM_USERNAME', 'WFM_PASSWORD', 'WFM_USER_DATA_DIR']}
     base['WFM_STORAGE_STATE'] = os.getenv('WFM_STORAGE_STATE') or str(Path(base['WFM_USER_DATA_DIR']) / 'storage_state.json')
-    base['BIMA_TOTP_CONFIG_FILE'] = os.getenv('BIMA_TOTP_CONFIG_FILE') or str(Path.home() / '.config/sa1/bima_totp.json')
     source = ROOT / '.env'
     if source.is_file():
         from dotenv import dotenv_values
@@ -59,9 +55,7 @@ def initialize(config):
         base.update(WFM_USERNAME=values.get('WFM_USERNAME') or '',
                     WFM_PASSWORD=values.get('WFM_PASSWORD') or '',
                     WFM_USER_DATA_DIR=Path(values.get('WFM_USER_DATA_DIR') or '.wfm-browser'),
-                    WFM_LOGIN_SCREENSHOT_DIR=Path(values.get('WFM_LOGIN_SCREENSHOT_DIR') or 'downloads/wfm_login'),
-                    WFM_STORAGE_STATE=values.get('WFM_STORAGE_STATE') or str(Path(values.get('WFM_USER_DATA_DIR') or '.wfm-browser')/'storage_state.json'),
-                    BIMA_TOTP_CONFIG_FILE=values.get('BIMA_TOTP_CONFIG_FILE') or str(Path.home()/'.config/sa1/bima_totp.json'))
+                    WFM_STORAGE_STATE=values.get('WFM_STORAGE_STATE') or str(Path(values.get('WFM_USER_DATA_DIR') or '.wfm-browser')/'storage_state.json'))
     config['BIMA_ACCOUNT_BASE'] = base
     selected = '1'
     try:
@@ -150,8 +144,8 @@ async def account_command(update, context, config):
     args = context.args or []
     if args:
         locks = [config.get(k) for k in ['BROWSER_AUTOMATION_LOCK', 'WFM_SYNC_LOCK', 'SESSION_WATCHDOG_LOCK']]
-        if config.get('BIMA_LOGIN_SESSIONS') or any(lock and lock.locked() for lock in locks):
-            await update.effective_message.reply_text('BIMA/browser sedang dipakai. Selesaikan proses atau /bimaclose sebelum memilih akun.')
+        if any(lock and lock.locked() for lock in locks):
+            await update.effective_message.reply_text('BIMA/browser sedang dipakai. Tunggu proses selesai sebelum memilih akun.')
             return
         try:
             chosen = profile(args[0], config['BIMA_ACCOUNT_BASE'])
@@ -168,6 +162,6 @@ async def account_command(update, context, config):
     for number in ('1', '2'):
         item = profile(number, config['BIMA_ACCOUNT_BASE'])
         lines.append('Akun ' + number + ': ' + ('terkonfigurasi' if item['WFM_USERNAME'] and item['WFM_PASSWORD'] else 'belum dikonfigurasi'))
-    lines.extend(['Pilih: /bimaakun 1 atau /bimaakun 2', 'Login akun terpilih: /bimalogin',
+    lines.extend(['Pilih: /bimaakun 1 atau /bimaakun 2', 'Sesi akun terpilih diperbarui melalui n8n.',
                   'Sesi terpisah. Tidak ada rotasi otomatis untuk melewati kuota.'])
     await update.effective_message.reply_text('\n'.join(lines))

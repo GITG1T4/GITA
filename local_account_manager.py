@@ -23,7 +23,7 @@ ACCOUNT_CONFIG = {
         "password_key": "KPRO_PASSWORD",
         "session_keys": (("KPRO_STORAGE_STATE", "sessions/kpro_storage_state.json"),),
         "worker_script": "kpro_worker.py",
-        "login_script": "kpro_local_login.py",
+        "login_script": "",
         "task_name": "SA Palangkaraya KPRO VPN Worker",
     },
     "2": {
@@ -362,6 +362,9 @@ def change_account(choice: str) -> int:
         print(f"Sesi lama diarsipkan: {archived}")
     print("Password tidak ditampilkan dan file .env tidak masuk Git.")
 
+    if not config["login_script"]:
+        print(f"Login {name} dijalankan melalui n8n. Aktifkan worker setelah sesi diperbarui.")
+        return 0
     answer = input("Jalankan login ulang sekarang? [Y/n]: ").strip().lower()
     if answer not in {"", "y", "yes", "ya"}:
         print(f"Login nanti dapat dijalankan melalui {config['login_script']}.")

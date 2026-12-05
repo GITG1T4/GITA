@@ -549,8 +549,8 @@ async def run_worker() -> None:
                                     chat_id,
                                     "🔐 Session KPRO lokal sudah kedaluwarsa.\n"
                                     "Retry otomatis dihentikan agar tidak spam.\n\n"
-                                    "Jalankan login_kpro_local.bat di laptop yang terhubung "
-                                    "VPN Telkom. Setelah login berhasil, kirim /kproendstate lagi.",
+                                    "Sesi diperbarui melalui n8n. Setelah sesi aktif, "
+                                    "kirim /kproendstate lagi.",
                                     job.get("requested_thread_id"),
                                 )
                             except TelegramError:

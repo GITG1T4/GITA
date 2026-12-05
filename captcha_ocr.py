@@ -79,6 +79,3 @@ def ask_ollama_captcha(base_url, model, image_base64, profile):
         raise RuntimeError('OCR CAPTCHA Ollama belum pasti; login tidak dikirim.')
     return captcha
 
-
-def read_kpro_captcha(path):
-    return read_captcha_with_ollama(path, KPRO_CAPTCHA, captcha_models('KPRO_CAPTCHA_OLLAMA_MODELS'))

@@ -11,14 +11,12 @@ import bima_accounts as a
 class AccountTests(unittest.TestCase):
     def base(self):
         return dict(WFM_USERNAME='first', WFM_PASSWORD='private', WFM_USER_DATA_DIR=Path('profile1'),
-                    WFM_STORAGE_STATE='profile1/storage_state.json', WFM_LOGIN_SCREENSHOT_DIR=Path('screen1'),
-                    BIMA_TOTP_CONFIG_FILE='totp1.json')
+                    WFM_STORAGE_STATE='profile1/storage_state.json')
 
     def test_separate_sessions_and_credentials(self):
         first = a.profile('1', self.base(), {})
         second = a.profile('2', self.base(), {'WFM_ACCOUNT_2_USERNAME':'second','WFM_ACCOUNT_2_PASSWORD':'private2'})
         self.assertNotEqual(first['WFM_USER_DATA_DIR'], second['WFM_USER_DATA_DIR'])
-        self.assertNotEqual(first['BIMA_TOTP_CONFIG_FILE'], second['BIMA_TOTP_CONFIG_FILE'])
         self.assertEqual(first['WFM_USERNAME'], 'first')
         self.assertEqual(second['WFM_USERNAME'], 'second')
 

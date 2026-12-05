@@ -144,7 +144,7 @@ class ChainTests(unittest.IsolatedAsyncioTestCase):
             context = Mock(job=object())
             ns = {'build_wfm_target_chat_ids': lambda: ['fixture'],
                 'build_bima_kpro_sync_cycle_id': lambda: 'cycle',
-                'record_bima_auto_cycle': AsyncMock(), 'BIMA_LOGIN_SESSIONS': {},
+                'record_bima_auto_cycle': AsyncMock(),
                 'reporting_wfm_sync_date_range': lambda _: ('2026-01-01', '2026-10-09'),
                 'WFM_DATE_START': '2026-01-01', 'WFM_REGION_SITE': 'fixture', 'WFM_HEADLESS': True,
                 'run_wfm_download_exclusive': AsyncMock(side_effect=RuntimeError('BIMA') if failure else None,

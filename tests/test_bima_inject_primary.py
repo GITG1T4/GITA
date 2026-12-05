@@ -7,7 +7,7 @@ class InjectPrimaryTests(unittest.IsolatedAsyncioTestCase):
   store=Mock();store.is_write_enabled.return_value=True
   store.claim_integration_job.return_value={'id':999,'payload':{}}
   context=Mock()
-  with patch.dict(os.environ,BIMA_HYBRID_ENABLED='true',BIMA_PRIMARY_SOURCE='INJECT'),patch.object(bot,'postgres_store',store),patch.object(bot,'BIMA_LOGIN_SESSIONS',{}),patch('bima_hybrid_store.run_sync',return_value={'enabled':True,'generation':1}) as run,patch.object(bot,'run_wfm_download_exclusive',new_callable=AsyncMock) as download:
+  with patch.dict(os.environ,BIMA_HYBRID_ENABLED='true',BIMA_PRIMARY_SOURCE='INJECT'),patch.object(bot,'postgres_store',store),patch('bima_hybrid_store.run_sync',return_value={'enabled':True,'generation':1}) as run,patch.object(bot,'run_wfm_download_exclusive',new_callable=AsyncMock) as download:
    await bot.process_manual_wfm_sync_jobs(context)
    run.assert_called_once_with(store,force=True);download.assert_not_called();store.complete_integration_job.assert_called_once();store.fail_integration_job.assert_not_called()
   context.bot.send_message.assert_not_called()

@@ -24,7 +24,6 @@ $files = @(
     "report_snapshot_cache.py",
     "bot.py",
     "postgres_store.py",
-    "bima_client.py",
     "kpro_client.py",
     "kpro_otp_relay.py",
     "kpro_n8n_bot.py",

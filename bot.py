@@ -84,8 +84,7 @@ try:
 except Exception:
     pytesseract = None
 
-from bima_client import BimaLoginSession
-from kpro_client import KproEndstateClient, KproLoginSession
+from kpro_client import KproEndstateClient
 from kpro_n8n_bot import create_handler as create_kpro_n8n_login_handler
 from kpro_otp_relay import (
     deliver_otp as deliver_kpro_relay_otp,
@@ -100,7 +99,6 @@ from kpro_otp_relay import (
 )
 from tactical_client import TacticalLoginSession, TacticalSummaryClient
 from auto_login import complete_login_automatically
-from captcha_ocr import read_kpro_captcha
 from tactical_auto_login import is_ollama_captcha_enabled
 from tactical_auto_login import read_captcha as read_tactical_captcha
 from tactical_auto_login import recover as recover_tactical_login
@@ -458,9 +456,7 @@ WFM_REGION_SITE = os.getenv(
 WFM_USER_DATA_DIR = Path(os.getenv("WFM_USER_DATA_DIR", ".wfm-browser"))
 WFM_BROWSER = os.getenv("WFM_BROWSER", "edge")
 WFM_HEADLESS = parse_env_bool("WFM_HEADLESS", False)
-WFM_LOGIN_HEADLESS = parse_env_bool("WFM_LOGIN_HEADLESS", False)
 WFM_PAGE_TIMEOUT_SECONDS = parse_env_int("WFM_PAGE_TIMEOUT_SECONDS", 120)
-WFM_LOGIN_SCREENSHOT_DIR = Path(os.getenv("WFM_LOGIN_SCREENSHOT_DIR", "downloads/wfm_login"))
 WFM_SYNC_TO_GSHEET = parse_env_bool("WFM_SYNC_TO_GSHEET", True)
 WFM_GSHEET_ID = os.getenv("WFM_GSHEET_ID", "1ut7CkTnKN7gNe3oQv8nRlGFZG1mqFSLjgcEtMcZcM90")
 WFM_GSHEET_WORKSHEET = os.getenv("WFM_GSHEET_WORKSHEET", "DOWNLOAD BIMA")
@@ -514,10 +510,6 @@ TACTICAL_ATTENDANCE_GSHEET_ID = os.getenv(
     "1VBl1dBD5h9iwGxfmUCe9nVPf6zTG9p3wIvkHWDlq_AE",
 ).strip()
 KPRO_LOGIN_URL = os.getenv("KPRO_LOGIN_URL", "https://kpro.telkom.co.id/kpro/public/login")
-KPRO_OTP_URL = os.getenv(
-    "KPRO_OTP_URL",
-    "https://kpro.telkom.co.id/kpro/public/otp/u/czoxNToiMTkxMTkxX0FMUkFTWUlEIjs=",
-)
 KPRO_ENDSTATE_URL = os.getenv("KPRO_ENDSTATE_URL", "https://kpro.telkom.co.id/kpro/newteknisi/fulendstate")
 KPRO_USERNAME = os.getenv("KPRO_USERNAME", "")
 KPRO_PASSWORD = os.getenv("KPRO_PASSWORD", "")
@@ -571,8 +563,6 @@ KPRO_ENDSTATED_BRANCH_DB_SYNC_FIRST_SECONDS = max(
 KPRO_GSHEET_CHUNK_SIZE = parse_env_int("KPRO_GSHEET_CHUNK_SIZE", 1000)
 KPRO_AUTO_UPDATE_ENABLED = parse_env_bool("KPRO_AUTO_UPDATE_ENABLED", True)
 KPRO_REMOTE_WORKER_ENABLED = parse_env_bool("KPRO_REMOTE_WORKER_ENABLED", False)
-KPRO_CAPTCHA_ENGINE = os.getenv("KPRO_CAPTCHA_ENGINE", "manual").strip().lower()
-KPRO_AUTO_CAPTCHA_ATTEMPTS = parse_env_int("KPRO_AUTO_CAPTCHA_ATTEMPTS", 5)
 BIMA_KPRO_AUTO_CHAIN_ENABLED = parse_env_bool("BIMA_KPRO_AUTO_CHAIN_ENABLED", True)
 KPRO_REMOTE_WORKER_JOB_TYPE = (
     os.getenv("KPRO_REMOTE_WORKER_JOB_TYPE", "KPRO_ENDSTATE").strip().upper() or "KPRO_ENDSTATE"
@@ -854,9 +844,6 @@ STATE_ST_CC = 62
 STATE_ST_CONFIRM = 63
 STATE_TACTICAL_CAPTCHA = 70
 STATE_TACTICAL_OTP = 71
-STATE_BIMA_OTP = 72
-STATE_KPRO_CAPTCHA = 73
-STATE_KPRO_OTP = 74
 STATE_WO_UPDATE_NOTE = 80
 STATE_WO_ADMIN_ASSIGN_SEARCH = 81
 STATE_BRIEFING_EVIDENCE = 90
@@ -6568,12 +6555,9 @@ async def run_wfm_download_exclusive(**kwargs: Any) -> tuple[Path, str]:
     try:
         if download_paused():
             raise RuntimeError("Unduhan BIMA dijeda. Aktifkan dengan /bimadownload on.")
-        if BIMA_LOGIN_SESSIONS:
-            raise RuntimeError("Login BIMA interaktif sedang berjalan. Selesaikan login lalu coba lagi.")
         require_export_available()
-        from bima_auto_login import run_with_recovery
         logger.info("Unduhan BIMA dimulai dengan profil tersimpan")
-        result = await run_with_recovery(lambda: run_wfm_download(**kwargs), globals())
+        result = await run_wfm_download(**kwargs)
         logger.info("Unduhan BIMA menghasilkan file; validasi data mengikuti jalur pemanggil")
         return result
     finally:
@@ -6584,19 +6568,7 @@ async def run_wfm_session_keepalive_exclusive() -> str:
     if BROWSER_AUTOMATION_LOCK.locked():
         return "Keepalive dilewati karena otomasi browser lain sedang berjalan."
     async with BROWSER_AUTOMATION_LOCK:
-        from bima_auto_login import run_with_recovery
-        return await run_with_recovery(run_wfm_session_keepalive, globals())
-
-
-def get_active_bima_session_for_update(update: Update) -> tuple[str | None, BimaLoginSession | None]:
-    session_key = get_tactical_session_key(update)
-    session = BIMA_LOGIN_SESSIONS.get(session_key)
-    if session is not None:
-        return session_key, session
-    if len(BIMA_LOGIN_SESSIONS) == 1:
-        fallback_key, fallback_session = next(iter(BIMA_LOGIN_SESSIONS.items()))
-        return fallback_key, fallback_session
-    return None, None
+        return await run_wfm_session_keepalive()
 
 
 async def send_wfm_document(
@@ -14475,7 +14447,7 @@ async def download_wfm_command(update: Update, context: ContextTypes.DEFAULT_TYP
         await update.message.reply_text("Unduhan BIMA dijeda. Aktifkan dengan /bimadownload on.")
         return
 
-    if WFM_SYNC_LOCK.locked() or BROWSER_AUTOMATION_LOCK.locked() or BIMA_LOGIN_SESSIONS:
+    if WFM_SYNC_LOCK.locked() or BROWSER_AUTOMATION_LOCK.locked():
         await update.message.reply_text(
             "⏳ Browser sedang dipakai proses lain. Tunggu proses sebelumnya selesai lalu jalankan /downloadwfm lagi."
         )
@@ -14539,11 +14511,10 @@ async def _download_wfm_for_owner(
     except Exception as exc:
         logger.exception("Gagal memproses download WFM via bot", exc_info=exc)
         error_text = str(exc).strip()
-        if "Sesi login WFM belum aktif" in error_text or "Pemulihan otomatis BIMA gagal" in error_text:
+        if "Sesi login WFM belum aktif" in error_text:
             message = (
                 "❌ Sesi login WFM belum aktif atau sudah kedaluwarsa.\n"
-                "Jalankan /bimalogin lewat chat private owner, masukkan OTP dari HCM BOT, "
-                "lalu coba /downloadwfm lagi."
+                "Sesi diperbarui melalui n8n. Coba /downloadwfm lagi setelah sesi aktif."
             )
         else:
             message = f"❌ Download WFM gagal.\n{error_text[:700]}"
@@ -14649,8 +14620,6 @@ async def kirim_file_command(update: Update, context: ContextTypes.DEFAULT_TYPE)
 
 
 TACTICAL_LOGIN_SESSIONS: dict[str, TacticalLoginSession] = {}
-BIMA_LOGIN_SESSIONS: dict[str, BimaLoginSession] = {}
-KPRO_LOGIN_SESSIONS: dict[str, KproLoginSession] = {}
 
 
 def is_primary_owner_user(update: Update) -> bool:
@@ -15368,14 +15337,6 @@ async def tactical_sync_all_command(update: Update, context: ContextTypes.DEFAUL
     )
 
 
-async def cleanup_kpro_session(session_key: str | None) -> None:
-    if not session_key:
-        return
-    session = KPRO_LOGIN_SESSIONS.pop(session_key, None)
-    if session is not None:
-        await session.close()
-
-
 def is_kpro_env_ready() -> bool:
     return bool(KPRO_USERNAME and KPRO_PASSWORD)
 
@@ -15498,7 +15459,7 @@ async def send_kpro_endstate_capture(
     if result.status == "needs_login":
         await update.message.reply_text(
             "❌ Session KPRO belum aktif atau sudah expired.\n"
-            "Jalankan /kprologin dulu, isi captcha dan OTP, lalu ulangi /kproendstate."
+            "Sesi diperbarui melalui n8n. Ulangi /kproendstate setelah sesi aktif."
         )
         await log_bot_usage(update, command_name, status="ERROR", detail=result.message[:250], bot=context.bot)
         return False
@@ -15582,251 +15543,6 @@ async def send_kpro_endstate_capture(
     return True
 
 
-async def kpro_login_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> int:
-    if update.message is None:
-        return ConversationHandler.END
-
-    if not is_owner_user(update):
-        await update.message.reply_text("⛔ Menu ini khusus owner.")
-        return ConversationHandler.END
-
-    if update.effective_chat is None or update.effective_chat.type != "private":
-        await update.message.reply_text(
-            "🔒 Login KPRO hanya boleh dijalankan lewat chat private owner, bukan grup."
-        )
-        return ConversationHandler.END
-
-    if KPRO_REMOTE_WORKER_ENABLED:
-        await log_bot_usage(
-            update,
-            "/kprologin",
-            status="INFO",
-            detail="Login dialihkan ke worker VPN lokal",
-            bot=context.bot,
-        )
-        await update.message.reply_text(
-            "🔐 LOGIN KPRO MENGGUNAKAN WORKER VPN LOKAL\n\n"
-            "Domain KPRO hanya dapat dibuka dari jaringan Telkom/VPN laptop, "
-            "sehingga login tidak dijalankan dari server.\n\n"
-            "Di laptop jalankan:\n"
-            "D:\\PROJECT BOT\\SA 1\\login_kpro_local.bat\n\n"
-            "Isi captcha dan OTP sampai muncul:\n"
-            "LOGIN KPRO BERHASIL\n\n"
-            "Setelah itu gunakan /kproendstate dari Telegram. "
-            "Perintah tersebut akan diteruskan otomatis ke worker laptop."
-        )
-        return ConversationHandler.END
-
-    if not is_kpro_env_ready():
-        await update.message.reply_text("❌ KPRO_USERNAME dan KPRO_PASSWORD belum diisi di .env.")
-        return ConversationHandler.END
-
-    session_key = get_tactical_session_key(update)
-    await cleanup_kpro_session(session_key)
-    context.user_data["kpro_session_id"] = session_key
-
-    await log_bot_usage(update, "/kprologin", bot=context.bot)
-    await update.message.reply_text(
-        "⏳ Membuka KPRO dan menyiapkan captcha.\n"
-        "Nanti balas pesan ini dengan kode captcha yang terlihat."
-    )
-
-    session = KproLoginSession(
-        login_url=KPRO_LOGIN_URL,
-        otp_url=KPRO_OTP_URL,
-        endstate_url=KPRO_ENDSTATE_URL,
-        username=KPRO_USERNAME,
-        password=KPRO_PASSWORD,
-        storage_state_path=KPRO_STORAGE_STATE_PATH,
-        screenshot_dir=KPRO_SCREENSHOT_DIR,
-        browser_name=KPRO_BROWSER,
-        headless=KPRO_HEADLESS,
-        timeout_ms=KPRO_PAGE_TIMEOUT_SECONDS * 1000,
-    )
-    KPRO_LOGIN_SESSIONS[session_key] = session
-
-    try:
-        result = await session.start()
-    except Exception as exc:
-        await cleanup_kpro_session(session_key)
-        logger.exception("Gagal memulai login KPRO", exc_info=exc)
-        await update.message.reply_text(f"❌ Gagal membuka KPRO.\n{str(exc)[:700]}")
-        return ConversationHandler.END
-
-    if result.status == "success":
-        await cleanup_kpro_session(session_key)
-        context.user_data.pop("kpro_session_id", None)
-        await update.message.reply_text(
-            "✅ Session KPRO masih aktif.\n"
-            "Saya lanjut capture Fulfillment Endstate."
-        )
-        await send_kpro_endstate_capture(update, context, command_name="/kprologin")
-        return ConversationHandler.END
-
-    if KPRO_CAPTCHA_ENGINE == "ollama" and result.status == "captcha_required":
-        await update.message.reply_text("🤖 Membaca captcha dan menunggu OTP KPRO secara otomatis...")
-        try:
-            result = await complete_login_automatically(
-                session,
-                result,
-                read_kpro_captcha,
-                "KPRO",
-                "",
-                captcha_attempts=KPRO_AUTO_CAPTCHA_ATTEMPTS,
-                step_timeout_seconds=KPRO_PAGE_TIMEOUT_SECONDS + 30,
-            )
-        except Exception as exc:
-            await cleanup_kpro_session(session_key)
-            context.user_data.pop("kpro_session_id", None)
-            logger.warning("Login KPRO otomatis gagal: %s", type(exc).__name__)
-            await update.message.reply_text("❌ Login KPRO otomatis gagal dan browser sudah ditutup. Ulangi /kprologin.")
-            return ConversationHandler.END
-        if result.status == "success":
-            await cleanup_kpro_session(session_key)
-            context.user_data.pop("kpro_session_id", None)
-            await update.message.reply_text(
-                "✅ Login KPRO otomatis berhasil.\n"
-                "Session sudah disimpan. Saya lanjut capture Fulfillment Endstate."
-            )
-            await log_bot_usage(update, "/kprologin", status="SUCCESS", detail="Login otomatis Ollama + relay OTP", bot=context.bot)
-            await send_kpro_endstate_capture(update, context, command_name="/kprologin")
-            return ConversationHandler.END
-        if result.status == "otp_required":
-            await update.message.reply_text("⚠️ OTP KPRO belum diterima otomatis. Kirim OTP KPRO manual.")
-            return STATE_KPRO_OTP
-        await update.message.reply_text("⚠️ Captcha KPRO belum terbaca otomatis. Lanjut manual.")
-
-    if result.captcha_path and result.captcha_path.exists():
-        with result.captcha_path.open("rb") as photo:
-            await update.message.reply_photo(
-                photo=photo,
-                caption=(
-                    "🔐 Captcha KPRO\n"
-                    "Balas dengan kode captcha saja, tanpa spasi/tambahan.\n"
-                    "Biasanya 4 karakter.\n\n"
-                    "Contoh: 6060"
-                ),
-            )
-    else:
-        await update.message.reply_text("🔐 Balas dengan kode captcha KPRO saja, tanpa spasi/tambahan.")
-    return STATE_KPRO_CAPTCHA
-
-
-async def kpro_captcha_input(update: Update, context: ContextTypes.DEFAULT_TYPE) -> int:
-    if update.message is None:
-        return STATE_KPRO_CAPTCHA
-
-    session_key = context.user_data.get("kpro_session_id") or get_tactical_session_key(update)
-    session = KPRO_LOGIN_SESSIONS.get(str(session_key))
-    if session is None:
-        await update.message.reply_text("❌ Session login KPRO tidak ditemukan. Jalankan /kprologin ulang.")
-        return ConversationHandler.END
-
-    captcha_text = (update.message.text or "").strip()
-    await update.message.reply_text("⏳ Mengirim captcha ke KPRO...")
-    try:
-        result = await session.submit_captcha(captcha_text)
-    except Exception as exc:
-        logger.exception("Gagal submit captcha KPRO", exc_info=exc)
-        await update.message.reply_text(f"❌ Gagal submit captcha KPRO.\n{str(exc)[:700]}")
-        return STATE_KPRO_CAPTCHA
-
-    if result.status == "otp_required":
-        await update.message.reply_text(
-            "✅ Captcha diterima.\n"
-            "Kirim OTP KPRO dari bot/portal terkait."
-        )
-        return STATE_KPRO_OTP
-
-    if result.status == "success":
-        await cleanup_kpro_session(str(session_key))
-        context.user_data.pop("kpro_session_id", None)
-        await update.message.reply_text(
-            "✅ Login KPRO berhasil.\n"
-            "Saya lanjut capture Fulfillment Endstate."
-        )
-        await send_kpro_endstate_capture(update, context, command_name="/kprologin")
-        return ConversationHandler.END
-
-    if result.status == "captcha_required":
-        if result.captcha_path and result.captcha_path.exists():
-            with result.captcha_path.open("rb") as photo:
-                await update.message.reply_photo(
-                    photo=photo,
-                    caption=(
-                        "⚠️ Captcha KPRO belum berhasil.\n"
-                        "Saya sudah isi ulang username/password dan checklist.\n"
-                        "Balas dengan captcha baru saja, biasanya 4 karakter."
-                    ),
-                )
-        else:
-            await update.message.reply_text(
-                "⚠️ Captcha KPRO belum berhasil. Kirim captcha baru saja, tanpa spasi/tambahan."
-            )
-        return STATE_KPRO_CAPTCHA
-
-    await update.message.reply_text(f"❌ Login KPRO belum berhasil.\n{result.message[:700]}")
-    return STATE_KPRO_CAPTCHA
-
-
-async def kpro_otp_input(update: Update, context: ContextTypes.DEFAULT_TYPE) -> int:
-    if update.message is None:
-        return STATE_KPRO_OTP
-
-    session_key = context.user_data.get("kpro_session_id") or get_tactical_session_key(update)
-    session = KPRO_LOGIN_SESSIONS.get(str(session_key))
-    if session is None:
-        await update.message.reply_text("❌ Session OTP KPRO tidak ditemukan. Jalankan /kprologin ulang.")
-        return ConversationHandler.END
-
-    otp_text = (update.message.text or "").strip()
-    await update.message.reply_text("⏳ Mengirim OTP ke KPRO...")
-    try:
-        result = await session.submit_otp(otp_text)
-    except Exception as exc:
-        logger.exception("Gagal submit OTP KPRO", exc_info=exc)
-        await update.message.reply_text(f"❌ Gagal submit OTP KPRO.\n{str(exc)[:700]}")
-        return STATE_KPRO_OTP
-
-    if result.status == "success":
-        await cleanup_kpro_session(str(session_key))
-        context.user_data.pop("kpro_session_id", None)
-        await update.message.reply_text(
-            "✅ Login KPRO berhasil.\n"
-            "Session sudah disimpan. Saya lanjut capture Fulfillment Endstate."
-        )
-        await log_bot_usage(update, "/kprologin", status="SUCCESS", detail="Session KPRO tersimpan", bot=context.bot)
-        await send_kpro_endstate_capture(update, context, command_name="/kprologin")
-        return ConversationHandler.END
-
-    if result.status == "otp_required":
-        await update.message.reply_text("⚠️ OTP KPRO belum valid. Kirim OTP terbaru.")
-        return STATE_KPRO_OTP
-
-    if result.status == "captcha_required":
-        if result.captcha_path and result.captcha_path.exists():
-            with result.captcha_path.open("rb") as photo:
-                await update.message.reply_photo(
-                    photo=photo,
-                    caption="⚠️ KPRO kembali ke login. Balas captcha baru.",
-                )
-        else:
-            await update.message.reply_text("⚠️ KPRO kembali ke login. Kirim captcha baru.")
-        return STATE_KPRO_CAPTCHA
-
-    await update.message.reply_text(f"❌ Login KPRO gagal.\n{result.message[:700]}")
-    return STATE_KPRO_OTP
-
-
-async def kpro_cancel(update: Update, context: ContextTypes.DEFAULT_TYPE) -> int:
-    session_key = context.user_data.get("kpro_session_id")
-    await cleanup_kpro_session(str(session_key) if session_key else None)
-    context.user_data.pop("kpro_session_id", None)
-    if update.message is not None:
-        await update.message.reply_text("❌ Login KPRO dibatalkan.", reply_markup=ReplyKeyboardRemove())
-    return ConversationHandler.END
-
-
 async def kpro_status_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     if update.message is None:
         return
@@ -15836,7 +15552,6 @@ async def kpro_status_command(update: Update, context: ContextTypes.DEFAULT_TYPE
 
     await update.message.reply_text(
         "📡 STATUS KPRO\n\n"
-        f"Session login berjalan: {'YA' if KPRO_LOGIN_SESSIONS else 'TIDAK'}\n"
         f"Session tersimpan: {'YA' if KPRO_STORAGE_STATE_PATH.exists() else 'TIDAK'}\n"
         f"Browser: {KPRO_BROWSER}\n"
         f"Visible: {'YA' if not KPRO_HEADLESS else 'TIDAK'}\n"
@@ -15896,169 +15611,6 @@ async def session_status_command(update: Update, context: ContextTypes.DEFAULT_T
     await update.message.reply_text("\n".join(lines).strip()[:4000])
 
 
-async def cleanup_bima_session(session_key: str | None) -> None:
-    if not session_key:
-        return
-    session = BIMA_LOGIN_SESSIONS.pop(session_key, None)
-    if session is not None:
-        await session.close()
-
-
-def is_bima_env_ready() -> bool:
-    return bool(WFM_USERNAME and WFM_PASSWORD)
-
-
-async def bima_login_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> int:
-    if update.message is None:
-        return ConversationHandler.END
-
-    if not is_owner_user(update):
-        await update.message.reply_text("⛔ Menu ini khusus owner.")
-        return ConversationHandler.END
-
-    if BROWSER_AUTOMATION_LOCK.locked() or WFM_SYNC_LOCK.locked():
-        await update.message.reply_text(
-            "⏳ Browser sedang dipakai proses lain. Tunggu proses selesai lalu jalankan /bimalogin lagi."
-        )
-        return ConversationHandler.END
-
-    if update.effective_chat is None or update.effective_chat.type != "private":
-        await update.message.reply_text(
-            "🔒 Login B.I.M.A/WFM hanya boleh dijalankan lewat chat private owner, bukan grup."
-        )
-        return ConversationHandler.END
-
-    if not is_bima_env_ready():
-        await update.message.reply_text("❌ WFM_USERNAME dan WFM_PASSWORD belum diisi di .env.")
-        return ConversationHandler.END
-
-    session_key = get_tactical_session_key(update)
-    await cleanup_bima_session(session_key)
-    context.user_data["bima_session_id"] = session_key
-
-    await log_bot_usage(update, "/bimalogin", bot=context.bot)
-    await update.message.reply_text(
-        "⏳ Membuka login B.I.M.A/WFM.\n"
-        "Jika OTP muncul, nanti balas pesan ini dengan kode OTP dari HCM BOT."
-    )
-
-    session = BimaLoginSession(
-        login_url=WFM_LOGIN_URL,
-        workorder_url=WFM_WORKORDER_URL,
-        oss_welcome_url=WFM_OSS_WELCOME_URL,
-        wfm_welcome_url=WFM_WELCOME_URL,
-        username=WFM_USERNAME,
-        password=WFM_PASSWORD,
-        user_data_dir=WFM_USER_DATA_DIR,
-        screenshot_dir=WFM_LOGIN_SCREENSHOT_DIR,
-        browser_name=WFM_BROWSER,
-        headless=WFM_LOGIN_HEADLESS,
-        timeout_ms=WFM_PAGE_TIMEOUT_SECONDS * 1000,
-    )
-    BIMA_LOGIN_SESSIONS[session_key] = session
-
-    try:
-        result = await session.start()
-    except Exception as exc:
-        await cleanup_bima_session(session_key)
-        logger.exception("Gagal memulai login B.I.M.A/WFM", exc_info=exc)
-        await update.message.reply_text(f"❌ Gagal membuka B.I.M.A/WFM.\n{str(exc)[:700]}")
-        return ConversationHandler.END
-
-    if result.status == "success":
-        context.user_data.pop("bima_session_id", None)
-        await cleanup_bima_session(session_key)
-        await update.message.reply_text(
-            "✅ Session B.I.M.A/WFM sudah aktif.\n"
-            "Session sudah disimpan ke profil browser dan browser ditutup normal.\n"
-            "Sekarang /downloadwfm dapat memakai session tersimpan tanpa login ulang."
-        )
-        await log_bot_usage(update, "/bimalogin", status="SUCCESS", detail="Session WFM tersimpan dan browser ditutup normal", bot=context.bot)
-        return ConversationHandler.END
-
-    if result.status == "otp_required":
-        await update.message.reply_text("✅ Login awal diterima.\nKirim OTP B.I.M.A/HCM BOT.")
-        return STATE_BIMA_OTP
-
-    if result.screenshot_path and result.screenshot_path.exists():
-        with result.screenshot_path.open("rb") as photo:
-            await update.message.reply_photo(
-                photo=photo,
-                caption=f"❌ Login B.I.M.A belum berhasil.\n{result.message[:500]}",
-            )
-    else:
-        await update.message.reply_text(f"❌ Login B.I.M.A belum berhasil.\n{result.message[:700]}")
-    await cleanup_bima_session(session_key)
-    context.user_data.pop("bima_session_id", None)
-    return ConversationHandler.END
-
-
-async def bima_otp_input(update: Update, context: ContextTypes.DEFAULT_TYPE) -> int:
-    if update.message is None:
-        return STATE_BIMA_OTP
-
-    session_key = context.user_data.get("bima_session_id") or get_tactical_session_key(update)
-    session = BIMA_LOGIN_SESSIONS.get(str(session_key))
-    if session is None:
-        await update.message.reply_text("❌ Session OTP B.I.M.A tidak ditemukan. Jalankan /bimalogin ulang.")
-        return ConversationHandler.END
-
-    otp_text = (update.message.text or "").strip()
-    await update.message.reply_text("⏳ Mengirim OTP ke B.I.M.A/WFM...")
-    try:
-        result = await session.submit_otp(otp_text)
-    except Exception as exc:
-        logger.exception("Gagal submit OTP B.I.M.A/WFM", exc_info=exc)
-        await update.message.reply_text(f"❌ Gagal submit OTP B.I.M.A.\n{str(exc)[:700]}")
-        return STATE_BIMA_OTP
-
-    if result.status == "success":
-        await cleanup_bima_session(str(session_key))
-        context.user_data.pop("bima_session_id", None)
-        await update.message.reply_text("✅ Sesi BIMA tersimpan.")
-        await log_bot_usage(update, "/bimalogin", status="SUCCESS", detail="Sesi tersimpan", bot=context.bot)
-        await download_wfm_command(update, context)
-        return ConversationHandler.END
-
-    if result.status == "otp_required":
-        if result.screenshot_path and result.screenshot_path.exists():
-            with result.screenshot_path.open("rb") as photo:
-                await update.message.reply_photo(
-                    photo=photo,
-                    caption=(
-                        "⚠️ OTP belum dapat diproses B.I.M.A.\n"
-                        f"{result.message[:500]}"
-                    ),
-                )
-        else:
-            await update.message.reply_text(f"⚠️ OTP belum valid.\n{result.message[:700]}")
-        return STATE_BIMA_OTP
-
-    if result.screenshot_path and result.screenshot_path.exists():
-        with result.screenshot_path.open("rb") as photo:
-            await update.message.reply_photo(
-                photo=photo,
-                caption=f"❌ Login B.I.M.A gagal.\n{result.message[:500]}",
-            )
-    else:
-        await update.message.reply_text(f"❌ Login B.I.M.A gagal.\n{result.message[:700]}")
-    await cleanup_bima_session(str(session_key))
-    context.user_data.pop("bima_session_id", None)
-    return ConversationHandler.END
-
-
-async def bima_cancel(update: Update, context: ContextTypes.DEFAULT_TYPE) -> int:
-    session_key = context.user_data.get("bima_session_id")
-    await cleanup_bima_session(str(session_key) if session_key else None)
-    context.user_data.pop("bima_session_id", None)
-    if update.message is not None:
-        await update.message.reply_text(
-            "❌ Login B.I.M.A/WFM dibatalkan.",
-            reply_markup=ReplyKeyboardRemove(),
-        )
-    return ConversationHandler.END
-
-
 async def bima_status_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     if update.message is None:
         return
@@ -16067,9 +15619,9 @@ async def bima_status_command(update: Update, context: ContextTypes.DEFAULT_TYPE
         return
 
     download = await asyncio.to_thread(bima_download_health)
-    session_state = "Login interaktif sedang berjalan" if BIMA_LOGIN_SESSIONS else (
+    session_state = (
         "Profil tersimpan; masa berlaku diverifikasi saat unduh" if (WFM_USER_DATA_DIR / "storage_state.json").is_file()
-        else "File sesi belum tersedia; periksa /bimalogin jika diminta"
+        else "File sesi belum tersedia; menunggu pembaruan sesi dari n8n"
     )
     await update.message.reply_text(
         "📡 STATUS B.I.M.A/WFM\n\n"
@@ -16116,23 +15668,6 @@ def bima_download_health() -> dict[str, str]:
     except Exception:
         logger.warning("Status unduhan BIMA tidak dapat dibaca", exc_info=True)
     return info
-
-
-async def bima_close_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
-    if update.message is None:
-        return
-    if not is_owner_user(update):
-        await update.message.reply_text("⛔ Menu ini khusus owner.")
-        return
-
-    session_key, session = get_active_bima_session_for_update(update)
-    if session is None:
-        await update.message.reply_text("ℹ️ Tidak ada session B.I.M.A/WFM aktif.")
-        return
-
-    await cleanup_bima_session(session_key)
-    context.user_data.pop("bima_session_id", None)
-    await update.message.reply_text("✅ Session/browser B.I.M.A/WFM sudah ditutup.")
 
 
 def parse_tactical_summary_args(args: list[str]) -> tuple[str, str]:
@@ -19251,13 +18786,10 @@ def build_session_watchdog_caption(service_name: str, status: str, message: str,
     if current_url:
         text += f"\nURL: {current_url}"
     if status != "success":
-        command_hint = {
-            "TACTICAL": "/tacticallogin",
-            "BIMA/WFM": "/bimalogin",
-            "KPRO/KRO": "/kprologin",
-        }.get(service_name, "")
-        if command_hint:
-            text += f"\n\nJalankan {command_hint} dari chat private owner agar auto update tetap berjalan."
+        if service_name == "TACTICAL":
+            text += "\n\nJalankan /tacticallogin dari chat private owner agar auto update tetap berjalan."
+        else:
+            text += "\n\nSesi diperbarui melalui n8n; periksa workflow n8n agar auto update tetap berjalan."
     return text[:3500]
 
 
@@ -19283,46 +18815,30 @@ async def check_tactical_session_state() -> dict[str, str]:
 
 
 async def check_bima_session_state() -> dict[str, str]:
-    if BIMA_LOGIN_SESSIONS:
-        active_count = sum(1 for session in BIMA_LOGIN_SESSIONS.values() if session.page is not None)
-        if active_count:
-            return {
-                "key": "bima",
-                "name": "BIMA/WFM",
-                "status": "success",
-                "message": f"Session browser aktif di memory bot ({active_count} session).",
-                "current_url": WFM_WORKORDER_URL,
-            }
-
     if not WFM_USER_DATA_DIR.exists():
         return {
             "key": "bima",
             "name": "BIMA/WFM",
             "status": "needs_login",
-            "message": "Profil browser WFM belum ada. Jalankan /bimalogin dulu.",
+            "message": "Profil browser WFM belum ada. Sesi diperbarui melalui n8n.",
             "current_url": WFM_LOGIN_URL,
         }
-
-    session = BimaLoginSession(
-        login_url=WFM_LOGIN_URL,
-        workorder_url=WFM_WORKORDER_URL,
-        oss_welcome_url=WFM_OSS_WELCOME_URL,
-        wfm_welcome_url=WFM_WELCOME_URL,
-        username=WFM_USERNAME,
-        password=WFM_PASSWORD,
-        user_data_dir=WFM_USER_DATA_DIR,
-        screenshot_dir=WFM_LOGIN_SCREENSHOT_DIR,
-        browser_name=WFM_BROWSER,
-        headless=True,
-        timeout_ms=min(WFM_PAGE_TIMEOUT_SECONDS, 60) * 1000,
-    )
-    result = await session.check_session_ready()
+    try:
+        await run_wfm_session_keepalive()
+    except RuntimeError as exc:
+        return {
+            "key": "bima",
+            "name": "BIMA/WFM",
+            "status": "needs_login",
+            "message": str(exc)[:500],
+            "current_url": WFM_LOGIN_URL,
+        }
     return {
         "key": "bima",
         "name": "BIMA/WFM",
-        "status": result.status,
-        "message": result.message,
-        "current_url": result.current_url,
+        "status": "success",
+        "message": "Sesi BIMA/WFM aktif.",
+        "current_url": WFM_WORKORDER_URL,
     }
 
 
@@ -19370,7 +18886,7 @@ async def send_session_watchdog_alerts(context: ContextTypes.DEFAULT_TYPE) -> No
     if not target_chat_ids:
         return
 
-    if SESSION_WATCHDOG_LOCK.locked() or BROWSER_AUTOMATION_LOCK.locked() or BIMA_LOGIN_SESSIONS:
+    if SESSION_WATCHDOG_LOCK.locked() or BROWSER_AUTOMATION_LOCK.locked():
         return
 
     async with SESSION_WATCHDOG_LOCK, BROWSER_AUTOMATION_LOCK:
@@ -19476,11 +18992,6 @@ async def _send_wfm_auto_download_unlocked(context: ContextTypes.DEFAULT_TYPE) -
     )
     try:
         dynamic_start, dynamic_end = reporting_wfm_sync_date_range(WFM_DATE_START)
-        if BIMA_LOGIN_SESSIONS:
-            logger.info("Auto WFM dilewati karena login BIMA interaktif sedang aktif")
-            bima_status = "SKIPPED"
-            cycle_detail = "Login BIMA interaktif sedang aktif"
-            return
         file_path, _ = await run_wfm_download_exclusive(
             date_start=dynamic_start,
             date_end=dynamic_end,
@@ -19558,10 +19069,8 @@ async def _send_wfm_auto_download_unlocked(context: ContextTypes.DEFAULT_TYPE) -
             bot=context.bot,
         )
     except Exception as exc:
-        from bima_auto_login import SESSION_EXPIRED
-
         cycle_detail = str(exc)[:500]
-        if SESSION_EXPIRED in cycle_detail or "Pemulihan otomatis BIMA gagal" in cycle_detail:
+        if "Sesi login WFM belum aktif" in cycle_detail:
             bima_status = "LOGIN_REQUIRED"
         logger.exception("Gagal menjalankan auto download WFM", exc_info=exc)
         await log_bot_usage(
@@ -19646,9 +19155,6 @@ async def send_wfm_auto_download(context: ContextTypes.DEFAULT_TYPE) -> None:
                 logger.warning("Slot BIMA dilewati: browser masih sibuk")
                 return
             try:
-                if BIMA_LOGIN_SESSIONS:
-                    logger.info("Slot BIMA dilewati: login interaktif masih aktif")
-                    return
                 from bima_accounts import profile, apply, atomic_json, STATE
                 chosen = profile(slot["bima_account"], BIMA_ACCOUNT_BASE)
                 if not chosen["WFM_USERNAME"] or not chosen["WFM_PASSWORD"]:
@@ -19667,7 +19173,7 @@ async def keep_wfm_session_alive(context: ContextTypes.DEFAULT_TYPE) -> None:
     from bima_hybrid import enabled as hybrid_enabled, inject_primary
     if hybrid_enabled() and inject_primary():
         return
-    if WFM_SYNC_LOCK.locked() or BIMA_LOGIN_SESSIONS:
+    if WFM_SYNC_LOCK.locked():
         return
     async with WFM_SYNC_LOCK:
         try:
@@ -19683,7 +19189,7 @@ async def process_manual_wfm_sync_jobs(context: ContextTypes.DEFAULT_TYPE) -> No
     use_inject = hybrid_enabled() and inject_primary()
     if (
         WFM_SYNC_LOCK.locked()
-        or (not use_inject and (BROWSER_AUTOMATION_LOCK.locked() or BIMA_LOGIN_SESSIONS))
+        or (not use_inject and BROWSER_AUTOMATION_LOCK.locked())
         or postgres_store is None
         or not postgres_store.is_write_enabled()
     ):
@@ -20223,7 +19729,7 @@ async def send_kpro_auto_update(
         if result.status == "needs_login":
             message = (
                 "❌ Auto KPRO/KRO gagal karena session login belum aktif atau expired.\n"
-                "Jalankan /kprologin dari chat private owner."
+                "Sesi diperbarui melalui n8n; periksa workflow n8n."
             )
             for chat_id in target_chat_ids:
                 await context.bot.send_message(chat_id=chat_id, text=message)
@@ -20375,7 +19881,7 @@ async def tactical_attendance_sync_job(context: ContextTypes.DEFAULT_TYPE) -> No
     now = datetime.now(LOCAL_TIMEZONE)
     if not (dt_time(4, 0) <= now.time().replace(tzinfo=None) <= dt_time(14, 0)):
         return
-    if BROWSER_AUTOMATION_LOCK.locked() or BIMA_LOGIN_SESSIONS:
+    if BROWSER_AUTOMATION_LOCK.locked():
         if context.job_queue and not context.bot_data.get('tactical_sync_deferred'):
             context.bot_data['tactical_sync_deferred'] = True
             context.job_queue.run_once(tactical_attendance_deferred_job, when=60, name='tactical_attendance_deferred')
@@ -20427,7 +19933,7 @@ async def tactical_attendance_deferred_job(context: ContextTypes.DEFAULT_TYPE) -
 
 
 async def tactical_master_sync_job(context: ContextTypes.DEFAULT_TYPE) -> None:
-    if BROWSER_AUTOMATION_LOCK.locked() or BIMA_LOGIN_SESSIONS:
+    if BROWSER_AUTOMATION_LOCK.locked():
         logger.info("Tactical master sync dilewati karena browser sedang dipakai")
         return
     try:
@@ -20442,7 +19948,7 @@ async def tactical_master_sync_job(context: ContextTypes.DEFAULT_TYPE) -> None:
 
 
 async def tactical_monthly_sync_job(context: ContextTypes.DEFAULT_TYPE) -> None:
-    if BROWSER_AUTOMATION_LOCK.locked() or BIMA_LOGIN_SESSIONS:
+    if BROWSER_AUTOMATION_LOCK.locked():
         logger.info("Tactical monthly sync dilewati karena browser sedang dipakai")
         return
     now = datetime.now(LOCAL_TIMEZONE)
@@ -22513,42 +22019,6 @@ def main() -> None:
         persistent=False,
     )
 
-    kpro_login_handler = ConversationHandler(
-        entry_points=[
-            CommandHandler("kprologin", kpro_login_command),
-            CommandHandler("kpro_login", kpro_login_command),
-        ],
-        states={
-            STATE_KPRO_CAPTCHA: [
-                MessageHandler(filters.TEXT & ~filters.COMMAND, kpro_captcha_input)
-            ],
-            STATE_KPRO_OTP: [
-                MessageHandler(filters.TEXT & ~filters.COMMAND, kpro_otp_input)
-            ],
-        },
-        fallbacks=[CommandHandler("batal", kpro_cancel)],
-        allow_reentry=True,
-        name="kpro_login_form",
-        persistent=False,
-    )
-
-    bima_login_handler = ConversationHandler(
-        entry_points=[
-            CommandHandler("bimalogin", bima_login_command),
-            CommandHandler("wfmlogin", bima_login_command),
-            CommandHandler("bima_login", bima_login_command),
-        ],
-        states={
-            STATE_BIMA_OTP: [
-                MessageHandler(filters.TEXT & ~filters.COMMAND, bima_otp_input)
-            ],
-        },
-        fallbacks=[CommandHandler("batal", bima_cancel)],
-        allow_reentry=True,
-        name="bima_login_form",
-        persistent=False,
-    )
-
     work_order_update_handler = ConversationHandler(
         entry_points=[
             CallbackQueryHandler(work_order_update_menu, pattern=r"^wo:menu:\d+$"),
@@ -22614,7 +22084,6 @@ def main() -> None:
     app.add_handler(CommandHandler("pekerjaanmanual",manual_productivity_command))
     from mapping_review_web import mapping_review_command
     app.add_handler(CommandHandler("validasimapping", mapping_review_command))
-    app.add_handler(CommandHandler("bimaclose", bima_close_command))
     app.add_handler(CommandHandler("downloadwfm", download_wfm_command))
     app.add_handler(CommandHandler("kirimfile", kirim_file_command))
     from monthly_ps_export import command as monthly_ps_command
@@ -22674,10 +22143,8 @@ def main() -> None:
     app.add_handler(create_reassign_handler(__import__("sys").modules[__name__]))
     app.add_handler(work_order_admin_assign_handler)
     app.add_handler(work_order_update_handler)
-    app.add_handler(bima_login_handler)
     app.add_handler(tactical_login_handler)
     app.add_handler(create_kpro_n8n_login_handler(is_kpro_operator_user))
-    app.add_handler(kpro_login_handler)
     try:
         from dotenv import dotenv_values as ont_dotenv_values
         from ont_mission.tsel_admin_bot import register_admin_cc

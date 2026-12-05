@@ -86,7 +86,6 @@ function Invoke-CompileCheck {
         "web_app.py",
         "postgres_store.py",
         "tactical_client.py",
-        "bima_client.py",
         "kpro_client.py",
         "kpro_worker.py",
         "wfm_downloader.py",
@@ -114,7 +113,7 @@ function Invoke-CommitPush {
     if ($porcelain) {
         Invoke-Step "Stage tracked runtime files" {
             git add bot.py web_app.py postgres_store.py tactical_client.py `
-                bima_client.py kpro_client.py kpro_worker.py wfm_downloader.py otp_relay.py `
+                kpro_client.py kpro_worker.py wfm_downloader.py otp_relay.py `
                 requirements.txt requirements-cpanel.txt .env.example .env.cpanel.example `
                 templates static scripts .cpanel.yml DEPLOY_SERVER.md WEB_GUIDE.md
         }
