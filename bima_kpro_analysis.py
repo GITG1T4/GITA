@@ -138,6 +138,7 @@ def _parse_datetime(value: Any) -> datetime | None:
         return None
     if re.fullmatch(r"\d+(\.\d+)?", text):
         try:
+            # Excel serial date, adjusted for Excel's 1900 leap-year bug.
             serial = float(text)
             if 20000 <= serial <= 60000:
                 return datetime.fromordinal(datetime(1899, 12, 30).toordinal() + int(serial))
@@ -163,6 +164,13 @@ def _parse_datetime(value: Any) -> datetime | None:
 
 
 def _parse_operational_datetime(value: Any, *, source: str) -> datetime | None:
+    """Parse source timestamps into the operational WIB wall clock.
+
+    WFM/BIMA and KPRO exports already store Date Created/Modified as operational
+    wall-clock values.  They carry no timezone suffix, so interpreting BIMA as
+    UTC would incorrectly add seven hours and move evening orders into the next
+    report day's ``Dini Hari`` bucket.
+    """
     parsed = _parse_datetime(value)
     if parsed is None:
         return None
@@ -190,12 +198,14 @@ def _order_prefix(value: Any) -> str:
 
 
 def _apply_order_classification(record: dict[str, Any]) -> None:
+    """Derive auditable product and CRM flags while retaining original values."""
     prefix = _order_prefix(record.get("canonical_id"))
     raw_product = _norm_text(record.get("product"))
     raw_crm = _norm_text(record.get("crm_order_type"))
     effective_product = raw_product
     effective_crm = raw_crm
     product_inferred = False
+    # Specific source activity is stronger evidence than a generic FBB owner group.
     activity_product = bool(re.fullmatch(r"(?:DELIVERY|TESTING)[\s_/-]+ORBIT", _norm_text(record.get("activity"))))
     if not effective_product and activity_product:
         effective_product = "ORBIT"
@@ -209,6 +219,10 @@ def _apply_order_classification(record: dict[str, Any]) -> None:
         effective_crm = "MODIFY"
     elif prefix == "AO":
         effective_crm = "CREATE"
+        # WFM/BIMA commonly leaves TRANSAKSI empty even though AO + CREATE is
+        # the auditable equivalent of NEW SALES.  Without this fallback every
+        # BIMA-only order disappears when the report uses its normal
+        # transaction filter.
         if not _norm_text(record.get("transaction")):
             record["transaction"] = "NEW SALES"
         if not effective_product and "FBB FFM" in _norm_text(record.get("bima_owner_group")):
@@ -276,6 +290,7 @@ def _re_bucket(dt: datetime | None) -> str:
 
 
 def _manja_bucket(schedule_at: datetime | None, target: date) -> tuple[str, int]:
+    """Return the business MANJA label and overdue age in days."""
     if schedule_at is None:
         return "", 0
     remaining = (schedule_at.date() - target).days
@@ -432,6 +447,7 @@ def _build_dashboard_view(
         if manja_key:
             metric[manja_key] += 1
 
+    # POTENSI is the current active backlog, independent of status-change date.
     for rec in potential_records:
         sto = rec.get("sto") or "UNKNOWN"
         metric = sto_metrics.setdefault(sto, _empty_dashboard_metric(sto, level=4, row_type="sto"))
@@ -552,6 +568,7 @@ def _is_strict_filtered_value(value: str, expected: Any) -> bool:
 
 
 def _canonical_order_id(*values: Any) -> str:
+    """Replicate the sheet rule: take the value between the first '-' and '_' ."""
     clean_values = [str(value or "").strip() for value in values if str(value or "").strip()]
     for value in clean_values:
         start = value.find("-")
@@ -568,6 +585,12 @@ def _canonical_order_id(*values: Any) -> str:
 
 
 def _odp_key(value: Any) -> str:
+    """Return the ODC-level mapping key used by the operational master.
+
+    Raw sources use several equivalent forms (ODP-KRI-FB/013, ODC-KRI-FB,
+    KRI-FB).  The Google Sheet and PostgreSQL master identify the area at the
+    KRI-FB level, so retaining the port suffix makes almost every lookup miss.
+    """
     text = _norm_text(value).split(" ", 1)[0]
     text = re.sub(r"[^A-Z0-9/-]+", "", text)
     text = re.sub(r"^(?:ODP|ODC)-", "", text)
@@ -593,10 +616,18 @@ def _order_record(row: Any, *, source: str, fallback_index: int) -> dict[str, An
     suberrorcode = _pick(indexed, "suberrorcode")
     technician_note = _pick(indexed, "technician_note")
     integration = _norm_text(row.get("integration")) if isinstance(row, dict) else ""
+    # Persisted integration rows carry their real integration name.  Direct
+    # dictionaries (used by imports/tests) are already treated as local wall
+    # clock values for backward compatibility.
     timestamp_source = integration
     re_at = _parse_operational_datetime(_pick(indexed, "re_date"), source=timestamp_source)
+    # WFM Date Modified / Status Date is already emitted in operational wall
+    # clock time, unlike Date Created.  Shifting it again would overcount PS on
+    # the next WIB date.
     status_at = _parse_operational_datetime(_pick(indexed, "status_date"), source=timestamp_source)
     modified_at = _parse_operational_datetime(_pick(indexed, "ps_date"), source=timestamp_source)
+    # Imported-at only describes snapshot freshness.  A completed order must
+    # retain the status event time supplied by BIMA/KPRO.
     ps_at = (status_at or modified_at or re_at) if status == "COMPWORK" else (modified_at or re_at)
     schedule_at = _parse_datetime(_pick(indexed, "schedule_date"))
     sc_order = _pick(indexed, "sc_order")
@@ -706,6 +737,11 @@ def _merge_source_records(
     bima_freshness: dict[str, Any] | None = None,
     kpro_freshness: dict[str, Any] | None = None,
 ) -> list[dict[str, Any]]:
+    """Merge sources while a usable BIMA snapshot owns operational fields.
+
+    Imported-at describes snapshot freshness, not order chronology.  KPRO is
+    therefore an operational fallback only while BIMA is stale or unavailable.
+    """
     merged = {record["canonical_id"]: dict(record) for record in bima_records}
     fill_fields = (
         "work_order_no", "transaction", "product", "bima_product", "kpro_product", "owner_group", "bima_owner_group", "odp", "kpro_odp", "crm_order_type", "kpro_crm_order_type", "status", "bima_status", "kpro_status", "sto", "area",
@@ -738,6 +774,8 @@ def _merge_source_records(
         kpro_state = str((kpro_freshness or {}).get("status") or "UNKNOWN")
         bima_usable = bima_state in {"NORMAL", "LATE"}
         kpro_usable = kpro_state in {"NORMAL", "LATE"}
+        # Import timestamps are used only for display wording. They never
+        # decide the canonical operational status.
         bima_stamp = _datetime_stamp(current.get("imported_at"))
         kpro_stamp = _datetime_stamp(record.get("imported_at"))
         kpro_is_newer = (not bima_usable) and kpro_usable
@@ -777,6 +815,7 @@ def build_reporting_month_snapshot(
     period_month: date,
     terminal_statuses: set[str] | None = None,
 ) -> dict[str, Any]:
+    """Validate a month and prepare immutable source rows for manual FIXED approval."""
     month_start = date(period_month.year, period_month.month, 1)
     month_end = date(month_start.year + (1 if month_start.month == 12 else 0), 1 if month_start.month == 12 else month_start.month + 1, 1)
     terminal = {_norm_text(value) for value in (terminal_statuses or {"COMPWORK"})}
@@ -843,6 +882,7 @@ def build_bima_kpro_report(
     product: str | list[str] = "INDIHOME",
     crm_order_type: str | list[str] = "ALL",
     order_category: str | list[str] = "ALL",
+    kpi_scope: str = "BRANCH PALANGKARAYA",
 ) -> dict[str, Any]:
     if isinstance(report_date, datetime):
         target = report_date.date()
@@ -874,6 +914,8 @@ def build_bima_kpro_report(
         _apply_order_classification(rec)
         rec["manja"], rec["overdue_days"] = _manja_bucket(rec.get("schedule_at"), target)
 
+    # A stale KPRO-only row may already have disappeared from a newer BIMA
+    # snapshot. Keep it auditable, but do not let it inflate current SALDO/RE.
     quarantine_records = [
         rec for rec in combined_records
         if rec.get("source") == "KPRO"
@@ -891,6 +933,8 @@ def build_bima_kpro_report(
         for rec in operational_records
         if rec["service_area"] in {"SA PALANGKARAYA", "SA MUARA TEWEH"}
     ]
+    # Historical ENDSTATED_BRANCH rows enrich mapping only; live canonical
+    # BIMA+KPRO records remain the sole SALDO WO population.
     mapping_by_order: dict[str, dict[str, Any]] = {}
     mapping_by_odp: dict[str, dict[str, Any]] = {}
     for mapped in kpro_mapping_rows or []:
@@ -904,6 +948,11 @@ def build_bima_kpro_report(
             else:
                 mapping_by_odp.setdefault(odp_key, mapped)
 
+    # Resolve mapping once for every canonical record.  This keeps RE, PS,
+    # productivity, dispatch and SALDO WO on the same AREA truth instead of
+    # enriching SALDO only.  The sheet's own formula falls back to STO2 when
+    # an ODC has no dedicated area row, therefore a known STO is not labelled
+    # as "BELUM TERMAPPING".
     for rec in operational_records:
         odp = rec.get("kpro_odp") or rec.get("odp")
         mapped = mapping_by_odp.get(_odp_key(odp)) or mapping_by_order.get(rec.get("canonical_id"))
@@ -997,6 +1046,22 @@ def build_bima_kpro_report(
         for rec in filtered
         if rec["status"] in POTENSI_STATUS_MAP
     ]
+
+    # Cakupan ini hanya untuk kartu KPI. Tabel laporan tetap menjadi rincian
+    # Branch agar operator dapat membandingkan kedua SA pada halaman yang sama.
+    requested_kpi_scope = _norm_text(kpi_scope)
+    kpi_scope_service_area = requested_kpi_scope if requested_kpi_scope in {"SA PALANGKARAYA", "SA MUARA TEWEH"} else ""
+    kpi_scope_label = kpi_scope_service_area or "BRANCH PALANGKARAYA"
+
+    def kpi_records(records: list[dict[str, Any]]) -> list[dict[str, Any]]:
+        if not kpi_scope_service_area:
+            return records
+        return [rec for rec in records if rec.get("service_area") == kpi_scope_service_area]
+
+    kpi_re_records = kpi_records(re_records)
+    kpi_ps_records = kpi_records(ps_records)
+    kpi_issue_records = kpi_records(issue_records)
+    kpi_potential_records = kpi_records(potential_records)
 
     progress_map: dict[tuple[str, str], dict[str, Any]] = {}
     for sto in STO_ORDER:
@@ -1218,7 +1283,7 @@ def build_bima_kpro_report(
     productivity_full = Counter()
     productivity_shared = Counter()
     productivity_names: dict[str, str] = {}
-    for rec in ps_records:
+    for rec in kpi_ps_records:
         technician_nik = str(rec.get("technician_nik") or "").strip()
         if not technician_nik:
             continue
@@ -1236,10 +1301,10 @@ def build_bima_kpro_report(
         for nik, count in productivity_full.most_common(20)
     ]
     dashboard = _build_dashboard_view(
-        re_records,
-        ps_records,
-        issue_records,
-        potential_records,
+        kpi_re_records,
+        kpi_ps_records,
+        kpi_issue_records,
+        kpi_potential_records,
         target=target,
         target_rate=target_rate,
     )
@@ -1318,7 +1383,8 @@ def build_bima_kpro_report(
             "manja_hi": sum(row["manja_hi"] for row in rows),
             "total": sum(row["total"] for row in rows),
         })
-    top_saldo_sto = saldo_by_sto.most_common(3)
+    kpi_saldo_wo_records = kpi_records(saldo_wo_records)
+    top_saldo_sto = Counter(rec.get("sto") or "UNKNOWN" for rec in kpi_saldo_wo_records).most_common(3)
     saldo_unmapped = sum(not str(rec.get("mapping_status") or "").startswith("TERMAPPING") for rec in saldo_wo_records)
     top_productivity = productivity_rows[:3]
     top_productivity_card = {
@@ -1347,7 +1413,7 @@ def build_bima_kpro_report(
     dashboard["cards"].append(
         {
             "title": "SALDO WO",
-            "value": len(saldo_wo_records),
+            "value": len(kpi_saldo_wo_records),
             "accent": "cyan",
             "subtitle": "STARTWORK · mengikuti filter aktif · lintas tanggal",
             "percent": 0.0,
@@ -1362,6 +1428,8 @@ def build_bima_kpro_report(
     return {
         "date": target,
         "target_rate": target_rate,
+        "kpi_scope": kpi_scope_label,
+        "kpi_scope_service_area": kpi_scope_service_area,
         "transaction": sorted(_filter_values(transaction)),
         "product": sorted(_filter_values(product)),
         "product_options": product_options,
@@ -1436,6 +1504,7 @@ def select_bima_kpro_detail_rows(
     re_period: str = "",
     technician_nik: str = "",
 ) -> list[dict[str, Any]]:
+    """Select and serialize the orders behind a dashboard metric."""
     target = report["date"]
     metric_key = _norm_text(metric).replace(" ", "_")
     wanted_area = _norm_text(service_area)

@@ -1,3 +1,4 @@
+"""Read-only schedule technician order history, matched by NIK and active assignment."""
 from flask import jsonify, request
 from psycopg import sql
 import postgres_store as store
@@ -89,6 +90,7 @@ def progress_rows(rows):
     return rows
 
 
+# Reuse the dispatch page's actual individual rows, rather than a second history query.
 _WORKLOAD_CACHE = {}
 from threading import Lock
 _WORKLOAD_LOCK = Lock()
@@ -112,6 +114,7 @@ def fetch_workload(technician_id, target_date):
         else:context=entry[1]
     nik=store.normalize_nik(person[1]);groups=[g for section in context['individual_sections'] for g in section['technicians'] if nik and store.normalize_nik(g['nik'])==nik]
     rows=[row for group in groups for row in group['orders']]
+    # Deduplicate the same order if an integration returned more than one section.
     unique={str(r.get('id') or r.get('canonical_order_id')):r for r in rows};rows=list(unique.values())
     active=[r for r in rows if not r.get('is_ps_order')];completed=[r for r in rows if r.get('is_ps_order')]
     serialized=[]

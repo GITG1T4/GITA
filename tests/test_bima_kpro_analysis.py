@@ -141,6 +141,8 @@ class DailyReportTests(unittest.TestCase):
             ),
         ]
         kpro = [
+            # Same order as BIMA: BIMA remains authoritative and the order is
+            # counted only once.
             _row(
                 WONUM="WO-1",
                 FINAL_STATUS="INSTCOMP",

@@ -1,9 +1,10 @@
+"""Shared schedule, Tactical attendance and activity rules (Jakarta time)."""
 from __future__ import annotations
 
 import calendar
 import math
 import re
-from datetime import date, datetime, time
+from datetime import date, datetime, time, timedelta
 from zoneinfo import ZoneInfo
 from briefing_rules import presence_time,evidence_time,presence_label,evidence_label
 
@@ -70,6 +71,7 @@ def record_activity(technician_id, now=None, reason=""):
 
 
 def assemble(target, technicians, schedules, tactical, briefings, checkins, trips, now=None):
+    """Pure projection: never infer actual presence from a planned M or SPPD."""
     target = day(target)
     now = now or datetime.now(TZ)
     planned = {}
@@ -77,7 +79,7 @@ def assemble(target, technicians, schedules, tactical, briefings, checkins, trip
         if day(row.get("schedule_date")) != target:
             continue
         nik = store.normalize_nik(row.get("nik"))
-        if nik and nik not in planned:
+        if nik and nik not in planned:  # Store fetch orders newest revisions first.
             planned[nik] = row
     actual = {store.normalize_nik(r.get("nik")): r for r in tactical if day(r.get("status_date")) == target}
     evidence = {int(r["technician_id"]): r for r in briefings}
@@ -96,6 +98,7 @@ def assemble(target, technicians, schedules, tactical, briefings, checkins, trip
         attendance = "Hadir" if present else "Belum absen" if status else "Belum terverifikasi"
         if not present and code(status.get("attendance_code")) in {"L", "I", "S", "C"}:
             attendance = {"L": "Libur", "I": "Izin", "S": "Sakit", "C": "Cuti"}[code(status.get("attendance_code"))]
+        # A requires an explicit non-present source row synced after 13:45.
         synced = status.get("last_sync_at")
         if synced and synced.tzinfo:
             synced = synced.astimezone(TZ)
@@ -267,6 +270,7 @@ def queue_report(now=None):
     if now.hour == 14:
         from monthly_discipline import section
         lines.extend(section(now, {int(r['id']) for r in rows if r.get('id')}))
+    # Split only on lines, and queue idempotently per slot; restarting won't duplicate.
     chunks, chunk = [], ""
     for line in lines:
         if len(chunk) + len(line) > 3500:

@@ -1,3 +1,4 @@
+"""Compact hourly AO / non-AO STARTWORK reports; current SA assignments only."""
 import asyncio
 import re
 from html import escape
@@ -71,6 +72,8 @@ def load_rows(store):
         cur.execute(query)
         result=[dict(zip([d.name for d in cur.description],r)) for r in cur.fetchall()]
     for r in result:
+        # Keep timestamp types intact; do not cast a naive BIMA Date Created
+        # through the database session timezone in a SQL coalesce.
         r['re_at']=r.pop('wo_created_at') or r['re_at']
         status,_,note=str(r.get('field_status') or '').partition(': ')
         r['technician_status']=status
@@ -79,10 +82,12 @@ def load_rows(store):
 
 
 def has_field_update(row):
+    # The popup's current assignment state is authoritative for every input channel.
     return norm(row.get('technician_status')) not in {'','ASSIGNED','ACCEPTED','REASSIGNED','UNASSIGNED','RELEASED'}
 
 
 def technician_mention(row,role):
+    """Resolve only the current master's Telegram identity, never by name."""
     prefix=role+'_technician_'
     username=clean(row.get(prefix+'username'),64).lstrip('@')
     if re.fullmatch(r'[A-Za-z][A-Za-z0-9_]{3,31}',username):
@@ -265,6 +270,7 @@ async def send(client,store,chat_ids,*,now=None,thread_id=None):
 
 
 async def scheduled(context):
+    # Keep the existing progress-report target, formatter and schedule untouched.
     from bot_menu import api_module
     from attendance_control import BEST_CHAT,BEST_THREAD
     api=api_module()

@@ -62,6 +62,7 @@ def _schema_name() -> str:
 
 
 def database_backend_info() -> dict[str, str]:
+    """Return a secret-free description of the configured PostgreSQL backend."""
     parsed = urlparse(_env_value("DATABASE_URL"))
     hostname = (parsed.hostname or "").lower()
     if not hostname:
@@ -94,6 +95,9 @@ def _connect() -> psycopg.Connection:
     database_url = _env_value("DATABASE_URL")
     if not database_url:
         raise RuntimeError("DATABASE_URL belum diisi")
+    # Some shared-hosting resolvers do not expose a localhost DNS entry even
+    # though PostgreSQL is listening on loopback. An IP literal avoids that
+    # resolver failure without changing credentials or database selection.
     database_url = re.sub(
         r"(?i)(@|host=)localhost(?=[:/\s]|$)",
         lambda match: f"{match.group(1)}127.0.0.1",
@@ -1279,6 +1283,7 @@ TECHNICIAN_DEPENDENCY_QUERIES = {
 
 
 def fetch_technician_dependency_counts(technician_id: int) -> dict[str, int]:
+    """Return operational rows that make permanent deletion unsafe."""
     if not is_read_enabled():
         return {}
     schema = _schema_name()
@@ -1391,6 +1396,7 @@ def permanently_delete_technician(
     reason: str,
     changed_by: str,
 ) -> dict[str, Any]:
+    """Delete only an archived technician with no operational dependencies."""
     if not is_write_enabled():
         raise ValueError("Penulisan database tidak aktif")
     technician = get_technician_by_id(technician_id)
@@ -2246,6 +2252,14 @@ def tactical_status_category(value: Any) -> str:
 
 
 def tactical_row_is_submitted(row: dict[str, Any] | None, target_date: Any = None) -> bool:
+    """Return True only when a Tactical status has row-level evidence for the date.
+
+    Tactical exports can contain a default ``LIBUR`` value even though the row
+    has never been synchronized.  Working statuses may be proven by either the
+    presence timestamp or the row sync timestamp.  Non-working statuses must
+    have their own sync timestamp; a fresh timestamp from another row is never
+    accepted.
+    """
     if not row:
         return False
     code = normalize_tactical_attendance_code(row.get("attendance_code") or row.get("absen"))
@@ -2290,6 +2304,8 @@ def upsert_tactical_daily_status(payload: dict[str, Any]) -> int | None:
     attendance_code = normalize_tactical_attendance_code(
         payload.get("attendance_code") or payload.get("absen")
     )
+    # `is_present` means physically working. LIBUR/CUTI/IZIN/SAKIT are valid
+    # attendance submissions, but must never be stored as physical presence.
     is_present = tactical_status_is_present(attendance_code)
     technician = get_technician_by_nik(clean_nik)
     technician_id = technician.get("id") if technician else None
@@ -2505,6 +2521,7 @@ def fetch_tactical_status_between_dates(start_date: Any, end_date: Any) -> list[
 
 
 def fetch_latest_tactical_status() -> tuple[Any, list[dict[str, Any]]]:
+    """Return the newest Tactical snapshot date and all rows in that snapshot."""
     if not is_read_enabled():
         return None, []
     schema = _schema_name()
@@ -3305,6 +3322,7 @@ def reopen_reporting_period(period_month: date, *, actor: str) -> dict[str, Any]
 
 
 def earliest_active_reporting_date(default_date: date) -> date:
+    """Return the first day after the latest uninterrupted FIXED month sequence."""
     if not is_read_enabled():
         return default_date
     schema = _schema_name()
@@ -3670,6 +3688,7 @@ def fetch_integration_data_rows(
 
 
 def fetch_bima_kpro_report_revision() -> dict[str, Any]:
+    """Read snapshot/mapping versions without transferring raw order payloads."""
     if not is_read_enabled():
         raise RuntimeError("Database read belum aktif")
     schema = _schema_name()
@@ -3725,6 +3744,11 @@ def fetch_latest_integration_data_rows(
     *,
     limit: int | None = None,
 ) -> list[dict[str, Any]]:
+    """Return up to ``limit`` rows from the latest run of each integration.
+
+    The bound is per integration, not shared by all sources.  A shared LIMIT
+    silently discarded the tail of BIMA whenever BIMA + KPRO exceeded 50k.
+    """
     if not is_read_enabled():
         return []
 
@@ -3793,6 +3817,7 @@ def fetch_latest_integration_snapshot(
     *,
     limit: int | None = None,
 ) -> list[dict[str, Any]]:
+    """Return rows from the single newest run across equivalent integration names."""
     if not is_read_enabled():
         return []
     names = [str(name or "").strip().upper() for name in integration_names if str(name or "").strip()]
@@ -4122,6 +4147,7 @@ def _build_kpro_raw_objects(values: list[list[Any]], *, max_rows: int | None = N
 
 
 def _deduplicate_kpro_normalized_rows(rows: list[tuple[Any, ...]]) -> list[tuple[Any, ...]]:
+    """Keep one row per snapshot key; later sheet rows override earlier duplicates."""
     rows_by_key: dict[str, tuple[Any, ...]] = {}
     for row in rows:
         rows_by_key[str(row[0])] = row
@@ -4206,6 +4232,10 @@ def upsert_kpro_endstated_branch_rows(
             )
         )
 
+    # Satu snapshot Google Sheet dapat memuat WONUM/SC Order yang sama lebih
+    # dari sekali. Upsert lama secara efektif memenangkan baris terakhir, tetapi
+    # COPY ke tabel temporary ber-primary-key gagal sebelum upsert dijalankan.
+    # Pertahankan perilaku last-row-wins sambil memastikan row_key unik.
     normalized = _deduplicate_kpro_normalized_rows(normalized)
 
     with _connect() as conn:
@@ -4287,6 +4317,7 @@ def upsert_kpro_endstated_branch_rows(
 
 
 def fetch_kpro_endstated_order_mapping() -> list[dict[str, Any]]:
+    """Return order mappings plus the lightweight PostgreSQL ODC area master."""
     if not is_read_enabled():
         return []
     schema = _schema_name()
@@ -4489,6 +4520,8 @@ def fetch_kpro_kendala_overview(
             )
             kendala_total = teknik_total + pelanggan_total
 
+            # DASHBOARD REPORT!AT16 counts the current STARTWORK balance and
+            # intentionally has no date condition.
             cur.execute(
                 sql.SQL(
                     """
@@ -5371,6 +5404,9 @@ def replace_integration_data_rows(
                 replace_source_snapshot=replace_source_snapshot,
             )
         except Exception:
+            # Raw integration rows are still the primary audit trail; callers log
+            # the integration status and should not fail only because the analytic
+            # history table needs attention.
             logger.warning("Gagal upsert histori KPRO endstated branch ke PostgreSQL ArenHost", exc_info=True)
     return inserted
 
@@ -5416,6 +5452,7 @@ def clear_previous_integration_runs(
 
 
 def fetch_previous_integration_row_count(integration: str, *, exclude_run_id: int | None = None) -> int:
+    """Return the preceding snapshot size while a replacement is being staged."""
     if not is_read_enabled():
         return 0
     schema = _schema_name()
@@ -6284,6 +6321,7 @@ def _format_work_order_number(value: Any) -> str:
 
 
 def _normalize_canonical_service_number(value: Any) -> str:
+    """Keep No. Internet complete without imposing a prefix."""
     text = str(value or "").strip().lstrip("'")
     if not text or text.casefold() in {"-", "nan", "none", "null"}:
         return ""
@@ -6331,6 +6369,8 @@ def _format_work_order_datetime(value: Any) -> str:
     if value is None or value == "":
         return "-"
     if isinstance(value, datetime):
+        # Timestamp sumber adalah waktu operasional lokal. Jangan menggeser jam
+        # hanya karena timezone koneksi PostgreSQL berbeda.
         return value.strftime("%d/%m/%Y %H:%M WIB")
     text = str(value).strip()
     if not text:
@@ -6672,6 +6712,9 @@ def sync_work_orders_from_sources(limit: int | None = None) -> dict[str, int]:
             )
             wfm_upserted = int(cur.fetchone()[0] or 0)
 
+            # Rekonsiliasi ulang seluruh pasangan yang pernah memiliki BIMA.
+            # Ini penting ketika KPRO sempat sinkron lebih dahulu (nilai identitas
+            # masih dimasking), lalu BIMA pulih tanpa perubahan lain pada KPRO.
             cur.execute(
                 sql.SQL(
                     """
@@ -6725,6 +6768,9 @@ def sync_work_orders_from_sources(limit: int | None = None) -> dict[str, int]:
                 ).format(schema=sql.Identifier(schema))
             )
 
+            # PACKAGE_NAME hanya tersedia pada feed KPRO worker/API tertentu.
+            # Pertahankan nilai tersebut walau snapshot GSheet yang lebih baru
+            # tidak membawa kolom paket.
             cur.execute(
                 sql.SQL(
                     """
@@ -6807,6 +6853,7 @@ def update_work_order_notification_settings(
 
 
 def discover_new_startwork_notifications() -> int:
+    """Register post-activation AOs once, using their latest STARTWORK WONUM."""
     if not is_write_enabled():
         return 0
     schema = _schema_name()
@@ -6920,6 +6967,7 @@ def wait_for_work_order_notification_data(
     missing_fields: list[str] | tuple[str, ...],
     completeness_snapshot: dict[str, Any] | None = None,
 ) -> None:
+    """Keep an eligible AO pending until its required KPRO/BIMA data is complete."""
     if not is_write_enabled():
         return
     schema = _schema_name()
@@ -6947,6 +6995,7 @@ def wait_for_work_order_notification_data(
 
 
 def reset_new_order_notification_queue(*, reset_id: str, actor: str) -> dict[str, Any]:
+    """Soft-cancel old unsent notifications and move discovery's activation watermark."""
     if not is_write_enabled():
         raise RuntimeError("Database write belum aktif")
     if not reset_id.strip() or not actor.strip():
@@ -6982,6 +7031,7 @@ def reset_new_order_notification_queue(*, reset_id: str, actor: str) -> dict[str
 
 
 def new_order_notification_delivery_eligible(notification_id: int) -> bool:
+    """Recheck current business status and reset boundary before sending stale work."""
     with _connect() as conn:
         with conn.cursor() as cur:
             cur.execute(sql.SQL("""
@@ -6998,6 +7048,7 @@ def new_order_notification_delivery_eligible(notification_id: int) -> bool:
 
 
 def requeue_work_order_notification(notification_id: int) -> bool:
+    """Request an immediate completeness recheck without creating a new notification."""
     if not is_write_enabled():
         return False
     schema = _schema_name()
@@ -7207,6 +7258,7 @@ def fetch_work_orders(
     if not is_read_enabled():
         return {"rows": [], "total": 0, "summary": {}}
     schema = _schema_name()
+    # None is reserved for internal complete-snapshot reporting, not URL input.
     safe_limit = max(10, min(int(limit), 500)) if limit is not None else None
     safe_offset = max(0, int(offset))
     where_parts: list[sql.SQL] = []
@@ -7382,6 +7434,11 @@ def fetch_work_orders(
 
 
 def fetch_work_order_progress_by_flag(report_date: Any = None) -> list[dict[str, Any]]:
+    """Return one reconciled funnel per canonical order flag.
+
+    Active backlog is lintas tanggal (the same population as SALDO WO), while
+    COMPWORK/PS is limited to the selected report date.
+    """
     if not is_read_enabled():
         return []
     schema = _schema_name()
@@ -7427,6 +7484,7 @@ def fetch_work_order_progress_by_flag(report_date: Any = None) -> list[dict[str,
 
 
 def fetch_work_order_progress_by_sa_sto(report_date: Any = None) -> list[dict[str, Any]]:
+    """Aggregate canonical active backlog and daily PS by Service Area and STO."""
     if not is_read_enabled():
         return []
     schema = _schema_name()
@@ -7481,6 +7539,7 @@ def fetch_work_order_progress_by_sa_sto(report_date: Any = None) -> list[dict[st
 
 
 def fetch_work_order_progress_by_sa_sto_category(report_date: Any = None) -> list[dict[str, Any]]:
+    """Aggregate the dispatch funnel by Service Area, STO, and order category."""
     if not is_read_enabled():
         return []
     schema = _schema_name()
@@ -7533,6 +7592,7 @@ def fetch_work_order_progress_by_sa_sto_category(report_date: Any = None) -> lis
 
 
 def fetch_work_order_ps_by_technician(report_date: Any = None) -> list[dict[str, Any]]:
+    """Daily COMPWORK counts used in individual technician hierarchy."""
     if not is_read_enabled():
         return []
     schema = _schema_name()
@@ -7714,6 +7774,7 @@ def assign_work_order_notification(
     assigned_by_chat_id: str,
     assigned_by_name: str,
 ) -> dict[str, Any]:
+    """Assign once under a row lock so concurrent admin callbacks cannot overwrite."""
     if not is_write_enabled():
         raise RuntimeError("DB_WRITE_ENABLED belum aktif")
     schema = _schema_name()
@@ -7983,6 +8044,8 @@ def create_work_order_assignment(
                     _json_dump({"partner": assignment.get("partner_technician_name"), "priority": assignment.get("priority")}),
                 ),
             )
+            # Every assignment path, including the web panel, must keep group
+            # and personal notification buttons on the same current team.
             cur.execute(sql.SQL("update {}.work_order_new_notifications set assignment_id=%s,updated_at=now() where work_order_id=%s returning id").format(sql.Identifier(schema)),(int(assignment['id']),int(work_order_id)))
             assignment['notification_ids'] = [r[0] for r in cur.fetchall()]
             return assignment
@@ -7991,6 +8054,7 @@ def create_work_order_assignment(
 def release_work_order_assignment(
     work_order_id: int, *, assignment_id: int, reason: str, actor: str,
 ) -> dict[str, Any]:
+    """Soft-release the expected team; retain all history and source statuses."""
     reason = str(reason or "").strip()
     if not reason or len(reason) > 1000:
         raise ValueError("Alasan pelepasan wajib diisi, maksimal 1000 karakter")
@@ -8018,6 +8082,8 @@ def release_work_order_assignment(
                    or (work_order_no = %s and nullif(%s, '') is not null)
             """).format(schema), (order.get("order_code"), order.get("sc_order"), order.get("wonum"), order.get("wonum")))
             canonical = cur.fetchall()
+            # Non-COMPWORK canonical rows can carry modified/re_at in ps_at.
+            # A populated timestamp is therefore not evidence of completion.
             if (str(assignment.get("status") or "").strip().upper() in terminal
                     or str(order.get("kpro_status") or "").strip().upper() in terminal
                     or any(str(status or "").strip().upper() in terminal for status, _ps_at in canonical)):
@@ -8054,6 +8120,7 @@ def mark_work_order_assignment_sent(assignment_id: int) -> bool:
 
 
 def _work_order_update_actor(cur, schema, assignment, telegram_user_id):
+    """Resolve the assigned person by numeric Telegram identity, never username."""
     user_id = str(telegram_user_id or "").strip()
     if not user_id.isdigit() or int(user_id) <= 0 or not assignment.get("active"):
         raise ValueError("Hanya teknisi utama atau partner pada assignment aktif yang dapat memperbarui WO ini.")
@@ -8107,6 +8174,7 @@ def insert_work_order_update(
     label = _work_order_status_label(status)
     with _connect() as conn:
         with conn.cursor() as cur:
+            # Same lock order as assignment/release: work order, then assignment.
             cur.execute(sql.SQL("""
                 select wo.latest_assignment_id from {}.work_orders wo
                 where wo.id = (select work_order_id from {}.work_order_assignments where id = %s)
@@ -8272,6 +8340,7 @@ def _latest_integration_family_rows(
     rows: list[dict[str, Any]],
     integration_names: set[str],
 ) -> list[dict[str, Any]]:
+    """Choose one newest snapshot from aliases of the same source system."""
     candidates = [
         row for row in rows
         if str(row.get("integration") or "").strip().upper() in integration_names
@@ -8301,6 +8370,7 @@ def _latest_integration_family_rows(
 
 
 def refresh_bima_kpro_reporting_canonical() -> dict[str, int]:
+    """Build the read-optimized canonical report tables after source synchronization."""
     if not is_write_enabled():
         return {"canonical_orders": 0, "daily_aggregates": 0, "productivity_rows": 0}
 
@@ -8311,6 +8381,8 @@ def refresh_bima_kpro_reporting_canonical() -> dict[str, int]:
         limit=None,
     )
     bima_rows = _latest_integration_family_rows(source_rows, {"BIMA", "WFM", "WFM_DOWNLOAD"})
+    # ENDSTATE is historical mapping/enrichment and must not replace the live
+    # KPRO snapshot merely because it was imported later.
     kpro_rows = _latest_integration_family_rows(source_rows, {"KPRO"})
     kpro_mapping_rows = fetch_kpro_endstated_order_mapping()
     report = build_bima_kpro_report(
@@ -8678,6 +8750,7 @@ def refresh_bima_kpro_reporting_canonical() -> dict[str, int]:
                     """
                 ).format(schema=sql.Identifier(schema))
             )
+            # Enrich once per canonical refresh; readers no longer scan raw JSON.
             cur.execute(
                 sql.SQL(
                     """
@@ -8814,6 +8887,7 @@ def fetch_bima_kpro_reporting_details(
     sort_key: str = "date_created",
     sort_order: str = "desc",
 ) -> dict[str, Any] | None:
+    """Query a detail page without rebuilding the complete report in Python."""
     if not is_read_enabled():
         return None
     report_date = _parse_optional_date(report_date) or date.today()
@@ -9174,6 +9248,7 @@ def fetch_ffg_measurement_control(
     service_area: str = "",
     sto: str = "",
 ) -> dict[str, Any]:
+    """Return one date/scope cycle separately from the latest stored results."""
     if not is_read_enabled():
         return {}
     schema = _schema_name()
@@ -9372,6 +9447,7 @@ def enqueue_ffg_measurement_jobs(
     measurement_statuses: list[str] | None = None,
     report_on_complete: bool = True,
 ) -> dict[str, Any]:
+    """Queue one scoped cycle in deterministic batches of at most 1000."""
     if not is_write_enabled():
         raise RuntimeError("Database write belum aktif")
     safe_batch_size = max(1, min(int(batch_size or 1000), 1000))
@@ -9462,6 +9538,7 @@ def enqueue_ffg_measurement_jobs(
 
 
 def schedule_ffg_continuous_cycle(*, now: datetime | None = None) -> dict[str, Any] | None:
+    """Queue full cycles back-to-back, serialized across bot and worker requests."""
     if not is_write_enabled():
         return None
     current = (now or datetime.now(timezone.utc)).astimezone(timezone(timedelta(hours=7)))
@@ -9474,6 +9551,7 @@ def schedule_ffg_continuous_cycle(*, now: datetime | None = None) -> dict[str, A
             settings = get_ffg_monitoring_settings()
             if not settings or not bool(settings.get("enabled")):
                 return None
+            # Include yesterday's unfinished batches and paused login jobs.
             cur.execute(sql.SQL("""select 1 from {}.integration_job_queue
                 where job_type='FFG_MEASURE'
                 and status in ('PENDING','RUNNING','PAUSED_AUTH') limit 1""").format(sql.Identifier(schema)))
@@ -9510,6 +9588,7 @@ def schedule_ffg_continuous_cycle(*, now: datetime | None = None) -> dict[str, A
 
 
 def ffg_auth_recovery_status() -> dict[str, Any]:
+    """Expose server-side PAUSED_AUTH state to the local VPN worker."""
     if not is_read_enabled():
         return {"required": False, "paused_jobs": 0}
     schema = _schema_name()
@@ -9532,6 +9611,7 @@ def ffg_auth_recovery_status() -> dict[str, Any]:
 
 
 def enqueue_ffg_cycle_report_if_complete(job_id: int) -> dict[str, Any] | None:
+    """Reserve one routine report per WIB completion day, only for a full cycle."""
     if not is_write_enabled():
         return None
     schema = _schema_name()
@@ -9597,6 +9677,7 @@ def enqueue_ffg_cycle_report_if_complete(job_id: int) -> dict[str, Any] | None:
                 "scope": scope,
                 "report_date": report_date.isoformat(),
             }
+            # Serialize the short reservation transaction, including after restarts.
             cur.execute("select pg_advisory_xact_lock(hashtext(%s))", (f"{schema}:FFG_DAILY_REPORT",))
             cur.execute(sql.SQL("""
                 select id from {}.integration_job_queue
@@ -9620,6 +9701,7 @@ def enqueue_ffg_cycle_report_if_complete(job_id: int) -> dict[str, Any] | None:
 
 
 def ffg_daily_report_delivery_allowed(job_id: int) -> bool:
+    """Suppress legacy backlog, stale reports, and duplicate daily jobs at send time."""
     schema = sql.Identifier(_schema_name())
     with _connect() as conn:
         with conn.cursor() as cur:
@@ -9641,6 +9723,7 @@ def ffg_daily_report_delivery_allowed(job_id: int) -> bool:
 
 
 def checkpoint_ffg_report_delivery(job_id: int, worker_id: str, delivery: dict[str, Any]) -> None:
+    """Persist sent attachments so a document retry does not repeat the capture."""
     with _connect() as conn:
         with conn.cursor() as cur:
             cur.execute(sql.SQL("""
@@ -9653,6 +9736,7 @@ def checkpoint_ffg_report_delivery(job_id: int, worker_id: str, delivery: dict[s
 
 
 def fetch_ffg_cycle_report(cycle_id: str) -> dict[str, Any]:
+    """Build an exact unique-service summary for one completed FFG cycle."""
     if not is_read_enabled():
         return {}
     clean_cycle_id = str(cycle_id or "").strip()
@@ -9813,6 +9897,7 @@ def persist_ffg_measurement_results(
     worker_id: str,
     results: list[dict[str, Any]],
 ) -> dict[str, int]:
+    """Persist worker results only for service numbers authorized by the claimed job."""
     if not is_write_enabled():
         raise RuntimeError("Database write belum aktif")
     schema = _schema_name()
@@ -9827,7 +9912,7 @@ def persist_ffg_measurement_results(
                 ).format(sql.Identifier(schema))
             )
             monitor_row = cur.fetchone() or (2, 60)
-            confirmation_count = 1
+            confirmation_count = 1  # Alert on the first measured LOS, including legacy settings.
             reminder_minutes = max(15, int(monitor_row[1] or 60))
             cur.execute(
                 sql.SQL(
@@ -9999,6 +10084,7 @@ def persist_ffg_measurement_results(
 
 
 def fetch_ffg_los_alert_detail(service_number: str, measurement_id: int | None = None) -> dict[str, Any]:
+    """Return the freshest canonical order and measurement used by a LOS alert."""
     if not is_read_enabled():
         return {}
     clean_number = str(service_number or "").strip()
@@ -10088,6 +10174,7 @@ def fetch_ffg_warranty_dashboard(
     page: int = 1,
     per_page: int = 50,
 ) -> dict[str, Any]:
+    """Active FFG warranty orders based on canonical COMPWORK/PS timestamps."""
     if not is_read_enabled():
         return {}
     safe_page = max(1, int(page or 1))
@@ -10186,6 +10273,8 @@ def fetch_ffg_warranty_dashboard(
                 [as_of, *params],
             )
             summary_row = cur.fetchone()
+            # Hierarchy and KPI data are aggregated once in PostgreSQL. Detail rows
+            # are only rendered when the user drills into a subtotal.
             hierarchy_conditions = [
                 "upper(co.final_status) = 'COMPWORK'", "co.ps_at is not null",
                 "co.ps_at::date <= %s", f"{expiry_sql} >= %s",
@@ -10257,6 +10346,9 @@ def fetch_ffg_warranty_dashboard(
     for row in hierarchy_leaf:
         sto_name = str(row.get("sto") or "BELUM MAPPING")
         sto_totals[sto_name] = sto_totals.get(sto_name, 0) + int(row.get("active") or 0)
+    # ``bucket_key`` juga mengaktifkan detail untuk metrik ``active`` yang tidak
+    # membutuhkan kondisi SQL tambahan. Measurement harus dapat dibuka pada
+    # level Branch walaupun SA/STO tidak dipilih.
     detail_active = bool(detail_service_area or detail_sto or bucket_key or measurement_status or search)
     return {
         "rows": rows if detail_active else [], "total": total if detail_active else 0,
@@ -10298,6 +10390,7 @@ def fetch_performance_dashboard(
     order_categories: list[str] | None = None,
     crm_order_types: list[str] | None = None,
 ) -> dict[str, Any]:
+    """Return deduplicated management KPIs from the canonical BIMA+KPRO table."""
     if not is_read_enabled():
         return {}
     if end_date < start_date:

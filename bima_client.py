@@ -1,10 +1,34 @@
 from __future__ import annotations
 
+import base64
+import hashlib
+import hmac
 import time
+from urllib.parse import parse_qs, urlparse
+import zipfile
 from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
 from typing import Any
+
+
+def generate_totp_code(secret_or_uri: str, *, timestamp: int | None = None) -> str:
+    """Generate the current RFC 6238 six-digit code without logging the secret."""
+    raw_value = (secret_or_uri or "").strip()
+    if raw_value.lower().startswith("otpauth://"):
+        raw_value = parse_qs(urlparse(raw_value).query).get("secret", [""])[0]
+    normalized = "".join(raw_value.upper().split()).replace("-", "")
+    if not normalized:
+        raise ValueError("BIMA_TOTP_SECRET belum diisi.")
+    try:
+        key = base64.b32decode(normalized, casefold=True)
+    except Exception as exc:
+        raise ValueError("BIMA_TOTP_SECRET bukan secret Base32 atau URI otpauth yang valid.") from exc
+    counter = int(timestamp if timestamp is not None else time.time()) // 30
+    digest = hmac.new(key, counter.to_bytes(8, "big"), hashlib.sha1).digest()
+    offset = digest[-1] & 0x0F
+    value = int.from_bytes(digest[offset:offset + 4], "big") & 0x7FFFFFFF
+    return f"{value % 1_000_000:06d}"
 
 
 @dataclass
@@ -16,6 +40,11 @@ class BimaAuthResult:
 
 
 class BimaLoginSession:
+    """Telegram-friendly B.I.M.A/WFM login flow.
+
+    This uses a persistent browser profile so the normal WFM downloader can reuse
+    the authenticated session from the same WFM_USER_DATA_DIR.
+    """
 
     def __init__(
         self,
@@ -121,6 +150,11 @@ class BimaLoginSession:
                 current_url=self.page.url,
             )
         finally:
+            # A watchdog check is read-only.  The short-lived checker context
+            # may only contain the SSO/login cookies after navigation.  Saving
+            # that partial state here overwrites the reusable WFM cookies from
+            # the real login/download context and makes the next download look
+            # logged out.
             await self.close(save_storage_state=False)
 
     async def submit_otp(self, otp_text: str) -> BimaAuthResult:
@@ -382,6 +416,8 @@ class BimaLoginSession:
         if await self.is_otp_page():
             return False
 
+        # B.I.M.A SSO harus lewat portal OSS lebih dulu. Kalau langsung lompat
+        # ke WFM, sebagian akun akan dianggap belum punya session dan balik login.
         if not await self._is_oss_welcome_page() and not await self._is_wfm_welcome_page():
             try:
                 await self.page.goto(self.oss_welcome_url, wait_until="domcontentloaded", timeout=self.timeout_ms)
@@ -800,6 +836,9 @@ class BimaLoginSession:
             )
             if data_ready:
                 stable_hits = stable_hits + 1 if same else 1
+                # Some WFM deployments leave #modalOverlay visible in CSS even
+                # after DataTables has finished rendering. Stable counts are a
+                # stronger completion signal than that stale overlay element.
                 required_hits = 3 if bool(state.get("overlayVisible")) else 2
                 if stable_hits >= required_hits:
                     return state

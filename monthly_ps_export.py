@@ -1,7 +1,8 @@
+"""Monthly PS export with source-only BIMA/KPRO assignment and provenance."""
 from datetime import date,datetime
 from pathlib import Path
 from zoneinfo import ZoneInfo
-import json,os,asyncio
+import json,os,re,gzip,asyncio
 from psycopg import sql
 import postgres_store as store
 from bima_kpro_analysis import _parse_operational_datetime
@@ -43,6 +44,7 @@ def wo(raw,source):return str(raw.get('Workorder' if source=='BIMA' else 'WONUM'
 def ps_date(raw,source):
  status=str(raw.get('Status' if source=='BIMA' else 'STATUS') or '').upper().strip()
  if status!='COMPWORK':return None
+ # Do not substitute creation/import timestamps for an absent completion event.
  keys=['Status Date','Date Modified'] if source=='BIMA' else ['STATUSDATE','TGL_PS','TGL PS']
  for key in keys:
   stamp=_parse_operational_datetime(raw.get(key),source=source)
@@ -101,6 +103,7 @@ def add_native_pivot(workbook,details):
  for team in teams:sheet.append([team,*[counts[team,status] for status in statuses],sum(counts[team,status] for status in statuses)])
  sheet.append(['Total WO',*[sum(counts[team,status] for team in teams) for status in statuses],len(details)])
  if not details:return
+ # Native PivotTable is a missing/reliability-limited artifact-tool export capability.
  uniques=[list(dict.fromkeys(str(row[i] or '') for row in details)) for i in range(len(DETAIL_HEADERS))];indices=[{v:i for i,v in enumerate(items)} for items in uniques]
  fields=[CacheField(name=name,sharedItems=SharedItems(_fields=[Text(v=v) for v in uniques[i]],containsString=True,containsNonDate=True,containsBlank=False)) for i,name in enumerate(DETAIL_HEADERS)]
  cache=CacheDefinition(cacheSource=CacheSource(type='worksheet',worksheetSource=WorksheetSource(ref=f'A1:{__import__("openpyxl").utils.get_column_letter(len(DETAIL_HEADERS))}{len(details)+1}',sheet=source.title)),cacheFields=fields,recordCount=len(details),refreshOnLoad=False,enableRefresh=True,createdVersion=6,refreshedVersion=6,minRefreshableVersion=3)
@@ -111,8 +114,10 @@ def add_native_pivot(workbook,details):
  pivot.cache=cache;sheet.add_pivot(pivot)
 
 def runtime_workbook(data,path):
+ # Production ArenHost has no artifact-tool runtime; use the installed XLSX library.
  from openpyxl import Workbook
  from openpyxl.styles import Font,PatternFill,Alignment
+ from openpyxl.worksheet.table import Table,TableStyleInfo
  from openpyxl.utils import get_column_letter
  from openpyxl.cell.cell import ILLEGAL_CHARACTERS_RE
  wb=Workbook();wb.remove(wb.active)
@@ -155,6 +160,7 @@ def runtime_workbook(data,path):
  wb.save(path)
 
 async def notify_primary_owner(update,context,api):
+ """Best-effort usage notice to the single primary owner, never owner lists/groups."""
  import logging
  try:
   user=update.effective_user
