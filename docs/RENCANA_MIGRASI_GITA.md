@@ -46,7 +46,8 @@ Target struktur: `docs/STRUKTUR_GITA.md`. Pemetaan fungsi: `docs/STRUKTUR_GITA_P
 | 0 | selesai lokal: `gita/`, `gita/shared/` |
 | 1 | selesai lokal: 308 konstanta + `parse_env_*` → `gita/config.py`; 36 nama tetap di `bot.py` (status runtime, berbasis `__file__`, atau bergantung fungsi bot) |
 | 2 | selesai sebagian (urutan dibalik: utilitas bersama dulu): `gita/shared/text.py` (10 fungsi), `gita/shared/timezone.py`, `gita/assistant/provider.py` (19 fungsi + status percakapan AI). `build_ai_response`, `build_local_ai_response`, perintah `/ai*` tetap di `bot.py` sampai fitur absensi/teknisi/Drive pindah |
-| 3–6 | belum |
+| 3 | selesai sebagian: `gita/shared/cache.py` (6 fungsi + `sheet_cache`), `images.py` (3), `telegram_ui.py` (3), `google.py` (5 helper + kunci tulis), `locks.py` (6 kunci); `gita/clients/` = `kpro.py`, `tactical.py`, `captcha_ocr.py`, `wfm_downloader.py` (file lama dihapus, import diperbarui; subprocess memanggil `gita/clients/wfm_downloader.py` dengan cwd root, `BASE_DIR` tetap root). Tetap di `bot.py`: klien/worksheet Google (status `global`), fungsi owner/akses dan `BOT_ROOT`/`UPLOAD_DIR` (test mengganti nilainya lewat `bot`) |
+| 4–6 | belum |
 
 Catatan urutan: fitur hanya boleh pindah setelah semua fungsi yang dipanggilnya pindah. Modul di `gita/` tidak boleh `import bot` (saat bot berjalan sebagai `__main__`, itu memuat `bot.py` kedua kalinya dengan status terpisah). Alat analisis dependensi menentukan himpunan fungsi yang tertutup sebelum dipindah.
 

@@ -9,7 +9,6 @@ import base64
 import mimetypes
 import asyncio
 import sys
-import threading
 import hashlib
 import subprocess
 from datetime import date, datetime, time as dt_time, timedelta
@@ -36,7 +35,6 @@ from gspread.utils import rowcol_to_a1
 from telegram import (
     InlineKeyboardButton,
     InlineKeyboardMarkup,
-    ReplyKeyboardMarkup,
     ReplyKeyboardRemove,
     Update,
 )
@@ -84,7 +82,7 @@ try:
 except Exception:
     pytesseract = None
 
-from kpro_client import KproEndstateClient
+from gita.clients.kpro import KproEndstateClient
 from kpro_n8n_bot import create_handler as create_kpro_n8n_login_handler
 from kpro_otp_relay import (
     deliver_otp as deliver_kpro_relay_otp,
@@ -97,7 +95,7 @@ from kpro_otp_relay import (
     validate_callback_url as validate_kpro_otp_relay_callback_url,
     validate_session_id as validate_kpro_otp_relay_session_id,
 )
-from tactical_client import TacticalLoginSession, TacticalSummaryClient
+from gita.clients.tactical import TacticalLoginSession, TacticalSummaryClient
 from auto_login import complete_login_automatically
 from tactical_auto_login import is_ollama_captcha_enabled
 from tactical_auto_login import read_captcha as read_tactical_captcha
@@ -467,6 +465,42 @@ from gita.assistant.provider import (
     sanitize_ai_question,
     set_last_ai_error,
 )
+from gita.shared.cache import (
+    READ_CACHEABLE_SHEET_METHODS,
+    build_cache_key,
+    get_cached_value,
+    get_derived_cached_value,
+    get_stale_cached_sheet_value,
+    invalidate_cache,
+    set_cached_value,
+    sheet_cache,
+)
+from gita.shared.images import (
+    crop_image_to_visible_content,
+    render_pdf_first_page_to_image,
+    resize_image_to_width,
+)
+from gita.shared.telegram_ui import (
+    chunk_buttons,
+    make_dynamic_keyboard,
+    make_keyboard,
+)
+from gita.shared.google import (
+    GSHEET_WRITE_LOCK,
+    get_google_retry_after_seconds,
+    is_google_sheet_quota_error,
+    is_transient_google_sheet_error,
+    parse_sheet_timestamp,
+    wait_for_gsheet_write_slot,
+)
+from gita.shared.locks import (
+    BIMA_HYBRID_JOB_LOCK,
+    BROWSER_AUTOMATION_LOCK,
+    GSHEET_OPERATION_LOCK,
+    KPRO_N8N_JOB_LOCK,
+    SESSION_WATCHDOG_LOCK,
+    WFM_SYNC_LOCK,
+)
 
 
 BOT_ROOT = Path(__file__).resolve().parent
@@ -794,11 +828,6 @@ log_sheet = LazyWorksheet(get_log_sheet)
 sbb_sheet = LazyWorksheet(get_sbb_sheet)
 surat_tugas_sheet = LazyWorksheet(get_surat_tugas_sheet)
 jadwal_kehadiran_sheet = LazyWorksheet(get_jadwal_kehadiran_sheet)
-sheet_cache: dict[tuple[str, str], tuple[float, Any]] = {}
-GSHEET_WRITE_LOCK = threading.Lock()
-GSHEET_OPERATION_LOCK = threading.RLock()
-GSHEET_LAST_WRITE_AT = 0.0
-READ_CACHEABLE_SHEET_METHODS = {"get_all_records", "get_all_values", "row_values", "col_values", "get"}
 WRITE_SHEET_METHODS = {"insert_row", "update_cell", "append_row", "append_rows", "batch_update", "update"}
 
 
@@ -861,138 +890,6 @@ def refresh_jadwal_kehadiran_sheet() -> gspread.Worksheet:
         create_cols=16,
     )
     return jadwal_kehadiran_sheet
-
-
-def build_cache_key(namespace: str, method_name: str, args: tuple[Any, ...], kwargs: dict[str, Any]) -> tuple[str, str]:
-    return (
-        namespace,
-        f"{method_name}|{repr(args)}|{repr(sorted(kwargs.items()))}",
-    )
-
-
-def get_cached_value(
-    namespace: str,
-    method_name: str,
-    args: tuple[Any, ...],
-    kwargs: dict[str, Any],
-    *,
-    ttl_seconds: int | None = None,
-) -> Any | None:
-    cache_key = build_cache_key(namespace, method_name, args, kwargs)
-    cached = sheet_cache.get(cache_key)
-    if not cached:
-        return None
-
-    cached_at, value = cached
-    ttl = CACHE_TTL_SECONDS if ttl_seconds is None else ttl_seconds
-    cache_age = time.time() - cached_at
-    if cache_age > ttl:
-        if cache_age > SHEET_STALE_CACHE_TTL_SECONDS:
-            sheet_cache.pop(cache_key, None)
-        return None
-
-    return value
-
-
-def set_cached_value(namespace: str, method_name: str, args: tuple[Any, ...], kwargs: dict[str, Any], value: Any) -> None:
-    cache_key = build_cache_key(namespace, method_name, args, kwargs)
-    sheet_cache[cache_key] = (time.time(), value)
-
-
-def get_derived_cached_value(
-    namespace: str,
-    method_name: str,
-    args: tuple[Any, ...],
-    kwargs: dict[str, Any],
-    *,
-    ttl_seconds: int | None = None,
-) -> tuple[bool, Any]:
-    if kwargs:
-        return False, None
-
-    all_values = get_cached_value(namespace, "get_all_values", (), {}, ttl_seconds=ttl_seconds)
-    if all_values is None:
-        return False, None
-
-    if method_name == "row_values" and len(args) == 1:
-        row_number = parse_positive_integer(str(args[0]))
-        if row_number is None or row_number <= 0:
-            return True, []
-        row_index = row_number - 1
-        if row_index >= len(all_values):
-            return True, []
-        return True, list(all_values[row_index])
-
-    if method_name == "col_values" and len(args) == 1:
-        column_number = parse_positive_integer(str(args[0]))
-        if column_number is None or column_number <= 0:
-            return True, []
-        column_index = column_number - 1
-        return True, [
-            row[column_index] if len(row) > column_index else ""
-            for row in all_values
-        ]
-
-    return False, None
-
-
-def invalidate_cache(*namespaces: str) -> None:
-    if not namespaces:
-        sheet_cache.clear()
-        return
-
-    cache_keys = [key for key in sheet_cache if key[0] in namespaces]
-    for key in cache_keys:
-        sheet_cache.pop(key, None)
-
-
-def is_transient_google_sheet_error(exc: Exception) -> bool:
-    status_code = getattr(getattr(exc, "response", None), "status_code", None)
-    if status_code in {429, 500, 502, 503, 504}:
-        return True
-    text = str(exc).lower()
-    transient_markers = (
-        "service is currently unavailable",
-        "temporarily unavailable",
-        "internal error",
-        "backend error",
-        "rate limit",
-        "quota",
-        "timeout",
-        "timed out",
-        "connection reset",
-    )
-    return any(marker in text for marker in transient_markers)
-
-
-def is_google_sheet_quota_error(exc: Exception) -> bool:
-    status_code = getattr(getattr(exc, "response", None), "status_code", None)
-    text = str(exc).lower()
-    return status_code == 429 or "quota exceeded" in text or "write requests per minute" in text
-
-
-def get_google_retry_after_seconds(exc: Exception) -> int | None:
-    headers = getattr(getattr(exc, "response", None), "headers", None) or {}
-    retry_after = headers.get("Retry-After") if hasattr(headers, "get") else None
-    if not retry_after:
-        return None
-    try:
-        return max(0, int(float(str(retry_after).strip())))
-    except ValueError:
-        return None
-
-
-def wait_for_gsheet_write_slot() -> None:
-    global GSHEET_LAST_WRITE_AT
-    if GSHEET_WRITE_MIN_INTERVAL_SECONDS <= 0:
-        return
-
-    with GSHEET_WRITE_LOCK:
-        elapsed = time.monotonic() - GSHEET_LAST_WRITE_AT
-        remaining = GSHEET_WRITE_MIN_INTERVAL_SECONDS - elapsed
-        if remaining > 0:
-            time.sleep(remaining)
-        GSHEET_LAST_WRITE_AT = time.monotonic()
 
 
 def run_gsheet_write(stage: str, operation: Any) -> Any:
@@ -1063,38 +960,6 @@ def open_sheet_circuit(namespace: str, exc: Exception) -> None:
         SHEET_DISABLED_UNTIL.get(namespace, 0.0),
         circuit_until,
     )
-
-
-def get_stale_cached_sheet_value(
-    namespace: str,
-    method_name: str,
-    args: tuple[Any, ...],
-    kwargs: dict[str, Any],
-) -> tuple[bool, Any]:
-    if method_name not in READ_CACHEABLE_SHEET_METHODS:
-        return False, None
-
-    has_derived, derived_value = get_derived_cached_value(
-        namespace,
-        method_name,
-        args,
-        kwargs,
-        ttl_seconds=SHEET_STALE_CACHE_TTL_SECONDS,
-    )
-    if has_derived:
-        return True, derived_value
-
-    cached_value = get_cached_value(
-        namespace,
-        method_name,
-        args,
-        kwargs,
-        ttl_seconds=SHEET_STALE_CACHE_TTL_SECONDS,
-    )
-    if cached_value is not None:
-        return True, cached_value
-
-    return False, None
 
 
 def cached_sheet_call(
@@ -3752,29 +3617,6 @@ def build_group_status_report(target_date: datetime | None = None) -> str:
     return "\n".join(lines)
 
 
-def chunk_buttons(options: list[str], size: int = 2) -> list[list[str]]:
-    return [options[index:index + size] for index in range(0, len(options), size)]
-
-
-def make_keyboard(options: list[str]) -> ReplyKeyboardMarkup:
-    return ReplyKeyboardMarkup(
-        chunk_buttons(options),
-        resize_keyboard=True,
-        one_time_keyboard=True,
-        input_field_placeholder="Pilih salah satu",
-    )
-
-
-def make_dynamic_keyboard(options: list[str], placeholder: str = "Pilih salah satu") -> ReplyKeyboardMarkup:
-    cleaned = [normalize_text(option) for option in options if normalize_text(option)]
-    return ReplyKeyboardMarkup(
-        chunk_buttons(list(dict.fromkeys(cleaned))),
-        resize_keyboard=True,
-        one_time_keyboard=True,
-        input_field_placeholder=placeholder,
-    )
-
-
 def slugify_file_part(value: str, limit: int = 40) -> str:
     cleaned = normalize_text(value)
     cleaned = re.sub(r"[^A-Za-z0-9]+", "_", cleaned)
@@ -5614,23 +5456,6 @@ def export_gsheet_range_pdf(spreadsheet_id: str, worksheet_name: str, range_name
     return response.content
 
 
-def render_pdf_first_page_to_image(pdf_bytes: bytes, *, zoom: float = 2.0) -> Any:
-    try:
-        import fitz
-    except Exception as exc:
-        raise RuntimeError("PyMuPDF belum terinstall untuk render PDF export Google Sheets.") from exc
-    if Image is None:
-        raise RuntimeError("Pillow belum tersedia, tidak bisa render PDF.")
-
-    document = fitz.open(stream=pdf_bytes, filetype="pdf")
-    try:
-        page = document.load_page(0)
-        pixmap = page.get_pixmap(matrix=fitz.Matrix(zoom, zoom), alpha=False)
-        return Image.open(io.BytesIO(pixmap.tobytes("png"))).convert("RGB")
-    finally:
-        document.close()
-
-
 def render_gsheet_range_capture_image(spreadsheet_id: str, worksheet_name: str, range_name: str) -> Any:
     if KPRO_REPORT_CAPTURE_USE_PDF_EXPORT:
         try:
@@ -5645,55 +5470,6 @@ def render_gsheet_range_capture_image(spreadsheet_id: str, worksheet_name: str, 
             )
     values = read_gsheet_range_values(spreadsheet_id, worksheet_name, range_name)
     return render_gsheet_values_image(values, f"{worksheet_name}!{range_name}")
-
-
-def resize_image_to_width(image: Any, width: int) -> Any:
-    if image.width == width:
-        return image
-    height = max(1, int(image.height * (width / image.width)))
-    resampling = Image.Resampling.LANCZOS if hasattr(Image, "Resampling") else Image.LANCZOS
-    return image.resize((width, height), resampling)
-
-
-def crop_image_to_visible_content(image: Any, *, margin_px: int | None = None) -> Any:
-    if not KPRO_REPORT_CAPTURE_AUTO_CROP_ENABLED or Image is None:
-        return image
-    if image.mode != "RGB":
-        image = image.convert("RGB")
-
-    threshold = KPRO_REPORT_CAPTURE_CROP_WHITE_THRESHOLD
-    margin = KPRO_REPORT_CAPTURE_CROP_MARGIN_PX if margin_px is None else max(0, margin_px)
-    width, height = image.size
-    pixels = image.load()
-    left = width
-    top = height
-    right = -1
-    bottom = -1
-
-    for y in range(height):
-        for x in range(width):
-            r, g, b = pixels[x, y]
-            if r < threshold or g < threshold or b < threshold:
-                if x < left:
-                    left = x
-                if y < top:
-                    top = y
-                if x > right:
-                    right = x
-                if y > bottom:
-                    bottom = y
-
-    if right < left or bottom < top:
-        return image
-
-    left = max(0, left - margin)
-    top = max(0, top - margin)
-    right = min(width, right + margin + 1)
-    bottom = min(height, bottom + margin + 1)
-
-    if left == 0 and top == 0 and right == width and bottom == height:
-        return image
-    return image.crop((left, top, right, bottom))
 
 
 def save_kpro_report_capture_image(image: Any, label: str, stamp: str) -> Path:
@@ -5919,7 +5695,7 @@ async def run_wfm_download(
     headless: bool = True,
     fail_if_login_required: bool = True,
 ) -> tuple[Path, str]:
-    script_path = Path(__file__).resolve().parent / "wfm_downloader.py"
+    script_path = BOT_ROOT / "gita" / "clients" / "wfm_downloader.py"
     if not script_path.exists():
         raise FileNotFoundError(f"File downloader WFM tidak ditemukan: {script_path}")
 
@@ -5947,7 +5723,7 @@ async def run_wfm_download(
 
     process = await asyncio.create_subprocess_exec(
         *command,
-        cwd=str(script_path.parent),
+        cwd=str(BOT_ROOT),
         stdout=asyncio.subprocess.PIPE,
         stderr=asyncio.subprocess.PIPE,
     )
@@ -5988,7 +5764,7 @@ async def run_wfm_download(
 
 
 async def run_wfm_session_keepalive() -> str:
-    script_path = Path(__file__).resolve().parent / "wfm_downloader.py"
+    script_path = BOT_ROOT / "gita" / "clients" / "wfm_downloader.py"
     command = [
         sys.executable,
         str(script_path),
@@ -6001,7 +5777,7 @@ async def run_wfm_session_keepalive() -> str:
         command.append("--headless")
     process = await asyncio.create_subprocess_exec(
         *command,
-        cwd=str(script_path.parent),
+        cwd=str(BOT_ROOT),
         stdout=asyncio.subprocess.PIPE,
         stderr=asyncio.subprocess.PIPE,
     )
@@ -10645,15 +10421,6 @@ def is_late_submission(submit_time: datetime) -> bool:
     return submit_time > cutoff
 
 
-def parse_sheet_timestamp(value: str) -> datetime | None:
-    for fmt in ("%d/%m/%Y %H:%M:%S", "%Y-%m-%d %H:%M:%S"):
-        try:
-            return datetime.strptime(value.strip(), fmt)
-        except ValueError:
-            continue
-    return None
-
-
 def count_late_submissions_for_teknisi(
     nama_teknisi: str,
     headers: list[str],
@@ -13890,7 +13657,6 @@ def save_session_watchdog_statuses(statuses: dict[str, str]) -> None:
 
 
 SESSION_WATCHDOG_LAST_STATUSES: dict[str, str] = load_session_watchdog_statuses()
-SESSION_WATCHDOG_LOCK = asyncio.Lock()
 
 
 def get_tactical_session_key(update: Update) -> str:
@@ -18084,10 +17850,6 @@ async def send_session_watchdog_alerts(context: ContextTypes.DEFAULT_TYPE) -> No
         )
 
 
-WFM_SYNC_LOCK = asyncio.Lock()
-BROWSER_AUTOMATION_LOCK = asyncio.Lock()
-
-
 def build_bima_kpro_sync_cycle_id(now: datetime | None = None) -> str:
     target = now or datetime.now(LOCAL_TIMEZONE)
     if target.tzinfo is None:
@@ -18695,9 +18457,6 @@ async def process_ffg_los_alert_jobs(context: ContextTypes.DEFAULT_TYPE) -> None
         )
 
 
-BIMA_HYBRID_JOB_LOCK = asyncio.Lock()
-
-
 async def process_bima_hybrid_job(context):
     from bima_hybrid import enabled
     if not enabled() or BIMA_HYBRID_JOB_LOCK.locked() or postgres_store is None:
@@ -18709,9 +18468,6 @@ async def process_bima_hybrid_job(context):
             logger.info("BIMA hybrid sync enabled=%s changed=%s",result.get('enabled'),result.get('changed',0))
         except Exception as exc:
             logger.warning("BIMA hybrid sync failed (%s); snapshot terakhir dipertahankan",type(exc).__name__)
-
-
-KPRO_N8N_JOB_LOCK = asyncio.Lock()
 
 
 async def check_kpro_n8n_session_job(context: ContextTypes.DEFAULT_TYPE) -> None:

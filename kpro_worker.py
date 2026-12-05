@@ -35,7 +35,7 @@ logger = logging.getLogger("kpro-worker")
 
 import bot as bot_app
 import postgres_store
-from kpro_client import KproEndstateClient
+from gita.clients.kpro import KproEndstateClient
 
 
 def env_int(name: str, default: int) -> int:

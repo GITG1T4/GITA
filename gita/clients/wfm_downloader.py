@@ -11,7 +11,7 @@ from dotenv import load_dotenv
 from playwright.sync_api import sync_playwright
 
 
-BASE_DIR = Path(__file__).resolve().parent
+BASE_DIR = Path(__file__).resolve().parents[2]
 DEFAULT_SSO_LOGIN_URL = "https://insera-sso.telkom.co.id/jw/web/login"
 DEFAULT_OSS_WELCOME_URL = (
     "https://oss-incident.telkom.co.id/jw/web/userview/"

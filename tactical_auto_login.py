@@ -4,7 +4,7 @@ import time
 import os
 import sys
 from pathlib import Path
-from captcha_ocr import TACTICAL_CAPTCHA, captcha_models, read_captcha_with_ollama
+from gita.clients.captcha_ocr import TACTICAL_CAPTCHA, captcha_models, read_captcha_with_ollama
 from tactical_otp_inbox import begin, consume, cancel, write
 
 

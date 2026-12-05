@@ -8,7 +8,7 @@ from unittest.mock import patch
 
 from PIL import Image
 
-from captcha_ocr import KPRO_CAPTCHA, TACTICAL_CAPTCHA, ask_ollama_captcha, encode_image, read_captcha_with_ollama
+from gita.clients.captcha_ocr import KPRO_CAPTCHA, TACTICAL_CAPTCHA, ask_ollama_captcha, encode_image, read_captcha_with_ollama
 
 
 def ollama_response(content):
@@ -20,10 +20,10 @@ class CaptchaOcrTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as directory:
             image_path = Path(directory) / 'captcha.png'
             image_path.write_bytes(b'png')
-            with patch('captcha_ocr.ask_ollama_captcha', side_effect=['HOR', 'HOR']) as ask:
+            with patch('gita.clients.captcha_ocr.ask_ollama_captcha', side_effect=['HOR', 'HOR']) as ask:
                 self.assertEqual(read_captcha_with_ollama(image_path, TACTICAL_CAPTCHA, ['small', 'large']), 'HOR')
                 self.assertEqual([call.args[1] for call in ask.call_args_list], ['small', 'large'])
-            with patch('captcha_ocr.ask_ollama_captcha', side_effect=['HOR', 'H0R']), self.assertRaises(RuntimeError):
+            with patch('gita.clients.captcha_ocr.ask_ollama_captcha', side_effect=['HOR', 'H0R']), self.assertRaises(RuntimeError):
                 read_captcha_with_ollama(image_path, TACTICAL_CAPTCHA, ['small', 'large'])
 
     def test_answer_must_match_portal_pattern(self):

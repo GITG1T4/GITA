@@ -14,6 +14,6 @@ Terapkan standar eksekusi operasional global Codex. Untuk SA Palangkaraya, gunak
 - Telegram order delivery: `bot.py`; search `build_work_order_personal_destinations` or `evaluate_work_order_dispatch_completeness`.
 - Canonical reporting: `postgres_store.py`; search `refresh_bima_kpro_reporting_canonical` or `fetch_bima_kpro_reporting_details`.
 - Web endpoints: `web_app.py`; FFG interface: `templates/ffg_warranty.html`.
-- KPRO runtime: `kpro_worker.py`, `kpro_client.py`.
+- KPRO runtime: `kpro_worker.py`, `gita/clients/kpro.py`.
 
 Use these as navigation hints, not proof of current runtime ownership or data freshness. Do not start a second Telegram poller to diagnose an existing bot.

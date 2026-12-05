@@ -11,7 +11,7 @@ import re
 
 from telegram import ForceReply, InlineKeyboardButton, InlineKeyboardMarkup
 from telegram.ext import ApplicationHandlerStop, CallbackQueryHandler, CommandHandler, MessageHandler, filters
-from tactical_client import TacticalLoginSession
+from gita.clients.tactical import TacticalLoginSession
 
 AUTH = 'NEEDS_INTERACTIVE_AUTH'
 logger = logging.getLogger(__name__)

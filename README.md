@@ -56,7 +56,17 @@ GITA/
 │   ├── config.py           semua pengaturan dari .env, satu tempat
 │   ├── shared/
 │   │   ├── text.py         rapikan teks, judul laporan, format rupiah
-│   │   └── timezone.py     zona waktu WIB
+│   │   ├── timezone.py     zona waktu WIB
+│   │   ├── cache.py        ingatan sementara supaya data tidak diambil ulang
+│   │   ├── google.py       aturan antre & coba-ulang Google Sheets
+│   │   ├── images.py       potong, kecilkan, ubah PDF jadi gambar
+│   │   ├── telegram_ui.py  susun tombol keyboard Telegram
+│   │   └── locks.py        "kunci pintu" agar tugas berat tidak jalan dobel
+│   ├── clients/            "telepon" ke sistem luar
+│   │   ├── kpro.py         ambil data KPRO
+│   │   ├── tactical.py     ambil data Tactical
+│   │   ├── wfm_downloader.py  unduh laporan WFM/BIMA lewat browser
+│   │   └── captcha_ocr.py  baca captcha pakai AI lokal
 │   └── assistant/
 │       └── provider.py     sambungan ke AI (Ollama), riwayat obrolan /ai
 ├── ont_mission/            fitur ONT (sudah rapi per fitur)

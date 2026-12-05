@@ -5,7 +5,7 @@ from types import SimpleNamespace
 from unittest.mock import AsyncMock, patch
 from tactical_auto_login import recover
 from tactical_otp_inbox import begin, deliver, consume
-from tactical_client import TacticalLoginSession
+from gita.clients.tactical import TacticalLoginSession
 
 
 class TacticalRecoveryTests(unittest.IsolatedAsyncioTestCase):

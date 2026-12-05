@@ -1,6 +1,6 @@
 import unittest
 
-from tactical_client import TacticalLoginSession
+from gita.clients.tactical import TacticalLoginSession
 
 
 class _Locator:

@@ -85,10 +85,10 @@ function Invoke-CompileCheck {
         "bot.py",
         "web_app.py",
         "postgres_store.py",
-        "tactical_client.py",
-        "kpro_client.py",
+        "gita/clients/tactical.py",
+        "gita/clients/kpro.py",
         "kpro_worker.py",
-        "wfm_downloader.py",
+        "gita/clients/wfm_downloader.py",
         "otp_relay.py"
     )
     $existing = $files | Where-Object { Test-Path -LiteralPath $_ }
@@ -112,8 +112,7 @@ function Invoke-CommitPush {
     $porcelain = (git status --porcelain)
     if ($porcelain) {
         Invoke-Step "Stage tracked runtime files" {
-            git add bot.py web_app.py postgres_store.py tactical_client.py `
-                kpro_client.py kpro_worker.py wfm_downloader.py otp_relay.py `
+            git add bot.py web_app.py postgres_store.py kpro_worker.py otp_relay.py `
                 requirements.txt requirements-cpanel.txt .env.example .env.cpanel.example `
                 gita templates static scripts .cpanel.yml DEPLOY_SERVER.md WEB_GUIDE.md
         }
@@ -158,7 +157,7 @@ git checkout "$TargetBranch"
 git pull --ff-only origin "$TargetBranch"
 if [ -f "$venvActivate" ]; then . "$venvActivate"; fi
 python -m pip install --disable-pip-version-check -q -r requirements.txt
-python -m py_compile bot.py web_app.py postgres_store.py tactical_client.py kpro_worker.py
+python -m py_compile bot.py web_app.py postgres_store.py gita/clients/tactical.py kpro_worker.py
 python scripts/apply_database_migrations.py
 chmod 700 scripts/app_paths.sh scripts/cpanel_service.sh scripts/restart_services.sh scripts/cpanel_watchdog.sh || true
 mkdir -p tmp run logs

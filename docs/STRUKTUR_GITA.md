@@ -54,7 +54,7 @@ GITA/
 │   │   ├── __init__.py
 │   │   ├── kpro.py                     951   ← kpro_client.py (KproEndstateClient)
 │   │   ├── tactical.py                 1291  ← tactical_client.py
-│   │   ├── wfm_downloader.py           1562  ← wfm_downloader.py (dijalankan: python -m gita.clients.wfm_downloader)
+│   │   ├── wfm_downloader.py           1562  ← wfm_downloader.py (subprocess lewat path, cwd root)
 │   │   ├── captcha_ocr.py              66    ← captcha_ocr.py (Ollama)
 │   │   └── ollama.py                   ±120  call_ollama_live_ai, analisis gambar (dari bot.py)
 │   │
@@ -267,7 +267,7 @@ GITA/
 
 ## Yang ikut berubah saat migrasi
 
-- `bot.py` menjalankan `wfm_downloader.py` sebagai subprocess lewat path file → menjadi `python -m gita.clients.wfm_downloader`.
+- `bot.py` menjalankan `gita/clients/wfm_downloader.py` sebagai subprocess lewat path file dengan cwd root proyek.
 - `bima_accounts.apply(globals(), ...)` mengubah variabel global bot → diganti objek konfigurasi di `gita/config.py`.
 - Test yang membaca isi `bot.py` (mis. `test_bima_browser_queue`) dan `patch.object(bot, ...)` → target diganti ke modul baru.
 - `scripts/push_to_aren.ps1`, `scripts/build_cpanel_package.ps1`, `deploy/*.sh` → daftar file compile/stage.
