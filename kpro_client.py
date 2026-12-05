@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import asyncio
 import os
 import re
 import time
@@ -149,9 +150,10 @@ class KproLoginSession:
                 raise
             await self._wait_after_navigation()
 
-        if await self.is_otp_page():
+        outcome = await self._wait_for_login_outcome()
+        if outcome == "otp_required":
             return KproAuthResult("otp_required", "OTP KPRO diperlukan.", current_url=self.page.url)
-        if await self.is_authenticated():
+        if outcome == "success":
             await self.save_state()
             return KproAuthResult("success", "Login KPRO berhasil tanpa OTP.", current_url=self.page.url)
 
@@ -272,6 +274,17 @@ class KproLoginSession:
             return True
         text = await self._body_text()
         return "otp" in text and ("verifikasi" in text or "verify" in text or "kode" in text)
+
+    async def _wait_for_login_outcome(self, wait_seconds: float = 15) -> str:
+        deadline = time.monotonic() + wait_seconds
+        while True:
+            if await self.is_otp_page():
+                return "otp_required"
+            if await self.is_authenticated():
+                return "success"
+            if time.monotonic() >= deadline:
+                return "captcha_required"
+            await asyncio.sleep(1)
 
     async def is_authenticated(self) -> bool:
         if self.page is None:

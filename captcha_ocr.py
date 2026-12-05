@@ -69,7 +69,7 @@ def ask_ollama_captcha(base_url, model, image_base64, profile):
         'messages': [{'role': 'user', 'content': profile.prompt, 'images': [image_base64]}],
     }).encode()
     request = urllib.request.Request(f'{base_url}/api/chat', data=request_body, headers={'Content-Type': 'application/json'})
-    timeout_seconds = int(os.getenv('TACTICAL_CAPTCHA_OLLAMA_TIMEOUT_SECONDS', '90'))
+    timeout_seconds = int(os.getenv('TACTICAL_CAPTCHA_OLLAMA_TIMEOUT_SECONDS', '180'))
     try:
         with urllib.request.urlopen(request, timeout=timeout_seconds) as response:
             captcha = json.loads(json.load(response)['message']['content'])['captcha'].strip()
