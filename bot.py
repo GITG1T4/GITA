@@ -12372,7 +12372,7 @@ def strip_html_report(text: str) -> str:
 
 
 def format_live_ai_message(text: str) -> str:
-    safe = escape(text).replace("\n", "<br>")
+    safe = re.sub(r"\*\*(.+?)\*\*", r"<b>\1</b>", escape(text))
     provider_label = get_live_ai_provider_label()
     return f"{report_title(f'🤖 AI LIVE - {provider_label.upper()}')}\n\n{safe}"
 
