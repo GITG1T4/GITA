@@ -21,7 +21,7 @@ def register(app,api):
                 if not source or urlsplit(source).netloc!=request.host:
                     raise PermissionError('Muat ulang halaman web sebelum menyimpan pekerjaan.')
             return 'WEB:'+str(session['web_username']),'HSA'
-        elif session.get('web_authenticated') is True and not write:return 'WEB_READER','VIEWER' 
+        elif session.get('web_authenticated') is True and not write:return 'WEB_READER','VIEWER'
         else:raise PermissionError('Untuk input, buka /pekerjaanmanual di chat pribadi bot.')
         if write and role not in {'HSA','KORLAP'}:raise PermissionError('Hanya HSA/Korlap yang dapat mengesahkan pekerjaan manual.')
         return who,role

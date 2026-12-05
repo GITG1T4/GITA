@@ -232,7 +232,7 @@ def _send_with_bot(
             data=payload,
             timeout=15,
         )
-    except requests.RequestException as exc:
+    except requests.RequestException:
         raise RuntimeError("Telegram Bot API tidak dapat dihubungi.") from None
     if not response.ok:
         raise RuntimeError(f"Telegram Bot API gagal dengan HTTP {response.status_code}.")

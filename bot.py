@@ -5888,7 +5888,6 @@ def build_ffg_completion_workbook(report: dict[str, Any]) -> Any:
     muted = "94A3B8"
     green = "34D399"
     amber = "FBBF24"
-    red = "FB7185"
     line = "1F3A4D"
 
     workbook = Workbook()
@@ -5913,7 +5912,6 @@ def build_ffg_completion_workbook(report: dict[str, Any]) -> Any:
     dashboard["A5"].font = Font(color=cyan, bold=True)
     dashboard["A5"].fill = PatternFill("solid", fgColor=panel)
 
-    summary = report.get("summary") if isinstance(report.get("summary"), dict) else {}
     detail_last_row = max(2, len(report.get("rows") or []) + 1)
     detail_service_range = f"'Detail Pengukuran'!$A$2:$A${detail_last_row}"
     detail_remaining_range = f"'Detail Pengukuran'!$N$2:$N${detail_last_row}"
@@ -8523,13 +8521,11 @@ def analyze_ops_evidence(
         ai_notes.append("OCR AI tidak tersedia atau model vision belum aktif")
 
     local_notes: list[str] = []
-    local_status = "WARN"
     local_extracted_odo = None
     if local_ocr:
         local_extracted_odo = parse_positive_integer(str(local_ocr.get("odo_reading", "")))
         if local_extracted_odo is not None:
             local_notes.append(f"OCR lokal membaca ODO {local_extracted_odo}")
-            local_status = "PASS"
         else:
             local_notes.append("OCR lokal belum berhasil membaca angka ODO")
         if normalize_text(str(local_ocr.get("error", ""))):

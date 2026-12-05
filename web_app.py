@@ -4577,7 +4577,7 @@ def _build_bima_kpro_report_from_args() -> tuple[dict[str, Any], dict[str, Any],
                 data_warnings.append(f"Data KPRO belum bisa dibaca dari database: {exc}")
         else:
             data_warnings.append("Database belum aktif, report BIMA+KPRO belum bisa membaca data.")
-    
+
         report = build_bima_kpro_report(
             bima_rows,
             kpro_rows,

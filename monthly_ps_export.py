@@ -187,7 +187,6 @@ async def command(update,context):
  if not update.effective_chat or update.effective_chat.type!='private':
   await update.effective_message.reply_text('Buka /ps_bulan di chat pribadi bot. Contoh: /ps_bulan 10 2026');return
  if not update.effective_user:return
- uid=str(update.effective_user.id)
  if not context.user_data.get('monthly_ps_started'):
   await update.effective_message.reply_text('Klik /start terlebih dahulu, lalu gunakan /ps_bulan BULAN TAHUN. Contoh: /ps_bulan 10 2026');return
  try:

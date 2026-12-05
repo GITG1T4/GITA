@@ -132,7 +132,7 @@ class ReaderTests(unittest.TestCase):
 
     def test_http_reader_never_aggregates_sources_on_hit_or_miss(self):
         import web_app as web
-        with tempfile.TemporaryDirectory() as root,patch('report_read_model.directory',return_value=Path(root)),patch('report_read_model.queue_worker') as queue,patch.object(web,'postgres_store') as db,patch.object(web,'build_bima_kpro_report') as heavy:
+        with tempfile.TemporaryDirectory() as root,patch('report_read_model.directory',return_value=Path(root)),patch('report_read_model.queue_worker'),patch.object(web,'postgres_store') as db,patch.object(web,'build_bima_kpro_report') as heavy:
             with web.app.test_request_context('/bima-kpro-report?date=2026-11-03'):
                 view=request_view(web)
                 cache=SnapshotStore(root)

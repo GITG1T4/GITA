@@ -99,7 +99,7 @@ def fetch_workload(technician_id, target_date):
     from datetime import date
     from time import monotonic
     import web_app as web
-    selected=date.fromisoformat(target_date)
+    date.fromisoformat(target_date)
     with store.get_connection() as conn:
         cur=conn.execute(sql.SQL('SELECT id,nik,full_name FROM {}.technicians WHERE id=%s').format(sql.Identifier(store._schema_name())),(technician_id,))
         person=cur.fetchone()

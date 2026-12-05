@@ -1261,12 +1261,6 @@ class KproEndstateClient:
         quiet_ticks = 0
         while time.monotonic() < deadline:
             state = await self._get_result_state()
-            ready = (
-                state.get("hasNasional")
-                and state.get("hasRegional")
-                and state.get("hasTotal")
-                and bool(state.get("nasionalTotal"))
-            )
             if state.get("loading"):
                 quiet_ticks = 0
                 await self._wait_soft(900)

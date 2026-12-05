@@ -10177,8 +10177,6 @@ def fetch_ffg_warranty_dashboard(
     """Active FFG warranty orders based on canonical COMPWORK/PS timestamps."""
     if not is_read_enabled():
         return {}
-    # FFG uses one operational definition only: 60 calendar days from PS.
-    mode = "days60"
     safe_page = max(1, int(page or 1))
     safe_per_page = max(10, min(int(per_page or 50), 200))
     clean_categories = [

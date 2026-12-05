@@ -1520,12 +1520,6 @@ def download_workorders(args: argparse.Namespace) -> Path:
     download_dir.mkdir(parents=True, exist_ok=True)
     timeout_ms = max(args.timeout, 10) * 1000
 
-    show_selectors = [
-        args.show_selector,
-        "input[value='Show']",
-        "button:has-text('Show')",
-        "text=Show",
-    ]
     download_selectors = [
         args.download_selector,
         "input[value='Download File']",

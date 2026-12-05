@@ -184,7 +184,6 @@ def build_reports(rows,now):
         selected=[r for r in unique.values() if is_ao(r)==ao]
         groups={}
         for r in selected:
-            category='AO — INDIHOME CREATE' if ao else clean(r.get('order_category'),80) or 'Kategori belum tersedia'
             groups.setdefault(clean(r.get('sto'),24) or 'Belum tersedia',[]).append(r)
         title='AO' if ao else 'NON-AO'
         header=f'📋 REKAP {title} — STARTWORK\n📅 {now.astimezone(TZ):%d/%m/%Y · %H:%M WIB}\nSA Palangkaraya · Total {len(selected)} WO\n'

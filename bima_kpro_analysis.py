@@ -485,7 +485,6 @@ def _build_dashboard_view(
 
     muara_rows = [sto_metrics[sto] for sto in MUARA_TEWEH_STO if sto in sto_metrics]
     palangka_rows = [sto_metrics[sto] for sto in PALANGKARAYA_STO_ORDER if sto in sto_metrics]
-    other_rows = [row for sto, row in sorted(sto_metrics.items()) if sto not in set(MUARA_TEWEH_STO + PALANGKARAYA_STO_ORDER)]
 
     muara_total = make_total("TOTAL SA MUARA TEWEH", muara_rows, level=0, row_type="service-total")
     palangka_total = make_total("TOTAL SA PALANGKARAYA", palangka_rows, level=0, row_type="service-total")
