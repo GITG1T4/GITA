@@ -38,7 +38,8 @@ $files = @(
 $directories = @(
     "static",
     "templates",
-    "migrations"
+    "migrations",
+    "gita"
 )
 
 try {

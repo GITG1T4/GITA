@@ -115,7 +115,7 @@ function Invoke-CommitPush {
             git add bot.py web_app.py postgres_store.py tactical_client.py `
                 kpro_client.py kpro_worker.py wfm_downloader.py otp_relay.py `
                 requirements.txt requirements-cpanel.txt .env.example .env.cpanel.example `
-                templates static scripts .cpanel.yml DEPLOY_SERVER.md WEB_GUIDE.md
+                gita templates static scripts .cpanel.yml DEPLOY_SERVER.md WEB_GUIDE.md
         }
         $staged = (git diff --cached --name-only)
         if ($staged) {
