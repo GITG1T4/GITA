@@ -483,13 +483,13 @@
 
 <section class="surface-card">
     <div class="section-heading">
-        <h3>Detail Row Olahan {{ detail_overview.showing_from }}-{{ detail_overview.showing_to }}</h3>
+        <h3>Detail Row Olahan</h3>
     </div>
-    <form class="date-toolbar kpro-filter-toolbar kpro-slicer-bar section-filter" method="get">
+    <form class="date-toolbar kpro-filter-toolbar kpro-slicer-bar section-filter" method="get" id="kproDetailFilters">
         {{ hidden_state(filter_state, "detail") }}
         <label>
             <span>Cari NIK / teknisi / WO</span>
-            <input type="text" name="detail_q" value="{{ detail_overview.search }}" placeholder="NIK, nama teknisi, WO042...">
+            <input type="text" name="detail_q" value="{{ detail_overview.search }}" maxlength="60" placeholder="NIK, nama teknisi, WO042...">
         </label>
         {{ multi_select("detail_branch", "Branch", detail_filter_options.branches, detail_filters.branch) }}
         {{ multi_select("detail_service_area", "Service Area", detail_filter_options.service_areas, detail_filters.service_area) }}
@@ -498,80 +498,34 @@
         {{ multi_select("detail_crm_type", "CRM Type", detail_filter_options.crm_types, detail_filters.crm_type) }}
         {{ date_filter("detail_tgl_re_start", "Tanggal Start", detail_filters.tgl_re_start or [kpro_default_start_date]) }}
         {{ date_filter("detail_tgl_re_end", "Tanggal End", detail_filters.tgl_re_end or detail_filters.tgl_re or [kpro_default_end_date]) }}
-        <label>
-            <span>Limit</span>
-            <input type="number" name="limit" value="{{ detail_overview.limit }}" min="25" max="500" step="25">
-        </label>
         <button type="submit" class="primary-btn">Terapkan Detail</button>
         <button type="submit" name="reset_group" value="detail" class="ghost-btn">Reset</button>
     </form>
     <div class="table-wrap integration-table-wrap kpro-table-scroll">
-        <table class="integration-detail-table compact-kpro-table detail-kpro-table" data-table-id="detail">
+        <table class="integration-detail-table compact-kpro-table detail-kpro-table" data-table-id="detail" data-server-url="{{ url_for('ajax.kpro_analysis_rows_table') }}" data-filter-form="kproDetailFilters" data-filter-names="detail_q detail_branch detail_service_area detail_sto2 detail_validation detail_crm_type detail_tgl_re_start detail_tgl_re_end" data-gx-searching="false">
             <thead>
                 <tr>
-                    <th>#</th>
-                    <th>WO</th>
-                    <th>STO</th>
-                    <th>Area</th>
-                    <th>NIK</th>
-                    <th>Teknisi</th>
-                    <th>Product</th>
-                    <th>Status</th>
-                    <th>Status Progress</th>
-                    <th>Grouping</th>
-                    <th>Histori Manja</th>
-                    <th>Umur RE</th>
-                    <th>Jam RE</th>
-                    <th>Transaksi</th>
-                    <th>ODP</th>
-                    <th>Tgl RE</th>
-                    <th>Tgl Manja</th>
+                    <th data-gx-field="row_number" data-gx-cell="mono">#</th>
+                    <th data-gx-field="wonum">WO</th>
+                    <th data-gx-field="sto2">STO</th>
+                    <th data-gx-field="area">Area</th>
+                    <th data-gx-field="technician_nik">NIK</th>
+                    <th data-gx-field="technician_name">Teknisi</th>
+                    <th data-gx-field="product">Product</th>
+                    <th data-gx-field="status">Status</th>
+                    <th data-gx-field="status_progress">Status Progress</th>
+                    <th data-gx-field="grouping">Grouping</th>
+                    <th data-gx-field="histori_manja">Histori Manja</th>
+                    <th data-gx-field="umur_re">Umur RE</th>
+                    <th data-gx-field="jam_re">Jam RE</th>
+                    <th data-gx-field="transaksi">Transaksi</th>
+                    <th data-gx-field="odp_clean">ODP</th>
+                    <th data-gx-field="datecreated_ts_text">Tgl RE</th>
+                    <th data-gx-field="tgl_manja_ts_text">Tgl Manja</th>
                 </tr>
             </thead>
-            <tbody>
-                {% for row in detail_overview.rows %}
-                <tr>
-                    <td><span class="mono">{{ row.row_number }}</span></td>
-                    <td>{{ row.wonum or "-" }}</td>
-                    <td>{{ row.sto2 or "-" }}</td>
-                    <td>{{ row.area or "-" }}</td>
-                    <td>{{ row.technician_nik or "-" }}</td>
-                    <td>{{ row.technician_name or "-" }}</td>
-                    <td>{{ row.product or "-" }}</td>
-                    <td>{{ row.status or "-" }}</td>
-                    <td>{{ row.status_progress or "-" }}</td>
-                    <td>{{ row.grouping or "-" }}</td>
-                    <td>{{ row.histori_manja or "-" }}</td>
-                    <td>{{ row.umur_re or "-" }}</td>
-                    <td>{{ row.jam_re or "-" }}</td>
-                    <td>{{ row.transaksi or "-" }}</td>
-                    <td>{{ row.odp_clean or "-" }}</td>
-                    <td>{{ row.datecreated_ts_text or "-" }}</td>
-                    <td>{{ row.tgl_manja_ts_text or "-" }}</td>
-                </tr>
-                {% else %}
-                <tr><td colspan="17">Belum ada data KPRO yang cocok.</td></tr>
-                {% endfor %}
-            </tbody>
+            <tbody></tbody>
         </table>
-    </div>
-    <div class="pagination-row">
-        {% if detail_overview.has_previous %}
-        <form method="get">
-            <input type="hidden" name="page" value="{{ detail_overview.previous_page }}">
-            <input type="hidden" name="limit" value="{{ detail_overview.limit }}">
-            {{ hidden_state(filter_state) }}
-            <button type="submit" class="ghost-btn slim-btn">Sebelumnya</button>
-        </form>
-        {% endif %}
-        {% if detail_overview.has_next %}
-        <form method="get">
-            <input type="hidden" name="page" value="{{ detail_overview.next_page }}">
-            <input type="hidden" name="limit" value="{{ detail_overview.limit }}">
-            {{ hidden_state(filter_state) }}
-            <button type="submit" class="primary-btn slim-btn">Berikutnya</button>
-        </form>
-        {% endif %}
     </div>
 </section>
 

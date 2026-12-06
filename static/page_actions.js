@@ -2,12 +2,28 @@
 {
     document.addEventListener("submit", function (event)
     {
-        const message = event.target.dataset ? event.target.dataset.confirm : "";
-        if (message && !window.confirm(message))
+        const form = event.target;
+        const message = form.dataset ? form.dataset.confirm : "";
+        if (!message)
         {
-            event.preventDefault();
-            event.stopImmediatePropagation();
+            return;
         }
+        if (form.dataset.confirmed === "1")
+        {
+            delete form.dataset.confirmed;
+            return;
+        }
+        event.preventDefault();
+        event.stopImmediatePropagation();
+        const submitter = event.submitter;
+        SADialog.confirm(message).then(function (approved)
+        {
+            if (approved)
+            {
+                form.dataset.confirmed = "1";
+                form.requestSubmit(submitter);
+            }
+        });
     }, true);
 
     document.addEventListener("click", function (event)

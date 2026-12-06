@@ -51,9 +51,7 @@
       form.querySelector('[name="note"]').value = team.note || '';
       statusForm.querySelector('[name="assignment_id"]').value = team.id || ''; statusForm.hidden = !team.id;
       dialog.dispatchEvent(new CustomEvent('sa-assignment-context',{detail:{workId,data}}));
-      const map = document.getElementById('popupAssignMap'), coordinates = String(order.coordinates || '').trim();
-      if (/^-?\d+(?:\.\d+)?\s*,\s*-?\d+(?:\.\d+)?$/.test(coordinates)) { map.src = `https://www.google.com/maps?q=${encodeURIComponent(coordinates)}&output=embed`; map.classList.add('visible'); }
-      else { map.removeAttribute('src'); map.classList.remove('visible'); }
+      OrderLocationMap.show(document.getElementById('popupAssignMap'), order.coordinates);
       return true;
     }
     async function open(button) {
@@ -61,7 +59,7 @@
       workId = Number(button.dataset.workOrderId); if (!Number.isSafeInteger(workId) || workId <= 0) return;
       const token = ++generation; form.reset(); statusForm.reset(); statusForm.hidden = true; main.set(''); partner.set('');
       notifyMode(); submit.disabled = true; result.textContent = 'Memuat assignment…';
-      document.getElementById('popupAssignMap').classList.remove('visible');
+      OrderLocationMap.hide(document.getElementById('popupAssignMap'));
       for (const suffix of ['Order', 'Sto', 'Customer', 'Manja', 'Location']) document.getElementById('popupAssign' + suffix).textContent = '-';
       dialog.showModal();
       try { if (await context(token)) { result.textContent = ''; submit.disabled = false; } }

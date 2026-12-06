@@ -695,6 +695,7 @@ def get_bot_log_summary(*, since_hours: int = 24) -> dict[str, Any]:
             }
 
 
+
 def update_technician_contact(full_name: str, username: str = "", chat_id: str = "") -> bool:
     if not is_write_enabled():
         return False
@@ -3546,6 +3547,7 @@ def fetch_integration_runs(
             return rows
 
 
+
 def fetch_latest_integration_runs() -> dict[str, dict[str, Any]]:
     latest: dict[str, dict[str, Any]] = {}
     for row in fetch_integration_runs(limit=200):
@@ -4529,6 +4531,103 @@ def fetch_kpro_kendala_overview(
     }
 
 
+def _kpro_detail_filter(
+    *,
+    search: str = "",
+    branch: str | list[str] | tuple[str, ...] = "",
+    service_area: str | list[str] | tuple[str, ...] = "",
+    sto2: str | list[str] | tuple[str, ...] = "",
+    tgl_re: str | list[str] | tuple[str, ...] = "",
+    tgl_re_start: str | list[str] | tuple[str, ...] = "",
+    tgl_re_end: str | list[str] | tuple[str, ...] = "",
+    validation: str | list[str] | tuple[str, ...] = "",
+    crm_type: str | list[str] | tuple[str, ...] = "",
+) -> tuple[sql.Composable, list[Any]]:
+    parts: list[sql.Composable] = []
+    params: list[Any] = []
+    search_text = str(search or "").strip()
+    if search_text:
+        parts.append(sql.SQL(
+            "(raw_object::text ilike %s or coalesce(wonum, '') ilike %s or coalesce(technician_name, '') ilike %s or coalesce(technician_nik, '') ilike %s)"
+        ))
+        params.extend([f"%{search_text}%"] * 4)
+    for column, values in (("branch", branch), ("service_area", service_area), ("sto2", sto2)):
+        selected = _filter_values(values)
+        if selected:
+            parts.append(sql.SQL("coalesce({}, '-') = any(%s)").format(sql.Identifier(column)))
+            params.append(selected)
+    validation_filter = _filter_values(validation)
+    tgl_re_start_filter = _filter_values(tgl_re_start)
+    tgl_re_end_filter = _filter_values(tgl_re_end) or _filter_values(tgl_re)
+    date_column = "tgl_pi_ts" if {item.upper() for item in validation_filter} == {"COMPWORK"} else "datecreated_ts"
+    if tgl_re_start_filter:
+        parts.append(sql.SQL("{}::date >= %s::date").format(sql.Identifier(date_column)))
+        params.append(tgl_re_start_filter[0])
+    if tgl_re_end_filter:
+        parts.append(sql.SQL("{}::date <= %s::date").format(sql.Identifier(date_column)))
+        params.append(tgl_re_end_filter[0])
+    if validation_filter:
+        expanded_validation = list(validation_filter)
+        if "STARTWORK" in {item.upper() for item in validation_filter} and "ODP VALIDASI" not in expanded_validation:
+            expanded_validation.append("ODP VALIDASI")
+        parts.append(sql.SQL("coalesce(validation, '-') = any(%s)"))
+        params.append(expanded_validation)
+    crm_type_filter = _filter_values(crm_type)
+    if crm_type_filter:
+        parts.append(sql.SQL("coalesce(transaksi, '-') = any(%s)"))
+        params.append(crm_type_filter)
+    clause = sql.SQL(" where ") + sql.SQL(" and ").join(parts) if parts else sql.SQL("")
+    return clause, params
+
+
+def _kpro_processed_source(cur: Any, schema: str, run: dict[str, Any] | None) -> tuple[sql.Composable, list[Any]] | None:
+    cur.execute(
+        sql.SQL("select exists(select 1 from {}.kpro_endstated_branch_rows where source = %s limit 1)").format(sql.Identifier(schema)),
+        ("gsheet:ENDSTATED_BRANCH",),
+    )
+    quoted_schema = '"' + schema.replace('"', '""') + '"'
+    if bool(cur.fetchone()[0]):
+        return sql.SQL(KPRO_HISTORY_PROCESSED_CTE.replace("{schema}", quoted_schema)), []
+    if not run:
+        return None
+    return sql.SQL(KPRO_PROCESSED_CTE.replace("{schema}", quoted_schema)), [int(run["id"])]
+
+
+def fetch_kpro_analysis_rows(*, limit: int = 25, offset: int = 0, **filters: Any) -> tuple[list[dict[str, Any]], int]:
+    if not is_read_enabled():
+        return [], 0
+    schema = _schema_name()
+    filter_clause, filter_params = _kpro_detail_filter(**filters)
+    with _connect() as conn:
+        with conn.cursor() as cur:
+            source = _kpro_processed_source(cur, schema, get_latest_success_integration_run("KPRO"))
+            if source is None:
+                return [], 0
+            cte, cte_params = source
+            cur.execute(
+                cte
+                + sql.SQL(
+                    """
+                    select row_number, wonum, sto2, area, technician_nik, technician_name, product, status,
+                           status_progress, grouping, histori_manja, umur_re, jam_re, transaksi, odp_clean,
+                           to_char(datecreated_ts, 'DD/MM/YYYY HH24:MI') as datecreated_ts_text,
+                           to_char(tgl_manja_ts, 'DD/MM/YYYY HH24:MI') as tgl_manja_ts_text,
+                           count(*) over () as total_rows
+                    from processed
+                    """
+                )
+                + filter_clause
+                + sql.SQL(" order by row_number asc limit %s offset %s"),
+                [*cte_params, *filter_params, max(1, min(int(limit), 100)), max(0, int(offset))],
+            )
+            columns = [desc.name for desc in cur.description]
+            rows = [dict(zip(columns, row)) for row in cur.fetchall()]
+    total = int(rows[0]["total_rows"]) if rows else 0
+    for row in rows:
+        del row["total_rows"]
+    return rows, total
+
+
 def fetch_kpro_analysis_overview(
     *,
     run_id: int | None = None,
@@ -4552,8 +4651,6 @@ def fetch_kpro_analysis_overview(
     safe_limit = max(25, min(int(limit), 500))
     safe_offset = max(0, int(offset))
     search_text = str(search or "").strip()
-    filter_parts: list[sql.SQL] = []
-    filter_params: list[Any] = []
     non_date_filter_parts: list[sql.SQL] = []
     non_date_filter_params: list[Any] = []
     daily_history_filter_parts: list[sql.SQL] = []
@@ -4568,10 +4665,8 @@ def fetch_kpro_analysis_overview(
             "(raw_object::text ilike %s or coalesce(wonum, '') ilike %s or coalesce(technician_name, '') ilike %s or coalesce(raw_object->>'CHIEF_CODE', '') ilike %s)"
         )
         search_params = [f"%{search_text}%", f"%{search_text}%", f"%{search_text}%", f"%{search_text}%"]
-        filter_parts.append(search_clause)
         non_date_filter_parts.append(search_clause)
         daily_history_filter_parts.append(history_search_clause)
-        filter_params.extend(search_params)
         non_date_filter_params.extend(search_params)
         daily_history_filter_params.extend(search_params)
 
@@ -4587,65 +4682,57 @@ def fetch_kpro_analysis_overview(
     end_date_filter = tgl_re_end_filter[0] if tgl_re_end_filter else (tgl_re_filter[0] if tgl_re_filter else "")
     if branch_filter:
         clause = sql.SQL("coalesce(branch, '-') = any(%s)")
-        filter_parts.append(clause)
         non_date_filter_parts.append(clause)
         daily_history_filter_parts.append(clause)
         kendala_history_filter_parts.append(clause)
-        filter_params.append(branch_filter)
         non_date_filter_params.append(branch_filter)
         daily_history_filter_params.append(branch_filter)
         kendala_history_filter_params.append(branch_filter)
     if service_area_filter:
         clause = sql.SQL("coalesce(service_area, '-') = any(%s)")
-        filter_parts.append(clause)
         non_date_filter_parts.append(clause)
         daily_history_filter_parts.append(clause)
         kendala_history_filter_parts.append(clause)
-        filter_params.append(service_area_filter)
         non_date_filter_params.append(service_area_filter)
         daily_history_filter_params.append(service_area_filter)
         kendala_history_filter_params.append(service_area_filter)
     if sto2_filter:
         clause = sql.SQL("coalesce(sto2, '-') = any(%s)")
-        filter_parts.append(clause)
         non_date_filter_parts.append(clause)
         daily_history_filter_parts.append(clause)
         kendala_history_filter_parts.append(clause)
-        filter_params.append(sto2_filter)
         non_date_filter_params.append(sto2_filter)
         daily_history_filter_params.append(sto2_filter)
         kendala_history_filter_params.append(sto2_filter)
     validation_upper = {item.upper() for item in validation_filter}
     detail_date_column = "tgl_pi_ts" if validation_upper == {"COMPWORK"} else "datecreated_ts"
-    if start_date_filter:
-        filter_parts.append(sql.SQL("{}::date >= %s::date").format(sql.Identifier(detail_date_column)))
-        filter_params.append(start_date_filter)
-    if end_date_filter:
-        filter_parts.append(sql.SQL("{}::date <= %s::date").format(sql.Identifier(detail_date_column)))
-        filter_params.append(end_date_filter)
     if validation_filter:
         expanded_validation_filter = list(validation_filter)
         if "STARTWORK" in {item.upper() for item in validation_filter} and "ODP VALIDASI" not in expanded_validation_filter:
             expanded_validation_filter.append("ODP VALIDASI")
         clause = sql.SQL("coalesce(validation, '-') = any(%s)")
-        filter_parts.append(clause)
         non_date_filter_parts.append(clause)
-        filter_params.append(expanded_validation_filter)
         non_date_filter_params.append(expanded_validation_filter)
         daily_history_filter_parts.append(sql.SQL("coalesce(status, '-') = any(%s)"))
         daily_history_filter_params.append(expanded_validation_filter)
     if crm_type_filter:
         clause = sql.SQL("coalesce(transaksi, '-') = any(%s)")
-        filter_parts.append(clause)
         non_date_filter_parts.append(clause)
         daily_history_filter_parts.append(clause)
-        filter_params.append(crm_type_filter)
         non_date_filter_params.append(crm_type_filter)
         daily_history_filter_params.append(crm_type_filter)
 
-    filter_clause = sql.SQL("")
-    if filter_parts:
-        filter_clause = sql.SQL(" where ") + sql.SQL(" and ").join(filter_parts)
+    filter_clause, filter_params = _kpro_detail_filter(
+        search=search,
+        branch=branch,
+        service_area=service_area,
+        sto2=sto2,
+        tgl_re=tgl_re,
+        tgl_re_start=tgl_re_start,
+        tgl_re_end=tgl_re_end,
+        validation=validation,
+        crm_type=crm_type,
+    )
     non_date_filter_clause = sql.SQL("")
     if non_date_filter_parts:
         non_date_filter_clause = sql.SQL(" where ") + sql.SQL(" and ").join(non_date_filter_parts)

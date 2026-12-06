@@ -63,7 +63,7 @@ def is_header_authenticated_request() -> bool:
 
 def wants_json_response() -> bool:
     accepted = request.accept_mimetypes
-    return request.is_json or request.path.startswith("/api/") or accepted["application/json"] > accepted["text/html"]
+    return request.is_json or request.path.startswith(("/api/", "/ajax/")) or accepted["application/json"] > accepted["text/html"]
 
 
 def stale_page_response():
@@ -95,13 +95,12 @@ def enforce_csrf():
 def content_security_policy(nonce: str, frame_ancestors: str) -> str:
     directives = [
         "default-src 'self'",
-        f"script-src 'self' 'nonce-{nonce}' https://telegram.org",
+        f"script-src 'self' 'nonce-{nonce}'",
         "style-src 'self' 'unsafe-inline'",
         "img-src 'self' data: blob: https://tile.openstreetmap.org https://*.tile.openstreetmap.org",
         "media-src 'self' blob:",
         "font-src 'self' data:",
         "connect-src 'self'",
-        "frame-src https://www.google.com https://maps.google.com",
         "worker-src 'self' blob:",
         "base-uri 'self'",
         "form-action 'self'",

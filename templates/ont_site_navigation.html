@@ -1,3 +1,3 @@
 {% if ont_navigation %}
-<a href="{{ url_for('ont_mission.dashboard') if ont_navigation.dashboard else url_for('ont_upload.form') }}" class="nav-link {% if request.blueprint in ['ont_mission','ont_upload'] %}active{% endif %}"><span class="nav-icon">◉</span><span>ONT Mission Control<small>Replacement · Calling · Quality</small></span></a>
+<a href="{{ url_for('ont_mission.dashboard') if ont_navigation.dashboard else url_for('ont_upload.form') }}" class="gx-nav-link {% if request.blueprint in ['ont_mission','ont_upload'] %}active{% endif %}" title="ONT Mission"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 9a14 14 0 0 1 18 0M6 12.5a9 9 0 0 1 12 0M9 16a4 4 0 0 1 6 0M12 19h.01"></path></svg><span>ONT Mission</span></a>
 {% endif %}

@@ -1,112 +1,129 @@
 <!doctype html>
-<html lang="id" data-theme="dark">
+<html lang="id" data-theme="light">
 <head>
     <meta charset="utf-8">
     <meta name="csrf-token" content="{{ csrf_token() }}">
     <script src="{{ url_for('static',filename='csrf.js',v='20261205-1') }}"></script>
-    <script src="{{ url_for('static',filename='page_actions.js',v='20261205-1') }}"></script>
+    <link rel="stylesheet" href="{{ url_for('static',filename='vendor/sweetalert2/sweetalert2.min.css') }}">
+    <link rel="stylesheet" href="{{ url_for('static',filename='vendor/sweetalert2/bootstrap-5.css') }}">
+    <script src="{{ url_for('static',filename='vendor/sweetalert2/sweetalert2.min.js') }}"></script>
+    <script src="{{ url_for('static',filename='sa_dialog.js',v='20261206-3') }}"></script>
+    <script src="{{ url_for('static',filename='page_actions.js',v='20261206-3') }}"></script>
     <script src="{{ url_for('static',filename='operational_date.js',v='20261114-1') }}"></script>
     <meta name="viewport" content="width=device-width, initial-scale=1">
     <title>{{ app_title }}</title>
     <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect width='64' height='64' rx='16' fill='%2322d3ee'/%3E%3Ctext x='32' y='41' text-anchor='middle' font-family='Arial' font-size='24' font-weight='700' fill='%2307111b'%3EBR%3C/text%3E%3C/svg%3E">
-    <link rel="stylesheet" href="{{ url_for('static', filename='web.css', v='20261002-theme-fix-v3') }}">
-    <link rel="stylesheet" href="{{ url_for('static', filename='control_center.css', v='20261030') }}">
+    <link rel="stylesheet" href="{{ url_for('static', filename='web.css', v='20261206-3') }}">
+    <link rel="stylesheet" href="{{ url_for('static', filename='control_center.css', v='20261206-3') }}">
+    <link rel="stylesheet" href="{{ url_for('static', filename='vendor/fonts/plus-jakarta-sans/plus-jakarta-sans.css') }}">
+    <link rel="stylesheet" href="{{ url_for('static', filename='vendor/select2/select2.min.css') }}">
+    <link rel="stylesheet" href="{{ url_for('static', filename='vendor/flatpickr/flatpickr.min.css') }}">
+    <link rel="stylesheet" href="{{ url_for('static', filename='vendor/datatables/dataTables.dataTables.min.css') }}">
+    <link rel="stylesheet" href="{{ url_for('static', filename='gita.css', v='20261206-17') }}">
+    <script src="{{ url_for('static', filename='vendor/jquery/jquery.min.js') }}"></script>
+    <script src="{{ url_for('static', filename='vendor/select2/select2.min.js') }}" defer></script>
+    <script src="{{ url_for('static', filename='vendor/select2/id.js') }}" defer></script>
+    <script src="{{ url_for('static', filename='vendor/flatpickr/flatpickr.min.js') }}" defer></script>
+    <script src="{{ url_for('static', filename='vendor/flatpickr/l10n/id.js') }}" defer></script>
+    <script src="{{ url_for('static', filename='vendor/datatables/dataTables.min.js') }}" defer></script>
+    <script src="{{ url_for('static', filename='gita_ui.js', v='20261206-8') }}" defer></script>
 </head>
 <body>
-    <div class="ambient ambient-one"></div>
-    <div class="ambient ambient-two"></div>
-    <div class="ambient-grid"></div>
-
     <div class="page-shell">
-        <aside class="sidebar" id="appSidebar">
-            <div class="brand">
-                <div class="brand-mark">BR</div>
-                <div>
-                    <div class="eyebrow">Branch Palangkaraya</div>
-                    <h1>Operasi Terpadu</h1>
+        <aside class="sidebar gx-sidebar" id="appSidebar">
+            <div class="gx-brand-row">
+                <a class="gx-brand" href="{{ url_for('dashboard', date=selected_date_value) }}"><span class="gx-wordmark">GITA<span class="gx-dot" aria-hidden="true"></span></span><small>Operasi Terpadu</small></a>
+                <div class="gx-brand-actions">
+                    <button type="button" class="gx-sidebar-button gx-theme-button" id="themeToggle" title="Gunakan tema terang"><span aria-hidden="true">☀</span><span class="visually-hidden">Gunakan tema terang</span></button>
+                    <button type="button" class="gx-menu-button" id="mobileNavToggle" aria-controls="appNavigation" aria-expanded="false"><span aria-hidden="true">☰</span><span class="visually-hidden">Buka menu</span></button>
+                    <button type="button" class="gx-sidebar-button gx-collapse-button" id="sidebarToggle" aria-controls="appSidebar" aria-expanded="true" title="Minimalkan menu samping"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 5h16v14H4zM9 5v14M15 10l-2 2 2 2"></path></svg><span class="visually-hidden">Minimalkan menu samping</span></button>
                 </div>
             </div>
-
-            <nav class="nav unified-sidebar-nav">
-{% include 'ont_site_navigation.html' %}
-                <div class="nav-section-label">Workspace Utama</div>
-                <a href="{{ url_for('dashboard', date=selected_date_value) }}" class="nav-link unified-entry {% if request.endpoint in ['dashboard', 'master_teknisi_page', 'teknisi_edit', 'teknisi_detail_by_id', 'teknisi_list', 'jadwal_kehadiran_page', 'tactical_monthly_attendance_page', 'work_orders_page', 'work_order_detail_page', 'ops_page', 'ops_detail_page', 'ops_capture_page', 'surat_tugas_page', 'surat_tugas_detail_page'] %}active{% endif %}"><span class="nav-icon">⌁</span><span>Operasi Terpadu<small>Ringkasan · Personel · Kehadiran · Pekerjaan · Dokumen</small></span></a>
-
-                <a href="/peta-wo" class="nav-link unified-entry {% if request.endpoint == 'wo_map_page' %}active{% endif %}"><span class="nav-icon">⌖</span><span>Peta WO &amp; Rute<small>Assignment · Basecamp · Jarak jalan</small></span></a>
-                <div class="branch-tree" aria-label="Hirarki wilayah operasional">
-                    <div class="branch-node"><span>▼</span><div><strong>BRANCH PALANGKARAYA</strong><small>Wilayah operasional</small></div></div>
+            {% set endpoint = request.endpoint %}
+            {% set nav_groups = [
+                ('Operasi', [
+                    ('Ringkasan', url_for('dashboard', date=selected_date_value), ['dashboard'], 'home', none),
+                    ('Work Order', url_for('work_orders_page', date=selected_date_value), ['work_orders_page', 'work_order_detail_page'], 'box', none),
+                    ('Peta WO & Rute', '/peta-wo', ['wo_map_page'], 'map', none),
+                    ('OPS & BBM', url_for('ops_page', date=selected_date_value), ['ops_page', 'ops_detail_page', 'ops_capture_page'], 'wallet', none),
+                    ('Surat Tugas', url_for('surat_tugas_page', date=selected_date_value), ['surat_tugas_page', 'surat_tugas_detail_page'], 'doc', none),
+                    ('Approval', url_for('approval_page', date=selected_date_value), ['approval_page'], 'check', none),
+                ]),
+                ('Personel', [
+                    ('Master Teknisi', url_for('master_teknisi_page', date=selected_date_value), ['master_teknisi_page', 'teknisi_edit', 'teknisi_detail_by_id'], 'people', none),
+                    ('Kehadiran Teknisi', url_for('teknisi_list', date=selected_date_value), ['teknisi_list'], 'clock', none),
+                    ('Jadwal Kehadiran', url_for('jadwal_kehadiran_page', month=selected_month_value), ['jadwal_kehadiran_page'], 'calendar', none),
+                    ('Rekap Bulanan', url_for('tactical_monthly_attendance_page', month=selected_month_value), ['tactical_monthly_attendance_page'], 'table', none),
+                    ('Ranking & Penilaian', '/ranking-teknisi', [], 'star', none),
+                ]),
+                ('Analitik', [
+                    ('BIMA + KPRO', url_for('bima_kpro_report_page', date=selected_date_value), ['bima_kpro_report_page'], 'bars', none),
+                    ('KPRO Analysis', url_for('kpro_analysis_page', date=selected_date_value), ['kpro_analysis_page'], 'pie', none),
+                    ('Dashboard Performansi', url_for('performance_dashboard_page', date=selected_date_value), ['performance_dashboard_page'], 'trend', none),
+                    ('Siklus Provisioning', '/siklus-provisioning', [], 'cycle', none),
+                    ('FFG Garansi', url_for('ffg_warranty_page', date=selected_date_value), ['ffg_warranty_page'], 'shield', none),
+                ]),
+                ('Kontrol', [
+                    ('Command Center', url_for('command_center_page', date=selected_date_value), ['command_center_page'], 'terminal', none),
+                    ('Log Monitor', url_for('log_monitor_page', date=selected_date_value), ['log_monitor_page', 'integration_detail_page'], 'list', none),
+                    ('AI Center', url_for('ai_page', date=selected_date_value), ['ai_page'], 'spark', none),
+                ]),
+            ] %}
+            {% set icon_paths = {
+                'home': 'M3 11l9-7 9 7v9a1 1 0 0 1-1 1h-5v-6H9v6H4a1 1 0 0 1-1-1z',
+                'box': 'M4 7h16v12H4zM9 7V5h6v2M4 12h16',
+                'map': 'M9 4 3 6v14l6-2 6 2 6-2V4l-6 2-6-2zM9 4v14M15 6v14',
+                'wallet': 'M3 7h18v12H3zM16 13h2M6 4h12',
+                'doc': 'M6 3h9l4 4v14H6zM14 3v5h5M9 13h6M9 17h6',
+                'check': 'M4 12l5 5L20 6',
+                'people': 'M16 19v-1a4 4 0 0 0-8 0v1M12 11a3 3 0 1 0 0-6 3 3 0 0 0 0 6M20 19v-1a3 3 0 0 0-2-3M4 19v-1a3 3 0 0 1 2-3',
+                'clock': 'M12 7v5l3 2M12 21a9 9 0 1 0 0-18 9 9 0 0 0 0 18',
+                'calendar': 'M4 6h16v14H4zM4 10h16M9 3v4M15 3v4',
+                'table': 'M4 5h16v14H4zM4 10h16M4 15h16M10 5v14',
+                'star': 'M12 3l2.6 5.6 6.1.7-4.5 4.2 1.2 6L12 16.6 6.6 19.5l1.2-6L3.3 9.3l6.1-.7z',
+                'bars': 'M4 20V10M10 20V4M16 20v-7M22 20H2',
+                'pie': 'M12 3v9h9A9 9 0 1 1 12 3z',
+                'trend': 'M3 17l6-6 4 4 8-8M15 7h6v6',
+                'cycle': 'M20 12a8 8 0 1 1-2.3-5.7M20 4v5h-5',
+                'shield': 'M12 3l8 3v6c0 5-3.5 8-8 9-4.5-1-8-4-8-9V6z',
+                'terminal': 'M4 5h16v14H4zM8 10l3 2-3 2M13 14h3',
+                'list': 'M8 6h12M8 12h12M8 18h12M4 6h.01M4 12h.01M4 18h.01',
+                'spark': 'M12 3v4M12 17v4M3 12h4M17 12h4M6 6l2.5 2.5M15.5 15.5 18 18M6 18l2.5-2.5M15.5 8.5 18 6',
+                'pin': 'M12 21s-7-6.2-7-11a7 7 0 0 1 14 0c0 4.8-7 11-7 11zM12 12a2 2 0 1 0 0-4 2 2 0 0 0 0 4'
+            } %}
+            <nav class="gx-nav" id="appNavigation" aria-label="Menu utama">
+                {% for group_label, items in nav_groups %}
+                <div class="gx-nav-group">
+                    <div class="gx-nav-label">{{ group_label }}</div>
+                    {% for label, href, endpoints, icon, badge in items %}
+                    {% set current = endpoint in endpoints or (not endpoints and request.path == href) %}
+                    <a class="gx-nav-link{% if current %} active{% endif %}" href="{{ href }}" title="{{ label }}"{% if current %} aria-current="page"{% endif %}><svg viewBox="0 0 24 24" aria-hidden="true"><path d="{{ icon_paths[icon] }}"></path></svg><span>{{ label }}</span></a>
+                    {% endfor %}
+                    {% if group_label == 'Analitik' %}{% include 'ont_site_navigation.html' %}{% endif %}
+                </div>
+                {% endfor %}
+                <div class="gx-nav-group">
+                    <div class="gx-nav-label">Wilayah</div>
                     {% for area_name, area_label in [('SA PALANGKARAYA','SA Palangkaraya'),('SA MUARA TEWEH','SA Muara Teweh')] %}
                     {% set area = region_status.get(area_name) if region_status is defined else none %}
-                    <a class="sa-node" href="{{ url_for('dashboard', date=selected_date_value, sa=area_name) }}"><span class="scope-dot {{ 'live' if area and area.has_data else 'manual' }}"></span><div><strong>{{ area_label }}</strong><small>{{ 'Data tersedia' if area and area.has_data else ('Sumber belum tersedia' if area else 'Lihat ringkasan wilayah') }}</small></div></a>
+                    <a class="gx-nav-link" href="{{ url_for('dashboard', date=selected_date_value, sa=area_name) }}" title="{{ area_label }}"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="{{ icon_paths['pin'] }}"></path></svg><span>{{ area_label }}<small>{{ 'Data tersedia' if area and area.has_data else ('Sumber belum tersedia' if area else 'Ringkasan wilayah') }}</small></span><i class="gx-scope {{ 'live' if area and area.has_data else 'manual' }}" aria-hidden="true"></i></a>
                     {% endfor %}
                 </div>
-
-                <details class="legacy-menu">
-                    <summary>Menu lama · pembanding</summary>
-                    <div class="legacy-menu-links">
-                        <a href="{{ url_for('dashboard', date=selected_date_value) }}">Dashboard lama</a>
-                        <a href="{{ url_for('master_teknisi_page', date=selected_date_value) }}">Master Data</a>
-                        <a href="{{ url_for('teknisi_list', date=selected_date_value) }}">Teknisi</a>
-                        <a href="{{ url_for('jadwal_kehadiran_page', month=selected_month_value) }}">Jadwal Kehadiran</a>
-                        <a href="{{ url_for('tactical_monthly_attendance_page', month=selected_month_value) }}">Rekap Bulanan Tactical</a>
-                        <a href="{{ url_for('ops_page', date=selected_date_value) }}">OPS Panel</a>
-                        <a href="{{ url_for('surat_tugas_page', date=selected_date_value) }}">Surat Tugas</a>
-                    </div>
-                </details>
-
-                <details class="secondary-menu" {% if request.endpoint in ['approval_page', 'kpro_analysis_page', 'bima_kpro_report_page', 'performance_dashboard_page', 'ffg_warranty_page', 'command_center_page', 'log_monitor_page', 'integration_detail_page', 'ai_page'] %}open{% endif %}>
-                    <summary>Analitik & sistem</summary>
-                    <div class="secondary-menu-links">
-                        <a href="{{ url_for('approval_page', date=selected_date_value) }}" class="{% if request.endpoint == 'approval_page' %}active{% endif %}">Approval Center</a>
-                        <a href="{{ url_for('kpro_analysis_page', date=selected_date_value) }}" class="{% if request.endpoint == 'kpro_analysis_page' %}active{% endif %}">KPRO Analysis</a>
-                        <a href="{{ url_for('bima_kpro_report_page', date=selected_date_value) }}" class="{% if request.endpoint == 'bima_kpro_report_page' %}active{% endif %}">BIMA+KPRO Report</a>
-                        <a href="{{ url_for('performance_dashboard_page', date=selected_date_value) }}" class="{% if request.endpoint == 'performance_dashboard_page' %}active{% endif %}">Dashboard Performansi</a>
-                        <a href="/siklus-provisioning">Siklus Provisioning</a>
-                        <a href="/ranking-teknisi">Ranking &amp; Penilaian Teknisi</a>
-                        <a href="{{ url_for('ffg_warranty_page', date=selected_date_value) }}" class="{% if request.endpoint == 'ffg_warranty_page' %}active{% endif %}">FFG Garansi</a>
-                        <a href="{{ url_for('command_center_page', date=selected_date_value) }}" class="{% if request.endpoint == 'command_center_page' %}active{% endif %}">Command Center</a>
-                        <a href="{{ url_for('log_monitor_page', date=selected_date_value) }}" class="{% if request.endpoint in ['log_monitor_page', 'integration_detail_page'] %}active{% endif %}">Log Monitor</a>
-                        <a href="{{ url_for('ai_page', date=selected_date_value) }}" class="{% if request.endpoint == 'ai_page' %}active{% endif %}">AI Center</a>
-                    </div>
-                </details>
             </nav>
 
-            <div class="sidebar-card">
-                <div class="eyebrow">Tanggal Operasional</div>
-                <div class="sidebar-value">{{ target_label }}</div>
-                <p>Semua modul membaca tanggal aktif yang sama supaya dashboard, detail teknisi, dan AI tetap sinkron.</p>
-            </div>
-
-            <div class="sidebar-card compact">
-                <div class="eyebrow">Status Sistem</div>
-                <div class="sidebar-list">
-                    <div><span>AI</span><strong>{{ "Terpasang · belum diuji" if real_ai_enabled and real_ai_model and real_ai_model != '-' else "Belum terverifikasi" }}</strong></div>
-                    <div><span>Provider</span><strong>{{ real_ai_provider }}</strong></div>
-                    <div><span>Model</span><strong>{{ real_ai_model or 'Belum tersedia' }}</strong></div><div><span>Uji kemampuan</span><strong>Belum dilakukan</strong></div>
-                </div>
-            </div>
-
             {% if session.get("web_authenticated") %}
-                <form method="post" action="{{ url_for('logout') }}" class="logout-form">
-                    <div class="logout-identity">
-                        <span class="eyebrow">Login sebagai</span>
-                        <strong>{{ session.get("web_username", "operator") }}</strong>
-                    </div>
-                    <button type="submit" class="ghost-btn logout-btn">Keluar</button>
+                <form method="post" action="{{ url_for('logout') }}" class="gx-user">
+                    <span class="gx-avatar" aria-hidden="true">{{ (session.get("web_username", "operator") or "O")[:2]|upper }}</span>
+                    <span class="gx-user-name"><small>Login sebagai</small><strong>{{ session.get("web_username", "operator") }}</strong></span>
+                    <button type="submit" class="gx-logout" title="Keluar"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M15 4h4v16h-4M10 8l-4 4 4 4M6 12h10"></path></svg><span class="visually-hidden">Keluar</span></button>
                 </form>
             {% endif %}
         </aside>
 
         <main class="main-content">
             <header class="topbar">
-                <div class="topbar-navigation-controls">
-                    <button type="button" class="sidebar-toggle" id="sidebarToggle" aria-controls="appSidebar" aria-expanded="true" title="Minimalkan menu samping">
-                        <span aria-hidden="true">☰</span><span class="visually-hidden">Minimalkan menu samping</span>
-                    </button>
-                    <button type="button" class="theme-toggle" id="themeToggle" title="Gunakan tema terang"><span aria-hidden="true">☀</span><span class="visually-hidden">Gunakan tema terang</span></button>
-                </div>
                 <div>
-                    <div class="eyebrow">Monitoring Real-Time</div>
+                    <div class="eyebrow">Tanggal operasional · {{ target_label }}</div>
                     <h2>{% block page_title %}{% endblock %}</h2>
                 </div>
                 <div class="topbar-meta">
@@ -133,15 +150,6 @@
                     </div>
                 </div>
             </header>
-
-            <nav class="workspace-tabs" aria-label="Navigasi Operasi Terpadu">
-                <a href="{{ url_for('dashboard', date=selected_date_value) }}" class="{% if request.endpoint == 'dashboard' %}active{% endif %}">Ringkasan</a>
-                <a href="{{ url_for('master_teknisi_page', date=selected_date_value) }}" class="{% if request.endpoint in ['master_teknisi_page', 'teknisi_edit', 'teknisi_detail_by_id'] %}active{% endif %}">Personel</a>
-                <a href="{{ url_for('teknisi_list', date=selected_date_value) }}" class="{% if request.endpoint in ['teknisi_list', 'jadwal_kehadiran_page', 'tactical_monthly_attendance_page'] %}active{% endif %}">Kehadiran</a>
-                <a href="{{ url_for('work_orders_page', date=selected_date_value) }}" class="{% if request.endpoint in ['work_orders_page', 'work_order_detail_page'] %}active{% endif %}">Pekerjaan</a>
-                <a href="{{ url_for('ops_page', date=selected_date_value) }}" class="{% if request.endpoint in ['ops_page', 'ops_detail_page', 'ops_capture_page'] %}active{% endif %}">OPS & BBM</a>
-                <a href="{{ url_for('surat_tugas_page', date=selected_date_value) }}" class="{% if request.endpoint in ['surat_tugas_page', 'surat_tugas_detail_page'] %}active{% endif %}">Surat Tugas</a>
-            </nav>
 
             {% with messages = get_flashed_messages(with_categories=true) %}
                 {% if messages %}
@@ -189,6 +197,14 @@
                 sidebarToggle.querySelector(".visually-hidden").textContent = label;
             }
 
+            const mobileNavToggle = document.getElementById("mobileNavToggle");
+            if (pageShell && mobileNavToggle) {
+                mobileNavToggle.addEventListener("click", () => {
+                    const open = pageShell.classList.toggle("mobile-nav-open");
+                    mobileNavToggle.setAttribute("aria-expanded", String(open));
+                });
+            }
+
             if (pageShell && sidebarToggle) {
                 setSidebarState(readPreference(sidebarStateKey) === "1");
                 sidebarToggle.addEventListener("click", () => {
@@ -199,7 +215,7 @@
             }
 
             const themeToggle = document.getElementById("themeToggle");
-            const themeKey = "sa1-theme-v3";
+            const themeKey = "gita-theme";
             function setTheme(theme) {
                 document.documentElement.dataset.theme = theme;
                 if (!themeToggle) return;
@@ -209,7 +225,7 @@
                 themeToggle.querySelector("[aria-hidden]").textContent = light ? "☾" : "☀";
                 themeToggle.querySelector(".visually-hidden").textContent = label;
             }
-            setTheme(readPreference(themeKey) === "light" ? "light" : "dark");
+            setTheme(readPreference(themeKey) === "dark" ? "dark" : "light");
             if (themeToggle) themeToggle.addEventListener("click", () => {
                 const next = document.documentElement.dataset.theme === "light" ? "dark" : "light";
                 setTheme(next); writePreference(themeKey, next);
@@ -374,7 +390,7 @@
 
 {% include 'partials/sa_visual_companion.html' %}
 {% include 'partials/assign_attendance_assets.html' %}
-<link rel="stylesheet" href="{{ url_for('static',filename='release_assignment.css',v='20261113-1') }}">
+<link rel="stylesheet" href="{{ url_for('static',filename='release_assignment.css',v='20261206-3') }}">
 <script src="{{ url_for('static',filename='release_assignment.js',v='20261113-1') }}" defer></script>
 </body>
 </html>

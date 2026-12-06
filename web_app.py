@@ -9,6 +9,7 @@ import json
 import os
 import re
 import secrets
+import sys
 import time
 from datetime import date, datetime, timedelta
 from pathlib import Path
@@ -16,6 +17,9 @@ from types import SimpleNamespace
 from typing import Any
 from urllib.parse import urlsplit
 from work_order_reporting import classify_order, summarize_dispatch, CATEGORIES
+
+if __name__ == "__main__":
+    sys.modules.setdefault("web_app", sys.modules[__name__])
 
 from dotenv import load_dotenv
 from flask import Flask, Response, abort, flash, g, jsonify, redirect, render_template, request, session, url_for
@@ -28,12 +32,16 @@ import attendance_control
 from bima_kpro_analysis import build_bima_kpro_report, build_reporting_month_snapshot, select_bima_kpro_detail_rows, _source_freshness
 from report_snapshot_cache import ReportSnapshotCache
 import web_security
+from gita.web.data_guard import ajax
+from gita.log_monitor.service import LOG_STATUS_OPTIONS, remember_integration_columns
 from web_security import LoginThrottle, client_fingerprint, csrf_token, security_logger
 from ffg_worker_api import init_ffg_worker_api
 from kpro_worker_api import init_kpro_worker_api
 
 try:
     import postgres_store
+    import gita.kpro_analysis.web
+    import gita.log_monitor.web
 except Exception as exc:
     postgres_store = None
     bot.logger.warning("Postgres store web tidak aktif: %s", exc)
@@ -171,6 +179,8 @@ def require_web_login():
         )
     if session.get("web_authenticated") is True and web_session_is_valid():
         return None
+    if request.blueprint == ajax.name:
+        return jsonify(ok=False, error="Sesi berakhir. Muat ulang halaman lalu masuk kembali."), 401
     return redirect(url_for("login", next=request.full_path.rstrip("?")))
 
 
@@ -1737,130 +1747,7 @@ def build_approval_overview() -> dict[str, Any]:
     }
 
 
-def build_empty_log_monitor_overview(limit: int = 200) -> dict[str, Any]:
-    return {
-        "summary": {
-            "total": 0,
-            "success": 0,
-            "error": 0,
-            "hit": 0,
-            "since_hours": 24,
-        },
-        "bot_logs": [],
-        "integration_runs": [],
-        "limit": limit,
-        "database_ok": False,
-    }
-
-
-def build_log_monitor_overview(
-    *,
-    limit: int = 200,
-    command_filter: str = "",
-    status_filter: str = "",
-    integration_filter: str = "",
-    bot_page: int = 1,
-    integration_page: int = 1,
-) -> dict[str, Any]:
-    if not web_db_read_enabled():
-        return build_empty_log_monitor_overview(limit)
-
-    return {
-        "summary": postgres_store.get_bot_log_summary(since_hours=24),
-        "bot_logs": postgres_store.fetch_bot_logs(
-            command=command_filter,
-            status=status_filter,
-            limit=limit + 1, offset=(bot_page - 1) * limit,
-        ),
-        "integration_runs": postgres_store.fetch_integration_runs(
-            integration=integration_filter,
-            status=status_filter,
-            limit=limit + 1, offset=(integration_page - 1) * limit,
-        ),
-        "limit": limit,
-        "database_ok": True,
-    }
-
-
-def build_integration_detail_overview(
-    run_id: int,
-    *,
-    limit: int = 100,
-    page_number: int = 1,
-    search: str = "",
-) -> dict[str, Any]:
-    if not web_db_read_enabled():
-        raise RuntimeError("DB read belum aktif")
-
-    run = postgres_store.get_integration_run(run_id)
-    if run is None:
-        raise LookupError(f"Integration run {run_id} tidak ditemukan")
-
-    safe_limit = max(25, min(int(limit), 500))
-    safe_page = max(1, int(page_number))
-    offset = (safe_page - 1) * safe_limit
-    result = postgres_store.fetch_integration_data_rows(
-        run_id,
-        limit=safe_limit,
-        offset=offset,
-        search=search,
-    )
-    rows = result.get("rows", [])
-
-    columns: list[str] = []
-    for row in rows:
-        raw_object = row.get("raw_object")
-        if isinstance(raw_object, dict) and raw_object:
-            for key in raw_object.keys():
-                text_key = str(key)
-                if text_key not in columns:
-                    columns.append(text_key)
-        elif isinstance(row.get("raw_values"), list):
-            for index in range(len(row["raw_values"])):
-                text_key = f"Kolom {index + 1}"
-                if text_key not in columns:
-                    columns.append(text_key)
-
-    display_rows: list[dict[str, Any]] = []
-    for row in rows:
-        raw_object = row.get("raw_object") if isinstance(row.get("raw_object"), dict) else {}
-        raw_values = row.get("raw_values") if isinstance(row.get("raw_values"), list) else []
-        cells: list[str] = []
-        for index, column in enumerate(columns):
-            if raw_object:
-                value = raw_object.get(column, "")
-            else:
-                value = raw_values[index] if index < len(raw_values) else ""
-            if isinstance(value, (dict, list)):
-                value = json.dumps(value, ensure_ascii=False)
-            cells.append(str(value or ""))
-        display_rows.append(
-            {
-                "row_number": row.get("row_number"),
-                "cells": cells,
-                "row_hash": row.get("row_hash"),
-                "imported_at_text": row.get("imported_at_text"),
-            }
-        )
-
-    total = int(result.get("total") or 0)
-    has_previous = offset > 0
-    has_next = offset + safe_limit < total
-    return {
-        "run": run,
-        "columns": columns,
-        "rows": display_rows,
-        "total": total,
-        "limit": safe_limit,
-        "page_number": safe_page,
-        "search": search,
-        "has_previous": has_previous,
-        "has_next": has_next,
-        "previous_page": max(1, safe_page - 1),
-        "next_page": safe_page + 1,
-        "showing_from": offset + 1 if total else 0,
-        "showing_to": min(offset + len(display_rows), total),
-    }
+EMPTY_LOG_SUMMARY = {"total": 0, "success": 0, "error": 0, "hit": 0, "since_hours": 24}
 
 
 def build_kpro_analysis_web_overview(
@@ -4356,97 +4243,63 @@ def command_center_page() -> str:
 @app.route("/log-monitor")
 def log_monitor_page() -> str:
     page = build_page_context(parse_selected_date(request.args.get("date")))
-    try:
-        limit = int(request.args.get("limit", "25") or "25")
-    except ValueError:
-        limit = 25
-    limit = max(25, min(limit, 100))
-    from control_center_contracts import positive_int
-    bot_page = positive_int(request.args.get("bot_page"), 1, 10000)
-    integration_page = positive_int(request.args.get("integration_page"), 1, 10000)
-    command_filter = request.args.get("command", "").strip()
-    status_filter = request.args.get("status", "").strip()
-    integration_filter = request.args.get("integration", "").strip()
+    status_filter = request.args.get("status", "").strip().upper()
     data_warnings: list[str] = []
-    log_overview = safe_web_data(
+    database_ok = web_db_read_enabled()
+    summary = safe_web_data(
         "Log monitor",
-        lambda: build_log_monitor_overview(
-            limit=limit, bot_page=bot_page, integration_page=integration_page,
-            command_filter=command_filter,
-            status_filter=status_filter,
-            integration_filter=integration_filter,
-        ),
-        build_empty_log_monitor_overview(limit),
+        lambda: postgres_store.get_bot_log_summary(since_hours=24),
+        dict(EMPTY_LOG_SUMMARY),
         data_warnings,
     )
-    log_overview["bot_has_next"] = len(log_overview["bot_logs"]) > limit
-    log_overview["integration_has_next"] = len(log_overview["integration_runs"]) > limit
-    log_overview["bot_logs"] = log_overview["bot_logs"][:limit]
-    log_overview["integration_runs"] = log_overview["integration_runs"][:limit]
     return render_template(
         "logs.html",
         **page,
-        log_overview=log_overview,
+        log_overview={"summary": summary, "database_ok": database_ok},
         data_warnings=data_warnings,
-        command_filter=command_filter,
-        status_filter=status_filter,
-        integration_filter=integration_filter,
-        limit=limit, bot_page=bot_page, integration_page=integration_page,
+        command_filter=request.args.get("command", "").strip()[:60],
+        status_filter=status_filter if status_filter in LOG_STATUS_OPTIONS else "",
+        integration_filter=request.args.get("integration", "").strip()[:60],
+        status_options=sorted(LOG_STATUS_OPTIONS),
     )
+
+
+def build_integration_detail_overview(run_id: int) -> dict[str, Any]:
+    if not web_db_read_enabled():
+        raise RuntimeError("DB read belum aktif")
+    run = postgres_store.get_integration_run(run_id)
+    if run is None:
+        raise LookupError(f"Integration run {run_id} tidak ditemukan")
+    first_page = postgres_store.fetch_integration_data_rows(run_id, limit=25)
+    columns = remember_integration_columns(run_id, first_page["rows"])
+    return {"run": run, "columns": columns, "total": int(first_page.get("total") or 0)}
 
 
 @app.route("/integrations/<int:run_id>")
 @app.route("/logs/integration/<int:run_id>")
 def integration_detail_page(run_id: int) -> str:
     page = build_page_context(parse_selected_date(request.args.get("date")))
-    try:
-        limit = int(request.args.get("limit", "100") or "100")
-    except ValueError:
-        limit = 100
-    try:
-        page_number = int(request.args.get("page", "1") or "1")
-    except ValueError:
-        page_number = 1
-    search = request.args.get("q", "").strip()
     data_warnings: list[str] = []
     try:
         detail_overview = safe_web_data(
             "Detail integrasi",
-            lambda: build_integration_detail_overview(
-                run_id,
-                limit=limit,
-                page_number=page_number,
-                search=search,
-            ),
+            lambda: build_integration_detail_overview(run_id),
             None,
             data_warnings,
         )
     except LookupError:
         abort(404)
-
     if detail_overview is None:
-        detail_overview = {
-            "run": {"id": run_id, "integration": "-", "command": "-", "status": "ERROR"},
-            "columns": [],
-            "rows": [],
-            "total": 0,
-            "limit": max(25, min(limit, 500)),
-            "page_number": max(1, page_number),
-            "search": search,
-            "has_previous": False,
-            "has_next": False,
-            "previous_page": 1,
-            "next_page": 1,
-            "showing_from": 0,
-            "showing_to": 0,
-        }
-
+        detail_overview = {"run": {"id": run_id, "integration": "-", "command": "-", "status": "ERROR"}, "columns": [], "total": 0}
     return render_template(
         "integration_detail.html",
         **page,
         detail_overview=detail_overview,
         data_warnings=data_warnings,
     )
+
+
+app.register_blueprint(ajax)
 
 
 _BIMA_KPRO_REPORT_CACHE: dict[tuple[Any, ...], tuple[float, dict[str, Any], list[str], int, int]] = {}

@@ -12,28 +12,23 @@
         <div class="eyebrow">Riwayat Sistem</div>
         <h3>Riwayat aktivitas dan sinkronisasi</h3>
         <p>Filter aktivitas dan hasil sinkronisasi. Ringkasan mencakup 24 jam terakhir.</p>
-        <form class="date-toolbar" method="get"><input type="hidden" name="date" value="{{ selected_date_value }}">
+        <form class="date-toolbar" method="get" id="logFilters"><input type="hidden" name="date" value="{{ selected_date_value }}">
             <label>
                 <span>Command</span>
-                <input type="text" name="command" value="{{ command_filter }}" placeholder="/isi, /kpro, web">
+                <input type="text" name="command" value="{{ command_filter }}" maxlength="60" placeholder="/isi, /kpro, web">
             </label>
             <label>
                 <span>Status</span>
                 <select name="status">
-                    <option value="" {% if not status_filter %}selected{% endif %}>Semua</option>
-                    <option value="SUCCESS" {% if status_filter == "SUCCESS" %}selected{% endif %}>SUCCESS</option>
-                    <option value="ERROR" {% if status_filter == "ERROR" %}selected{% endif %}>ERROR</option>
-                    <option value="TIMEOUT" {% if status_filter == "TIMEOUT" %}selected{% endif %}>TIMEOUT</option>
-                    <option value="HIT" {% if status_filter == "HIT" %}selected{% endif %}>HIT</option>
+                    <option value="">Semua</option>
+                    {% for option in status_options %}
+                    <option value="{{ option }}" {% if status_filter == option %}selected{% endif %}>{{ option }}</option>
+                    {% endfor %}
                 </select>
             </label>
             <label>
                 <span>Integrasi</span>
-                <input type="text" name="integration" value="{{ integration_filter }}" placeholder="KPRO, WFM, TACTICAL">
-            </label>
-            <label>
-                <span>Baris per halaman</span>
-                <input type="number" name="limit" value="{{ limit }}" min="25" max="100" step="25">
+                <input type="text" name="integration" value="{{ integration_filter }}" maxlength="60" placeholder="KPRO, WFM, TACTICAL">
             </label>
             <button type="submit" class="primary-btn">Terapkan</button>
             <a href="{{ url_for('log_monitor_page', date=selected_date_value) }}" class="ghost-btn">Reset</a>
@@ -83,42 +78,20 @@
 <section class="surface-card">
     <div class="section-heading">
         <h3>Bot Logs Terbaru</h3>
-        <span class="pill">{{ log_overview.bot_logs|length }} item</span>
     </div>
-    <nav class="pagination-bar" aria-label="Halaman bot">
-      {% if bot_page > 1 %}<a class="ghost-btn" href="{{ url_for('log_monitor_page',date=selected_date_value,command=command_filter,status=status_filter,integration=integration_filter,limit=limit,bot_page=bot_page-1,integration_page=integration_page) }}">Sebelumnya</a>{% endif %}
-      <span>Halaman {{ bot_page }}</span>
-      {% if log_overview.bot_has_next %}<a class="ghost-btn" href="{{ url_for('log_monitor_page',date=selected_date_value,command=command_filter,status=status_filter,integration=integration_filter,limit=limit,bot_page=bot_page+1,integration_page=integration_page) }}">Berikutnya</a>{% endif %}
-    </nav>
     <div class="table-wrap">
-        <table>
+        <table data-server-url="{{ url_for('ajax.bot_logs_table') }}" data-filter-form="logFilters" data-filter-names="command status">
             <thead>
                 <tr>
-                    <th>Waktu</th>
-                    <th>Command</th>
-                    <th>Status</th>
-                    <th>User</th>
-                    <th>Chat</th>
-                    <th>Detail</th>
+                    <th data-gx-field="log_time_text">Waktu</th>
+                    <th data-gx-field="command" data-gx-cell="mono">Command</th>
+                    <th data-gx-field="status" data-gx-cell="status">Status</th>
+                    <th data-gx-field="full_name" data-gx-cell="stack" data-gx-secondary="user_handle">User</th>
+                    <th data-gx-field="chat_id" data-gx-cell="stack" data-gx-secondary="chat_type">Chat</th>
+                    <th data-gx-field="summary">Detail</th>
                 </tr>
             </thead>
-            <tbody>
-                {% for row in log_overview.bot_logs %}
-                <tr>
-                    <td>{{ row.log_time_text or "-" }}</td>
-                    <td><span class="mono">{{ row.command or "-" }}</span></td>
-                    <td><span class="status-chip {{ (row.status or '')|lower }}">{{ row.status or "-" }}</span></td>
-                    <td>
-                        <strong>{{ row.full_name or "-" }}</strong><br>
-                        <span class="muted">{{ ("@" ~ row.username) if row.username else row.user_id or "-" }}</span>
-                    </td>
-                    <td>{{ row.chat_id or "-" }}<br><span class="muted">{{ row.chat_type or "-" }}</span></td>
-                    <td>{{ (row.detail or row.message or "-")|truncate(240) }}</td>
-                </tr>
-                {% else %}
-                <tr><td colspan="6">Belum ada log yang cocok dengan filter.</td></tr>
-                {% endfor %}
-            </tbody>
+            <tbody></tbody>
         </table>
     </div>
 </section>
@@ -126,47 +99,21 @@
 <section class="surface-card">
     <div class="section-heading">
         <h3>Integration Runs Terbaru</h3>
-        <span class="pill">{{ log_overview.integration_runs|length }} item</span>
     </div>
-    <nav class="pagination-bar" aria-label="Halaman integration">
-      {% if integration_page > 1 %}<a class="ghost-btn" href="{{ url_for('log_monitor_page',date=selected_date_value,command=command_filter,status=status_filter,integration=integration_filter,limit=limit,bot_page=bot_page,integration_page=integration_page-1) }}">Sebelumnya</a>{% endif %}
-      <span>Halaman {{ integration_page }}</span>
-      {% if log_overview.integration_has_next %}<a class="ghost-btn" href="{{ url_for('log_monitor_page',date=selected_date_value,command=command_filter,status=status_filter,integration=integration_filter,limit=limit,bot_page=bot_page,integration_page=integration_page+1) }}">Berikutnya</a>{% endif %}
-    </nav>
     <div class="table-wrap">
-        <table>
+        <table data-server-url="{{ url_for('ajax.integration_runs_table') }}" data-filter-form="logFilters" data-filter-names="integration status">
             <thead>
                 <tr>
-                    <th>Waktu</th>
-                    <th>Integrasi</th>
-                    <th>Command</th>
-                    <th>Status</th>
-                    <th>Rows</th>
-                    <th>File</th>
-                    <th>Detail</th>
+                    <th data-gx-field="run_time_text">Waktu</th>
+                    <th data-gx-field="integration" data-gx-cell="link" data-gx-link="detail_url">Integrasi</th>
+                    <th data-gx-field="command" data-gx-cell="mono">Command</th>
+                    <th data-gx-field="status" data-gx-cell="status">Status</th>
+                    <th data-gx-field="rows_text">Rows</th>
+                    <th data-gx-field="file_name">File</th>
+                    <th data-gx-field="summary">Detail</th>
                 </tr>
             </thead>
-            <tbody>
-                {% for row in log_overview.integration_runs %}
-                <tr>
-                    <td>{{ row.run_time_text or "-" }}</td>
-                    <td>
-                        {% if row.id and (row.rows_written or 0) > 0 %}
-                        <a href="{{ url_for('integration_detail_page', run_id=row.id, date=selected_date_value) }}" class="text-link">{{ row.integration or "-" }}</a>
-                        {% else %}
-                        {{ row.integration or "-" }}
-                        {% endif %}
-                    </td>
-                    <td><span class="mono">{{ row.command or "-" }}</span></td>
-                    <td><span class="status-chip {{ (row.status or '')|lower }}">{{ row.status or "-" }}</span></td>
-                    <td>{{ row.rows_written if row.rows_written is not none else "-" }}/{{ row.rows_read if row.rows_read is not none else "-" }}</td>
-                    <td>{{ row.file_name or "-" }}</td>
-                    <td>{{ (row.detail or "-")|truncate(240) }}</td>
-                </tr>
-                {% else %}
-                <tr><td colspan="7">Belum ada run integrasi yang cocok dengan filter.</td></tr>
-                {% endfor %}
-            </tbody>
+            <tbody></tbody>
         </table>
     </div>
 </section>

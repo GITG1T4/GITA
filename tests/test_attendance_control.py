@@ -156,7 +156,7 @@ class CompactRecapTests(unittest.TestCase):
   summary=dict(activity=1,percent_schedule=100.0,verified=True)
   with patch.object(a,'overview',return_value={'rows':[row],'activity':'Briefing'}),patch.object(a,'totals',return_value=summary),patch.object(a,'_rows') as queue:
    a.queue_report(datetime(2026,10,20,14,tzinfo=a.TZ))
-  text=''.join(call.args[1][-1] for call in queue.call_args_list)
+  text=''.join(call.args[1][-1] for call in queue.call_args_list if 'attendance_notifications' in call.args[0])
   self.assertIn('@tester \U0001f4f7 \u2705',text)
   self.assertEqual(text.count('@tester'),1)
   self.assertNotIn('Status kegiatan',text)
