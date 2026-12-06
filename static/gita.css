@@ -1444,3 +1444,332 @@ div.dt-container .dt-length label
     letter-spacing: 0;
     text-transform: none;
 }
+
+:root[data-theme] body.gx-login
+{
+    position: relative;
+    min-height: 100vh;
+    margin: 0;
+    overflow-x: hidden;
+    background: var(--gx-corak) 0 0 / 96px 96px, radial-gradient(72rem 34rem at 50% -12%, var(--surface-strong), transparent 70%), var(--bg);
+    animation: gx-login-drift 90s linear infinite;
+}
+
+.gx-login-main
+{
+    position: relative;
+    z-index: 1;
+    display: grid;
+    place-items: center;
+    min-height: 100vh;
+    padding: 48px 16px;
+    box-sizing: border-box;
+}
+
+.gx-login-ornament
+{
+    position: fixed;
+    z-index: 0;
+    stroke-width: 1.2;
+    pointer-events: none;
+}
+
+.gx-login-ornament-left
+{
+    left: 6%;
+    bottom: -10px;
+    max-height: 72vh;
+    stroke: var(--ink);
+    opacity: 0.14;
+}
+
+.gx-login-ornament-right
+{
+    right: 6%;
+    top: 40px;
+    max-height: 42vh;
+    stroke: var(--accent);
+    opacity: 0.1;
+    transform: scaleX(-1);
+}
+
+.gx-login-card
+{
+    position: relative;
+    display: flex;
+    flex-direction: column;
+    gap: 18px;
+    width: min(400px, 100%);
+    padding: 36px 32px;
+    box-sizing: border-box;
+    overflow: hidden;
+    border-radius: 28px;
+    background: var(--gx-glass);
+    border: 1px solid rgba(var(--surface-raised-rgb), 0.85);
+    box-shadow: inset 0 1px 0 rgba(var(--surface-raised-rgb), 1), var(--shadow);
+    backdrop-filter: blur(22px) saturate(180%);
+    -webkit-backdrop-filter: blur(22px) saturate(180%);
+    animation: gx-login-rise 0.8s cubic-bezier(0.2, 0.8, 0.2, 1) both;
+}
+
+.gx-login-card::after
+{
+    content: "";
+    position: absolute;
+    inset: 0;
+    background: linear-gradient(115deg, transparent 30%, rgba(var(--surface-raised-rgb), 0.75) 45%, transparent 60%);
+    transform: translateX(-130%);
+    animation: gx-login-sheen 1.8s 0.25s cubic-bezier(0.2, 0.8, 0.2, 1) both;
+    pointer-events: none;
+}
+
+.gx-login-emblem
+{
+    display: flex;
+    justify-content: center;
+    margin-bottom: 4px;
+}
+
+.gx-login-emblem-art
+{
+    stroke: var(--accent);
+    stroke-width: 2.2;
+}
+
+.gx-draw
+{
+    stroke-dasharray: 1;
+    stroke-dashoffset: 1;
+    animation: gx-login-draw 2s cubic-bezier(0.6, 0, 0.2, 1) forwards;
+}
+
+.gx-login-wordmark
+{
+    display: inline-flex;
+    align-items: center;
+    gap: 8px;
+    margin: 0;
+    font: 800 26px/1.1 var(--gx-font-display);
+    letter-spacing: -0.04em;
+    color: var(--ink);
+}
+
+.gx-login-pulse
+{
+    position: relative;
+    width: 9px;
+    height: 9px;
+    border-radius: 50%;
+    background: var(--accent);
+    color: var(--accent);
+}
+
+.gx-login-pulse::after
+{
+    content: "";
+    position: absolute;
+    inset: -5px;
+    border-radius: 50%;
+    border: 2px solid currentColor;
+    animation: gx-login-pulse 1.9s ease-out infinite;
+}
+
+.gx-login-subtitle
+{
+    margin: 10px 0 0;
+    font: 400 14px/1.5 var(--gx-font-body);
+    color: var(--muted);
+}
+
+.gx-login-field
+{
+    display: grid;
+    gap: var(--gx-space-field);
+}
+
+.gx-login-field > label
+{
+    font: 600 11px/1.3 var(--gx-font-body);
+    letter-spacing: 0.06em;
+    text-transform: uppercase;
+    color: var(--muted);
+}
+
+:root[data-theme] .gx-login-input
+{
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    width: 100%;
+    min-height: var(--gx-control-height);
+    padding: 0 12px;
+    box-sizing: border-box;
+    border-radius: 14px;
+    background: var(--gx-field);
+    border: 1px solid var(--line);
+    font: 500 14px var(--gx-font-body);
+    color: var(--ink);
+    transition: border-color 0.2s ease, box-shadow 0.2s ease;
+}
+
+.gx-login-input:focus-within,
+input.gx-login-input:focus
+{
+    outline: none;
+    border-color: var(--accent);
+    box-shadow: 0 0 0 3px rgba(var(--accent-rgb), 0.16);
+}
+
+:root[data-theme] .gx-login-password #loginPassword
+{
+    flex: 1;
+    min-width: 0;
+    height: 42px;
+    padding: 0;
+    border: 0;
+    outline: 0;
+    background: none;
+    box-shadow: none;
+    font: inherit;
+    color: inherit;
+}
+
+:root[data-theme] .gx-login-password #togglePassword
+{
+    min-width: 44px;
+    min-height: 36px;
+    border: 0;
+    border-radius: 10px;
+    padding: 0 8px;
+    background: none;
+    box-shadow: none;
+    font: 600 13px var(--gx-font-body);
+    color: var(--accent-ink);
+    cursor: pointer;
+}
+
+#togglePassword:focus-visible,
+.gx-login-submit:focus-visible
+{
+    outline: 2px solid var(--focus-ring);
+    outline-offset: 2px;
+}
+
+:root[data-theme] .gx-login-submit
+{
+    width: 100%;
+    min-height: 50px;
+    border: 1px solid var(--accent);
+    border-radius: 14px;
+    background: var(--accent);
+    color: var(--on-accent);
+    font: 600 15px var(--gx-font-body);
+    cursor: pointer;
+    box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.28), 0 10px 20px -12px rgba(var(--accent-rgb), 0.85);
+    transition: transform 0.35s cubic-bezier(0.2, 0.8, 0.2, 1), filter 0.2s ease;
+}
+
+.gx-login-submit:hover
+{
+    transform: translateY(-2px);
+    filter: brightness(0.94);
+}
+
+.gx-login-error
+{
+    padding: 12px 14px;
+    border-radius: 14px;
+    background: rgba(var(--accent-rgb), 0.13);
+    color: var(--danger-ink);
+    font: 600 13px/1.45 var(--gx-font-body);
+}
+
+.gx-login-note
+{
+    margin: 0;
+    font: 400 12px/1.5 var(--gx-font-body);
+    color: var(--muted);
+}
+
+@keyframes gx-login-drift
+{
+    to
+    {
+        background-position: 960px 480px, 0 0, 0 0;
+    }
+}
+
+@keyframes gx-login-rise
+{
+    from
+    {
+        opacity: 0;
+        transform: translateY(18px);
+    }
+}
+
+@keyframes gx-login-sheen
+{
+    to
+    {
+        transform: translateX(130%);
+    }
+}
+
+@keyframes gx-login-draw
+{
+    to
+    {
+        stroke-dashoffset: 0;
+    }
+}
+
+@keyframes gx-login-pulse
+{
+    from
+    {
+        opacity: 0.7;
+        transform: scale(0.5);
+    }
+    to
+    {
+        opacity: 0;
+        transform: scale(1.9);
+    }
+}
+
+@media (max-width: 600px)
+{
+    .gx-login-card
+    {
+        padding: 28px 20px;
+        border-radius: 24px;
+    }
+
+    .gx-login-ornament-right
+    {
+        display: none;
+    }
+}
+
+@media (prefers-reduced-motion: reduce)
+{
+    :root[data-theme] body.gx-login,
+    .gx-login-card,
+    .gx-login-card::after,
+    .gx-login-pulse::after,
+    .gx-draw
+    {
+        animation: none;
+    }
+
+    .gx-draw
+    {
+        stroke-dashoffset: 0;
+    }
+
+    .gx-login-card::after
+    {
+        display: none;
+    }
+}
