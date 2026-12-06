@@ -1,5 +1,8 @@
 import re
+import tempfile
 import unittest
+from pathlib import Path
+from unittest.mock import patch
 
 from flask import Flask, jsonify, render_template_string
 
@@ -97,8 +100,15 @@ class HeaderTests(unittest.TestCase):
 
 
 class LoginThrottleTests(unittest.TestCase):
+    def setUp(self):
+        self.folder = tempfile.TemporaryDirectory(ignore_cleanup_errors=True)
+        self.store = Path(self.folder.name) / "throttle.sqlite3"
+
+    def tearDown(self):
+        self.folder.cleanup()
+
     def test_username_locks_after_repeated_failures_and_success_resets(self):
-        throttle = LoginThrottle(max_failures=3)
+        throttle = LoginThrottle(max_failures=3, store_path=self.store)
         for _ in range(3):
             throttle.record_failure("Admin", "10.0.0.1")
         self.assertGreater(throttle.seconds_until_unlocked("admin", "10.0.0.2"), 0)
@@ -106,10 +116,26 @@ class LoginThrottleTests(unittest.TestCase):
         self.assertEqual(throttle.seconds_until_unlocked("admin", "10.0.0.2"), 0)
 
     def test_other_username_on_shared_ip_is_not_locked(self):
-        throttle = LoginThrottle(max_failures=3)
+        throttle = LoginThrottle(max_failures=3, store_path=self.store)
         for _ in range(3):
             throttle.record_failure("admin", "10.0.0.1")
         self.assertEqual(throttle.seconds_until_unlocked("operator", "10.0.0.1"), 0)
+
+    def test_failures_on_two_workers_add_up_to_one_lock(self):
+        first_worker = LoginThrottle(max_failures=3, store_path=self.store)
+        second_worker = LoginThrottle(max_failures=3, store_path=self.store)
+        first_worker.record_failure("admin", "10.0.0.1")
+        second_worker.record_failure("admin", "10.0.0.1")
+        first_worker.record_failure("admin", "10.0.0.1")
+        self.assertGreater(second_worker.seconds_until_unlocked("admin", "10.0.0.9"), 0)
+
+    def test_old_failures_outside_window_do_not_count(self):
+        throttle = LoginThrottle(max_failures=2, window_seconds=60, store_path=self.store)
+        with patch("web_security.time.time", return_value=1000):
+            throttle.record_failure("admin", "10.0.0.1")
+        with patch("web_security.time.time", return_value=1100):
+            throttle.record_failure("admin", "10.0.0.1")
+            self.assertEqual(throttle.seconds_until_unlocked("admin", "10.0.0.1"), 0)
 
 
 class LoginRedirectTests(unittest.TestCase):

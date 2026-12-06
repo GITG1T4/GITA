@@ -103,7 +103,7 @@ async def download_export(start, end):
             'operation': 'endstate', 'date_start': start, 'date_end': end,
             'request_id': request_id}, token, 540)
     except Exception:
-        deadline = time.monotonic() + 480
+        deadline = time.monotonic() + 900
         while True:
             data = await asyncio.to_thread(post_once, url, {
                 'operation': 'export_result', 'request_id': request_id}, token, 180)

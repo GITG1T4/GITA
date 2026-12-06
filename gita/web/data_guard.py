@@ -1,17 +1,16 @@
 from __future__ import annotations
 
 import logging
-import os
 import re
 import sqlite3
-import tempfile
-import threading
 import time
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
 from flask import Blueprint, jsonify, request, session
+
+from gita.web.local_store import LocalStore, default_store_path
 
 security_logger = logging.getLogger("security")
 
@@ -28,24 +27,13 @@ ajax = Blueprint("ajax", __name__, url_prefix="/ajax")
 class AccountRateLimiter:
     def __init__(self, limit: int, store_path: Path, window_seconds: int = 60):
         self.limit = limit
-        self.store_path = store_path
         self.window_seconds = window_seconds
-        self.connections = threading.local()
-
-    def connection(self) -> sqlite3.Connection:
-        connection = getattr(self.connections, "value", None)
-        if connection is None:
-            connection = sqlite3.connect(self.store_path, timeout=0.2, isolation_level=None)
-            connection.execute("PRAGMA journal_mode=WAL")
-            connection.execute("PRAGMA synchronous=OFF")
-            connection.execute("CREATE TABLE IF NOT EXISTS request_windows (account TEXT NOT NULL, window INTEGER NOT NULL, hits INTEGER NOT NULL, PRIMARY KEY (account, window)) WITHOUT ROWID")
-            self.connections.value = connection
-        return connection
+        self.store = LocalStore(store_path, ("CREATE TABLE IF NOT EXISTS request_windows (account TEXT NOT NULL, window INTEGER NOT NULL, hits INTEGER NOT NULL, PRIMARY KEY (account, window)) WITHOUT ROWID",))
 
     def allow(self, account: str) -> bool:
         window = int(time.time()) // self.window_seconds
         try:
-            connection = self.connection()
+            connection = self.store.connection()
             hits = connection.execute(
                 "INSERT INTO request_windows (account, window, hits) VALUES (?, ?, 1) "
                 "ON CONFLICT (account, window) DO UPDATE SET hits = hits + 1 RETURNING hits",
@@ -59,7 +47,7 @@ class AccountRateLimiter:
         return hits <= self.limit
 
 
-rate_limiter = AccountRateLimiter(REQUESTS_PER_MINUTE, Path(os.getenv("WEB_RATE_LIMIT_STORE") or Path(tempfile.gettempdir()) / "gita_web_rate_limit.sqlite3"))
+rate_limiter = AccountRateLimiter(REQUESTS_PER_MINUTE, default_store_path())
 
 
 class InvalidTableRequest(ValueError):

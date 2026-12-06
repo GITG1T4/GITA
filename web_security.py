@@ -4,12 +4,14 @@ import hashlib
 import logging
 import os
 import secrets
-import threading
+import sqlite3
 import time
-from collections import deque
+from pathlib import Path
 from urllib.parse import urlsplit
 
 from flask import Flask, flash, g, jsonify, redirect, request, session
+
+from gita.web.local_store import LocalStore, default_store_path
 
 security_logger = logging.getLogger("security")
 
@@ -132,42 +134,58 @@ def client_fingerprint() -> str:
 
 
 class LoginThrottle:
-    def __init__(self, max_failures: int = 5, window_seconds: int = 900, lock_seconds: int = 900, max_failures_per_ip: int = 20):
+    def __init__(self, max_failures: int = 5, window_seconds: int = 900, lock_seconds: int = 900, max_failures_per_ip: int = 20, store_path: Path | None = None):
         self.max_failures = max_failures
         self.window_seconds = window_seconds
         self.lock_seconds = lock_seconds
         self.max_failures_per_ip = max_failures_per_ip
-        self.failures: dict[str, deque[float]] = {}
-        self.locked_until: dict[str, float] = {}
-        self.guard = threading.Lock()
+        self.store = LocalStore(store_path or default_store_path(), (
+            "CREATE TABLE IF NOT EXISTS login_failures (throttle_key TEXT NOT NULL, failed_at REAL NOT NULL)",
+            "CREATE INDEX IF NOT EXISTS login_failures_by_key ON login_failures (throttle_key, failed_at)",
+            "CREATE TABLE IF NOT EXISTS login_locks (throttle_key TEXT PRIMARY KEY, locked_until REAL NOT NULL) WITHOUT ROWID",
+        ))
 
     def keys_for(self, username: str, client_ip: str) -> list[tuple[str, int]]:
         return [("user:" + username.strip().lower(), self.max_failures), ("ip:" + client_ip, self.max_failures_per_ip)]
 
     def seconds_until_unlocked(self, username: str, client_ip: str) -> int:
-        now = time.monotonic()
-        with self.guard:
-            remaining = [self.locked_until.get(key, 0) - now for key, _ in self.keys_for(username, client_ip)]
-        return max(0, int(max(remaining)))
+        keys = [key for key, _ in self.keys_for(username, client_ip)]
+        try:
+            locked_until = self.store.connection().execute(
+                "SELECT max(locked_until) FROM login_locks WHERE throttle_key IN (?, ?)", keys
+            ).fetchone()[0]
+        except sqlite3.Error:
+            security_logger.exception("Penyimpanan kunci login tidak tersedia")
+            return 0
+        return max(0, int((locked_until or 0) - time.time()))
 
     def record_failure(self, username: str, client_ip: str) -> None:
-        now = time.monotonic()
-        with self.guard:
+        now = time.time()
+        try:
+            connection = self.store.connection()
             for key, limit in self.keys_for(username, client_ip):
-                recent = self.failures.setdefault(key, deque())
-                recent.append(now)
-                while recent and now - recent[0] > self.window_seconds:
-                    recent.popleft()
-                if len(recent) >= limit:
-                    self.locked_until[key] = now + self.lock_seconds
-                    recent.clear()
+                connection.execute("DELETE FROM login_failures WHERE throttle_key = ? AND failed_at < ?", (key, now - self.window_seconds))
+                connection.execute("INSERT INTO login_failures (throttle_key, failed_at) VALUES (?, ?)", (key, now))
+                recent = connection.execute("SELECT count(*) FROM login_failures WHERE throttle_key = ?", (key,)).fetchone()[0]
+                if recent >= limit:
+                    connection.execute(
+                        "INSERT INTO login_locks (throttle_key, locked_until) VALUES (?, ?) "
+                        "ON CONFLICT (throttle_key) DO UPDATE SET locked_until = excluded.locked_until",
+                        (key, now + self.lock_seconds),
+                    )
+                    connection.execute("DELETE FROM login_failures WHERE throttle_key = ?", (key,))
                     security_logger.warning("Login dikunci sementara untuk %s", key)
+        except sqlite3.Error:
+            security_logger.exception("Penyimpanan kunci login tidak tersedia")
 
     def record_success(self, username: str, client_ip: str) -> None:
-        with self.guard:
-            user_key = self.keys_for(username, client_ip)[0][0]
-            self.failures.pop(user_key, None)
-            self.locked_until.pop(user_key, None)
+        user_key = self.keys_for(username, client_ip)[0][0]
+        try:
+            connection = self.store.connection()
+            connection.execute("DELETE FROM login_failures WHERE throttle_key = ?", (user_key,))
+            connection.execute("DELETE FROM login_locks WHERE throttle_key = ?", (user_key,))
+        except sqlite3.Error:
+            security_logger.exception("Penyimpanan kunci login tidak tersedia")
 
 
 def install(app: Flask) -> None:
