@@ -8,6 +8,7 @@ import json
 import base64
 import mimetypes
 import asyncio
+import tempfile
 import sys
 import hashlib
 import subprocess
@@ -123,6 +124,7 @@ except Exception as exc:
 from gita.shared.timezone import LOCAL_TIMEZONE
 from gita.config import (
     AI_PROVIDER,
+    AI_TOOL_CALLING_ENABLED,
     ALLOW_UNLINKED_ISI_MANUAL_SELECTION,
     APPROVAL_REMINDER_HOURS,
     BIMA_KPRO_AUTO_CHAIN_ENABLED,
@@ -441,6 +443,8 @@ from gita.shared.text import (
     split_telegram_text,
     strip_html_report,
 )
+from gita.assistant.agent import AssistantTool
+from gita.assistant.ollama_client import is_transcription_enabled, transcribe_audio
 from gita.assistant.provider import (
     AI_MESSAGE_HISTORY,
     AI_PREVIOUS_RESPONSE_IDS,
@@ -450,6 +454,7 @@ from gita.assistant.provider import (
     build_ai_diagnostic_message,
     build_ai_help_message,
     build_live_ai_context_prompt,
+    call_ollama_agent,
     call_ollama_live_ai,
     call_openai_live_ai,
     clear_ai_conversation,
@@ -7281,6 +7286,7 @@ def analyze_ops_image_with_live_ai(file_path: str, prompt: str) -> dict[str, Any
                     ],
                     "stream": False,
                     "think": False,
+                    "format": "json",
                     "options": {"temperature": 0.1},
                 },
                 timeout=OLLAMA_TIMEOUT_SECONDS,
@@ -12077,6 +12083,64 @@ def build_local_ai_response(question: str) -> str:
     )
 
 
+AI_TOOL_GROUPS = ("PROVISIONING", "B2C", "B2B", "MYREP", "MAINTENANCE", "WILSUS")
+
+
+def plain_report(report: str) -> str:
+    return strip_html_report(report)
+
+
+def ai_tool_late_recap() -> str:
+    headers = list(FORM_ABSEN_DEFAULT_HEADERS)
+    if not db_read_available() and GSHEET_READ_FALLBACK_ENABLED and FORM_ABSEN_LIVE_READ_ENABLED:
+        headers = sheet_call("row_values", 1)
+    return plain_report(build_pretty_rekap_telat_message(headers))
+
+
+def ai_tool_find_technician(nama_atau_nik: str) -> str:
+    if nama_atau_nik.isdigit():
+        matched_name = find_teknisi_by_nik(nama_atau_nik)
+        return plain_report(build_ai_teknisi_profile_message(matched_name)) if matched_name else f"NIK {nama_atau_nik} tidak ditemukan di master teknisi."
+    candidates = find_teknisi_candidates(nama_atau_nik)
+    if len(candidates) == 1:
+        return plain_report(build_ai_teknisi_profile_message(candidates[0]))
+    if candidates:
+        return "Beberapa nama cocok, minta user memilih salah satu: " + ", ".join(candidates[:15])
+    return f"Teknisi '{nama_atau_nik}' tidak ditemukan di master teknisi."
+
+
+def ai_tool_technician_evidence(nama: str) -> str:
+    candidates = find_teknisi_candidates(nama)
+    if len(candidates) != 1:
+        return ai_tool_find_technician(nama)
+    return plain_report(build_ai_evident_message(candidates[0]))
+
+
+def ai_tool_group_members(grup: str) -> str:
+    group_name = grup.strip().upper()
+    if group_name not in AI_TOOL_GROUPS:
+        return "Grup tidak dikenal. Pilihan: " + ", ".join(AI_TOOL_GROUPS)
+    return plain_report(build_ai_group_members_message(group_name))
+
+
+def ai_tool_drive_documents(kata_kunci: str) -> str:
+    return build_drive_document_context(kata_kunci) or plain_report(build_ai_drive_search_message(kata_kunci))
+
+
+def build_ai_tools() -> list[AssistantTool]:
+    return [
+        AssistantTool("daftar_belum_absen", "Daftar teknisi yang belum absen pada tanggal operasional hari ini.", {}, lambda: plain_report(build_pretty_belum_absen_message())),
+        AssistantTool("rekap_absen_hari_ini", "Rekap jumlah status kehadiran teknisi hari ini (masuk, libur, cuti, izin, sakit, belum absen).", {}, lambda: plain_report(build_pretty_rekap_absen_message())),
+        AssistantTool("status_semua_teknisi_hari_ini", "Status absen setiap teknisi hari ini, sudah dan belum absen.", {}, lambda: plain_report(build_semua_teknisi_today_report())),
+        AssistantTool("rekap_keterlambatan", "Rekap teknisi yang paling sering terlambat absen.", {}, ai_tool_late_recap),
+        AssistantTool("cari_teknisi", "Profil teknisi (NIK, STO, grup, job, kontak) berdasarkan nama atau NIK.", {"nama_atau_nik": "Nama teknisi atau NIK angka"}, ai_tool_find_technician),
+        AssistantTool("evident_teknisi", "Bukti/evident/lampiran absensi terakhir seorang teknisi.", {"nama": "Nama teknisi"}, ai_tool_technician_evidence),
+        AssistantTool("anggota_grup", "Daftar anggota grup kerja teknisi.", {"grup": "Salah satu: " + ", ".join(AI_TOOL_GROUPS)}, ai_tool_group_members),
+        AssistantTool("anggota_sto", "Daftar teknisi pada satu atau beberapa STO.", {"sto": "Kode STO, pisahkan dengan koma, misal PLK, PYM"}, lambda sto: plain_report(build_ai_sto_members_message(sto))),
+        AssistantTool("cari_dokumen_drive", "Cari dan baca isi dokumen Google Drive (SOP, panduan, file kerja).", {"kata_kunci": "Kata kunci nama dokumen"}, ai_tool_drive_documents),
+    ]
+
+
 def build_ai_response(
     question: str,
     conversation_key: str | None = None,
@@ -12096,6 +12160,14 @@ def build_ai_response(
                 return build_ai_drive_document_message(drive_match.group(1).strip())
         return build_local_ai_response(cleaned_question)
 
+    provider = get_live_ai_provider()
+    if provider == "ollama" and AI_TOOL_CALLING_ENABLED:
+        agent_question = f"{cleaned_question}\n\nKONTEKS TAMBAHAN USER:\n{extra_context.strip()}" if extra_context.strip() else cleaned_question
+        try:
+            return format_live_ai_message(call_ollama_agent(agent_question, build_ai_tools(), conversation_key=conversation_key))
+        except Exception as exc:
+            logger.warning("AI tool-calling gagal, pakai konteks rule-based", exc_info=exc)
+
     local_context = strip_html_report(build_local_ai_response(cleaned_question))
     if question_requests_drive_reading(cleaned_question):
         drive_match = re.search(
@@ -12108,7 +12180,6 @@ def build_ai_response(
                 local_context = f"{local_context}\n\nKONTEKS DOKUMEN DRIVE:\n{drive_context}"
     if extra_context.strip():
         local_context = f"{local_context}\n\nKONTEKS TAMBAHAN USER:\n{extra_context.strip()}"
-    provider = get_live_ai_provider()
     try:
         if provider == "ollama":
             live_text = call_ollama_live_ai(
@@ -17508,6 +17579,39 @@ async def ai_diag_command(update: Update, context: ContextTypes.DEFAULT_TYPE) ->
     )
 
 
+AI_VOICE_MAX_SECONDS = 90
+AI_VOICE_MAX_BYTES = 3 * 1024 * 1024
+
+
+async def ai_voice_message(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    message = update.message
+    if message is None or message.voice is None or not is_transcription_enabled() or not is_real_ai_enabled():
+        return
+    voice = message.voice
+    if voice.duration > AI_VOICE_MAX_SECONDS or (voice.file_size or 0) > AI_VOICE_MAX_BYTES:
+        await message.reply_text(f"🎙️ Pesan suara untuk AI maksimal {AI_VOICE_MAX_SECONDS} detik.")
+        return
+    try:
+        with tempfile.TemporaryDirectory() as folder:
+            audio_path = Path(folder) / "voice.ogg"
+            telegram_file = await voice.get_file()
+            await telegram_file.download_to_drive(custom_path=audio_path)
+            question = await asyncio.to_thread(transcribe_audio, audio_path)
+        if not question:
+            await message.reply_text("🎙️ Suara belum terdengar jelas. Coba ulangi lebih dekat ke mikrofon.")
+            return
+        conversation_key = build_ai_conversation_key(
+            update.effective_chat.id if update.effective_chat else None,
+            update.effective_user.id if update.effective_user else None,
+        )
+        await log_bot_usage(update, "/ai-suara", detail=question[:250], bot=context.bot)
+        answer = await asyncio.to_thread(build_ai_response, question, conversation_key=conversation_key)
+        await message.reply_text(f"🎙️ <i>{escape(question)}</i>\n\n{answer}", parse_mode="HTML")
+    except Exception as exc:
+        logger.exception("Gagal memproses pesan suara AI", exc_info=exc)
+        await message.reply_text("❌ Pesan suara belum bisa diproses sekarang. Silakan coba lagi atau ketik /ai.")
+
+
 async def idgroup(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     if update.message is not None:
         await log_bot_usage(update, "/idgroup", bot=context.bot)
@@ -21021,6 +21125,7 @@ def main() -> None:
     app.add_handler(CommandHandler("ai", ai_command))
     app.add_handler(CommandHandler("aireset", ai_reset_command))
     app.add_handler(CommandHandler("aidiag", ai_diag_command))
+    app.add_handler(MessageHandler(filters.VOICE & filters.ChatType.PRIVATE, ai_voice_message))
     app.add_handler(CommandHandler("idgroup", idgroup))
     app.add_handler(CommandHandler("testreminder", test_reminder))
     app.add_handler(CommandHandler("testlaporanakhir", test_laporan_akhir))

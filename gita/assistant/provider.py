@@ -5,8 +5,14 @@ from typing import Any
 
 import requests
 
+from gita.assistant.agent import AssistantTool
+from gita.assistant.agent import run_tool_conversation
+from gita.assistant.ollama_client import is_transcription_enabled
+from gita.assistant.ollama_client import ollama_chat
 from gita.config import AI_PROVIDER
+from gita.config import AI_TOOL_CALLING_ENABLED
 from gita.config import OLLAMA_BASE_URL
+from gita.config import OLLAMA_FALLBACK_MODEL
 from gita.config import OLLAMA_MODEL
 from gita.config import OLLAMA_TIMEOUT_SECONDS
 from gita.config import OPENAI_API_BASE_URL
@@ -102,7 +108,9 @@ def build_ai_diagnostic_message() -> str:
     if OPENAI_API_KEY:
         lines.append(f"🔑 OpenAI key terdeteksi: {escape(key_preview)}")
     if OLLAMA_MODEL:
-        lines.append(f"🦙 Ollama model terdeteksi: {escape(OLLAMA_MODEL)}")
+        lines.append(f"🦙 Urutan model Ollama: {escape(' → '.join(ollama_models_in_order()))}")
+        lines.append(f"🧰 Tool-calling data internal: {'AKTIF' if AI_TOOL_CALLING_ENABLED else 'NONAKTIF'}")
+        lines.append(f"🎙️ Pesan suara (speaches): {'AKTIF' if is_transcription_enabled() else 'NONAKTIF'}")
     body = "\n".join(lines)
     hint = (
         "Kalau AI live masih gagal, penyebab paling sering adalah Ollama belum jalan, model Ollama belum di-pull, "
@@ -122,7 +130,8 @@ def sanitize_ai_question(question: str) -> str:
 
 
 def format_live_ai_message(text: str) -> str:
-    safe = re.sub(r"\*\*(.+?)\*\*", r"<b>\1</b>", escape(text))
+    bulleted = re.sub(r"(?m)^[ \t]*[\*\-][ \t]+", "• ", text)
+    safe = re.sub(r"\*\*(.+?)\*\*", r"<b>\1</b>", escape(bulleted))
     provider_label = get_live_ai_provider_label()
     return f"{report_title(f'🤖 AI LIVE - {provider_label.upper()}')}\n\n{safe}"
 
@@ -187,59 +196,68 @@ def append_ai_message_history(conversation_key: str | None, role: str, content: 
     AI_MESSAGE_HISTORY[conversation_key] = history[-12:]
 
 
-def call_ollama_live_ai(question: str, context_text: str, conversation_key: str | None = None) -> str:
-    system_prompt = (
-        f"{get_ai_system_instructions()}\n\n"
-        f"KONTEKS LOKAL TERBARU:\n{context_text}"
-    )
-    messages: list[dict[str, str]] = [{"role": "system", "content": system_prompt}]
+def ollama_models_in_order() -> list[str]:
+    return [model for model in dict.fromkeys([OLLAMA_MODEL, OLLAMA_FALLBACK_MODEL]) if model]
+
+
+def describe_ai_error(exc: Exception) -> str:
+    if isinstance(exc, requests.HTTPError) and exc.response is not None:
+        return f"HTTP {exc.response.status_code} - {exc.response.text[:500]}"
+    return str(exc)
+
+
+def ask_ollama_with_fallback(build_answer: Any) -> str:
+    last_error: Exception = ValueError("Model Ollama belum diatur.")
+    for model in ollama_models_in_order():
+        try:
+            text = build_answer(model)
+            if text:
+                set_last_ai_error("")
+                return text
+            last_error = ValueError(f"{model} tidak mengembalikan teks jawaban.")
+        except Exception as exc:
+            last_error = exc
+        set_last_ai_error(describe_ai_error(last_error))
+    raise last_error
+
+
+def build_ollama_messages(system_prompt: str, question: str, conversation_key: str | None) -> list[dict[str, Any]]:
+    messages: list[dict[str, Any]] = [{"role": "system", "content": system_prompt}]
     messages.extend(AI_MESSAGE_HISTORY.get(conversation_key or "", []))
     messages.append({"role": "user", "content": question})
+    return messages
 
-    payload: dict[str, Any] = {
-        "model": OLLAMA_MODEL,
-        "messages": messages,
-        "stream": False,
-        "think": False,
-        "options": {
-            "temperature": 0.2,
-        },
-    }
-    try:
-        response = requests.post(
-            f"{OLLAMA_BASE_URL}/api/chat",
-            json=payload,
-            timeout=OLLAMA_TIMEOUT_SECONDS,
-        )
-        response.raise_for_status()
-        response_payload = response.json()
-        message = response_payload.get("message") or {}
-        text = str(message.get("content", "")).strip()
-        if not text:
-            raise ValueError("Ollama tidak mengembalikan teks jawaban.")
-        append_ai_message_history(conversation_key, "user", question)
-        append_ai_message_history(conversation_key, "assistant", text)
-        set_last_ai_error("")
-        return text
-    except requests.HTTPError as exc:
-        status_code = exc.response.status_code if exc.response is not None else "?"
-        response_text = ""
-        if exc.response is not None:
-            try:
-                response_text = exc.response.text[:500]
-            except Exception:
-                response_text = ""
-        detail = f"HTTP {status_code}"
-        if response_text:
-            detail = f"{detail} - {response_text}"
-        set_last_ai_error(detail)
-        raise
-    except requests.RequestException as exc:
-        set_last_ai_error(str(exc))
-        raise
-    except Exception as exc:
-        set_last_ai_error(str(exc))
-        raise
+
+def remember_ai_exchange(conversation_key: str | None, question: str, answer: str) -> None:
+    append_ai_message_history(conversation_key, "user", question)
+    append_ai_message_history(conversation_key, "assistant", answer)
+
+
+def call_ollama_live_ai(question: str, context_text: str, conversation_key: str | None = None) -> str:
+    system_prompt = "\n\n".join([get_ai_system_instructions(), f"KONTEKS LOKAL TERBARU:\n{context_text}"])
+    answer = ask_ollama_with_fallback(
+        lambda model: str(ollama_chat(model, build_ollama_messages(system_prompt, question, conversation_key)).get("content", "")).strip()
+    )
+    remember_ai_exchange(conversation_key, question, answer)
+    return answer
+
+
+def get_ai_agent_instructions() -> str:
+    return (
+        f"{get_ai_system_instructions()} "
+        "Untuk data internal (absensi, keterlambatan, teknisi, NIK, grup, STO, evident, dokumen Drive) selalu panggil tool yang sesuai "
+        "dan jawab hanya dari hasil tool. Boleh memanggil beberapa tool bila pertanyaan membutuhkan. "
+        "Jika hasil tool kosong atau tidak cocok, katakan apa adanya. "
+        f"Waktu lokal sekarang: {datetime.now(LOCAL_TIMEZONE).strftime('%d/%m/%Y %H:%M')} WIB."
+    )
+
+
+def call_ollama_agent(question: str, tools: list[AssistantTool], conversation_key: str | None = None) -> str:
+    answer = ask_ollama_with_fallback(
+        lambda model: run_tool_conversation(model, build_ollama_messages(get_ai_agent_instructions(), question, conversation_key), tools)
+    )
+    remember_ai_exchange(conversation_key, question, answer)
+    return answer
 
 
 def call_openai_live_ai(question: str, context_text: str, conversation_key: str | None = None) -> str:

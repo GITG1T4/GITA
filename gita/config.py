@@ -513,6 +513,10 @@ OLLAMA_BASE_URL = os.getenv("OLLAMA_BASE_URL", "http://127.0.0.1:11434").rstrip(
 if OLLAMA_BASE_URL.endswith("/v1"):
     OLLAMA_BASE_URL = OLLAMA_BASE_URL[:-3].rstrip("/")
 OLLAMA_TIMEOUT_SECONDS = int(os.getenv("OLLAMA_TIMEOUT_SECONDS", "180") or "180")
+OLLAMA_FALLBACK_MODEL = os.getenv("OLLAMA_FALLBACK_MODEL", "").strip()
+AI_TOOL_CALLING_ENABLED = parse_env_bool("AI_TOOL_CALLING_ENABLED", True)
+SPEACHES_BASE_URL = os.getenv("SPEACHES_BASE_URL", "").strip().rstrip("/")
+SPEACHES_STT_MODEL = os.getenv("SPEACHES_STT_MODEL", "deepdml/faster-whisper-large-v3-turbo-ct2").strip()
 OPS_VISION_PROVIDER = os.getenv("OPS_VISION_PROVIDER", "auto").strip().lower() or "auto"
 OPS_VISION_OPENAI_MODEL = (
     os.getenv("OPS_VISION_OPENAI_MODEL", OPENAI_MODEL).strip() or OPENAI_MODEL
