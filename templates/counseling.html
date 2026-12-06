@@ -1,9 +1,57 @@
-<!doctype html><html lang="id" data-theme="light"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Konseling Teknisi</title><script src="{{ url_for('static',filename='vendor/telegram/telegram-web-app.js') }}"></script><style>
-*{box-sizing:border-box}body{margin:0;background:var(--surface-strong);color:var(--accent-ink);font:15px system-ui}main{max-width:1250px;margin:auto;padding:24px}a{color:#54d7df}h1{margin-bottom:6px}p{line-height:1.5}.card{background:var(--surface-strong);border:1px solid #31505d;border-radius:12px;padding:20px;margin:18px 0}.tools{display:flex;gap:12px;align-items:end;flex-wrap:wrap}label{display:grid;gap:6px}input,select,textarea,button{font:inherit;border:1px solid #426473;background:var(--surface-strong);color:inherit;padding:10px;border-radius:8px}textarea{width:100%;min-height:80px}button{cursor:pointer}button:disabled{opacity:.5;cursor:default}button.primary{background:#0c8c9e;color:white}small{color:var(--muted)}table{width:100%;border-collapse:collapse}th,td{text-align:left;padding:10px;border-bottom:1px solid #33505b}th{position:sticky;top:0;background:var(--surface-strong);z-index:1}.tablewrap{overflow:auto;max-height:360px}.fields{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:12px}.wide{grid-column:1/-1}.person{border-top:1px solid #42606d;margin-top:18px;padding-top:12px}.person h3{margin:8px 0}#message{white-space:pre-line;color:var(--warn-ink)}.paper{background:white;color:#111;padding:18mm;margin:18px auto;max-width:210mm;line-height:1.45;font:11pt Arial,sans-serif;overflow-wrap:anywhere}.paper h2{font-size:15pt;text-align:center;margin:0 0 8mm}.paper h3{font-size:11pt;margin:6mm 0 2mm}.paper p{white-space:pre-wrap}.paper table{font-size:9.5pt}.paper th,.paper td{border:1px solid #aaa;padding:6px;white-space:normal;color:#111;background:white;position:static}.paper th{background:#eee}.signature{display:grid;grid-template-columns:1fr 1fr;gap:14mm;margin-top:15mm;text-align:center}.signature p{padding-top:13mm}.draft{font-weight:bold;text-align:center}.actions{display:flex;gap:10px;flex-wrap:wrap;margin:12px 0}#history{white-space:normal}[hidden]{display:none!important}@media(max-width:650px){main{padding:12px}.fields{grid-template-columns:1fr}.wide{grid-column:auto}.paper{padding:14px;font-size:10pt}}
-@page{size:A4;margin:16mm}@media print{body{background:white;color:black}main{max-width:none;padding:0}main>*:not(#preview){display:none!important}body:not(.saved) #preview{display:none!important}body:not(.saved)::before{content:'Simpan sesi konseling terlebih dahulu agar riwayat setiap peserta tercatat.'}.paper{max-width:none;margin:0;padding:0;box-shadow:none;break-before:page;page-break-before:always;font-size:11pt}.paper:first-child{break-before:auto;page-break-before:auto}.paper h2,.paper h3{break-after:avoid}.paper tr,.signature{break-inside:avoid}.paper thead{display:table-header-group}.paper textarea,.paper input{display:none}.paper p{orphans:3;widows:3;margin:2mm 0;line-height:1.3}.paper h2{margin:0 0 5mm}.paper h3{margin:3mm 0 1mm}.signature{margin-top:3mm}.signature p{padding-top:6mm}.paper{font-size:10.5pt}}
-.write-box{border:1px solid #777;min-height:10mm;margin:2mm 0;break-inside:avoid}.inline-box{display:inline-block;border:1px solid #777;width:32mm;min-height:6mm;vertical-align:middle}</style><link rel="stylesheet" href="{{ url_for('static', filename='vendor/fonts/plus-jakarta-sans/plus-jakarta-sans.css') }}"><link rel="stylesheet" href="{{ url_for('static', filename='gita.css', v='20261206-20') }}">    <link rel="icon" type="image/svg+xml" href="{{ url_for('static', filename='img/gita/favicon.svg', v='20261206-1') }}">
-</head><body><main><header><a href="/ranking-teknisi">← Ranking & Penilaian Teknisi</a><h1>Konseling Teknisi</h1><p>Pilih beberapa peserta untuk satu sesi. Riwayat dan komitmen disimpan per orang. Simpan sesi sebelum mencetak.</p></header><p id="message" role="status">Memuat data…</p>
-<section class="card"><div class="tools"><label>Periode evaluasi<input id="month" type="month"></label><button id="load" type="button">Tampilkan</button><label>SA<select id="sa"><option value="">Semua SA</option></select></label><label>STO<select id="sto"><option value="">Semua STO</option></select></label><label>Nama / NIK<input id="search" placeholder="Cari teknisi"></label><label><span><input id="never" type="checkbox" checked> Belum pernah hadir kegiatan</span></label></div><p><small>Filter nol hadir hanya menampilkan teknisi dengan kewajiban kegiatan. Izin urgent dan alasan menunggu verifikasi tetap dipisahkan.</small></p><div class="actions"><button id="selectVisible" type="button">Pilih hasil filter</button><button id="clearSelection" type="button">Kosongkan pilihan</button><strong id="selectedCount">0 peserta</strong></div><div class="tablewrap"><table><thead><tr><th>Pilih</th><th>Teknisi / STO</th><th>Terjadwal</th><th>Hadir</th><th>Tidak hadir</th><th>Izin urgent</th><th>Menunggu</th><th>Riwayat</th></tr></thead><tbody id="candidates"></tbody></table></div><div id="history"></div></section>
-<form id="form" class="card"><h2>Data sesi bersama</h2><div class="fields"><label>Tanggal konseling<input id="meeting" type="date" required></label><label>Tempat<input id="place" required minlength="3" maxlength="200"></label><label>Nama Konselor<input id="counselor" required minlength="3" maxlength="200"></label><label>NIK Konselor<input id="counselorNik" maxlength="50"></label><label class="wide">Topik<input id="topic" value="Pembinaan kehadiran kegiatan" required minlength="3" maxlength="200"></label><label>Status sesi<small>Nomor sesi otomatis per orang. Draft tidak menambah jumlah sesi yang dilaksanakan.</small><select id="state"><option value="DRAFT">Draft / rencana</option><option value="DILAKSANAKAN">Sudah dilaksanakan</option></select></label><label class="wide">Catatan / observasi bersama<textarea id="observations" maxlength="4000"></textarea></label><label class="wide">Saran pengembangan diri<textarea id="suggestions" maxlength="4000"></textarea></label><label class="wide">Rekomendasi<textarea id="recommendations" maxlength="4000"></textarea></label></div><h2>Penjelasan dan komitmen per orang</h2><div id="people"></div><div class="actions"><button id="previewButton" type="button">Preview</button><button id="save" type="submit" class="primary">Simpan sesi & preview</button></div><small>Perubahan setelah tersimpan dibuat sebagai catatan baru. Isian kosong dicetak sebagai kotak untuk diisi manual. Tanda tangan tidak diisi otomatis.</small></form>
-<section class="card tools"><label>Cetak / preview peserta<select id="scope"><option value="">Semua peserta</option></select></label><button id="print" type="button" disabled>Print / Simpan PDF</button><span id="previewState">Belum ada preview tersimpan</span></section><div id="preview"></div></main><script src="/static/counseling.js?v=20261106-v2"></script></body></html>
-
+{% extends "layouts/app.html" %}
+{% block title %}Konseling Teknisi · GITA{% endblock %}
+{% block page_title %}Konseling Teknisi{% endblock %}
+{% block head %}
+    <script src="{{ url_for('static',filename='vendor/telegram/telegram-web-app.js') }}"></script>
+    <link rel="stylesheet" href="{{ url_for('static', filename='gita_modules.css', v='20261206-1') }}">
+{% endblock %}
+{% block content %}
+<div class="gx-module gx-counseling">
+    <section class="unified-hero">
+        <div class="unified-hero-copy">
+            <div class="eyebrow">Personel · Pembinaan</div>
+            <h3>Konseling Teknisi</h3>
+            <p>Pilih beberapa peserta untuk satu sesi. Riwayat dan komitmen disimpan per orang. Simpan sesi sebelum mencetak.</p>
+            <nav class="gx-module-links" aria-label="Halaman terkait"><a href="/ranking-teknisi">← Ranking &amp; Penilaian Teknisi</a></nav>
+        </div>
+    </section>
+    <p id="message" class="gx-module-status" role="status">Memuat data…</p>
+    <section class="card">
+        <div class="gx-module-tools">
+            <label>Periode evaluasi<input id="month" type="month"></label>
+            <button id="load" type="button">Tampilkan</button>
+            <label>SA<select id="sa"><option value="">Semua SA</option></select></label>
+            <label>STO<select id="sto"><option value="">Semua STO</option></select></label>
+            <label>Nama / NIK<input id="search" placeholder="Cari teknisi"></label>
+            <label><input id="never" type="checkbox" checked> Belum pernah hadir kegiatan</label>
+        </div>
+        <p><small>Filter nol hadir hanya menampilkan teknisi dengan kewajiban kegiatan. Izin urgent dan alasan menunggu verifikasi tetap dipisahkan.</small></p>
+        <div class="gx-module-actions"><button id="selectVisible" type="button">Pilih hasil filter</button><button id="clearSelection" type="button">Kosongkan pilihan</button><strong id="selectedCount">0 peserta</strong></div>
+        <div class="gx-module-table"><table><thead><tr><th>Pilih</th><th>Teknisi / STO</th><th>Terjadwal</th><th>Hadir</th><th>Tidak hadir</th><th>Izin urgent</th><th>Menunggu</th><th>Riwayat</th></tr></thead><tbody id="candidates"></tbody></table></div>
+        <div id="history"></div>
+    </section>
+    <form id="form" class="card">
+        <h2>Data sesi bersama</h2>
+        <div class="gx-module-grid">
+            <label>Tanggal konseling<input id="meeting" type="date" required></label>
+            <label>Tempat<input id="place" required minlength="3" maxlength="200"></label>
+            <label>Nama Konselor<input id="counselor" required minlength="3" maxlength="200"></label>
+            <label>NIK Konselor<input id="counselorNik" maxlength="50"></label>
+            <label class="wide">Topik<input id="topic" value="Pembinaan kehadiran kegiatan" required minlength="3" maxlength="200"></label>
+            <label>Status sesi<small>Nomor sesi otomatis per orang. Draft tidak menambah jumlah sesi yang dilaksanakan.</small><select id="state"><option value="DRAFT">Draft / rencana</option><option value="DILAKSANAKAN">Sudah dilaksanakan</option></select></label>
+            <label class="wide">Catatan / observasi bersama<textarea id="observations" maxlength="4000"></textarea></label>
+            <label class="wide">Saran pengembangan diri<textarea id="suggestions" maxlength="4000"></textarea></label>
+            <label class="wide">Rekomendasi<textarea id="recommendations" maxlength="4000"></textarea></label>
+        </div>
+        <h2>Penjelasan dan komitmen per orang</h2>
+        <div id="people"></div>
+        <div class="gx-module-actions"><button id="previewButton" type="button">Preview</button><button id="save" type="submit" class="primary">Simpan sesi &amp; preview</button></div>
+        <small>Perubahan setelah tersimpan dibuat sebagai catatan baru. Isian kosong dicetak sebagai kotak untuk diisi manual. Tanda tangan tidak diisi otomatis.</small>
+    </form>
+    <section class="card gx-module-tools"><label>Cetak / preview peserta<select id="scope"><option value="">Semua peserta</option></select></label><button id="print" type="button" disabled>Print / Simpan PDF</button><span id="previewState">Belum ada preview tersimpan</span></section>
+    <div id="preview"></div>
+</div>
+{% endblock %}
+{% block scripts %}
+<script src="{{ url_for('static', filename='counseling.js', v='20261106-v2') }}"></script>
+{% endblock %}

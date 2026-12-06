@@ -37,7 +37,7 @@ class PerformanceDashboardTests(unittest.TestCase):
         )
 
     def test_navigation_and_template_expose_performance_dashboard(self):
-        base = (Path(__file__).parents[1] / "templates" / "base.html").read_text(encoding="utf-8")
+        base = (Path(__file__).parents[1] / "templates" / "layouts" / "app.html").read_text(encoding="utf-8")
         template = (Path(__file__).parents[1] / "templates" / "performance_dashboard.html").read_text(encoding="utf-8")
 
         self.assertIn("Dashboard Performansi", base)

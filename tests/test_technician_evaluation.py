@@ -1,3 +1,4 @@
+from gita.web import layout
 import unittest
 from datetime import date,datetime
 from types import SimpleNamespace
@@ -66,7 +67,7 @@ class FormulaTests(unittest.TestCase):
 class AuthTests(unittest.TestCase):
     def setUp(self):
         self.api=SimpleNamespace(TOKEN='test',get_primary_owner_chat_id=lambda:'147679171')
-        self.app=Flask(__name__,template_folder='../templates');self.app.secret_key='test';web_security.install(self.app);web.register(self.app,self.api);self.client=self.app.test_client()
+        self.app=Flask(__name__,template_folder='../templates');self.app.secret_key='test';web_security.install(self.app);layout.install(self.app);web.register(self.app,self.api);self.client=self.app.test_client()
     def test_anonymous_cannot_read(self):self.assertEqual(self.client.get('/api/ranking-teknisi').status_code,403)
     def test_web_reader_cannot_impersonate_evaluator(self):
         with self.client.session_transaction() as s:s['web_authenticated']=True

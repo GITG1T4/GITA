@@ -11,7 +11,7 @@
     <script src="{{ url_for('static',filename='page_actions.js',v='20261206-3') }}"></script>
     <script src="{{ url_for('static',filename='operational_date.js',v='20261114-1') }}"></script>
     <meta name="viewport" content="width=device-width, initial-scale=1">
-    <title>{{ app_title }}</title>
+    <title>{% block title %}{{ app_title }}{% endblock %}</title>
     <link rel="icon" type="image/svg+xml" href="{{ url_for('static', filename='img/gita/favicon.svg', v='20261206-1') }}">
     <link rel="stylesheet" href="{{ url_for('static', filename='web.css', v='20261206-3') }}">
     <link rel="stylesheet" href="{{ url_for('static', filename='control_center.css', v='20261206-3') }}">
@@ -27,9 +27,11 @@
     <script src="{{ url_for('static', filename='vendor/flatpickr/l10n/id.js') }}" defer></script>
     <script src="{{ url_for('static', filename='vendor/datatables/dataTables.min.js') }}" defer></script>
     <script src="{{ url_for('static', filename='gita_ui.js', v='20261206-8') }}" defer></script>
+    {% block head %}{% endblock %}
 </head>
-<body>
+<body{% if layout_bare %} class="gx-bare"{% endif %}>
     <div class="page-shell">
+        {% if not layout_bare %}
         <aside class="sidebar gx-sidebar" id="appSidebar">
             <div class="gx-brand-row">
                 <a class="gx-brand" href="{{ url_for('dashboard', date=selected_date_value) }}"><span class="gx-wordmark">GITA<span class="gx-dot" aria-hidden="true"></span></span><small>Operasi Terpadu</small></a>
@@ -119,8 +121,10 @@
                 </form>
             {% endif %}
         </aside>
+        {% endif %}
 
         <main class="main-content">
+            {% if not layout_bare %}
             <header class="topbar">
                 <div>
                     <div class="eyebrow">Tanggal operasional · {{ target_label }}</div>
@@ -150,6 +154,7 @@
                     </div>
                 </div>
             </header>
+            {% endif %}
 
             {% with messages = get_flashed_messages(with_categories=true) %}
                 {% if messages %}
@@ -388,9 +393,12 @@
         })();
     </script>
 
+{% block scripts %}{% endblock %}
 {% include 'partials/sa_visual_companion.html' %}
+{% if not layout_bare %}
 {% include 'partials/assign_attendance_assets.html' %}
 <link rel="stylesheet" href="{{ url_for('static',filename='release_assignment.css',v='20261206-3') }}">
 <script src="{{ url_for('static',filename='release_assignment.js',v='20261113-1') }}" defer></script>
+{% endif %}
 </body>
 </html>

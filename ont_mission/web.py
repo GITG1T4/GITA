@@ -34,7 +34,6 @@ def blueprint(repository,allowed_usernames, *, allow_insecure_local=False, inclu
         response.headers['Cache-Control']='private, no-store'
         response.headers['X-Content-Type-Options']='nosniff'
         response.headers['Referrer-Policy']='no-referrer'
-        response.headers['Content-Security-Policy']="default-src 'self'; img-src 'self' data:; style-src 'self' 'unsafe-inline'; frame-ancestors 'none'; base-uri 'none'"
         return response
     def unavailable():
         from flask import make_response

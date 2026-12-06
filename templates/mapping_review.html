@@ -1,7 +1,50 @@
-<!doctype html><html lang="id" data-theme="light"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Validasi Mapping Teknisi</title><link rel="stylesheet" href="{{ url_for('static',filename='web.css') }}?v=20261206-3"><link rel="stylesheet" href="{{ url_for('static',filename='control_center.css') }}?v=20261206-3"><link rel="stylesheet" href="{{ url_for('static', filename='vendor/fonts/plus-jakarta-sans/plus-jakarta-sans.css') }}"><link rel="stylesheet" href="{{ url_for('static', filename='gita.css', v='20261206-20') }}"><style>body{padding:18px}.mapping-shell{max-width:1100px;margin:auto}.mapping-shell h1{font-size:24px}.mapping-form{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:14px}.mapping-form label{display:flex;flex-direction:column;gap:6px}.mapping-form input,.mapping-form select,.mapping-form textarea{width:100%;box-sizing:border-box}.wide{grid-column:1/-1}.mapping-actions{display:flex;gap:10px;flex-wrap:wrap;margin:14px 0}dialog{max-width:600px;width:90vw;background:var(--bg);color:var(--ink);border:1px solid var(--accent);border-radius:16px;padding:20px}dialog::backdrop{background:var(--surface-strong)}#mappingStatus{min-height:24px}pre{white-space:pre-wrap;overflow-wrap:anywhere}@media(max-width:600px){body{padding:10px}.mapping-form{grid-template-columns:1fr}.wide{grid-column:auto}}</style>    <link rel="icon" type="image/svg+xml" href="{{ url_for('static', filename='img/gita/favicon.svg', v='20261206-1') }}">
-</head><body><main class="mapping-shell"><h1>Validasi mapping STO / Real Job</h1><p>Usulan hanya diterapkan setelah pemeriksaan HSA atau Korlap yang berwenang. PIC dan riwayat perubahan tercatat otomatis.</p><p id="mappingIdentity">Memeriksa identitas…</p><p id="mappingStatus" role="status" aria-live="polite"></p>
-<section class="surface-card"><h2>Usulkan mapping</h2><form id="mappingProposal" class="mapping-form"><label>Teknisi<input id="mappingTechnicianSearch" type="search" placeholder="Ketik minimal 2 huruf nama teknisi" autocomplete="off"><input name="technician_id" type="hidden"><span id="mappingTechnicianResults" aria-live="polite"></span></label><div><button type="button" class="ghost-btn" id="loadMappingMaster">Periksa master</button></div><pre class="wide" id="mappingMaster">Pilih teknisi untuk melihat data master saat ini.</pre><label>Kolom<select name="field"><option value="sto">STO</option><option value="job_id_real">Real Job</option></select></label><label>Nilai usulan<input name="value" required maxlength="80" placeholder="PLK atau TEKNISI_B2C"></label><label>Alasan<textarea name="reason" required minlength="5" maxlength="1000"></textarea></label><label>Sumber pembanding<textarea name="evidence" required minlength="5" maxlength="2000" placeholder="Nama sumber, tanggal snapshot, dan referensi pemeriksaan"></textarea></label><button class="primary-btn wide" type="submit" id="createMapping" disabled>Kirim usulan</button></form></section>
-<section class="surface-card"><h2>Antrean dan riwayat</h2><div class="mapping-actions"><button class="ghost-btn" id="reloadMapping">Muat ulang</button><button class="ghost-btn" id="mappingPrevious">Sebelumnya</button><span id="mappingPage"></span><button class="ghost-btn" id="mappingNext">Berikutnya</button></div><div class="table-wrap"><table><thead><tr><th>Teknisi / wilayah</th><th>Perubahan</th><th>Status</th><th>PIC</th><th>Aksi</th></tr></thead><tbody id="mappingCases"></tbody></table></div></section>
-<dialog id="mappingDecision"><h2>Periksa usulan</h2><pre id="mappingDecisionSummary"></pre><form id="mappingDecisionForm"><label>Keterangan keputusan<textarea name="reason" minlength="5" maxlength="1000" required style="width:100%;box-sizing:border-box"></textarea></label><p>Setujui akan memperbarui master dan mencatat audit dalam satu transaksi. Jika master berubah, tindakan ditolak.</p><div class="mapping-actions"><button type="submit" class="primary-btn" data-decision="approve">Setujui & terapkan</button><button type="submit" class="ghost-btn" data-decision="reject">Tolak usulan</button><button type="button" class="ghost-btn" id="closeMappingDecision">Batal</button></div></form></dialog>
-</main><script src="{{ url_for('static',filename='vendor/telegram/telegram-web-app.js') }}"></script><script src="{{ url_for('static',filename='mapping_review.js') }}"></script>{% include 'partials/sa_visual_companion.html' %}
-</body></html>
+{% extends "layouts/app.html" %}
+{% block title %}Validasi Mapping Teknisi · GITA{% endblock %}
+{% block page_title %}Validasi Mapping Teknisi{% endblock %}
+{% block head %}
+    <link rel="stylesheet" href="{{ url_for('static', filename='gita_modules.css', v='20261206-1') }}">
+{% endblock %}
+{% block content %}
+<div class="gx-module gx-mapping">
+    <section class="unified-hero">
+        <div class="unified-hero-copy">
+            <div class="eyebrow">Personel · Master Teknisi</div>
+            <h3>Validasi mapping STO / Real Job</h3>
+            <p>Usulan hanya diterapkan setelah pemeriksaan HSA atau Korlap yang berwenang. PIC dan riwayat perubahan tercatat otomatis.</p>
+        </div>
+    </section>
+    <p id="mappingIdentity">Memeriksa identitas…</p>
+    <p id="mappingStatus" class="gx-module-status" role="status" aria-live="polite"></p>
+    <section class="surface-card">
+        <h2>Usulkan mapping</h2>
+        <form id="mappingProposal" class="gx-module-grid">
+            <label>Teknisi<input id="mappingTechnicianSearch" type="search" placeholder="Ketik minimal 2 huruf nama teknisi" autocomplete="off"><input name="technician_id" type="hidden"><span id="mappingTechnicianResults" aria-live="polite"></span></label>
+            <div><button type="button" class="ghost-btn" id="loadMappingMaster">Periksa master</button></div>
+            <pre class="wide" id="mappingMaster">Pilih teknisi untuk melihat data master saat ini.</pre>
+            <label>Kolom<select name="field"><option value="sto">STO</option><option value="job_id_real">Real Job</option></select></label>
+            <label>Nilai usulan<input name="value" required maxlength="80" placeholder="PLK atau TEKNISI_B2C"></label>
+            <label>Alasan<textarea name="reason" required minlength="5" maxlength="1000"></textarea></label>
+            <label>Sumber pembanding<textarea name="evidence" required minlength="5" maxlength="2000" placeholder="Nama sumber, tanggal snapshot, dan referensi pemeriksaan"></textarea></label>
+            <button class="primary-btn wide" type="submit" id="createMapping" disabled>Kirim usulan</button>
+        </form>
+    </section>
+    <section class="surface-card">
+        <h2>Antrean dan riwayat</h2>
+        <div class="gx-module-actions"><button class="ghost-btn" id="reloadMapping">Muat ulang</button><button class="ghost-btn" id="mappingPrevious">Sebelumnya</button><span id="mappingPage"></span><button class="ghost-btn" id="mappingNext">Berikutnya</button></div>
+        <div class="gx-module-table"><table><thead><tr><th>Teknisi / wilayah</th><th>Perubahan</th><th>Status</th><th>PIC</th><th>Aksi</th></tr></thead><tbody id="mappingCases"></tbody></table></div>
+    </section>
+    <dialog id="mappingDecision">
+        <h2>Periksa usulan</h2>
+        <pre id="mappingDecisionSummary"></pre>
+        <form id="mappingDecisionForm">
+            <label>Keterangan keputusan<textarea name="reason" minlength="5" maxlength="1000" required></textarea></label>
+            <p>Setujui akan memperbarui master dan mencatat audit dalam satu transaksi. Jika master berubah, tindakan ditolak.</p>
+            <div class="gx-module-actions"><button type="submit" class="primary-btn" data-decision="approve">Setujui &amp; terapkan</button><button type="submit" class="ghost-btn" data-decision="reject">Tolak usulan</button><button type="button" class="ghost-btn" id="closeMappingDecision">Batal</button></div>
+        </form>
+    </dialog>
+</div>
+{% endblock %}
+{% block scripts %}
+<script src="{{ url_for('static',filename='vendor/telegram/telegram-web-app.js') }}"></script>
+<script src="{{ url_for('static', filename='mapping_review.js') }}"></script>
+{% endblock %}

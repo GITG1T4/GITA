@@ -32,6 +32,7 @@ import attendance_control
 from bima_kpro_analysis import build_bima_kpro_report, build_reporting_month_snapshot, select_bima_kpro_detail_rows, _source_freshness
 from report_snapshot_cache import ReportSnapshotCache
 import web_security
+from gita.web import layout
 from gita.web.data_guard import ajax
 from gita.log_monitor.service import LOG_STATUS_OPTIONS, remember_integration_columns
 from web_security import LoginThrottle, client_fingerprint, csrf_token, security_logger
@@ -75,6 +76,7 @@ WEB_LOGIN_PASSWORD = os.getenv("WEB_LOGIN_PASSWORD", "")
 WEB_LOGIN_PASSWORD_HASH = os.getenv("WEB_LOGIN_PASSWORD_HASH", "").strip()
 WEB_LOGIN_TITLE = os.getenv("WEB_LOGIN_TITLE", "SA Palangkaraya Control Center").strip()
 WEB_PUBLIC_ENDPOINTS = {"login", "health", "static"}
+layout.install(app, WEB_AUTH_ENABLED)
 
 AI_EXAMPLES = [
     "/ai siapa yang belum absen hari ini",

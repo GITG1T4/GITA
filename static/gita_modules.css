@@ -1,0 +1,677 @@
+:root[data-theme] body.gx-bare .page-shell
+{
+    display: block;
+}
+
+:root[data-theme] body.gx-bare .main-content
+{
+    max-width: 1200px;
+    margin: 0 auto;
+    padding: 16px 16px 40px;
+}
+
+.gx-module
+{
+    display: flex;
+    flex-direction: column;
+    gap: var(--gx-space-section, 24px);
+    min-width: 0;
+}
+
+.gx-module [hidden]
+{
+    display: none !important;
+}
+
+.gx-module p,
+.gx-module small
+{
+    color: var(--muted);
+    line-height: 1.6;
+}
+
+.gx-module h2
+{
+    margin: 0 0 12px;
+    font-size: 18px;
+}
+
+.gx-module h3
+{
+    margin: 8px 0;
+    font-size: 16px;
+}
+
+.gx-module .card
+{
+    margin: 0;
+    padding: var(--gx-space-card, 20px);
+}
+
+.gx-module-links
+{
+    display: flex;
+    flex-wrap: wrap;
+    gap: 8px;
+    margin-top: 12px;
+}
+
+.gx-module-links a
+{
+    display: inline-flex;
+    align-items: center;
+    min-height: 44px;
+    padding: 0 16px;
+    border: 1px solid var(--line);
+    border-radius: 14px;
+    background: var(--surface-strong);
+    color: var(--ink);
+    font-weight: 600;
+    text-decoration: none;
+}
+
+.gx-module-links a:hover
+{
+    border-color: rgba(var(--accent-rgb), 0.4);
+}
+
+.gx-module-tools
+{
+    display: flex;
+    flex-wrap: wrap;
+    gap: 12px;
+    align-items: end;
+}
+
+.gx-module label
+{
+    display: grid;
+    gap: 6px;
+    color: var(--muted);
+    font-size: 13px;
+    font-weight: 600;
+}
+
+.gx-module label > span:only-child,
+.gx-module label:has(> input[type="checkbox"])
+{
+    display: flex;
+    align-items: center;
+    gap: 8px;
+}
+
+.gx-module input[type="checkbox"]
+{
+    width: 20px;
+    height: 20px;
+    accent-color: var(--accent);
+}
+
+.gx-module textarea
+{
+    width: 100%;
+    box-sizing: border-box;
+    min-height: 88px;
+}
+
+.gx-module button:not([class])
+{
+    border: 1px solid var(--line);
+    border-radius: 14px;
+    background: var(--surface-strong);
+    color: var(--ink);
+    font-family: var(--gx-font-body);
+    font-weight: 600;
+}
+
+.gx-module button:not([class]):hover
+{
+    border-color: rgba(var(--accent-rgb), 0.4);
+}
+
+.gx-module button:disabled
+{
+    opacity: 0.5;
+    cursor: not-allowed;
+}
+
+.gx-module button:focus-visible,
+.gx-module a:focus-visible
+{
+    outline: none;
+    box-shadow: var(--focus-ring);
+}
+
+.gx-module-status
+{
+    min-height: 24px;
+    margin: 0;
+    white-space: pre-line;
+    color: var(--warn-ink) !important;
+}
+
+.gx-module .error
+{
+    color: var(--danger-ink) !important;
+}
+
+.gx-module-grid
+{
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 16px;
+}
+
+.gx-module-grid .wide
+{
+    grid-column: 1 / -1;
+}
+
+.gx-module-actions
+{
+    display: flex;
+    flex-wrap: wrap;
+    gap: 8px;
+    align-items: center;
+    margin: 12px 0;
+}
+
+.gx-module-table
+{
+    overflow: auto;
+    max-height: 60vh;
+    scrollbar-gutter: stable;
+}
+
+.gx-module table
+{
+    width: 100%;
+    border-collapse: collapse;
+}
+
+.gx-module th,
+.gx-module td
+{
+    padding: 12px 10px;
+    border-bottom: 1px solid var(--line);
+    text-align: left;
+}
+
+.gx-module-table thead th
+{
+    position: sticky;
+    top: 0;
+    z-index: 5;
+    background: var(--surface-strong);
+}
+
+.gx-module dialog
+{
+    width: min(800px, calc(100% - 32px));
+    padding: 24px;
+    border: 1px solid var(--line);
+    border-radius: var(--gx-radius, 16px);
+    background: var(--surface-strong);
+    color: var(--ink);
+    box-shadow: var(--shadow);
+}
+
+.gx-module dialog::backdrop
+{
+    background: rgba(var(--surface-deep-rgb), 0.6);
+    backdrop-filter: blur(4px);
+}
+
+.gx-module form
+{
+    display: grid;
+    gap: 12px;
+}
+
+.gx-module .gx-module-tools,
+.gx-module form.gx-module-tools
+{
+    display: flex;
+}
+
+.gx-module-kpis
+{
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(140px, 1fr));
+    gap: 12px;
+}
+
+.gx-module-kpis .card b
+{
+    display: block;
+    margin-top: 4px;
+    color: var(--accent-ink);
+    font-size: 28px;
+    font-variant-numeric: tabular-nums;
+}
+
+.gx-evaluation table
+{
+    font-size: 14px;
+    white-space: nowrap;
+}
+
+.gx-evaluation td small
+{
+    display: block;
+}
+
+.gx-evaluation .score
+{
+    font-weight: 750;
+}
+
+.gx-evaluation .badge
+{
+    padding: 4px 8px;
+    border-radius: 8px;
+    background: rgba(var(--accent-rgb), 0.12);
+    color: var(--accent-ink);
+}
+
+.gx-evaluation .badge.good
+{
+    background: rgba(var(--accent-rgb), 0.06);
+    color: var(--ok-ink);
+}
+
+.gx-evaluation .badge.warn
+{
+    color: var(--warn-ink);
+}
+
+.gx-evaluation .badge.bad
+{
+    color: var(--danger-ink);
+}
+
+.gx-evaluation .actions
+{
+    display: flex;
+    flex-wrap: wrap;
+    gap: 8px;
+    justify-content: space-between;
+    align-items: center;
+}
+
+.gx-evaluation .details,
+#status
+{
+    white-space: pre-line;
+}
+
+.gx-evaluation .item
+{
+    padding: 12px 0;
+    border-top: 1px solid var(--line);
+    white-space: normal;
+}
+
+.gx-evaluation .item textarea,
+.gx-evaluation .item input
+{
+    display: block;
+    width: 100%;
+    box-sizing: border-box;
+    margin: 8px 0;
+}
+
+.gx-evaluation .muted
+{
+    opacity: 0.6;
+}
+
+.gx-evaluation .activity-table :is(th, td):first-child
+{
+    position: sticky;
+    left: 0;
+    z-index: 2;
+    min-width: 40px;
+    background: var(--surface-strong);
+}
+
+.gx-evaluation .activity-table :is(th, td):nth-child(2)
+{
+    position: sticky;
+    left: 60px;
+    z-index: 2;
+    min-width: 180px;
+    background: var(--surface-strong);
+}
+
+.gx-evaluation .activity-table thead th:is(:first-child, :nth-child(2))
+{
+    z-index: 6;
+}
+
+.gx-counseling .gx-module-table
+{
+    max-height: 360px;
+}
+
+.gx-counseling th
+{
+    z-index: 1;
+}
+
+.gx-counseling .person
+{
+    margin-top: 16px;
+    padding-top: 12px;
+    border-top: 1px solid var(--line);
+}
+
+.gx-counseling .paper
+{
+    max-width: 210mm;
+    margin: 0 auto;
+    padding: 18mm;
+    background: #ffffff;
+    color: #111111;
+    font: 11pt/1.45 Arial, sans-serif;
+    overflow-wrap: anywhere;
+}
+
+.gx-counseling .paper :is(p, small)
+{
+    color: #111111;
+}
+
+.gx-counseling .paper h2
+{
+    margin: 0 0 8mm;
+    font-size: 15pt;
+    text-align: center;
+}
+
+.gx-counseling .paper h3
+{
+    margin: 6mm 0 2mm;
+    font-size: 11pt;
+}
+
+.gx-counseling .paper p
+{
+    white-space: pre-wrap;
+}
+
+.gx-counseling .paper table
+{
+    font-size: 9.5pt;
+}
+
+.gx-counseling .paper :is(th, td)
+{
+    padding: 4px 6px;
+    border: 1px solid #777777;
+}
+
+.gx-counseling .write-box
+{
+    min-height: 10mm;
+    margin: 2mm 0;
+    border: 1px solid #777777;
+    break-inside: avoid;
+}
+
+.gx-counseling .inline-box
+{
+    display: inline-block;
+    width: 32mm;
+    min-height: 6mm;
+    border: 1px solid #777777;
+    vertical-align: middle;
+}
+
+@page
+{
+    size: A4;
+    margin: 16mm;
+}
+
+@media print
+{
+    body:has(.gx-counseling) :is(.sidebar, .topbar, .flash-stack, .sa-roaming-pet)
+    {
+        display: none !important;
+    }
+
+    body:has(.gx-counseling),
+    body:has(.gx-counseling) .main-content
+    {
+        max-width: none;
+        margin: 0;
+        padding: 0;
+        background: #ffffff;
+        color: #000000;
+    }
+
+    body:has(.gx-counseling) .page-shell
+    {
+        display: block;
+    }
+
+    .gx-counseling > *:not(#preview)
+    {
+        display: none !important;
+    }
+
+    body:not(.saved) .gx-counseling #preview
+    {
+        display: none !important;
+    }
+
+    body:not(.saved) .gx-counseling::before
+    {
+        content: "Simpan sesi konseling terlebih dahulu agar riwayat setiap peserta tercatat.";
+    }
+
+    .gx-counseling .paper
+    {
+        max-width: none;
+        margin: 0;
+        padding: 0;
+        box-shadow: none;
+        break-before: page;
+        font-size: 10.5pt;
+    }
+
+    .gx-counseling .paper:first-child
+    {
+        break-before: auto;
+    }
+
+    .gx-counseling .paper :is(h2, h3)
+    {
+        break-after: avoid;
+    }
+
+    .gx-counseling .paper :is(tr, .signature)
+    {
+        break-inside: avoid;
+    }
+
+    .gx-counseling .paper thead
+    {
+        display: table-header-group;
+    }
+
+    .gx-counseling .paper :is(textarea, input)
+    {
+        display: none;
+    }
+
+    .gx-counseling .paper p
+    {
+        margin: 2mm 0;
+        line-height: 1.3;
+        orphans: 3;
+        widows: 3;
+    }
+
+    .gx-counseling .signature
+    {
+        margin-top: 3mm;
+    }
+
+    .gx-counseling .signature p
+    {
+        padding-top: 6mm;
+    }
+}
+
+.gx-cycle-layout
+{
+    display: grid;
+    grid-template-columns: minmax(260px, 0.8fr) minmax(320px, 1.2fr);
+    gap: 24px;
+    align-items: start;
+}
+
+.gx-cycle-poster
+{
+    width: 100%;
+    border-radius: var(--gx-radius, 16px);
+    box-shadow: var(--shadow);
+}
+
+.gx-cycle .card
+{
+    margin-bottom: 12px;
+}
+
+.gx-cycle .card.complete
+{
+    border-color: var(--ok);
+    background: rgba(var(--accent-rgb), 0.04);
+}
+
+.gx-cycle .card label
+{
+    display: flex;
+    align-items: center;
+    gap: 12px;
+    color: var(--ink);
+    font-size: 15px;
+    font-weight: 700;
+}
+
+.gx-cycle .card p
+{
+    margin: 10px 0;
+}
+
+.gx-cycle small
+{
+    display: block;
+    margin: 8px 0;
+}
+
+.gx-cycle progress
+{
+    width: 180px;
+    accent-color: var(--ok);
+}
+
+.gx-camera
+{
+    max-width: 620px;
+    width: 100%;
+    margin: 0 auto;
+}
+
+.gx-camera-eyebrow
+{
+    color: var(--accent-ink) !important;
+    font-weight: 700;
+    letter-spacing: 0.12em;
+}
+
+.gx-camera button
+{
+    min-height: 48px;
+}
+
+.gx-camera button[aria-pressed="true"]
+{
+    border-color: var(--accent);
+    background: var(--accent);
+    color: var(--on-accent);
+}
+
+.gx-camera :is(video, img)
+{
+    width: 100%;
+    max-height: 60vh;
+    object-fit: contain;
+    border-radius: 12px;
+    background: var(--surface-strong);
+}
+
+.gx-camera :is(#message, #reviewSummary)
+{
+    white-space: pre-line;
+}
+
+.gx-camera .late
+{
+    color: var(--warn-ink);
+}
+
+.gx-ont .warn
+{
+    color: var(--warn-ink);
+}
+
+.gx-ont nav
+{
+    display: flex;
+    flex-wrap: wrap;
+    gap: 8px;
+}
+
+.gx-ont nav button[aria-selected="true"]
+{
+    border-color: var(--accent);
+    background: var(--accent);
+    color: var(--on-accent);
+}
+
+.gx-ont-upload
+{
+    max-width: 640px;
+}
+
+.gx-ont-upload #result
+{
+    white-space: pre-wrap;
+    color: var(--ink);
+}
+
+.gx-mapping pre
+{
+    margin: 0;
+    white-space: pre-wrap;
+    overflow-wrap: anywhere;
+}
+
+@media (max-width: 760px)
+{
+    .gx-module-grid,
+    .gx-cycle-layout
+    {
+        grid-template-columns: minmax(0, 1fr);
+    }
+
+    .gx-cycle-poster
+    {
+        max-height: 460px;
+        object-fit: contain;
+        box-shadow: none;
+    }
+}

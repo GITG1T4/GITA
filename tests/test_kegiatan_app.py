@@ -1,3 +1,4 @@
+from gita.web import layout
 import unittest,hashlib,hmac,json,io
 from urllib.parse import urlencode
 from unittest.mock import patch,MagicMock,AsyncMock
@@ -75,7 +76,7 @@ class RulesTests(unittest.TestCase):
   self.assertTrue(data['can_present']);self.assertTrue(data['evidence_late'])
 
 class RouteTests(unittest.TestCase):
- def setUp(self):self.app=Flask(__name__,template_folder='../templates');self.app.config['TESTING']=True;web_security.install(self.app);k.register(self.app,SimpleNamespace(TOKEN=TOKEN));self.client=self.app.test_client()
+ def setUp(self):self.app=Flask(__name__,template_folder='../templates');self.app.config['TESTING']=True;self.app.secret_key='fixture-only';web_security.install(self.app);layout.install(self.app);k.register(self.app,SimpleNamespace(TOKEN=TOKEN));self.client=self.app.test_client()
  def test_page_bundles_camera_code_without_gallery(self):
   response=self.client.get('/miniapp/kegiatan')
   self.assertEqual(response.status_code,200);self.assertIn(b'getUserMedia',response.data);self.assertNotIn(b'type="file"',response.data)

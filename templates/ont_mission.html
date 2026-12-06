@@ -1,14 +1,33 @@
-<!doctype html><html lang="id" data-theme="light"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
-<title>ONT Mission Control</title><link rel="stylesheet" href="{{ url_for('static', filename='vendor/fonts/plus-jakarta-sans/plus-jakarta-sans.css') }}"><link rel="stylesheet" href="{{ url_for('static', filename='gita.css', v='20261206-20') }}"><link rel="icon" type="image/svg+xml" href="{{ url_for('static', filename='img/gita/favicon.svg', v='20261206-1') }}"><style>
-body{margin:0;background:var(--surface-strong);color:var(--accent-ink);font:15px system-ui}main{max-width:1200px;margin:auto;padding:25px}small,p{color:var(--muted)}h1{margin-bottom:3px}header,form,nav,.cards{display:flex;gap:12px;flex-wrap:wrap;margin:20px 0}.card,section{background:var(--surface-strong);border:1px solid #245269;border-radius:12px;padding:20px}.card{flex:1;min-width:100px}.card b{display:block;font-size:30px;color:var(--accent)}button,select{background:var(--surface-strong);color:var(--ink);border:1px solid #2e7d8f;padding:10px;border-radius:7px}button{cursor:pointer}.table{overflow:auto}table{width:100%;border-collapse:collapse}td,th{text-align:left;padding:12px;border-bottom:1px solid #294a5e}th{color:#49d2df}nav button[aria-selected=true]{background:#127e8e}.warn{color:var(--warn-ink)}.panel[hidden]{display:none}@media(max-width:650px){main{padding:12px}.card{min-width:90px;padding:12px}h1{font-size:24px}}
-</style><main><h1>ONT Mission Control</h1><small>Satu snapshot PostgreSQL · status sumber tetap diverifikasi</small>
-{% if existing_home %}<p><a href="{{existing_home}}">Kembali ke website SA</a></p>{% endif %}{% if upload_available %}<p><a href="{{url_for('ont_upload.form')}}">Upload Excel Telkomsel</a></p>{% endif %}<form><select name="sa" aria-label="Service area"><option value="">Semua SA</option>{% for area in ['Palangkaraya','Muara Teweh'] %}<option {% if sa==area %}selected{% endif %}>{{area}}</option>{% endfor %}</select><select name="sto" aria-label="STO"><option value="">Semua STO</option>{% for code in stos %}<option {% if sto==code %}selected{% endif %}>{{code}}</option>{% endfor %}</select><button>Terapkan</button></form>
+{% extends "layouts/app.html" %}
+{% block title %}ONT Mission Control · GITA{% endblock %}
+{% block page_title %}ONT Mission Control{% endblock %}
+{% block head %}
+    <link rel="stylesheet" href="{{ url_for('static', filename='gita_modules.css', v='20261206-1') }}">
+{% endblock %}
+{% block content %}
+<div class="gx-module gx-ont">
+    <section class="unified-hero">
+        <div class="unified-hero-copy">
+            <div class="eyebrow">Satu snapshot PostgreSQL · status sumber tetap diverifikasi</div>
+            <h3>ONT Mission Control</h3>
+            {% if upload_available %}<nav class="gx-module-links" aria-label="Halaman terkait"><a href="{{ url_for('ont_upload.form') }}">Upload Excel Telkomsel</a></nav>{% endif %}
+        </div>
+        <form class="unified-date-control" method="get">
+            <label><span>Service area</span><select name="sa" aria-label="Service area"><option value="">Semua SA</option>{% for area in ['Palangkaraya','Muara Teweh'] %}<option {% if sa==area %}selected{% endif %}>{{area}}</option>{% endfor %}</select></label>
+            <label><span>STO</span><select name="sto" aria-label="STO"><option value="">Semua STO</option>{% for code in stos %}<option {% if sto==code %}selected{% endif %}>{{code}}</option>{% endfor %}</select></label>
+            <button class="primary-btn">Terapkan</button>
+        </form>
+    </section>
 <p class="warn">Kesegaran sinkronisasi sumber belum terverifikasi. Histori hanya berasal dari observasi yang tersimpan.</p>
 {% if not master_available %}<p class="warn" role="status">Master ONT belum diimpor. Angka 0 di halaman ini belum mewakili hasil operasional. Data akan ditampilkan setelah sumber master tervalidasi.</p>{% elif not rows %}<p role="status">Tidak ada WO sesuai filter yang dipilih.</p>{% endif %}
-<div class="cards">{% for label,key in [('Total WO','total'),('Aktif','active'),('Ditangani','handled'),('Berhasil','success'),('Kendala','kendala')] %}<div class="card">{{label}}<b>{{data[key]}}</b></div>{% endfor %}</div>
+<div class="gx-module-kpis">{% for label,key in [('Total WO','total'),('Aktif','active'),('Ditangani','handled'),('Berhasil','success'),('Kendala','kendala')] %}<div class="card">{{label}}<b>{{data[key]}}</b></div>{% endfor %}</div>
 <nav>{% for name in ['Command Center 360','Action Center','Quality Intelligence'] %}<button type="button" data-tab="{{loop.index0}}" aria-selected="{{'true' if loop.first else 'false'}}">{{name}}</button>{% endfor %}</nav>
-<section class="panel" data-panel="0"><h2>Prioritas operasional</h2><p>{{data.active}} WO aktif · {{data.kendala}} kendala perlu tindak lanjut.</p><p>Aktif = open + assign. Ditangani = kendala + complete + close. Berhasil = complete + close.</p>{% if observations %}<h3>Histori observasi</h3><div class="table"><table><tr><th>Waktu observasi</th><th>Total</th><th>Aktif</th><th>Berhasil</th></tr>{% for item in observations %}<tr><td>{{item.observed_at}}</td><td>{{item.metrics.total}}</td><td>{{item.metrics.active}}</td><td>{{item.metrics.success}}</td></tr>{% endfor %}</table></div>{% else %}<p>Histori belum tersedia; tidak direkonstruksi dari status terkini.</p>{% endif %}</section>
-<section class="panel" data-panel="1" hidden><h2>Calling → konfirmasi → dispatch</h2><p>Berminat aktif {{data.interested}} · Terjadwal {{data.scheduled}} · Ready {{data.ready}}</p><p>Berminat tidak otomatis ready. Jadwal, konfirmasi pelanggan dan teknisi harus lengkap. Input manual TL tetap pada ALOKASI TL.</p></section>
-<section class="panel" data-panel="2" hidden><h2>Quality gate</h2><p>{{data.anomalies}} anomali calling memerlukan validasi.</p><p>QC: speed &lt;200 Mbps memerlukan dual band; ≥200 premium. SN dan evidence tetap diverifikasi. Tidak ada auto-close.</p></section>
-<section style="margin-top:20px"><h2>Rincian sesuai filter</h2><div class="table"><table><thead><tr><th>No Internet (masked)</th><th>STO</th><th>Status Tactical</th><th>Calling</th><th>QA</th></tr></thead><tbody>{% for row in rows %}<tr><td>{{row.number}}</td><td>{{row.sto}}</td><td>{{row.status}}</td><td>{{row.call}}</td><td>{{'Perlu validasi' if row.anomaly else '—'}}</td></tr>{% endfor %}</tbody></table></div></section>
-<script src="{{ url_for('static',filename='ont_mission.js') }}" defer></script></main></html>
+<section class="card panel" data-panel="0"><h2>Prioritas operasional</h2><p>{{data.active}} WO aktif · {{data.kendala}} kendala perlu tindak lanjut.</p><p>Aktif = open + assign. Ditangani = kendala + complete + close. Berhasil = complete + close.</p>{% if observations %}<h3>Histori observasi</h3><div class="gx-module-table"><table><tr><th>Waktu observasi</th><th>Total</th><th>Aktif</th><th>Berhasil</th></tr>{% for item in observations %}<tr><td>{{item.observed_at}}</td><td>{{item.metrics.total}}</td><td>{{item.metrics.active}}</td><td>{{item.metrics.success}}</td></tr>{% endfor %}</table></div>{% else %}<p>Histori belum tersedia; tidak direkonstruksi dari status terkini.</p>{% endif %}</section>
+<section class="card panel" data-panel="1" hidden><h2>Calling → konfirmasi → dispatch</h2><p>Berminat aktif {{data.interested}} · Terjadwal {{data.scheduled}} · Ready {{data.ready}}</p><p>Berminat tidak otomatis ready. Jadwal, konfirmasi pelanggan dan teknisi harus lengkap. Input manual TL tetap pada ALOKASI TL.</p></section>
+<section class="card panel" data-panel="2" hidden><h2>Quality gate</h2><p>{{data.anomalies}} anomali calling memerlukan validasi.</p><p>QC: speed &lt;200 Mbps memerlukan dual band; ≥200 premium. SN dan evidence tetap diverifikasi. Tidak ada auto-close.</p></section>
+<section class="card"><h2>Rincian sesuai filter</h2><div class="gx-module-table"><table><thead><tr><th>No Internet (masked)</th><th>STO</th><th>Status Tactical</th><th>Calling</th><th>QA</th></tr></thead><tbody>{% for row in rows %}<tr><td>{{row.number}}</td><td>{{row.sto}}</td><td>{{row.status}}</td><td>{{row.call}}</td><td>{{'Perlu validasi' if row.anomaly else '—'}}</td></tr>{% endfor %}</tbody></table></div></section>
+</div>
+{% endblock %}
+{% block scripts %}
+<script src="{{ url_for('static', filename='ont_mission.js') }}" defer></script>
+{% endblock %}

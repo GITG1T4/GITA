@@ -1,3 +1,5 @@
+from gita.web import layout
+import web_security
 import hashlib,hmac,json,time,unittest,uuid
 from urllib.parse import urlencode
 from types import SimpleNamespace
@@ -18,7 +20,7 @@ class MappingWebTests(unittest.TestCase):
     def setUp(self):
         self.store=Mock();self.store.get_technician_by_telegram_identity.return_value=[]
         self.api=SimpleNamespace(TOKEN=TOKEN,get_primary_owner_chat_id=lambda:42)
-        self.app=Flask('mapping-test',template_folder=str(Path('templates').resolve()),static_folder=str(Path('static').resolve()));self.app.secret_key='fixture-only'
+        self.app=Flask('mapping-test',template_folder=str(Path('templates').resolve()),static_folder=str(Path('static').resolve()));self.app.secret_key='fixture-only';self.app.jinja_env.globals.update(csrf_token=web_security.csrf_token,csp_nonce=web_security.csp_nonce);layout.install(self.app)
         self.repo=Mock();self.repo.listing.return_value=dict(rows=[],has_next=False,page=1);self.repo.create.return_value=dict(id=1,replayed=False);self.repo.decide.return_value=dict(id=1,status='APPLIED',replayed=False)
         with patch.object(web,'Repository',return_value=self.repo):self.public=web.register(self.app,self.api,self.store)
         self.client=self.app.test_client()
