@@ -1,0 +1,327 @@
+.gita-ai
+{
+    --gita-ai-space: 8px;
+    --gita-ai-panel-width: min(400px, calc(100vw - 24px));
+    position: fixed;
+    right: 16px;
+    bottom: 16px;
+    z-index: 1200;
+    display: flex;
+    flex-direction: column;
+    align-items: flex-end;
+    gap: calc(var(--gita-ai-space) * 1.5);
+    font-family: var(--gx-font-body, inherit);
+    color: var(--ink);
+}
+
+.gita-ai-launcher
+{
+    display: inline-flex;
+    align-items: center;
+    gap: var(--gita-ai-space);
+    min-height: 48px;
+    padding: 4px 16px 4px 4px;
+    border: 1px solid var(--line);
+    border-radius: 999px;
+    background: var(--surface-strong);
+    color: var(--ink);
+    box-shadow: var(--shadow);
+    font-weight: 700;
+    cursor: pointer;
+}
+
+.gita-ai-launcher:hover,
+.gita-ai-launcher:focus-visible
+{
+    border-color: var(--accent);
+    outline: none;
+}
+
+.gita-ai-face
+{
+    display: grid;
+    place-items: center;
+    width: 40px;
+    height: 40px;
+    overflow: hidden;
+    border-radius: 50%;
+    background: rgba(var(--accent-rgb), 0.14);
+}
+
+.gita-ai-face svg
+{
+    width: 46px;
+    height: 46px;
+    transform: translateY(6px);
+}
+
+.gita-ai.is-thinking .gita-ai-face
+{
+    animation: gita-ai-pulse 1.2s ease-in-out infinite;
+}
+
+.gita-ai-panel
+{
+    display: flex;
+    flex-direction: column;
+    width: var(--gita-ai-panel-width);
+    max-height: min(640px, calc(100vh - 96px));
+    border: 1px solid var(--line);
+    border-radius: 16px;
+    background: var(--surface-strong);
+    box-shadow: var(--shadow);
+    overflow: hidden;
+}
+
+.gita-ai-panel[hidden]
+{
+    display: none;
+}
+
+.gita-ai-header
+{
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: var(--gita-ai-space);
+    padding: 12px 16px;
+    border-bottom: 1px solid var(--line);
+}
+
+.gita-ai-header strong
+{
+    display: block;
+    font-size: 16px;
+}
+
+.gita-ai-header small,
+.gita-ai-status,
+.gita-ai-evidence,
+.gita-ai-mode,
+.gita-ai-sources small
+{
+    color: var(--muted);
+    font-size: 12px;
+}
+
+.gita-ai-close
+{
+    min-width: 44px;
+    min-height: 44px;
+    border: 0;
+    border-radius: 10px;
+    background: transparent;
+    color: var(--ink);
+    font-size: 22px;
+    cursor: pointer;
+}
+
+.gita-ai-log
+{
+    flex: 1;
+    display: flex;
+    flex-direction: column;
+    gap: var(--gita-ai-space);
+    min-height: 160px;
+    padding: 16px;
+    overflow-y: auto;
+}
+
+.gita-ai-bubble
+{
+    max-width: 92%;
+    margin: 0;
+    padding: 10px 12px;
+    border-radius: 12px;
+    line-height: 1.5;
+    overflow-wrap: anywhere;
+    white-space: pre-wrap;
+}
+
+.gita-ai-bubble p
+{
+    margin: 0 0 var(--gita-ai-space);
+}
+
+.gita-ai-bubble.is-user
+{
+    align-self: flex-end;
+    background: var(--accent);
+    color: var(--on-accent);
+}
+
+.gita-ai-bubble.is-gita
+{
+    align-self: flex-start;
+    border: 1px solid var(--line);
+    background: rgba(var(--line-rgb), 0.04);
+}
+
+.gita-ai-bubble.is-history
+{
+    opacity: 0.8;
+}
+
+.gita-ai-bubble h4
+{
+    margin: 12px 0 4px;
+    font-size: 12px;
+    letter-spacing: 0.04em;
+    text-transform: uppercase;
+    color: var(--muted);
+}
+
+.gita-ai-facts
+{
+    width: 100%;
+    border-collapse: collapse;
+    font-variant-numeric: tabular-nums;
+}
+
+.gita-ai-facts th,
+.gita-ai-facts td
+{
+    padding: 4px 0;
+    border-bottom: 1px solid var(--line);
+    text-align: left;
+    font-size: 13px;
+}
+
+.gita-ai-facts td
+{
+    text-align: right;
+    font-weight: 700;
+}
+
+.gita-ai-advice,
+.gita-ai-stos,
+.gita-ai-sources
+{
+    margin: 0;
+    padding-left: 18px;
+    white-space: normal;
+}
+
+.gita-ai-sources a,
+.gita-ai-task a
+{
+    color: var(--accent-ink);
+}
+
+.gita-ai-typing
+{
+    color: var(--muted);
+}
+
+.gita-ai-status
+{
+    min-height: 16px;
+    margin: 0;
+    padding: 0 16px;
+}
+
+.gita-ai-chips
+{
+    display: flex;
+    flex-wrap: wrap;
+    gap: var(--gita-ai-space);
+    padding: 8px 16px 0;
+}
+
+.gita-ai-chip
+{
+    min-height: 32px;
+    padding: 4px 12px;
+    border: 1px solid var(--line);
+    border-radius: 999px;
+    background: transparent;
+    color: var(--ink);
+    font-size: 12px;
+    cursor: pointer;
+}
+
+.gita-ai-chip:hover,
+.gita-ai-chip:focus-visible
+{
+    border-color: var(--accent);
+    outline: none;
+}
+
+.gita-ai-form
+{
+    display: grid;
+    grid-template-columns: 1fr auto;
+    gap: var(--gita-ai-space);
+    padding: 12px 16px 16px;
+}
+
+.gita-ai-form textarea
+{
+    resize: none;
+    min-height: 44px;
+    padding: 10px 12px;
+    border: 1px solid var(--line);
+    border-radius: 12px;
+    background: transparent;
+    color: var(--ink);
+    font: inherit;
+}
+
+.gita-ai-form textarea:focus-visible
+{
+    border-color: var(--accent);
+    outline: none;
+}
+
+.gita-ai-send
+{
+    min-width: 72px;
+    min-height: 44px;
+    border: 0;
+    border-radius: 12px;
+    background: var(--accent);
+    color: var(--on-accent);
+    font-weight: 700;
+    cursor: pointer;
+}
+
+.gita-ai-send:disabled
+{
+    opacity: 0.55;
+    cursor: progress;
+}
+
+@media (max-width: 640px)
+{
+    .gita-ai
+    {
+        right: 12px;
+        bottom: 12px;
+    }
+
+    .gita-ai.is-open .gita-ai-launcher-label
+    {
+        display: none;
+    }
+
+    .gita-ai-panel
+    {
+        max-height: calc(100vh - 88px);
+    }
+}
+
+@media (prefers-reduced-motion: reduce)
+{
+    .gita-ai.is-thinking .gita-ai-face
+    {
+        animation: none;
+    }
+}
+
+@keyframes gita-ai-pulse
+{
+    50%
+    {
+        box-shadow: 0 0 0 6px rgba(var(--accent-rgb), 0.18);
+    }
+}

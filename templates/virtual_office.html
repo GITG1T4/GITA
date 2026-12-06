@@ -1,0 +1,63 @@
+{% extends "layouts/app.html" %}
+
+{% block title %}Virtual Office · GITA{% endblock %}
+
+{% block head %}
+<link rel="stylesheet" href="{{ url_for('static', filename='aihq/office.css', v='20261207-1') }}">
+<script src="{{ url_for('static', filename='aihq/engine.js', v='20261207-1') }}" defer></script>
+<script src="{{ url_for('static', filename='aihq/office.js', v='20261207-1') }}" defer></script>
+{% endblock %}
+
+{% block content %}
+<div class="aihq-office" data-aihq-api="/ajax/gita-ai/office">
+    <div class="hero">
+        <div>
+            <span class="eyebrow">GITA AI · AGENT ATLAS · PULSE · SENTINEL · ORION</span>
+            <h1>Virtual Office</h1>
+        </div>
+        <div class="top-end">
+            <span class="badge amber" id="envbadge">DATA GITA · READ-ONLY · AI INTERNAL</span>
+            <span id="connection" class="badge"><i></i>Menyambung</span>
+            <button id="theme" type="button" aria-label="Ubah tema Virtual Office">Tema</button>
+        </div>
+    </div>
+    <section id="office" class="layout">
+        <div class="map panel">
+            <div class="mapbar"><div><small>VIRTUAL OFFICE</small><h2>Command floor</h2></div><span class="badge">4 agent</span></div>
+            <div class="canvaswrap"><canvas id="floor" width="900" height="535" aria-label="Peta kantor agent GITA AI"></canvas></div>
+            <div id="crew" class="crew"></div>
+        </div>
+        <aside class="inspector panel">
+            <div class="mapbar"><div><small>AGENT INSPECTOR</small><h2 id="agentname">ATLAS</h2></div><span class="badge" id="agentstate">IDLE</span></div>
+            <div id="profile"></div>
+            <hr>
+            <h3>Human Commander</h3>
+            <p class="muted" id="datahint">Tujuan dianalisis dari snapshot PS/RE GITA hari ini.</p>
+            <label for="objective">Tujuan tugas</label>
+            <textarea id="objective" maxlength="240">Analisis PS/RE SA Palangkaraya hari ini.</textarea>
+            <p id="provider" class="muted"></p>
+            <label for="scenario">Sumber data</label>
+            <select id="scenario"></select>
+            <button id="create" class="primary" type="button">Jalankan tujuan</button>
+            <div class="controls">
+                <button type="button" data-cmd="pause">Jeda</button>
+                <button type="button" data-cmd="resume">Lanjut</button>
+                <button type="button" data-cmd="stop" class="danger">Emergency stop</button>
+            </div>
+            <p id="notice" role="status"></p>
+        </aside>
+    </section>
+    <section id="tasks" class="panel section">
+        <div class="mapbar"><div><small>WORKFLOW</small><h2>Task Board</h2></div><span id="mode" class="badge">RUNNING</span></div>
+        <label for="history-mode">Jenis eksekusi</label>
+        <select id="history-mode"><option value="">Semua</option><option value="real">AI lokal</option><option value="mock">Histori lama</option></select>
+        <div id="board" class="board"></div>
+        <div id="reviews"></div>
+        <div id="artifact"></div>
+    </section>
+    <div class="bottom">
+        <section class="panel section"><h2>Komunikasi Agent</h2><div id="conversation"></div></section>
+        <section class="panel section"><h2>Linimasa</h2><div id="timeline"></div><div id="incident-list" hidden></div></section>
+    </div>
+</div>
+{% endblock %}

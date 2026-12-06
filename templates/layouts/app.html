@@ -69,7 +69,7 @@
                     ('Command Center', url_for('command_center_page', date=selected_date_value), ['command_center_page'], 'terminal', none),
                     ('Log Monitor', url_for('log_monitor_page', date=selected_date_value), ['log_monitor_page', 'integration_detail_page'], 'list', none),
                     ('AI Center', url_for('ai_page', date=selected_date_value), ['ai_page'], 'spark', none),
-                ]),
+                ] + ([('Virtual Office', '/virtual-office', ['virtual_office_page'], 'office', none)] if gita_ai_office else [])),
             ] %}
             {% set icon_paths = {
                 'home': 'M3 11l9-7 9 7v9a1 1 0 0 1-1 1h-5v-6H9v6H4a1 1 0 0 1-1-1z',
@@ -89,6 +89,7 @@
                 'cycle': 'M20 12a8 8 0 1 1-2.3-5.7M20 4v5h-5',
                 'shield': 'M12 3l8 3v6c0 5-3.5 8-8 9-4.5-1-8-4-8-9V6z',
                 'terminal': 'M4 5h16v14H4zM8 10l3 2-3 2M13 14h3',
+                'office': 'M4 21V6l8-3 8 3v15M9 21v-4h6v4M8 9h2M14 9h2M8 13h2M14 13h2',
                 'list': 'M8 6h12M8 12h12M8 18h12M4 6h.01M4 12h.01M4 18h.01',
                 'spark': 'M12 3v4M12 17v4M3 12h4M17 12h4M6 6l2.5 2.5M15.5 15.5 18 18M6 18l2.5-2.5M15.5 8.5 18 6',
                 'pin': 'M12 21s-7-6.2-7-11a7 7 0 0 1 14 0c0 4.8-7 11-7 11zM12 12a2 2 0 1 0 0-4 2 2 0 0 0 0 4'
