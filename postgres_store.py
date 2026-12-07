@@ -5,6 +5,8 @@ import logging
 import os
 import re
 import hashlib
+import subprocess
+import sys
 import time
 import uuid
 from collections import Counter
@@ -936,39 +938,6 @@ def fetch_pending_account_approvals(limit: int = 200) -> list[dict[str, Any]]:
             return [dict(zip(columns, row)) for row in cur.fetchall()]
 
 
-def get_pending_account_approval(identifier: str) -> dict[str, Any] | None:
-    if not is_read_enabled():
-        return None
-
-    lookup = str(identifier or "").strip()
-    clean_nik = normalize_nik(lookup)
-    schema = _schema_name()
-    with _connect() as conn:
-        with conn.cursor() as cur:
-            cur.execute(
-                sql.SQL(
-                    """
-                    select *
-                    from {}.pending_account_approvals
-                    where upper(coalesce(status, 'PENDING')) = 'PENDING'
-                      and (
-                        approval_key = %s
-                        or telegram_chat_id = %s
-                        or regexp_replace(coalesce(nik, ''), '\\D+', '', 'g') = %s
-                      )
-                    order by requested_at desc, id desc
-                    limit 1
-                    """
-                ).format(sql.Identifier(schema)),
-                (lookup, lookup, clean_nik),
-            )
-            row = cur.fetchone()
-            if not row:
-                return None
-            columns = [desc.name for desc in cur.description]
-            return dict(zip(columns, row))
-
-
 def resolve_pending_account_approval(
     identifier: str,
     status: str,
@@ -1494,31 +1463,6 @@ def upsert_briefing_attendance(payload: dict[str, Any]) -> dict[str, Any]:
             )
             row = cur.fetchone()
             return dict(zip([desc.name for desc in cur.description], row))
-
-
-def briefing_evidence_exists(evidence_sha256: str = "", evidence_unique_id: str = "") -> bool:
-    if not is_read_enabled():
-        return False
-    sha_value = str(evidence_sha256 or "").strip()
-    unique_value = str(evidence_unique_id or "").strip()
-    if not sha_value and not unique_value:
-        return False
-    schema = _schema_name()
-    with _connect() as conn:
-        with conn.cursor() as cur:
-            cur.execute(
-                sql.SQL(
-                    """
-                    select exists (
-                        select 1 from {}.briefing_attendance
-                        where (%s <> '' and evidence_sha256 = %s)
-                           or (%s <> '' and evidence_unique_id = %s)
-                    )
-                    """
-                ).format(sql.Identifier(schema)),
-                (sha_value, sha_value, unique_value, unique_value),
-            )
-            return bool(cur.fetchone()[0])
 
 
 def get_technician_by_name(full_name: str) -> dict[str, Any] | None:
@@ -2275,89 +2219,6 @@ def tactical_row_status_category(row: dict[str, Any] | None, target_date: Any = 
     return tactical_status_category((row or {}).get("attendance_code") or (row or {}).get("absen"))
 
 
-def upsert_tactical_daily_status(payload: dict[str, Any]) -> int | None:
-    if not is_write_enabled():
-        return None
-    nik = str(payload.get("nik") or payload.get("NIK") or "").strip()
-    clean_nik = normalize_nik(nik)
-    if not clean_nik:
-        raise ValueError("NIK Tactical wajib berupa angka")
-    status_date = _date_only(
-        payload.get("status_date")
-        or payload.get("presence_at")
-        or payload.get("last_sync_at")
-        or datetime.now()
-    )
-    attendance_code = normalize_tactical_attendance_code(
-        payload.get("attendance_code") or payload.get("absen")
-    )
-    is_present = tactical_status_is_present(attendance_code)
-    technician = get_technician_by_nik(clean_nik)
-    technician_id = technician.get("id") if technician else None
-    schema = _schema_name()
-    with _connect() as conn:
-        with conn.cursor() as cur:
-            cur.execute(
-                sql.SQL(
-                    """
-                    insert into {}.tactical_daily_status (
-                        status_date, technician_id, nik, full_name, reg, witel, service_area,
-                        sektor, sto, new_tactical, unit, craft, attendance_code, is_present,
-                        presence_at, last_sync_at, source, raw
-                    )
-                    values (
-                        %s, %s, %s, nullif(%s, ''), nullif(%s, ''), nullif(%s, ''),
-                        nullif(%s, ''), nullif(%s, ''), nullif(%s, ''), nullif(%s, ''),
-                        nullif(%s, ''), nullif(%s, ''), nullif(%s, ''), %s, %s, %s,
-                        %s, %s::jsonb
-                    )
-                    on conflict (status_date, nik)
-                    do update set
-                        technician_id = coalesce(excluded.technician_id, tactical_daily_status.technician_id),
-                        full_name = coalesce(excluded.full_name, tactical_daily_status.full_name),
-                        reg = coalesce(excluded.reg, tactical_daily_status.reg),
-                        witel = coalesce(excluded.witel, tactical_daily_status.witel),
-                        service_area = coalesce(excluded.service_area, tactical_daily_status.service_area),
-                        sektor = coalesce(excluded.sektor, tactical_daily_status.sektor),
-                        sto = coalesce(excluded.sto, tactical_daily_status.sto),
-                        new_tactical = coalesce(excluded.new_tactical, tactical_daily_status.new_tactical),
-                        unit = coalesce(excluded.unit, tactical_daily_status.unit),
-                        craft = coalesce(excluded.craft, tactical_daily_status.craft),
-                        attendance_code = excluded.attendance_code,
-                        is_present = excluded.is_present,
-                        presence_at = coalesce(excluded.presence_at, tactical_daily_status.presence_at),
-                        last_sync_at = coalesce(excluded.last_sync_at, tactical_daily_status.last_sync_at),
-                        source = excluded.source,
-                        raw = excluded.raw,
-                        updated_at = now()
-                    returning id
-                    """
-                ).format(sql.Identifier(schema)),
-                (
-                    status_date,
-                    technician_id,
-                    clean_nik,
-                    str(payload.get("full_name") or payload.get("nama_teknisi") or payload.get("nama teknisi") or ""),
-                    str(payload.get("reg") or ""),
-                    str(payload.get("witel") or ""),
-                    str(payload.get("service_area") or payload.get("service area") or ""),
-                    str(payload.get("sektor") or ""),
-                    str(payload.get("sto") or ""),
-                    str(payload.get("new_tactical") or payload.get("new tactical") or ""),
-                    str(payload.get("unit") or ""),
-                    str(payload.get("craft") or ""),
-                    attendance_code,
-                    is_present,
-                    _parse_local_datetime(payload.get("presence_at") or payload.get("presence at")),
-                    _parse_local_datetime(payload.get("last_sync_at") or payload.get("last sync at")),
-                    str(payload.get("source") or "TACTICAL"),
-                    _json_dump(payload),
-                ),
-            )
-            row = cur.fetchone()
-            return int(row[0]) if row else None
-
-
 def upsert_tactical_daily_status_rows(payloads: list[dict[str, Any]]) -> int:
     if not is_write_enabled() or not payloads:
         return 0
@@ -2924,10 +2785,6 @@ def fetch_technician_360(technician_id: int, target_date: Any = None) -> dict[st
     return result
 
 
-def get_attendance_by_date(target_date: Any) -> list[dict[str, Any]]:
-    return fetch_attendance_for_date(target_date)
-
-
 def get_attendance_summary(target_date: Any) -> dict[str, Any]:
     technicians = fetch_active_technicians()
     attendance_rows = fetch_attendance_for_date(target_date)
@@ -2986,37 +2843,6 @@ def get_absent_technicians(target_date: Any) -> list[dict[str, Any]]:
         for item in technicians
         if str(item.get("normalized_name") or "").strip() not in present_names
     ]
-
-
-def insert_attendance_file(payload: dict[str, Any]) -> bool:
-    if not is_write_enabled():
-        return False
-
-    schema = _schema_name()
-    with _connect() as conn:
-        with conn.cursor() as cur:
-            cur.execute(
-                sql.SQL(
-                    """
-                    insert into {}.attendance_files (
-                        attendance_id, file_name, file_path, mime_type,
-                        drive_file_id, drive_url, analysis
-                    )
-                    values (%s, nullif(%s, ''), nullif(%s, ''), nullif(%s, ''),
-                            nullif(%s, ''), nullif(%s, ''), %s::jsonb)
-                    """
-                ).format(sql.Identifier(schema)),
-                (
-                    payload.get("attendance_id"),
-                    str(payload.get("file_name") or payload.get("evident_filename") or ""),
-                    str(payload.get("file_path") or payload.get("evident_path") or ""),
-                    str(payload.get("mime_type") or ""),
-                    str(payload.get("drive_file_id") or ""),
-                    str(payload.get("drive_url") or ""),
-                    _json_dump(payload.get("analysis") if isinstance(payload.get("analysis"), dict) else payload),
-                ),
-            )
-    return True
 
 
 def insert_integration_run(payload: dict[str, Any]) -> int | None:
@@ -5779,31 +5605,6 @@ def upsert_ops_request(payload: dict[str, Any]) -> bool:
     return True
 
 
-def fetch_pending_ops_requests(limit: int | None = None) -> list[dict[str, Any]]:
-    if not is_read_enabled():
-        return []
-
-    schema = _schema_name()
-    max_rows = max(1, int(limit or 100))
-    with _connect() as conn:
-        with conn.cursor() as cur:
-            cur.execute(
-                sql.SQL(
-                    """
-                    select id, request_id, request_time, request_type, status,
-                           requester_user_id, requester_username, requester_full_name, payload
-                    from {}.ops_requests
-                    where upper(coalesce(status, 'PENDING')) in ('', 'PENDING')
-                    order by request_time desc, id desc
-                    limit %s
-                    """
-                ).format(sql.Identifier(schema)),
-                (max_rows,),
-            )
-            columns = [desc.name for desc in cur.description]
-            return [dict(zip(columns, row)) for row in cur.fetchall()]
-
-
 def fetch_ops_requests(
     *,
     target_date: Any | None = None,
@@ -6270,32 +6071,6 @@ def upsert_rekap_daily_snapshot(payload: dict[str, Any]) -> bool:
                 ),
             )
     return True
-
-
-def fetch_rekap_daily_snapshot(target_date: Any) -> dict[str, Any] | None:
-    if not is_read_enabled():
-        return None
-
-    rekap_date = _date_only(target_date)
-    schema = _schema_name()
-    with _connect() as conn:
-        with conn.cursor() as cur:
-            cur.execute(
-                sql.SQL(
-                    """
-                    select *
-                    from {}.rekap_daily_snapshots
-                    where rekap_date = %s
-                    limit 1
-                    """
-                ).format(sql.Identifier(schema)),
-                (rekap_date,),
-            )
-            row = cur.fetchone()
-            if not row:
-                return None
-            columns = [desc.name for desc in cur.description]
-            return dict(zip(columns, row))
 
 
 def _parse_optional_date(value: Any) -> date | None:
@@ -7468,51 +7243,6 @@ def fetch_work_orders(
     return {"rows": rows, "total": total, "summary": summary, "limit": safe_limit, "offset": safe_offset}
 
 
-def fetch_work_order_progress_by_flag(report_date: Any = None) -> list[dict[str, Any]]:
-    if not is_read_enabled():
-        return []
-    schema = _schema_name()
-    target = _parse_optional_date(report_date) or date.today()
-    with _connect() as conn:
-        with conn.cursor() as cur:
-            cur.execute(
-                sql.SQL(
-                    """
-                    select
-                        co.order_prefix,
-                        co.product,
-                        co.crm_order_type,
-                        co.order_category,
-                        count(*) filter (where co.final_status = 'STARTWORK')::int as saldo_active,
-                        count(*) filter (where co.final_status = 'STARTWORK' and a.id is null)::int as unassigned,
-                        count(*) filter (where co.final_status = 'STARTWORK' and a.status = 'ASSIGNED')::int as assigned,
-                        count(*) filter (where co.final_status = 'STARTWORK' and a.status in ('ACCEPTED','OTW'))::int as accepted_otw,
-                        count(*) filter (where co.final_status = 'STARTWORK' and a.status in ('ON_SITE','PROGRESS'))::int as in_progress,
-                        count(*) filter (where co.final_status = 'STARTWORK' and a.status in ('BLOCKED','QUEUE','REJECTED'))::int as kendala,
-                        count(*) filter (where co.final_status = 'STARTWORK' and a.status = 'AHR_DONE')::int as ahr_done,
-                        count(*) filter (where co.final_status = 'COMPWORK' and co.ps_at::date = %s)::int as ps_today
-                    from {}.reporting_canonical_orders co
-                    left join {}.work_orders wo on wo.order_key = co.work_order_no
-                    left join {}.work_order_assignments a
-                      on a.id = wo.latest_assignment_id and a.active is true
-                    where co.order_prefix in ('AO','MO','PDA','SC')
-                      and (
-                        co.service_area in ('SA PALANGKARAYA','SA MUARA TEWEH')
-                        or upper(replace(co.service_area, ' ', '')) = 'SAMUARATAWEH'
-                      )
-                      and (co.final_status = 'STARTWORK' or (co.final_status = 'COMPWORK' and co.ps_at::date = %s))
-                    group by 1,2,3,4
-                    having count(*) filter (where co.final_status = 'STARTWORK') > 0
-                        or count(*) filter (where co.final_status = 'COMPWORK' and co.ps_at::date = %s) > 0
-                    order by 1,2,3,4
-                    """
-                ).format(sql.Identifier(schema), sql.Identifier(schema), sql.Identifier(schema)),
-                (target, target, target),
-            )
-            columns = [desc.name for desc in cur.description]
-            return [dict(zip(columns, row)) for row in cur.fetchall()]
-
-
 def fetch_work_order_progress_by_sa_sto(report_date: Any = None) -> list[dict[str, Any]]:
     if not is_read_enabled():
         return []
@@ -8385,6 +8115,21 @@ def _latest_integration_family_rows(
         row for row in candidates
         if str(row.get("integration") or "").strip().upper() == newest_integration
     ]
+
+
+def refresh_bima_kpro_reporting_canonical_isolated() -> None:
+    completed = subprocess.run(
+        [sys.executable, "-c", "import postgres_store; postgres_store.refresh_bima_kpro_reporting_canonical()"],
+        cwd=ROOT,
+        capture_output=True,
+        text=True,
+        timeout=_env_int("CANONICAL_REFRESH_TIMEOUT_SECONDS", 420),
+        check=False,
+    )
+    if completed.returncode != 0:
+        failure_lines = completed.stderr.strip().splitlines() or ["tanpa pesan"]
+        logger.warning("Refresh reporting canonical gagal: %s", failure_lines[-1][:300])
+        raise RuntimeError("CANONICAL_REFRESH_FAILED")
 
 
 def refresh_bima_kpro_reporting_canonical() -> dict[str, int]:

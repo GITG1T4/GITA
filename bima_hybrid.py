@@ -126,8 +126,6 @@ def merge(current,meta,incoming,provider,now=None):
         if old and '*' not in old and '*' in value:choose=False
         if old and '*' in old and '*' not in value and key in {'Customer Name','Address','Contact Number'}:choose=True
         if protected and provider=='DOWNLOAD' and prior.get('source')=='INJECT':choose=True
-        if key in STATUS_FIELDS and not newer and old and value!=old and not (tie and provider=='DOWNLOAD' and prior.get('source')!='DOWNLOAD'):
-            issues.append('STATUS_CLOCK_NOT_NEWER');choose=False
         if choose and (old!=value or newer or prior.get('source')!=provider):
             out[key]=value;meta[key]={'source':provider,'event_at':new_clock.isoformat() if new_clock else None}
     return out,meta,sorted(set(issues))

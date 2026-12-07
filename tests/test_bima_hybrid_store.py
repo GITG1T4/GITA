@@ -26,7 +26,7 @@ class HybridStoreTests(unittest.TestCase):
   db=MagicMock();db.is_write_enabled.return_value=True;db._schema_name.return_value='bot_sa'
   cursor=db.get_connection.return_value.__enter__.return_value.cursor.return_value.__enter__.return_value
   cursor.fetchone.return_value=(True,)
-  db.refresh_bima_kpro_reporting_canonical.side_effect=RuntimeError('fixture failure')
+  db.refresh_bima_kpro_reporting_canonical_isolated.side_effect=RuntimeError('fixture failure')
   with patch.object(hs.Repository,'synchronize',return_value=dict(generation=2,projected_generation=1)),patch.object(hs,'source_revision',return_value='v2'),patch.object(hs,'health',return_value={}),patch.object(hs,'installed',return_value=True):
    with self.assertRaises(RuntimeError):hs.run_sync(db)
   statements=[str(c.args[0]) for c in cursor.execute.call_args_list]
@@ -53,7 +53,7 @@ class PublicationRetryTests(unittest.TestCase):
   db=self.store()
   with patch.object(hs,'source_revision',return_value='same'),patch.object(hs,'health',return_value={'projected_revision':'same','projection_pending':False}):
    hs.project_stable(db,dict(generation=2,projected_generation=2))
-  db.sync_work_orders_from_sources.assert_not_called();db.refresh_bima_kpro_reporting_canonical.assert_not_called()
+  db.sync_work_orders_from_sources.assert_not_called();db.refresh_bima_kpro_reporting_canonical_isolated.assert_not_called()
  def test_repeated_source_changes_remain_pending_and_do_not_publish(self):
   db=self.store()
   with patch.object(hs,'source_revision',side_effect=['a','b','c','d']),patch.object(hs,'health',return_value={}):

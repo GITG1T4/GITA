@@ -1,6 +1,6 @@
 from collections import Counter
 from datetime import datetime,timedelta
-import json,time
+import hashlib,json,time
 from psycopg import sql
 import bima_hybrid as model
 LOCK_ID=63428107
@@ -22,7 +22,6 @@ def health(store):
         state=rows[0]
         state['primary_source']='INJECT' if model.inject_primary() else 'DOWNLOAD'
         state.update(enabled=True,status='PROCESSING' if (state['generation']!=state['projected_generation'] or state.get('projection_pending')) else 'DEGRADED' if state['last_error'] else 'READY')
-        import hashlib
         state['version']=hashlib.sha256((str(state['generation'])+str(state.get('projected_revision') or '')).encode()).hexdigest()[:24]
         return state
     except Exception:return {'enabled':True,'status':'UNAVAILABLE'}
@@ -155,7 +154,7 @@ def source_revision(store):
             (SELECT max(updated_at) FROM {s}.kpro_endstated_branch_rows),
             (SELECT max(updated_at) FROM {s}.kpro_odc_area_mapping),
             (SELECT generation FROM {s}.bima_hybrid_state WHERE singleton)
-        """).format(s=sql.Identifier(store._schema_name()),inject_primary=sql.Literal(model.inject_primary())),(['KPRO','KPRO_ENDSTATE','KPRO_DOWNLOAD','KPRO_ENDSTATED','KPRO_FULFILLMENT_ENDSTATE','AUTO_KPRO_UPDATE'],))
+        """).format(s=sql.Identifier(store._schema_name())),(['KPRO','KPRO_ENDSTATE','KPRO_DOWNLOAD','KPRO_ENDSTATED','KPRO_FULFILLMENT_ENDSTATE','AUTO_KPRO_UPDATE'],))
         return json.dumps([str(v) for v in cur.fetchone()])
 
 
@@ -166,7 +165,7 @@ def project_stable(store,result,force=False):
             return
         with store.get_connection() as conn,conn.cursor() as writer:
             writer.execute(sql.SQL('UPDATE {}.bima_hybrid_state SET projection_pending=true WHERE singleton').format(sql.Identifier(store._schema_name())))
-        store.sync_work_orders_from_sources();store.refresh_bima_kpro_reporting_canonical()
+        store.sync_work_orders_from_sources();store.refresh_bima_kpro_reporting_canonical_isolated()
         if revision!=source_revision(store):
             continue
         with store.get_connection() as conn,conn.cursor() as writer:
@@ -179,6 +178,7 @@ def run_sync(store,project=True,force=False,rescan=False):
     if not model.enabled():return {'enabled':False}
     if not store.is_write_enabled():return {'enabled':False,'reason':'WRITE_DISABLED'}
     with store.get_connection() as lock,lock.cursor() as cur:
+        lock.autocommit=True
         cur.execute('SELECT pg_try_advisory_lock(%s)',(LOCK_ID,))
         if not cur.fetchone()[0]:return {'enabled':True,'skipped':'LOCKED'}
         try:
