@@ -60,21 +60,6 @@ def report_pages(rows, timestamp):
         document=document.replace('</html>',extra+'</html>')
     return [(document, caption)]
 
-def capture_table(document):
-    from playwright.sync_api import sync_playwright
-    from pathlib import Path
-    import base64
-    font = base64.b64encode((Path(__file__).parent / "report_font.ttf").read_bytes()).decode("ascii")
-    document = document.replace('<style>', '<style>@font-face{font-family:Report;src:url(data:font/ttf;base64,' + font + ')}body{font-family:Report!important}')
-    with sync_playwright() as p:
-        browser = p.chromium.launch(headless=True, args=["--no-sandbox"])
-        page = browser.new_page(viewport={"width": 1200, "height": 100}, device_scale_factor=1)
-        page.set_content(document)
-        page.evaluate("document.fonts.ready")
-        image = page.locator("body").screenshot()
-        browser.close()
-        return image
-
 def capture_web_report(day, timestamp):
     import web_app
     from pathlib import Path

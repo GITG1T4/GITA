@@ -131,7 +131,6 @@ from gita.config import (
     BOT_USAGE_LOG_HITS_ENABLED,
     BRIEFING_DEADLINE_HOUR,
     BRIEFING_DEADLINE_MINUTE,
-    BRIEFING_GROUP_MESSAGE_REFS_PATH,
     CACHE_TTL_SECONDS,
     CREDENTIALS_FILE,
     DATA_CONTACT_SYNC_CACHE,
@@ -213,7 +212,6 @@ from gita.config import (
     KPRO_HEADLESS,
     KPRO_LOGIN_URL,
     KPRO_PAGE_TIMEOUT_SECONDS,
-    KPRO_PASSWORD,
     KPRO_REMOTE_WORKER_ENABLED,
     KPRO_REMOTE_WORKER_JOB_TYPE,
     KPRO_REPORT_CAPTURE_AUTO_CROP_ENABLED,
@@ -240,7 +238,6 @@ from gita.config import (
     KPRO_SCREENSHOT_DIR,
     KPRO_STORAGE_STATE_PATH,
     KPRO_SYNC_TO_GSHEET,
-    KPRO_USERNAME,
     LATE_CUTOFF_HOUR,
     LEGACY_SBB_WORKSHEET_NAME,
     LOCAL_DOWNLOAD_CLEANUP_ENABLED,
@@ -483,7 +480,6 @@ from gita.shared.cache import (
 from gita.shared.images import (
     crop_image_to_visible_content,
     render_pdf_first_page_to_image,
-    resize_image_to_width,
 )
 from gita.shared.telegram_ui import (
     chunk_buttons,
@@ -1113,21 +1109,6 @@ async def async_sheet_call(method_name: str, *args: Any, **kwargs: Any) -> Any:
 
 async def async_data_sheet_call(method_name: str, *args: Any, **kwargs: Any) -> Any:
     return await async_cached_sheet_call("data", method_name, lambda: data_sheet, refresh_data_sheet, *args, **kwargs)
-
-async def async_rekap_sheet_call(method_name: str, *args: Any, **kwargs: Any) -> Any:
-    return await async_cached_sheet_call("rekap", method_name, lambda: rekap_sheet, refresh_rekap_sheet, *args, **kwargs)
-
-async def async_log_sheet_call(method_name: str, *args: Any, **kwargs: Any) -> Any:
-    return await async_cached_sheet_call(
-        "log",
-        method_name,
-        lambda: log_sheet,
-        refresh_log_sheet,
-        *args,
-        retry_count=LOG_SHEET_RETRY_COUNT,
-        **kwargs,
-    )
-
 
 def sbb_sheet_call(method_name: str, *args: Any, **kwargs: Any) -> Any:
     return cached_sheet_call("sbb", method_name, lambda: sbb_sheet, refresh_sbb_sheet, *args, **kwargs)
@@ -2428,15 +2409,6 @@ async def build_teknisi_telegram_contact_map_async() -> dict[str, dict[str, str]
     return await asyncio.to_thread(build_teknisi_telegram_contact_map)
 
 
-async def get_teknisi_telegram_contact_async(
-    nama_teknisi: str,
-    contact_map: dict[str, dict[str, str]] | None = None,
-) -> dict[str, str]:
-    if contact_map is None:
-        contact_map = await build_teknisi_telegram_contact_map_async()
-    return contact_map.get(nama_teknisi, {"username": "", "chat_id": ""})
-
-
 def find_teknisi_by_telegram_identity(chat_id: str = "", username: str = "") -> list[str]:
     normalized_chat_id = str(chat_id).strip()
     normalized_username = str(username).strip().lstrip("@").lower()
@@ -2773,51 +2745,6 @@ def infer_stream_from_real_job(real_job: str) -> str:
     return ""
 
 
-def get_auto_stream_for_teknisi(nama_teknisi: str) -> str:
-    profile = get_teknisi_profile(nama_teknisi)
-    profile_stream = normalize_text(profile.get("stream_default", ""))
-    if profile_stream:
-        return profile_stream
-
-    inferred = infer_stream_from_real_job(profile.get("real_job", ""))
-    if inferred:
-        return inferred
-    profile_real_job = profile.get("real_job", "").strip()
-    if profile_real_job:
-        return profile_real_job
-
-    try:
-        latest_absen = get_latest_absen_for_teknisi(nama_teknisi)
-        latest_stream = normalize_text(latest_absen.get("stream", ""))
-        if latest_stream:
-            return latest_stream
-    except Exception:
-        logger.warning(
-            "Gagal membaca absen terakhir untuk stream otomatis; pakai master/fallback",
-            exc_info=True,
-        )
-
-    return ""
-
-
-def initialize_form_data_for_teknisi(
-    context: ContextTypes.DEFAULT_TYPE,
-    nama_teknisi: str,
-) -> dict[str, str]:
-    form_data = context.user_data.setdefault("form_data", {})
-    form_data.clear()
-    form_data["nama_teknisi"] = nama_teknisi
-    form_data["stream"] = get_auto_stream_for_teknisi(nama_teknisi)
-    return form_data
-
-
-def get_current_isi_teknisi_options(context: ContextTypes.DEFAULT_TYPE) -> list[str]:
-    scoped_options = context.user_data.get("isi_candidate_options")
-    if scoped_options:
-        return list(scoped_options)
-    return get_available_teknisi_options_for_today()
-
-
 async def get_current_isi_teknisi_options_async(
     context: ContextTypes.DEFAULT_TYPE,
 ) -> list[str]:
@@ -2851,27 +2778,6 @@ def get_pending_service_area_options() -> list[str]:
 
 async def get_pending_service_area_options_async() -> list[str]:
     return await asyncio.to_thread(get_pending_service_area_options)
-
-
-def resolve_teknisi_for_absen(
-    chat_id: str = "",
-    username: str = "",
-    available_today: list[str] | set[str] | None = None,
-) -> dict[str, Any]:
-    matched_names = find_teknisi_by_telegram_identity(chat_id=chat_id, username=username)
-    if not matched_names:
-        return {"status": "unlinked", "nama_teknisi": "", "options": []}
-
-    available_names = set(available_today) if available_today is not None else set(get_available_teknisi_options_for_today())
-    available_matches = [nama for nama in matched_names if nama in available_names]
-
-    if len(available_matches) == 1:
-        return {"status": "resolved", "nama_teknisi": available_matches[0], "options": available_matches}
-    if len(available_matches) > 1:
-        return {"status": "ambiguous", "nama_teknisi": "", "options": available_matches}
-    if len(matched_names) == 1:
-        return {"status": "already_absen", "nama_teknisi": matched_names[0], "options": matched_names}
-    return {"status": "ambiguous_absent", "nama_teknisi": "", "options": matched_names}
 
 
 async def submit_pending_approval_request(
@@ -3027,13 +2933,6 @@ def get_rekap_status_code(keterangan: str, default: str = "A") -> str:
         "ALPA": "A",
     }
     return mapping.get(keterangan.upper(), default)
-
-
-def get_layout_cell_value(layout: dict[str, Any], row_index: int, col_index: int) -> str:
-    values = layout["values"]
-    if len(values) < row_index or len(values[row_index - 1]) < col_index:
-        return ""
-    return str(values[row_index - 1][col_index - 1]).strip()
 
 
 def get_original_layout_cell_value(layout: dict[str, Any], row_index: int, col_index: int) -> str:
@@ -4059,10 +3958,10 @@ def persist_integration_values_to_db(
                             if hybrid_wfm or str(exc) not in {"HYBRID_NOT_INSTALLED", "NO_FULL_BASELINE"}:
                                 raise
                             postgres_store.sync_work_orders_from_sources()
-                            postgres_store.refresh_bima_kpro_reporting_canonical()
+                            postgres_store.refresh_bima_kpro_reporting_canonical_isolated()
                     else:
                         postgres_store.sync_work_orders_from_sources()
-                        postgres_store.refresh_bima_kpro_reporting_canonical()
+                        postgres_store.refresh_bima_kpro_reporting_canonical_isolated()
                 except Exception as sync_exc:
                     logger.warning("Gagal refresh work_orders/reporting canonical setelah %s", integration, exc_info=sync_exc)
                     if hybrid_wfm:
@@ -4083,14 +3982,6 @@ def persist_integration_values_to_db(
 
 async def persist_integration_values_to_db_async(**kwargs: Any) -> dict[str, Any]:
     return await asyncio.to_thread(persist_integration_values_to_db, **kwargs)
-
-
-def _path_inside_workspace(path: Path) -> bool:
-    try:
-        path.resolve().relative_to(BOT_ROOT.resolve())
-        return True
-    except ValueError:
-        return False
 
 
 def cleanup_local_download_files(
@@ -5519,51 +5410,6 @@ def build_kpro_report_capture_images() -> list[tuple[str, Path]]:
     return image_paths
 
 
-def build_kpro_report_collage(
-    dashboard_values: list[list[str]],
-    daily_values_1: list[list[str]],
-    daily_values_2: list[list[str]],
-) -> Path:
-    dashboard_image = render_gsheet_range_capture_image(
-        KPRO_REPORT_CAPTURE_GSHEET_ID,
-        KPRO_REPORT_CAPTURE_DASHBOARD_SHEET,
-        KPRO_REPORT_CAPTURE_DASHBOARD_RANGE,
-    )
-    daily_image_1 = render_gsheet_range_capture_image(
-        KPRO_REPORT_CAPTURE_GSHEET_ID,
-        KPRO_REPORT_CAPTURE_DAILY_SHEET,
-        KPRO_REPORT_CAPTURE_DAILY_RANGE_1,
-    )
-    daily_image_2 = render_gsheet_range_capture_image(
-        KPRO_REPORT_CAPTURE_GSHEET_ID,
-        KPRO_REPORT_CAPTURE_DAILY_SHEET,
-        KPRO_REPORT_CAPTURE_DAILY_RANGE_2,
-    )
-
-    dashboard_image = crop_image_to_visible_content(dashboard_image)
-    daily_image_1 = crop_image_to_visible_content(daily_image_1)
-    daily_image_2 = crop_image_to_visible_content(daily_image_2)
-
-    max_width = min(max(dashboard_image.width, 1100), 1700)
-    dashboard_image = resize_image_to_width(dashboard_image, max_width)
-    half_width = max(420, (max_width - 18) // 2)
-    daily_image_1 = resize_image_to_width(daily_image_1, half_width)
-    daily_image_2 = resize_image_to_width(daily_image_2, half_width)
-
-    bottom_height = max(daily_image_1.height, daily_image_2.height)
-    total_height = dashboard_image.height + bottom_height + 36
-    collage = Image.new("RGB", (max_width, total_height), "#0f172a")
-    collage.paste(dashboard_image, ((max_width - dashboard_image.width) // 2, 0))
-    collage.paste(daily_image_1, (0, dashboard_image.height + 18))
-    collage.paste(daily_image_2, (max_width - daily_image_2.width, dashboard_image.height + 18))
-
-    KPRO_REPORT_CAPTURE_OUTPUT_DIR.mkdir(parents=True, exist_ok=True)
-    stamp = datetime.now(LOCAL_TIMEZONE).strftime("%Y%m%d_%H%M%S")
-    output_path = KPRO_REPORT_CAPTURE_OUTPUT_DIR / f"kpro_report_{stamp}.png"
-    collage.save(output_path, format="PNG", optimize=True)
-    return output_path
-
-
 def build_kpro_report_text(values: list[list[str]]) -> str:
     lines: list[str] = []
     for row in values:
@@ -6519,11 +6365,6 @@ def build_surat_tugas_payload(data: dict[str, Any], request_id: str, formatted_m
     return payload
 
 
-def build_surat_tugas_row(data: dict[str, Any], request_id: str, formatted_message: str) -> list[str]:
-    payload = build_surat_tugas_payload(data, request_id, formatted_message)
-    return [payload.get(header, "") for header in SURAT_TUGAS_HEADERS]
-
-
 def get_surat_tugas_headers_and_rows_from_sheet() -> tuple[list[str], list[list[str]]]:
     headers = ensure_surat_tugas_sheet_headers()
     all_rows = surat_tugas_sheet_call("get_all_values")
@@ -6640,65 +6481,10 @@ def format_jadwal_kehadiran_sheet_headers() -> None:
         logger.warning("Gagal memformat header sheet JADWAL_KEHADIRAN", exc_info=exc)
 
 
-def build_jadwal_kehadiran_payload_from_db_row(row: dict[str, Any]) -> dict[str, str]:
-    raw_payload = row.get("raw_payload") if isinstance(row.get("raw_payload"), dict) else {}
-
-    def pick(*keys: str) -> str:
-        for key in keys:
-            value = raw_payload.get(key)
-            if value not in (None, ""):
-                return normalize_text(str(value))
-        return ""
-
-    input_timestamp = row.get("input_timestamp")
-    schedule_date = row.get("schedule_date")
-    return {
-        "TIMESTAMP INPUT": (
-            input_timestamp.strftime("%d/%m/%Y %H:%M:%S")
-            if hasattr(input_timestamp, "strftime")
-            else pick("TIMESTAMP INPUT", "timestamp input", "timestamp")
-        ),
-        "BULAN": normalize_text(str(row.get("month_label") or pick("BULAN", "bulan"))),
-        "TANGGAL": (
-            schedule_date.strftime("%d/%m/%Y")
-            if hasattr(schedule_date, "strftime")
-            else pick("TANGGAL", "tanggal")
-        ),
-        "GROUP": normalize_text(str(row.get("group_name") or pick("GROUP", "group"))),
-        "NAMA TEKNISI": normalize_text(str(row.get("full_name") or pick("NAMA TEKNISI", "nama teknisi"))),
-        "NIK": normalize_text(str(row.get("nik") or pick("NIK", "nik"))),
-        "STATUS": normalize_jadwal_status(str(row.get("status") or pick("STATUS", "status"))),
-        "CATATAN": normalize_text(str(row.get("note") or pick("CATATAN", "catatan"))),
-        "INPUT BY": normalize_text(str(row.get("input_by") or pick("INPUT BY", "input by"))),
-        "INPUT CHAT ID": normalize_text(str(row.get("input_chat_id") or pick("INPUT CHAT ID", "input chat id"))),
-    }
-
-
 def get_jadwal_kehadiran_headers_and_rows_from_sheet() -> tuple[list[str], list[list[str]]]:
     headers = ensure_jadwal_kehadiran_sheet_headers()
     all_rows = jadwal_kehadiran_sheet_call("get_all_values")
     return headers, all_rows
-
-
-def get_jadwal_kehadiran_headers_and_rows(target_month: datetime | None = None) -> tuple[list[str], list[list[str]]]:
-    if db_read_available():
-        try:
-            month_target = target_month or get_target_absen_date()
-            db_rows = postgres_store.fetch_jadwal_kehadiran_for_month(month_target.year, month_target.month)
-            rows = [JADWAL_KEHADIRAN_HEADERS]
-            rows.extend(
-                [build_jadwal_kehadiran_payload_from_db_row(row).get(header, "") for header in JADWAL_KEHADIRAN_HEADERS]
-                for row in db_rows
-            )
-            return JADWAL_KEHADIRAN_HEADERS, rows
-        except Exception as exc:
-            mark_db_read_error(exc, "Jadwal kehadiran PostgreSQL")
-            logger.warning("Gagal membaca jadwal kehadiran dari PostgreSQL, fallback Sheets", exc_info=exc)
-
-    if not GSHEET_READ_FALLBACK_ENABLED:
-        return JADWAL_KEHADIRAN_HEADERS, [JADWAL_KEHADIRAN_HEADERS]
-
-    return get_jadwal_kehadiran_headers_and_rows_from_sheet()
 
 
 def normalize_jadwal_status(value: str) -> str:
@@ -8282,18 +8068,6 @@ def get_sbb_headers_and_rows_from_sheet() -> tuple[list[str], list[list[str]]]:
     return headers, all_rows
 
 
-def ensure_sbb_draft_request(
-    context: ContextTypes.DEFAULT_TYPE,
-    requester_user: Any | None = None,
-) -> str:
-    sbb_data = context.user_data.setdefault("sbb_data", {})
-    request_id = normalize_text(str(sbb_data.get("preview_request_id", ""))).upper() or get_next_sbb_request_id()
-    sbb_data["preview_request_id"] = request_id
-    payload = build_sbb_draft_payload(sbb_data, request_id, requester_user=requester_user)
-    upsert_sbb_request_payload(payload)
-    return request_id
-
-
 def ensure_sbb_draft_request_for_async(
     sbb_data: dict[str, Any],
     request_id: str,
@@ -8567,100 +8341,6 @@ def normalize_plate_for_compare(value: Any) -> str:
     return re.sub(r"[^A-Z0-9]", "", normalize_text(str(value or "")).upper())
 
 
-def build_compact_ops_plate_analysis(typed_plate: Any, raw_analysis: Any) -> str:
-    lines = get_ops_analysis_lines(raw_analysis)
-    if not lines:
-        return "Belum dianalisa"
-
-    status = lines[0].split("|", 1)[0].strip().upper()
-    detected_plate = ""
-    clarity = ""
-    edit_status = ""
-    for line in lines[1:]:
-        lowered = line.lower()
-        if lowered.startswith("plat ai:"):
-            detected_plate = normalize_text(line.split(":", 1)[1]).upper()
-        elif "plat" in lowered and ("terlihat" in lowered or "dipastikan" in lowered):
-            clarity = line
-        elif "edit" in lowered or "generate ai" in lowered:
-            edit_status = line
-
-    details: list[str] = []
-    if detected_plate:
-        typed_key = normalize_plate_for_compare(typed_plate)
-        detected_key = normalize_plate_for_compare(detected_plate)
-        if typed_key and typed_key == detected_key:
-            details.append(f"{detected_plate} sesuai input")
-        elif typed_key:
-            details.append(f"AI membaca {detected_plate}, berbeda dari input")
-        else:
-            details.append(f"AI membaca {detected_plate}")
-    if clarity:
-        details.append(clarity)
-    if edit_status:
-        details.append(edit_status)
-    if not details:
-        details.append("Validasi visual belum menghasilkan detail yang pasti")
-
-    status_label = status if status in {"PASS", "WARN", "FAIL"} else "WARN"
-    return f"{status_label} | " + " | ".join(details[:3])
-
-
-def build_ops_repeat_request_metrics(current_entry: dict[str, Any]) -> list[str]:
-    current_entry = normalize_ops_entry(current_entry)
-    current_plate = normalize_text(str(current_entry.get("plat", ""))).upper()
-    current_odo = parse_positive_integer(str(current_entry.get("odo sebelum", "")))
-    if not current_plate or current_odo is None:
-        return ["• Perbandingan request sebelumnya: Plat atau ODO sekarang belum lengkap."]
-
-    previous_entry = get_previous_completed_ops_by_plate(current_plate)
-    if previous_entry is None:
-        return ["• Perbandingan request sebelumnya: Belum ada request COMPLETED dengan plat yang sama."]
-
-    previous_entry = normalize_ops_entry(previous_entry)
-    previous_request_id = normalize_text(str(previous_entry.get("request id", ""))) or "-"
-    previous_odo_after = parse_positive_integer(str(previous_entry.get("odo sesudah", "")))
-    if previous_odo_after is None:
-        return [f"• Perbandingan request sebelumnya: {previous_request_id} belum memiliki ODO sesudah yang valid."]
-
-    distance = current_odo - previous_odo_after
-    lines = [
-        f"• Request sebelumnya: {previous_request_id}",
-        f"• ODO H- → ODO H: {previous_odo_after} → {current_odo} = {distance:,} km".replace(",", "."),
-    ]
-    if distance < 0:
-        lines.append(f"• GAP: ODO turun {abs(distance):,} km (TIDAK LAYAK, perlu verifikasi)".replace(",", "."))
-        return lines
-
-    previous_amounts = parse_nominal_detail(str(previous_entry.get("detail nominal", "")))
-    previous_bbm_amount = int(previous_amounts.get("BBM", 0))
-    if previous_bbm_amount <= 0:
-        lines.append("• REQ H-: Tidak memiliki komponen BBM.")
-        lines.append("• GAP: Belum dapat dinilai.")
-        return lines
-
-    vehicle_type = normalize_text(
-        str(previous_entry.get("jenis", "") or current_entry.get("jenis", ""))
-    ).upper()
-    rule = OPS_KM_PER_LITER_RULES.get(vehicle_type)
-    lines.append(f"• REQ H-: {format_rupiah(previous_bbm_amount)}")
-    if not rule:
-        lines.append(f"• Estimasi KM: Jenis kendaraan {vehicle_type or '-'} belum memiliki aturan konsumsi.")
-        lines.append("• GAP: Belum dapat dinilai.")
-        return lines
-
-    liters = previous_bbm_amount / OPS_BBM_MAX_PRICE_PER_LITER
-    estimated_distance = max(0, round(liters * rule["min"]))
-    gap = estimated_distance - distance
-    status = "LAYAK" if gap <= 0 else "TIDAK LAYAK"
-    lines.append(
-        f"• Estimasi KM dari REQ H-: {estimated_distance:,} km "
-        f"(asumsi boros {rule['min']} km/l)".replace(",", ".")
-    )
-    lines.append(f"• GAP: {max(0, gap):,} km ({status})".replace(",", "."))
-    return lines
-
-
 def build_ops_next_odo_simulation(entry: dict[str, Any]) -> str:
     entry = normalize_ops_entry(entry)
     current_odo = parse_positive_integer(str(entry.get("odo sebelum", "")))
@@ -8862,32 +8542,6 @@ async def send_ops_message_with_reply_fallback(
             parse_mode="HTML",
             reply_markup=reply_markup,
         )
-
-
-def build_compact_ops_odo_analysis(sbb_data: dict[str, Any]) -> list[str]:
-    analysis_lines = get_ops_analysis_lines(sbb_data.get("odo_sebelum_analysis"))
-    metadata = "Tidak ditemukan"
-    device = "Tidak terbaca"
-    validation = ""
-    for line in analysis_lines[1:]:
-        lowered = line.lower()
-        if lowered.startswith("metadata foto:"):
-            metadata = normalize_text(line.split(":", 1)[1])
-        elif "tanggal metadata" in lowered and metadata == "Tidak ditemukan":
-            metadata = line
-        elif lowered.startswith("hp "):
-            device = normalize_text(line.split(",", 1)[0].removeprefix("HP "))
-        elif "odo terlihat" in lowered or "odo sama" in lowered or "odo tidak sama" in lowered:
-            validation = line
-
-    result = [
-        f"• Metadata: {metadata}",
-        f"• Jenis HP: {device}",
-    ]
-    if validation:
-        result.append(f"• Validasi foto: {validation}")
-    result.extend(build_ops_repeat_request_metrics(sbb_data))
-    return result
 
 
 def build_compact_ops_combined_analysis(sbb_data: dict[str, Any]) -> str:
@@ -10330,93 +9984,6 @@ def is_duplicate_evident(file_unique_id: str, headers: list[str]) -> bool:
     return any(file_unique_id in str(value) for value in existing_values if value)
 
 
-def is_duplicate_teknisi_on_same_date(
-    nama_teknisi: str,
-    tanggal_absen: str,
-    headers: list[str],
-) -> bool:
-    if db_read_available():
-        try:
-            target_key = postgres_store.normalize_name(nama_teknisi)
-            return any(
-                postgres_store.normalize_name(row.get("full_name") or row.get("normalized_name") or "") == target_key
-                for row in postgres_store.fetch_attendance_for_date(tanggal_absen)
-            )
-        except Exception as exc:
-            mark_db_read_error(exc, "Duplicate teknisi PostgreSQL")
-            logger.warning("Gagal cek duplicate teknisi dari PostgreSQL, fallback FORM/cache", exc_info=exc)
-
-    nama_column = get_nama_teknisi_column_index(headers)
-    tanggal_column = get_tanggal_absen_column_index(headers)
-
-    if nama_column is None or tanggal_column is None:
-        return False
-
-    try:
-        _, all_rows = get_form_absen_values_for_report()
-    except Exception:
-        logger.warning("Gagal cek duplicate teknisi dari FORM ABSEN; lanjut tanpa blokir duplicate", exc_info=True)
-        return False
-    for row in all_rows[1:]:
-        existing_nama = row[nama_column - 1].strip() if len(row) >= nama_column else ""
-        existing_tanggal = (
-            row[tanggal_column - 1].strip() if len(row) >= tanggal_column else ""
-        )
-        if existing_nama == nama_teknisi and existing_tanggal == tanggal_absen:
-            return True
-
-    return False
-
-
-def get_telegram_user_absen_for_date(
-    telegram_id: str,
-    tanggal_absen: str,
-    headers: list[str],
-) -> dict[str, str]:
-    if db_read_available():
-        try:
-            for row in postgres_store.fetch_attendance_for_date(tanggal_absen):
-                row_chat_id = str(row.get("chat_id") or row.get("telegram_user_id") or "").strip()
-                if row_chat_id == str(telegram_id).strip():
-                    return {
-                        "nama_teknisi": str(row.get("full_name") or "").strip(),
-                        "tanggal_absen": str(row.get("attendance_date_text") or tanggal_absen),
-                    }
-        except Exception as exc:
-            mark_db_read_error(exc, "Duplicate Telegram PostgreSQL")
-            logger.warning("Gagal cek duplicate Telegram dari PostgreSQL, fallback FORM/cache", exc_info=exc)
-
-    _, chat_id_column = get_telegram_columns_from_form(headers)
-    nama_column = get_nama_teknisi_column_index(headers)
-    tanggal_column = get_tanggal_absen_column_index(headers)
-
-    if chat_id_column is None or tanggal_column is None:
-        return {}
-
-    try:
-        _, all_rows = get_form_absen_values_for_report()
-    except Exception:
-        logger.warning("Gagal cek duplicate Telegram dari FORM ABSEN; lanjut tanpa blokir duplicate", exc_info=True)
-        return {}
-    for row in all_rows[1:]:
-        existing_chat_id = row[chat_id_column - 1].strip() if len(row) >= chat_id_column else ""
-        existing_tanggal = row[tanggal_column - 1].strip() if len(row) >= tanggal_column else ""
-        if existing_chat_id == telegram_id and existing_tanggal == tanggal_absen:
-            return {
-                "nama_teknisi": row[nama_column - 1].strip() if nama_column and len(row) >= nama_column else "",
-                "tanggal_absen": existing_tanggal,
-            }
-    return {}
-
-
-def is_duplicate_telegram_user_on_same_date(
-    telegram_id: str,
-    tanggal_absen: str,
-    headers: list[str],
-) -> bool:
-    return bool(get_telegram_user_absen_for_date(telegram_id, tanggal_absen, headers))
-
-
 def is_late_submission(submit_time: datetime) -> bool:
     cutoff = submit_time.replace(
         hour=LATE_CUTOFF_HOUR,
@@ -10542,9 +10109,6 @@ def get_absen_today_map(headers: list[str], tanggal_absen: str) -> set[str]:
 
     return hadir_hari_ini
 
-
-def get_available_teknisi_options_for_today() -> list[str]:
-    return get_teknisi_options(available_only=True, target_date=get_target_absen_date())
 
 async def get_teknisi_master_records_async() -> list[dict[str, Any]]:
     memory_records = await asyncio.to_thread(load_data_master_records_memory)
@@ -11000,14 +10564,6 @@ def format_remaining_time(target_date: datetime | None = None) -> str:
     return f"Sisa waktu absen: {hours} jam {minutes} menit lagi."
 
 
-def build_job_real_report_lines(stats: list[dict[str, Any]], key: str) -> str:
-    lines = [
-        f"- {item['job_id_real']}: {item[key]}% ({item['hadir'] if key == 'persen_hadir' else item['belum']}/{item['total']})"
-        for item in stats
-    ]
-    return "\n".join(lines) if lines else "- Tidak ada data"
-
-
 def build_belum_absen_names_report(names: list[str], stats: list[dict[str, Any]] | None = None) -> str:
     if not names:
         return "- Semua teknisi sudah absen"
@@ -11087,43 +10643,6 @@ def build_semua_teknisi_today_report(target_date: datetime | None = None) -> str
         f"{report_section('RINGKASAN', ringkasan)}\n\n"
         f"{report_section(f'SUDAH ABSEN ({len(hadir_list)} ORANG)', hadir_lines)}\n\n"
         f"{report_section(f'BELUM ABSEN ({len(belum_list)} ORANG)', belum_lines)}"
-    )
-
-
-def build_reminder_message(target_date: datetime | None = None) -> str:
-    safe_sync_absent_to_rekap(target_date, "reminder grup")
-    stats = build_absen_stats(target_date)
-    target = target_date or get_target_absen_date()
-    today_label = stats["tanggal_absen"]
-    belum_preview = build_belum_absen_names_report(
-        stats["belum_absen_list"],
-        stats["job_real_stats"],
-    )
-    laporan_job_real_hadir = build_job_real_report_lines(
-        stats["job_real_stats"],
-        "persen_hadir",
-    )
-
-    return (
-        f"🔔 Pengingat Absen Lensa\n"
-        f"📅 Tanggal absen: {today_label}\n"
-        f"⏳ {format_remaining_time(target)}\n\n"
-        f"===============\n"
-        f"✅ Sudah absen: {stats['hadir_count']} ({stats['persen_hadir']}%)\n"
-        f"❌ Belum absen: {stats['belum_count']} ({stats['persen_belum']}%)\n"
-        f"🟢 MASUK: {stats.get('masuk_count', 0)}\n"
-        f"🏖 LIBUR: {stats.get('libur_count', 0)}\n"
-        f"🟢 Di bawah jam 07:00: {stats['tepat_waktu_count']}\n"
-        f"🟡 Telat absen: {stats['telat_count']}\n"
-        f"⚪ Waktu tidak tersedia: {stats.get('waktu_tidak_tersedia_count', 0)}\n\n"
-        f"===============\n"
-        f"📊 Persentase status terisi per JOB ID REAL:\n"
-        f"{laporan_job_real_hadir}\n\n"
-        f"===============\n"
-        f"📋 Laporan teknisi yang belum absen:\n"
-        f"{belum_preview}\n\n"
-        f"===============\n"
-        f"Absen lensa sudah bisa dimulai dari jam 00:00."
     )
 
 
@@ -11496,10 +11015,6 @@ def build_ai_drive_search_message(query: str) -> str:
         f"{report_section(f'HASIL PENCARIAN: {escape(query)}', body)}"
     )
 
-
-def build_menu_message() -> str:
-    from bot_menu import page
-    return page('all')[0]
 
 def build_status_saya_message(chat_id: str, username: str) -> str:
     matched_names = find_teknisi_by_telegram_identity(chat_id=chat_id, username=username)
@@ -12478,178 +11993,6 @@ def build_briefing_group_report(target_date: datetime | None = None) -> dict[str
             "late_missing": late_missing_count,
         },
     }
-
-
-def build_briefing_recap_message(target_date: datetime | None = None) -> str:
-    return str(build_briefing_group_report(target_date)["summary"])
-
-
-async def send_briefing_personal_reminders(
-    context: ContextTypes.DEFAULT_TYPE,
-    pending_only: bool = False,
-    present_only: bool = False,
-) -> None:
-    if postgres_store is None:
-        return
-    target = datetime.now(LOCAL_TIMEZONE)
-    briefing_rows = await asyncio.to_thread(postgres_store.fetch_briefing_attendance_for_date, target)
-    status_by_id = {int(row["technician_id"]): str(row.get("validation_status") or "").upper() for row in briefing_rows}
-    technicians = await asyncio.to_thread(fetch_valid_db_tacc_technicians, target)
-    attendance_stats = await asyncio.to_thread(build_absen_stats, target)
-    present_names = {
-        normalize_name_key(name)
-        for name in attendance_stats.get("masuk_set", set())
-        if normalize_name_key(name)
-    }
-    for technician in technicians:
-        technician_id = int(technician.get("id") or 0)
-        if pending_only and status_by_id.get(technician_id) == "VALID":
-            continue
-        if present_only and normalize_name_key(str(technician.get("full_name") or "")) not in present_names:
-            continue
-        chat_id = str(technician.get("telegram_chat_id") or technician.get("chat_id") or technician.get("telegram_user_id") or "").strip()
-        if not chat_id:
-            continue
-        reminder_label = "REMINDER AWAL" if present_only else ("REMINDER TERAKHIR" if pending_only else "REMINDER AWAL")
-        message = (
-            f"{report_title('📸 ABSEN BRIEFING · ' + reminder_label)}\n"
-            f"👤 {escape(str(technician.get('full_name') or '-'))}\n"
-            f"🏢 {escape(str(technician.get('service_area') or '-'))} · STO {escape(str(technician.get('sto') or '-'))}\n"
-            f"🧰 Real Job: {escape(normalize_real_job_label(str(technician.get('job_id_real') or '')) or '-')}\n\n"
-            "Catat hadir kegiatan sebelum 10:00 melalui /hadirkegiatan. "
-            "Upload evidence melalui /briefing sebagai FILE asli. Batas upload 10:00 WIB; sesudahnya ditandai terlambat."
-        )
-        try:
-            await context.bot.send_message(chat_id=chat_id, text=message, parse_mode="HTML")
-            await asyncio.sleep(0.05)
-        except Exception as exc:
-            logger.warning("Reminder briefing gagal dikirim ke %s: %s", technician.get("full_name"), exc)
-
-
-async def send_briefing_initial_reminder(context: ContextTypes.DEFAULT_TYPE) -> None:
-    await send_briefing_personal_reminders(context, pending_only=True, present_only=True)
-
-
-async def send_briefing_final_reminder(context: ContextTypes.DEFAULT_TYPE) -> None:
-    await send_briefing_personal_reminders(
-        context,
-        pending_only=True,
-        present_only=True,
-    )
-
-
-def load_briefing_group_message_refs() -> dict[str, Any]:
-    try:
-        if not BRIEFING_GROUP_MESSAGE_REFS_PATH.exists():
-            return {}
-        payload = json.loads(
-            BRIEFING_GROUP_MESSAGE_REFS_PATH.read_text(encoding="utf-8")
-        )
-        return payload if isinstance(payload, dict) else {}
-    except Exception:
-        logger.warning("Gagal membaca referensi pesan briefing grup", exc_info=True)
-        return {}
-
-
-def save_briefing_group_message_refs(refs: dict[str, Any]) -> None:
-    try:
-        BRIEFING_GROUP_MESSAGE_REFS_PATH.parent.mkdir(parents=True, exist_ok=True)
-        retained_keys = sorted(refs)[-14:]
-        retained = {key: refs[key] for key in retained_keys}
-        temporary = BRIEFING_GROUP_MESSAGE_REFS_PATH.with_suffix(".tmp")
-        temporary.write_text(
-            json.dumps(retained, ensure_ascii=False, indent=2),
-            encoding="utf-8",
-        )
-        temporary.replace(BRIEFING_GROUP_MESSAGE_REFS_PATH)
-    except Exception:
-        logger.warning("Gagal menyimpan referensi pesan briefing grup", exc_info=True)
-
-
-async def upsert_briefing_group_message(
-    bot_instance: Any,
-    *,
-    chat_id: str,
-    message_id: int | None,
-    text: str,
-) -> int:
-    if message_id:
-        try:
-            await bot_instance.edit_message_text(
-                chat_id=chat_id,
-                message_id=message_id,
-                text=text,
-                parse_mode="HTML",
-            )
-            return int(message_id)
-        except TelegramError as exc:
-            if "message is not modified" in str(exc).lower():
-                return int(message_id)
-            logger.warning(
-                "Pesan briefing %s tidak dapat diedit; kirim pengganti",
-                message_id,
-                exc_info=exc,
-            )
-    sent = await bot_instance.send_message(
-        chat_id=chat_id,
-        text=text,
-        parse_mode="HTML",
-    )
-    return int(sent.message_id)
-
-
-async def send_briefing_group_recap(context: ContextTypes.DEFAULT_TYPE) -> None:
-    if not GROUP_CHAT_ID:
-        return
-    target = datetime.now(LOCAL_TIMEZONE)
-    report = await asyncio.to_thread(build_briefing_group_report, target)
-    refs = load_briefing_group_message_refs()
-    date_key = target.strftime("%Y-%m-%d")
-    existing = refs.get(date_key) if isinstance(refs.get(date_key), dict) else {}
-    summary_id = await upsert_briefing_group_message(
-        context.bot,
-        chat_id=GROUP_CHAT_ID,
-        message_id=int(existing.get("summary_id") or 0) or None,
-        text=str(report["summary"]),
-    )
-    existing_detail_ids = [
-        int(value)
-        for value in (existing.get("detail_ids") or [])
-        if str(value).isdigit()
-    ]
-    detail_ids: list[int] = []
-    for index, detail in enumerate(report["details"]):
-        detail_ids.append(
-            await upsert_briefing_group_message(
-                context.bot,
-                chat_id=GROUP_CHAT_ID,
-                message_id=(
-                    existing_detail_ids[index]
-                    if index < len(existing_detail_ids)
-                    else None
-                ),
-                text=str(detail),
-            )
-        )
-    for stale_message_id in existing_detail_ids[len(detail_ids) :]:
-        try:
-            await context.bot.delete_message(
-                chat_id=GROUP_CHAT_ID,
-                message_id=stale_message_id,
-            )
-        except TelegramError:
-            logger.warning(
-                "Pesan detail briefing lama %s tidak dapat dihapus",
-                stale_message_id,
-                exc_info=True,
-            )
-    refs[date_key] = {
-        "chat_id": str(GROUP_CHAT_ID),
-        "summary_id": summary_id,
-        "detail_ids": detail_ids,
-        "updated_at": target.isoformat(),
-    }
-    save_briefing_group_message_refs(refs)
 
 
 async def send_final_report_to_group(
@@ -14316,10 +13659,6 @@ async def tactical_sync_all_command(update: Update, context: ContextTypes.DEFAUL
         f"Master: {master_count} — {master_message}\n"
         f"Absensi: {attendance_count} — {attendance_message}"
     )
-
-
-def is_kpro_env_ready() -> bool:
-    return bool(KPRO_USERNAME and KPRO_PASSWORD)
 
 
 async def send_kpro_endstate_capture(
@@ -19448,76 +18787,6 @@ async def update_new_order_admin_messages(bot: Any, notification_id: int) -> Non
             logger.warning("Gagal memperbarui pesan admin WO %s", notification_id, exc_info=True)
 
 
-async def send_or_update_incomplete_order_warning(
-    context: ContextTypes.DEFAULT_TYPE,
-    notification: dict[str, Any],
-    order: dict[str, Any],
-    missing_fields: list[str],
-) -> tuple[int, str]:
-    notification_id = int(notification["id"])
-    owner_chat_id = normalize_text(str(OWNER_CHAT_ID or ""))
-    if not owner_chat_id:
-        return 0, "OWNER_CHAT_ID belum diatur"
-    message = build_incomplete_order_message(notification, order, missing_fields)
-    keyboard = build_incomplete_order_keyboard(notification_id, int(notification["work_order_id"]))
-    deliveries = await asyncio.to_thread(postgres_store.fetch_work_order_notification_deliveries, notification_id)
-    existing = next(
-        (
-            item for item in deliveries
-            if item.get("destination_type") == "PERSONAL"
-            and str(item.get("chat_id")) == owner_chat_id
-            and item.get("delivery_status") == "SENT"
-            and item.get("telegram_message_id")
-        ),
-        None,
-    )
-    if existing:
-        try:
-            await context.bot.edit_message_text(
-                chat_id=owner_chat_id,
-                message_id=int(existing["telegram_message_id"]),
-                text=message,
-                parse_mode="HTML",
-                reply_markup=keyboard,
-                disable_web_page_preview=True,
-            )
-            return 1, ""
-        except TelegramError as exc:
-            if "message is not modified" in str(exc).casefold():
-                return 1, ""
-            logger.warning("Gagal mengedit peringatan data WO %s; kirim pengganti", notification_id)
-    try:
-        sent = await context.bot.send_message(
-            chat_id=owner_chat_id,
-            text=message,
-            parse_mode="HTML",
-            reply_markup=keyboard,
-            disable_web_page_preview=True,
-        )
-        await asyncio.to_thread(
-            postgres_store.record_work_order_notification_delivery,
-            notification_id,
-            destination_type="PERSONAL",
-            destination_label="Owner · menunggu data",
-            chat_id=owner_chat_id,
-            telegram_message_id=int(sent.message_id),
-            delivery_status="SENT",
-        )
-        return 1, ""
-    except TelegramError as exc:
-        error_text = f"Owner: {str(exc)[:180]}"
-        await asyncio.to_thread(
-            postgres_store.record_work_order_notification_delivery,
-            notification_id,
-            destination_type="PERSONAL",
-            destination_label="Owner · menunggu data",
-            chat_id=owner_chat_id,
-            delivery_status="ERROR",
-            error_detail=error_text,
-        )
-        return 0, error_text
-
-
 async def promote_owner_warning_to_complete_order(
     context: ContextTypes.DEFAULT_TYPE,
     notification: dict[str, Any],
@@ -20289,11 +19558,6 @@ WORK_ORDER_UPDATE_NOTE = (
     "melalui chat pribadi dengan bot atau tombol Update Progres pada masing-masing order. "
     "Pembaruan hanya dapat dilakukan oleh teknisi utama atau partner yang tercatat pada assignment aktif."
 )
-
-
-def build_work_order_report_keyboard(assignment_id: int) -> InlineKeyboardMarkup:
-    return InlineKeyboardMarkup([[InlineKeyboardButton(
-        "📝 Update Progres", callback_data=f"wo:menu:{int(assignment_id)}")]])
 
 
 async def send_work_order_progress_report(

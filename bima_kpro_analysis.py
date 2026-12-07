@@ -236,15 +236,6 @@ def _apply_order_classification(record: dict[str, Any]) -> None:
         record["order_category"] = ""
 
 
-def _split_technicians(name_text: str) -> list[str]:
-    clean = str(name_text or "").strip()
-    if not clean:
-        return ["TIDAK TERISI"]
-    parts = re.split(r"\s*(?:\||;|/|,|\+)\s*", clean)
-    result = [_norm_text(part) for part in parts if part.strip()]
-    return result or ["TIDAK TERISI"]
-
-
 def _re_period_key(dt: datetime | None) -> str | None:
     if not dt:
         return None
