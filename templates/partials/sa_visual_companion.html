@@ -5,5 +5,5 @@
 <script src="{{ url_for('static',filename='sa_roaming_pet.js',v='20261206-3') }}"></script>
 {% if gita_ai_enabled and not layout_bare %}
 <link rel="stylesheet" href="{{ url_for('static',filename='gita_ai_chat.css',v='20261207-1') }}">
-<script src="{{ url_for('static',filename='gita_ai_chat.js',v='20261207-1') }}" data-endpoint="{{ request.endpoint or '' }}" data-office="{{ '1' if gita_ai_office else '' }}" defer></script>
+<script src="{{ url_for('static',filename='gita_ai_chat.js',v='20261207-2') }}" data-endpoint="{{ request.endpoint or '' }}" data-office="{{ '1' if gita_ai_office else '' }}" defer></script>
 {% endif %}

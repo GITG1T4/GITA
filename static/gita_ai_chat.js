@@ -88,13 +88,23 @@
                 filters[field.name] = String(field.value).slice(0, 80);
             }
         }
+        const view = {};
+        for (const name of ["transaction", "product", "crm_order_type", "order_category"])
+        {
+            const checked = Array.from(document.querySelectorAll(`input[type='checkbox'][name='${name}']:checked`), (box) => String(box.value).slice(0, 60)).slice(0, 8);
+            if (checked.length)
+            {
+                view[name] = checked;
+            }
+        }
         const dateField = document.querySelector("input[name='date']");
         return {
             endpoint: endpointName,
             path: location.pathname,
             title: (document.querySelector("main h1, .page-shell h1")?.textContent || document.title).trim().slice(0, 120),
             date: dateField && /^\d{4}-\d{2}-\d{2}$/.test(dateField.value) ? dateField.value : "",
-            filters: filters
+            filters: filters,
+            view: Object.keys(view).length === 4 ? view : null
         };
     }
 
