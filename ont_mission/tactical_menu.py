@@ -97,7 +97,15 @@ def register_tactical_menu(app, owner_id, scheduled_script):
             await message.reply_text('Login Tactical ONT terverifikasi. Sesi sudah tersimpan di Aren. Tekan Update sekarang.')
             return
 
+        if result.status == 'locked':
+            logger.warning('ONT login stopped: Tactical account locked')
+            await close_login(attempt)
+            await message.reply_text(f'Akun Tactical ONT terkunci: {result.message}\nAktifkan ulang lewat portal sebelum /ontlogin lagi.')
+            return
+
         if result.status == 'captcha_required' and result.captcha_path:
+            if attempt.get('stage') == 'captcha' and result.message:
+                await message.reply_text(f'Tactical menolak login: {result.message}')
             with result.captcha_path.open('rb') as photo:
                 prompt = await message.reply_photo(photo, caption='Balas foto ini dengan kode CAPTCHA Tactical ONT. /ontbatal untuk berhenti.',
                                                    reply_markup=ForceReply(selective=True))

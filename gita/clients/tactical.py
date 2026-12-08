@@ -130,11 +130,14 @@ class TacticalLoginSession:
 
         if await self.has_sso_timeout():
             return TacticalAuthResult("sso_timeout", "SSO Tactical timeout.", current_url=self.page.url)
+        alert = await self.login_alert_text()
+        if "TERKUNCI" in alert.upper():
+            return TacticalAuthResult("locked", alert, current_url=self.page.url)
 
         captcha_path = await self.capture_captcha()
         return TacticalAuthResult(
             "captcha_required",
-            "Login belum berhasil. Kirim captcha baru yang terlihat.",
+            alert or "Login belum berhasil. Kirim captcha baru yang terlihat.",
             captcha_path=captcha_path,
             current_url=self.page.url,
         )
@@ -208,6 +211,15 @@ class TacticalLoginSession:
             return True
         text = await self._body_text()
         return "username/nik" in text and "password" in text
+
+    async def login_alert_text(self) -> str:
+        try:
+            return await self.page.evaluate(
+                "() => [...document.querySelectorAll('.alert, .swal2-popup, .invalid-feedback')]"
+                ".map(element => element.innerText.trim()).filter(Boolean).join(' / ').slice(0, 200)"
+            )
+        except Exception:
+            return ""
 
     async def has_sso_timeout(self) -> bool:
         try:
