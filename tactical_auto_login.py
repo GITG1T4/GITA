@@ -10,6 +10,8 @@ from tactical_otp_inbox import begin, consume, cancel, write
 
 logger = logging.getLogger(__name__)
 CAPTCHA_READ_ATTEMPTS = 3
+MAX_LOGINS_PER_DAY = 6
+MIN_SECONDS_BETWEEN_LOGINS = 90 * 60
 
 
 def read_captcha(path):
@@ -85,27 +87,48 @@ def is_ollama_captcha_enabled():
     return os.getenv('TACTICAL_OCR_ENGINE', 'tesseract') == 'ollama'
 
 
-async def recover(session, day):
-    guard = Path(session.storage_state_path).with_name('tactical_auto_attempt.json')
+def read_attempts(guard, day):
     import json
     try:
-        if json.loads(guard.read_text())['day'] == str(day):
-            return False, 'Percobaan otomatis hari ini sudah digunakan; perlu pemeriksaan owner.'
-    except (OSError, ValueError, KeyError):
-        pass
+        attempts = json.loads(guard.read_text())
+    except (OSError, ValueError):
+        return {'day': str(day), 'phase': 'success', 'logins': 0, 'last': 0}
+    if attempts.get('day') != str(day):
+        return {'day': str(day), 'phase': 'success', 'logins': 0, 'last': 0}
+    return {'day': str(day), 'phase': attempts.get('phase'), 'logins': attempts.get('logins', 1), 'last': attempts.get('last', 0)}
+
+
+def blocked_reason(attempts):
+    if attempts['phase'] != 'success':
+        return 'Login otomatis Tactical hari ini sudah gagal; perlu pemeriksaan owner.'
+    if attempts['logins'] >= MAX_LOGINS_PER_DAY:
+        return f'Batas {MAX_LOGINS_PER_DAY} login otomatis Tactical hari ini sudah tercapai.'
+    if time.time() - attempts['last'] < MIN_SECONDS_BETWEEN_LOGINS:
+        return 'Login otomatis Tactical terakhir belum 90 menit; menunggu jeda.'
+    return None
+
+
+async def recover(session, day):
+    guard = Path(session.storage_state_path).with_name('tactical_auto_attempt.json')
+    attempts = read_attempts(guard, day)
+    reason = blocked_reason(attempts)
+    if reason:
+        return False, reason
     request = None
     try:
-        write(guard, {'day': str(day), 'phase': 'preparing'})
+        write(guard, {**attempts, 'phase': 'preparing'})
         result = await session.start()
         if result.status == 'success':
+            write(guard, attempts)
             return True, result.message
         if result.status != 'captcha_required' or not result.captcha_path:
             return False, 'Form login Tactical belum siap.'
         captcha = await read_captcha_with_refresh(session, result.captcha_path)
         request = begin(session.username)
-        write(guard, {'day': str(day), 'phase': 'login_submitted'})
+        write(guard, {**attempts, 'phase': 'login_submitted'})
         result = await session.submit_captcha(captcha)
         if result.status == 'success':
+            write(guard, {**attempts, 'logins': attempts['logins'] + 1, 'last': time.time()})
             return True, result.message
         if result.status != 'otp_required':
             return False, 'Login Tactical tidak diterima; percobaan dihentikan.'
@@ -114,6 +137,8 @@ async def recover(session, day):
             otp = consume(request)
             if otp:
                 result = await session.submit_otp(otp)
+                if result.status == 'success':
+                    write(guard, {**attempts, 'logins': attempts['logins'] + 1, 'last': time.time()})
                 return result.status == 'success', result.message
             await asyncio.sleep(2)
         return False, 'OTP Tactical tidak diterima dalam 120 detik; tidak mengirim ulang login.'

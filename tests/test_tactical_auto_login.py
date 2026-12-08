@@ -73,6 +73,31 @@ class TacticalRecoveryTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(session.refresh_captcha.await_count, 2)
             session.submit_captcha.assert_not_awaited()
 
+    async def test_successful_login_allows_relogin_only_after_gap_and_daily_cap(self):
+        with tempfile.TemporaryDirectory() as directory:
+            def new_session():
+                return SimpleNamespace(storage_state_path=Path(directory) / 'state.json', username='12345678',
+                    start=AsyncMock(return_value=SimpleNamespace(status='captcha_required', captcha_path=Path('c.png'))),
+                    submit_captcha=AsyncMock(return_value=SimpleNamespace(status='success', message='ok')),
+                    close=AsyncMock())
+            clock = [1_800_000_000.0]
+            with patch('tactical_auto_login.read_captcha', return_value='ABC'), \
+                    patch('tactical_auto_login.time.time', side_effect=lambda: clock[0]), \
+                    patch('tactical_otp_inbox.directory', return_value=Path(directory)):
+                self.assertTrue((await recover(new_session(), '2026-10-03'))[0])
+                clock[0] += 60 * 60
+                blocked = new_session()
+                self.assertFalse((await recover(blocked, '2026-10-03'))[0])
+                blocked.start.assert_not_awaited()
+                for _ in range(5):
+                    clock[0] += 91 * 60
+                    self.assertTrue((await recover(new_session(), '2026-10-03'))[0])
+                clock[0] += 91 * 60
+                capped = new_session()
+                self.assertFalse((await recover(capped, '2026-10-03'))[0])
+                capped.start.assert_not_awaited()
+                self.assertTrue((await recover(new_session(), '2026-10-04'))[0])
+
     def test_relay_rejects_old_wrong_account_and_other_app(self):
         with tempfile.TemporaryDirectory() as directory, patch('tactical_otp_inbox.directory', return_value=Path(directory)):
             request = begin('12345678')
