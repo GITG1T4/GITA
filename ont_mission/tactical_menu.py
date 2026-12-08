@@ -1,4 +1,5 @@
 import asyncio
+from datetime import time as clock_time
 import json
 import logging
 import os
@@ -6,13 +7,15 @@ from tempfile import TemporaryDirectory
 import time
 
 from dotenv import dotenv_values
+from zoneinfo import ZoneInfo
 from pathlib import Path
 import re
 
 from telegram import ForceReply, InlineKeyboardButton, InlineKeyboardMarkup
 from telegram.error import NetworkError
 from telegram.ext import ApplicationHandlerStop, CallbackQueryHandler, CommandHandler, MessageHandler, filters
-from gita.clients.tactical import TacticalLoginSession
+from gita.clients.tactical import TacticalAuthResult, TacticalLoginSession
+from tactical_auto_login import is_ollama_captcha_enabled, read_captcha_with_refresh
 
 AUTH = 'NEEDS_INTERACTIVE_AUTH'
 logger = logging.getLogger(__name__)
@@ -23,6 +26,47 @@ CLOSE_TIMEOUT_SECONDS = 20
 SSO_TIMEOUT_REPLY = 'Tactical sedang gangguan (SSO Error Timeout). Coba /ontlogin lagi beberapa menit lagi.'
 TACTICAL_BASE = 'https://tacticalpro.co.id'
 REPLY_ATTEMPTS = 3
+KEEPALIVE_TIMEOUT_SECONDS = 120
+SESSION_LOCKED_EXIT = 75
+AUTO_LOGIN_TIMES = (clock_time(11, 45, tzinfo=ZoneInfo('Asia/Jakarta')), clock_time(19, 45, tzinfo=ZoneInfo('Asia/Jakarta')))
+AUTO_LOGIN_NOTICE = 'Sesi Tactical ONT habis. Login otomatis dimulai sebelum update terjadwal; CAPTCHA dibaca otomatis.'
+
+
+class OwnerChat:
+    def __init__(self, bot, chat_id):
+        self.bot = bot
+        self.chat_id = chat_id
+
+    async def reply_text(self, text, **options):
+        return await self.bot.send_message(self.chat_id, text, **options)
+
+    async def reply_photo(self, photo, **options):
+        return await self.bot.send_photo(self.chat_id, photo, **options)
+
+
+async def session_state(keepalive_script):
+    process = await asyncio.create_subprocess_exec('/bin/sh', str(keepalive_script), stdout=asyncio.subprocess.DEVNULL,
+                                                   stderr=asyncio.subprocess.DEVNULL)
+    try:
+        code = await asyncio.wait_for(process.wait(), timeout=KEEPALIVE_TIMEOUT_SECONDS)
+    except TimeoutError:
+        process.kill()
+        return 'unknown'
+    if code == 0:
+        return 'alive'
+    return 'busy' if code == SESSION_LOCKED_EXIT else 'expired'
+
+
+async def solve_captcha_automatically(attempt, result):
+    client = attempt['client']
+    try:
+        code = await read_captcha_with_refresh(client, result.captcha_path)
+    except RuntimeError:
+        logger.warning('ONT auto login captcha unreadable; asking owner')
+        return TacticalAuthResult(status='captcha_required', captcha_path=await client.refresh_captcha())
+    attempt['stage'] = 'captcha'
+    attempt['remaining'] -= 1
+    return await asyncio.wait_for(client.submit_captcha(code), timeout=SUBMIT_TIMEOUT_SECONDS)
 
 
 async def reply_after_saved_login(message, text):
@@ -148,7 +192,7 @@ def register_tactical_menu(app, owner_id, scheduled_script):
             hint = 'Login Tactical ONT gagal. Mulai /ontlogin lagi.'
         await message.reply_text(hint)
 
-    async def start_login(message):
+    async def start_login(message, automatic=False):
         nonlocal active, last_start
         if active is not None:
             await message.reply_text('Login ONT sedang berjalan. Balas pesan CAPTCHA/OTP atau gunakan /ontbatal.')
@@ -173,12 +217,23 @@ def register_tactical_menu(app, owner_id, scheduled_script):
         last_start = time.monotonic()
         asyncio.create_task(expire_login(attempt))
         try:
-            await message.reply_text('Menyiapkan CAPTCHA untuk akun Tactical khusus ONT.')
-            await advance(message, attempt, await asyncio.wait_for(client.start(), timeout=START_TIMEOUT_SECONDS))
+            await message.reply_text(AUTO_LOGIN_NOTICE if automatic else 'Menyiapkan CAPTCHA untuk akun Tactical khusus ONT.')
+            result = await asyncio.wait_for(client.start(), timeout=START_TIMEOUT_SECONDS)
+            if automatic and result.status == 'captcha_required' and result.captcha_path:
+                result = await solve_captcha_automatically(attempt, result)
+            await advance(message, attempt, result)
         except Exception as error:
             await fail_login(message, attempt, error)
         finally:
             attempt['busy'] = False
+
+    async def scheduled_login(context):
+        if active is not None:
+            return
+        state = await session_state(script.parent / 'run_keepalive.sh')
+        logger.info('ONT scheduled session check state=%s', state)
+        if state == 'expired':
+            await start_login(OwnerChat(context.bot, owner_id), automatic=is_ollama_captcha_enabled())
 
     async def receive_code(update, context):
         message = update.effective_message
@@ -277,3 +332,6 @@ def register_tactical_menu(app, owner_id, scheduled_script):
     app.add_handler(CommandHandler('ontbatal', cancel_login, filters=owner_filter), group=-12)
     app.add_handler(MessageHandler(owner_filter & filters.REPLY & filters.TEXT & ~filters.COMMAND, receive_code), group=-13)
     app.add_handler(CallbackQueryHandler(callback, pattern=re.compile(r'^ont-tactical:(login|update)$')), group=-12)
+    if app.job_queue is not None:
+        for moment in AUTO_LOGIN_TIMES:
+            app.job_queue.run_daily(scheduled_login, time=moment, name=f'ont_tactical_login_{moment:%H%M}')
