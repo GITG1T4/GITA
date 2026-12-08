@@ -10,6 +10,7 @@ from pathlib import Path
 import re
 
 from telegram import ForceReply, InlineKeyboardButton, InlineKeyboardMarkup
+from telegram.error import NetworkError
 from telegram.ext import ApplicationHandlerStop, CallbackQueryHandler, CommandHandler, MessageHandler, filters
 from gita.clients.tactical import TacticalLoginSession
 
@@ -21,6 +22,19 @@ SUBMIT_TIMEOUT_SECONDS = 150
 CLOSE_TIMEOUT_SECONDS = 20
 SSO_TIMEOUT_REPLY = 'Tactical sedang gangguan (SSO Error Timeout). Coba /ontlogin lagi beberapa menit lagi.'
 TACTICAL_BASE = 'https://tacticalpro.co.id'
+REPLY_ATTEMPTS = 3
+
+
+async def reply_after_saved_login(message, text):
+    for attempt_number in range(1, REPLY_ATTEMPTS + 1):
+        try:
+            await message.reply_text(text)
+            return True
+        except NetworkError as error:
+            logger.warning('ONT login reply failed attempt=%s type=%s', attempt_number, type(error).__name__)
+            if attempt_number < REPLY_ATTEMPTS:
+                await asyncio.sleep(2 * attempt_number)
+    return False
 
 
 def promote_session(root, candidate):
@@ -94,7 +108,7 @@ def register_tactical_menu(app, owner_id, scheduled_script):
             await client.save_state()
             await asyncio.to_thread(promote_session, root, client.storage_state_path)
             await close_login(attempt)
-            await message.reply_text('Login Tactical ONT terverifikasi. Sesi sudah tersimpan di Aren. Tekan Update sekarang.')
+            await reply_after_saved_login(message, 'Login Tactical ONT terverifikasi. Sesi sudah tersimpan di Aren. Tekan Update sekarang.')
             return
 
         if result.status == 'locked':
