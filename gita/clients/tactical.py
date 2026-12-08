@@ -100,6 +100,12 @@ class TacticalLoginSession:
             current_url=self.page.url,
         )
 
+    async def refresh_captcha(self) -> Path:
+        await self._goto_login_resilient()
+        await self._wait_soft()
+        await self._fill_login_form()
+        return await self.capture_captcha()
+
     async def submit_captcha(self, captcha_text: str) -> TacticalAuthResult:
         if self.page is None:
             return TacticalAuthResult("error", "Session Tactical belum dimulai.")

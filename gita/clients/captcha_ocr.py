@@ -1,3 +1,4 @@
+import logging
 import base64
 import io
 import json
@@ -6,6 +7,8 @@ import re
 import urllib.request
 from dataclasses import dataclass
 from pathlib import Path
+
+logger = logging.getLogger(__name__)
 
 
 @dataclass(frozen=True)
@@ -51,6 +54,7 @@ def read_captcha_with_ollama(path, profile, models):
     image_base64 = encode_image(path, profile.scale)
     readings = [ask_ollama_captcha(ollama_base_url(), model, image_base64, profile) for model in models]
     if not readings or len(set(readings)) != 1:
+        logger.warning('Bacaan CAPTCHA per model: %s', dict(zip(models, readings)))
         raise RuntimeError('Hasil OCR CAPTCHA berbeda; login tidak dikirim.')
     return readings[0]
 

@@ -1,4 +1,5 @@
 import asyncio
+import logging
 import re
 import time
 import os
@@ -6,6 +7,9 @@ import sys
 from pathlib import Path
 from gita.clients.captcha_ocr import TACTICAL_CAPTCHA, captcha_models, read_captcha_with_ollama
 from tactical_otp_inbox import begin, consume, cancel, write
+
+logger = logging.getLogger(__name__)
+CAPTCHA_READ_ATTEMPTS = 3
 
 
 def read_captcha(path):
@@ -66,6 +70,17 @@ def _rapid_captcha_worker(path):
     return readings[0]
 
 
+async def read_captcha_with_refresh(session, captcha_path):
+    for attempt in range(1, CAPTCHA_READ_ATTEMPTS + 1):
+        try:
+            return await asyncio.to_thread(read_captcha, captcha_path)
+        except RuntimeError as error:
+            logger.warning('Captcha Tactical gagal dibaca (%s/%s): %s', attempt, CAPTCHA_READ_ATTEMPTS, error)
+            if attempt == CAPTCHA_READ_ATTEMPTS:
+                raise
+            captcha_path = await session.refresh_captcha()
+
+
 def is_ollama_captcha_enabled():
     return os.getenv('TACTICAL_OCR_ENGINE', 'tesseract') == 'ollama'
 
@@ -86,7 +101,7 @@ async def recover(session, day):
             return True, result.message
         if result.status != 'captcha_required' or not result.captcha_path:
             return False, 'Form login Tactical belum siap.'
-        captcha = await asyncio.to_thread(read_captcha, result.captcha_path)
+        captcha = await read_captcha_with_refresh(session, result.captcha_path)
         request = begin(session.username)
         write(guard, {'day': str(day), 'phase': 'login_submitted'})
         result = await session.submit_captcha(captcha)

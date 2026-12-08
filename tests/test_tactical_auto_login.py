@@ -48,6 +48,31 @@ class TacticalRecoveryTests(unittest.IsolatedAsyncioTestCase):
             session.submit_captcha.assert_awaited_once()
             session.close.assert_awaited_once()
 
+    async def test_unreadable_captcha_is_refreshed_before_login_is_sent(self):
+        with tempfile.TemporaryDirectory() as directory:
+            session = SimpleNamespace(storage_state_path=Path(directory) / 'state.json', username='12345678',
+                start=AsyncMock(return_value=SimpleNamespace(status='captcha_required', captcha_path=Path('first.png'))),
+                refresh_captcha=AsyncMock(side_effect=[Path('second.png'), Path('third.png')]),
+                submit_captcha=AsyncMock(return_value=SimpleNamespace(status='success', message='ok')),
+                close=AsyncMock())
+            readings = [RuntimeError('berbeda'), RuntimeError('berbeda'), 'OXX']
+            with patch('tactical_auto_login.read_captcha', side_effect=readings), patch('tactical_otp_inbox.directory', return_value=Path(directory)):
+                self.assertTrue((await recover(session, '2026-10-03'))[0])
+            self.assertEqual(session.refresh_captcha.await_count, 2)
+            session.submit_captcha.assert_awaited_once_with('OXX')
+
+    async def test_captcha_gives_up_after_three_unreadable_images(self):
+        with tempfile.TemporaryDirectory() as directory:
+            session = SimpleNamespace(storage_state_path=Path(directory) / 'state.json', username='12345678',
+                start=AsyncMock(return_value=SimpleNamespace(status='captcha_required', captcha_path=Path('first.png'))),
+                refresh_captcha=AsyncMock(return_value=Path('next.png')),
+                submit_captcha=AsyncMock(), close=AsyncMock())
+            with patch('tactical_auto_login.read_captcha', side_effect=RuntimeError('berbeda')), patch('tactical_otp_inbox.directory', return_value=Path(directory)):
+                with self.assertRaises(RuntimeError):
+                    await recover(session, '2026-10-03')
+            self.assertEqual(session.refresh_captcha.await_count, 2)
+            session.submit_captcha.assert_not_awaited()
+
     def test_relay_rejects_old_wrong_account_and_other_app(self):
         with tempfile.TemporaryDirectory() as directory, patch('tactical_otp_inbox.directory', return_value=Path(directory)):
             request = begin('12345678')
