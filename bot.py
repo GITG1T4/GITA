@@ -13643,22 +13643,33 @@ async def tactical_sync_all_command(update: Update, context: ContextTypes.DEFAUL
     if BROWSER_AUTOMATION_LOCK.locked():
         await update.message.reply_text("⏳ Browser sedang dipakai proses lain. Coba lagi setelah proses selesai.")
         return
-    await update.message.reply_text("⏳ Sync penuh Tactical: master kemudian absensi...")
+    await log_bot_usage(update, "/tacticalsyncall", bot=context.bot)
+    await update.message.reply_text("⏳ Sync penuh Tactical: cek sesi, master, absensi hari ini, lalu rekap bulan berjalan...")
+    today = datetime.now(LOCAL_TIMEZONE).date()
     try:
         async with BROWSER_AUTOMATION_LOCK:
+            session_ready, session_detail = await ensure_tactical_session(context)
+            if not session_ready:
+                await update.message.reply_text(f"❌ Sesi Tactical belum siap: {session_detail}\nGunakan /tacticallogin.")
+                await log_bot_usage(update, "/tacticalsyncall", status="FAILED", detail=session_detail, bot=context.bot)
+                return
             master_count, master_message = await sync_tactical_master_rows()
-            attendance_count, attendance_message = await sync_tactical_attendance_rows(
-                datetime.now(LOCAL_TIMEZONE).date()
+            attendance_count, attendance_message = await sync_tactical_attendance_rows(today)
+            monthly_count, monthly_message = await sync_tactical_monthly_presence(
+                today.replace(day=1), imported_by="TELEGRAM_OWNER"
             )
     except Exception as exc:
         logger.exception("Gagal sync penuh Tactical", exc_info=exc)
-        await update.message.reply_text(f"❌ Sync penuh Tactical gagal.\n{str(exc)[:700]}")
+        await update.message.reply_text("❌ Sync penuh Tactical gagal. Detail tersimpan di log server.")
+        await log_bot_usage(update, "/tacticalsyncall", status="FAILED", detail=type(exc).__name__, bot=context.bot)
         return
     await update.message.reply_text(
         "✅ Sync penuh Tactical selesai.\n"
         f"Master: {master_count} — {master_message}\n"
-        f"Absensi: {attendance_count} — {attendance_message}"
+        f"Absensi hari ini: {attendance_count} — {attendance_message}\n"
+        f"Rekap bulan {today:%Y-%m}: {monthly_count} — {monthly_message}"
     )
+    await log_bot_usage(update, "/tacticalsyncall", status="SUCCESS", bot=context.bot)
 
 
 async def send_kpro_endstate_capture(
@@ -18223,6 +18234,36 @@ async def send_tactical_auto_summary_all(context: ContextTypes.DEFAULT_TYPE) -> 
         )
 
 
+async def ensure_tactical_session(context: ContextTypes.DEFAULT_TYPE) -> tuple[bool, str]:
+    if not parse_env_bool('TACTICAL_AUTO_LOGIN_ENABLED', False):
+        return True, 'Login otomatis Tactical nonaktif.'
+    if not TACTICAL_USERNAME or not TACTICAL_PASSWORD or not parse_env_bool('OTP_RELAY_ENABLED', False):
+        logger.warning('Prasyarat akun/relay Tactical belum lengkap; login otomatis tidak dijalankan.')
+        return False, 'Prasyarat akun/relay Tactical belum lengkap.'
+    ready = await check_tactical_session_state()
+    if ready['status'] == 'success':
+        return True, 'Sesi Tactical aktif.'
+    if ready['status'] != 'needs_login':
+        logger.warning('Status sesi Tactical belum pasti; tidak mencoba login.')
+        return False, 'Status sesi Tactical belum pasti.'
+    login = TacticalLoginSession(
+        login_url=TACTICAL_LOGIN_URL, otp_url=TACTICAL_OTP_URL,
+        username=TACTICAL_USERNAME, password=TACTICAL_PASSWORD,
+        storage_state_path=TACTICAL_STORAGE_STATE_PATH,
+        screenshot_dir=TACTICAL_SCREENSHOT_DIR,
+        browser_name=TACTICAL_BROWSER, headless=True,
+        timeout_ms=TACTICAL_PAGE_TIMEOUT_SECONDS * 1000,
+    )
+    ok, detail = await recover_tactical_login(login, datetime.now(LOCAL_TIMEZONE).date())
+    if not ok:
+        if OWNER_CHAT_ID and not context.bot_data.get('tactical_failure_notified'):
+            await context.bot.send_message(chat_id=OWNER_CHAT_ID, text=f'⚠️ Tactical: {detail}')
+            context.bot_data['tactical_failure_notified'] = True
+        return False, detail
+    context.bot_data.pop('tactical_failure_notified', None)
+    return True, detail
+
+
 async def tactical_attendance_sync_job(context: ContextTypes.DEFAULT_TYPE) -> None:
     now = datetime.now(LOCAL_TIMEZONE)
     if not (dt_time(4, 0) <= now.time().replace(tzinfo=None) <= dt_time(14, 0)):
@@ -18235,30 +18276,9 @@ async def tactical_attendance_sync_job(context: ContextTypes.DEFAULT_TYPE) -> No
         return
     try:
         async with BROWSER_AUTOMATION_LOCK:
-            if parse_env_bool('TACTICAL_AUTO_LOGIN_ENABLED', False):
-                if not TACTICAL_USERNAME or not TACTICAL_PASSWORD or not parse_env_bool('OTP_RELAY_ENABLED', False):
-                    logger.warning('Prasyarat akun/relay Tactical belum lengkap; login otomatis tidak dijalankan.')
-                    return
-                ready = await check_tactical_session_state()
-                if ready['status'] not in ('success', 'needs_login'):
-                    logger.warning('Status sesi Tactical belum pasti; tidak mencoba login.')
-                    return
-                if ready['status'] == 'needs_login':
-                    login = TacticalLoginSession(
-                        login_url=TACTICAL_LOGIN_URL, otp_url=TACTICAL_OTP_URL,
-                        username=TACTICAL_USERNAME, password=TACTICAL_PASSWORD,
-                        storage_state_path=TACTICAL_STORAGE_STATE_PATH,
-                        screenshot_dir=TACTICAL_SCREENSHOT_DIR,
-                        browser_name=TACTICAL_BROWSER, headless=True,
-                        timeout_ms=TACTICAL_PAGE_TIMEOUT_SECONDS * 1000,
-                    )
-                    ok, detail = await recover_tactical_login(login, datetime.now(LOCAL_TIMEZONE).date())
-                    if not ok:
-                        if OWNER_CHAT_ID and not context.bot_data.get('tactical_failure_notified'):
-                            await context.bot.send_message(chat_id=OWNER_CHAT_ID, text=f'⚠️ Tactical: {detail}')
-                            context.bot_data['tactical_failure_notified'] = True
-                        return
-                    context.bot_data.pop('tactical_failure_notified', None)
+            session_ready, _ = await ensure_tactical_session(context)
+            if not session_ready:
+                return
             imported, message = await sync_tactical_attendance_rows(
                 datetime.now(LOCAL_TIMEZONE).date()
             )
@@ -18279,11 +18299,12 @@ async def tactical_attendance_deferred_job(context: ContextTypes.DEFAULT_TYPE) -
 
 
 async def tactical_master_sync_job(context: ContextTypes.DEFAULT_TYPE) -> None:
-    if BROWSER_AUTOMATION_LOCK.locked():
-        logger.info("Tactical master sync dilewati karena browser sedang dipakai")
-        return
     try:
         async with BROWSER_AUTOMATION_LOCK:
+            session_ready, detail = await ensure_tactical_session(context)
+            if not session_ready:
+                logger.warning("Tactical master sync dilewati: %s", detail)
+                return
             imported, message = await sync_tactical_master_rows()
         if imported:
             logger.info("Tactical master sync: %s", message)
@@ -19948,8 +19969,8 @@ def register_reminder_jobs(app: Application) -> None:
     if TACTICAL_MASTER_SYNC_ENABLED:
         app.job_queue.run_daily(
             tactical_master_sync_job,
-            time=dt_time(hour=4, minute=0, second=0, tzinfo=LOCAL_TIMEZONE),
-            name="tactical_master_sync_0400",
+            time=dt_time(hour=4, minute=5, second=0, tzinfo=LOCAL_TIMEZONE),
+            name="tactical_master_sync_0405",
         )
 
     if TACTICAL_ATTENDANCE_SYNC_ENABLED and TACTICAL_TECHNICIAN_URL:
