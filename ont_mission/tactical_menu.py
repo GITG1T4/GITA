@@ -1,5 +1,5 @@
 import asyncio
-from datetime import time as clock_time
+from datetime import datetime, time as clock_time
 import json
 import logging
 import os
@@ -16,6 +16,7 @@ from telegram.error import NetworkError
 from telegram.ext import ApplicationHandlerStop, CallbackQueryHandler, CommandHandler, MessageHandler, filters
 from gita.clients.tactical import TacticalAuthResult, TacticalLoginSession
 from tactical_auto_login import is_ollama_captcha_enabled, read_captcha_with_refresh
+from ont_mission.daily_brief import format_brief, read_brief_values
 
 AUTH = 'NEEDS_INTERACTIVE_AUTH'
 logger = logging.getLogger(__name__)
@@ -29,7 +30,10 @@ REPLY_ATTEMPTS = 3
 KEEPALIVE_TIMEOUT_SECONDS = 120
 SESSION_LOCKED_EXIT = 75
 AUTO_LOGIN_TIMES = (clock_time(11, 45, tzinfo=ZoneInfo('Asia/Jakarta')), clock_time(19, 45, tzinfo=ZoneInfo('Asia/Jakarta')))
-AUTO_LOGIN_NOTICE = 'Sesi Tactical ONT habis. Login otomatis dimulai sebelum update terjadwal; CAPTCHA dibaca otomatis.'
+JAKARTA = ZoneInfo('Asia/Jakarta')
+DAILY_BRIEF_TIME = clock_time(7, 0, tzinfo=JAKARTA)
+DAILY_BRIEF_FAILED = 'Ringkasan harian ONT gagal dibaca dari Google Sheet. Coba /ontbrief lagi nanti.'
+AUTO_LOGIN_NOTICE ='Sesi Tactical ONT habis. Login otomatis dimulai sebelum update terjadwal; CAPTCHA dibaca otomatis.'
 
 
 class OwnerChat:
@@ -235,6 +239,23 @@ def register_tactical_menu(app, owner_id, scheduled_script):
         if state == 'expired':
             await start_login(OwnerChat(context.bot, owner_id), automatic=is_ollama_captcha_enabled())
 
+    async def send_daily_brief(chat):
+        try:
+            values = await asyncio.to_thread(read_brief_values, root / 'sheet_sync.json')
+        except Exception as error:
+            logger.warning('ONT daily brief read failed: %s', type(error).__name__)
+            await chat.reply_text(DAILY_BRIEF_FAILED)
+            return
+        generated = f'{datetime.now(JAKARTA):%d %b %Y %H:%M} WIB'
+        await chat.reply_text(format_brief(values, generated), parse_mode='HTML', disable_web_page_preview=True)
+
+    async def scheduled_brief(context):
+        await send_daily_brief(OwnerChat(context.bot, owner_id))
+
+    async def brief_command(update, context):
+        await send_daily_brief(update.effective_message)
+        raise ApplicationHandlerStop
+
     async def receive_code(update, context):
         message = update.effective_message
         attempt = active
@@ -330,8 +351,10 @@ def register_tactical_menu(app, owner_id, scheduled_script):
 
     app.add_handler(CommandHandler(['onttactical', 'ontlogin', 'ontupdate'], command, filters=owner_filter), group=-12)
     app.add_handler(CommandHandler('ontbatal', cancel_login, filters=owner_filter), group=-12)
+    app.add_handler(CommandHandler('ontbrief', brief_command, filters=owner_filter), group=-12)
     app.add_handler(MessageHandler(owner_filter & filters.REPLY & filters.TEXT & ~filters.COMMAND, receive_code), group=-13)
     app.add_handler(CallbackQueryHandler(callback, pattern=re.compile(r'^ont-tactical:(login|update)$')), group=-12)
     if app.job_queue is not None:
         for moment in AUTO_LOGIN_TIMES:
             app.job_queue.run_daily(scheduled_login, time=moment, name=f'ont_tactical_login_{moment:%H%M}')
+        app.job_queue.run_daily(scheduled_brief, time=DAILY_BRIEF_TIME, name='ont_daily_brief')
