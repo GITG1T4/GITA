@@ -16,6 +16,10 @@ from gita.clients.tactical import TacticalLoginSession
 AUTH = 'NEEDS_INTERACTIVE_AUTH'
 logger = logging.getLogger(__name__)
 LOGIN_TTL = 300
+START_TIMEOUT_SECONDS = 120
+SUBMIT_TIMEOUT_SECONDS = 150
+CLOSE_TIMEOUT_SECONDS = 20
+SSO_TIMEOUT_REPLY = 'Tactical sedang gangguan (SSO Error Timeout). Coba /ontlogin lagi beberapa menit lagi.'
 TACTICAL_BASE = 'https://tacticalpro.co.id'
 
 
@@ -69,7 +73,9 @@ def register_tactical_menu(app, owner_id, scheduled_script):
             return
         active = None
         try:
-            await asyncio.wait_for(attempt['client'].close(), timeout=15)
+            await asyncio.wait_for(attempt['client'].close(), timeout=CLOSE_TIMEOUT_SECONDS)
+        except Exception as error:
+            logger.warning('ONT login browser close failed type=%s', type(error).__name__)
         finally:
             attempt['directory'].cleanup()
 
@@ -100,6 +106,11 @@ def register_tactical_menu(app, owner_id, scheduled_script):
             prompt = await message.reply_text('Balas pesan ini dengan OTP Tactical ONT terbaru. /ontbatal untuk berhenti.',
                                               reply_markup=ForceReply(selective=True))
             attempt['stage'] = 'otp'
+        elif result.status == 'sso_timeout':
+            logger.info('ONT login stopped by Tactical SSO timeout stage=%s', attempt.get('stage', 'start'))
+            await close_login(attempt)
+            await message.reply_text(SSO_TIMEOUT_REPLY)
+            return
         else:
             raise ValueError('Unexpected ONT authentication result')
         attempt['prompt'] = prompt.message_id
@@ -107,7 +118,12 @@ def register_tactical_menu(app, owner_id, scheduled_script):
     async def fail_login(message, attempt, error):
         logger.info('ONT login failed stage=%s type=%s', attempt.get('stage', 'start'), type(error).__name__)
         await close_login(attempt)
-        hint = 'Update masih berjalan. Tunggu selesai, lalu mulai /ontlogin lagi.' if isinstance(error, BlockingIOError) else 'Login Tactical ONT gagal. Mulai /ontlogin lagi.'
+        if isinstance(error, BlockingIOError):
+            hint = 'Update masih berjalan. Tunggu selesai, lalu mulai /ontlogin lagi.'
+        elif isinstance(error, TimeoutError):
+            hint = 'Tactical tidak merespons tepat waktu. Mulai /ontlogin lagi beberapa menit lagi.'
+        else:
+            hint = 'Login Tactical ONT gagal. Mulai /ontlogin lagi.'
         await message.reply_text(hint)
 
     async def start_login(message):
@@ -128,7 +144,7 @@ def register_tactical_menu(app, owner_id, scheduled_script):
         work = Path(directory.name)
         client = TacticalLoginSession(login_url=TACTICAL_BASE + '/auth/login', otp_url=TACTICAL_BASE + '/auth/otp',
                                       username=username, password=password, storage_state_path=work / 'state.json',
-                                      screenshot_dir=work, timeout_ms=30000)
+                                      screenshot_dir=work, timeout_ms=90000)
         attempt = {'client': client, 'directory': directory, 'busy': True,
                    'expires': time.monotonic() + LOGIN_TTL, 'remaining': 4}
         active = attempt
@@ -136,7 +152,7 @@ def register_tactical_menu(app, owner_id, scheduled_script):
         asyncio.create_task(expire_login(attempt))
         try:
             await message.reply_text('Menyiapkan CAPTCHA untuk akun Tactical khusus ONT.')
-            await advance(message, attempt, await asyncio.wait_for(client.start(), timeout=60))
+            await advance(message, attempt, await asyncio.wait_for(client.start(), timeout=START_TIMEOUT_SECONDS))
         except Exception as error:
             await fail_login(message, attempt, error)
         finally:
@@ -162,7 +178,7 @@ def register_tactical_menu(app, owner_id, scheduled_script):
         attempt['busy'] = True
         try:
             submit = attempt['client'].submit_otp if otp else attempt['client'].submit_captcha
-            await advance(message, attempt, await asyncio.wait_for(submit(code), timeout=60))
+            await advance(message, attempt, await asyncio.wait_for(submit(code), timeout=SUBMIT_TIMEOUT_SECONDS))
         except Exception as error:
             await fail_login(message, attempt, error)
         finally:
