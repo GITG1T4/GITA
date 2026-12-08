@@ -98,6 +98,21 @@ class TacticalRecoveryTests(unittest.IsolatedAsyncioTestCase):
                 capped.start.assert_not_awaited()
                 self.assertTrue((await recover(new_session(), '2026-10-04'))[0])
 
+    async def test_sso_timeout_is_retried_up_to_three_times_per_day(self):
+        with tempfile.TemporaryDirectory() as directory:
+            sessions = []
+            def new_session():
+                session = SimpleNamespace(storage_state_path=Path(directory) / 'state.json', username='12345678',
+                    start=AsyncMock(return_value=SimpleNamespace(status='captcha_required', captcha_path=Path('c.png'))),
+                    submit_captcha=AsyncMock(return_value=SimpleNamespace(status='sso_timeout')),
+                    close=AsyncMock())
+                sessions.append(session)
+                return session
+            with patch('tactical_auto_login.read_captcha', return_value='ABC'), patch('tactical_otp_inbox.directory', return_value=Path(directory)):
+                for _ in range(4):
+                    self.assertFalse((await recover(new_session(), '2026-10-03'))[0])
+            self.assertEqual([session.submit_captcha.await_count for session in sessions], [1, 1, 1, 0])
+
     def test_relay_rejects_old_wrong_account_and_other_app(self):
         with tempfile.TemporaryDirectory() as directory, patch('tactical_otp_inbox.directory', return_value=Path(directory)):
             request = begin('12345678')

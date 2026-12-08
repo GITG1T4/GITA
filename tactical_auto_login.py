@@ -12,6 +12,7 @@ logger = logging.getLogger(__name__)
 CAPTCHA_READ_ATTEMPTS = 3
 MAX_LOGINS_PER_DAY = 6
 MIN_SECONDS_BETWEEN_LOGINS = 90 * 60
+MAX_SSO_TIMEOUTS_PER_DAY = 3
 
 
 def read_captcha(path):
@@ -92,10 +93,11 @@ def read_attempts(guard, day):
     try:
         attempts = json.loads(guard.read_text())
     except (OSError, ValueError):
-        return {'day': str(day), 'phase': 'success', 'logins': 0, 'last': 0}
+        return {'day': str(day), 'phase': 'success', 'logins': 0, 'last': 0, 'sso_timeouts': 0}
     if attempts.get('day') != str(day):
-        return {'day': str(day), 'phase': 'success', 'logins': 0, 'last': 0}
-    return {'day': str(day), 'phase': attempts.get('phase'), 'logins': attempts.get('logins', 1), 'last': attempts.get('last', 0)}
+        return {'day': str(day), 'phase': 'success', 'logins': 0, 'last': 0, 'sso_timeouts': 0}
+    return {'day': str(day), 'phase': attempts.get('phase'), 'logins': attempts.get('logins', 1),
+            'last': attempts.get('last', 0), 'sso_timeouts': attempts.get('sso_timeouts', 0)}
 
 
 def blocked_reason(attempts):
@@ -130,6 +132,11 @@ async def recover(session, day):
         if result.status == 'success':
             write(guard, {**attempts, 'logins': attempts['logins'] + 1, 'last': time.time()})
             return True, result.message
+        if result.status == 'sso_timeout':
+            sso_timeouts = attempts['sso_timeouts'] + 1
+            retry_phase = 'success' if sso_timeouts < MAX_SSO_TIMEOUTS_PER_DAY else 'sso_timeout'
+            write(guard, {**attempts, 'phase': retry_phase, 'sso_timeouts': sso_timeouts})
+            return False, f'SSO Tactical timeout ({sso_timeouts}/{MAX_SSO_TIMEOUTS_PER_DAY}); dicoba lagi di sync berikutnya.'
         if result.status != 'otp_required':
             return False, 'Login Tactical tidak diterima; percobaan dihentikan.'
         deadline = time.monotonic() + 120

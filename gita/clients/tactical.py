@@ -128,6 +128,9 @@ class TacticalLoginSession:
             await self.save_state()
             return TacticalAuthResult("success", "Login Tactical berhasil tanpa OTP.", current_url=self.page.url)
 
+        if await self.has_sso_timeout():
+            return TacticalAuthResult("sso_timeout", "SSO Tactical timeout.", current_url=self.page.url)
+
         captcha_path = await self.capture_captcha()
         return TacticalAuthResult(
             "captcha_required",
@@ -205,6 +208,12 @@ class TacticalLoginSession:
             return True
         text = await self._body_text()
         return "username/nik" in text and "password" in text
+
+    async def has_sso_timeout(self) -> bool:
+        try:
+            return 'SSO ERROR TIMEOUT' in (await self.page.locator('body').inner_text(timeout=3000)).upper()
+        except Exception:
+            return False
 
     async def is_otp_page(self) -> bool:
         if self.page is None:
