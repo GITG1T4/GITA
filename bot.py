@@ -101,6 +101,7 @@ from auto_login import complete_login_automatically
 from tactical_auto_login import is_ollama_captcha_enabled
 from tactical_auto_login import read_captcha as read_tactical_captcha
 from tactical_auto_login import recover as recover_tactical_login
+from tactical_switch import is_auto_login_on, set_auto_login
 from tactical_monthly import parse_tactical_monthly_presence
 
 
@@ -18234,6 +18235,28 @@ async def send_tactical_auto_summary_all(context: ContextTypes.DEFAULT_TYPE) -> 
         )
 
 
+TACTICAL_AUTO_LOGIN_OFF_DETAIL = 'Login otomatis Tactical dimatikan owner. Nyalakan dengan /ontactical.'
+
+
+async def tactical_switch_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    if update.message is None:
+        return
+    if not is_owner_user(update):
+        await update.message.reply_text("⛔ Menu ini khusus owner.")
+        return
+    enabled = update.message.text.split()[0].split('@')[0].lower() == '/ontactical'
+    set_auto_login(enabled, update.effective_user.id)
+    if enabled:
+        context.bot_data.pop('tactical_failure_notified', None)
+        reply = ('✅ Login otomatis Tactical AKTIF (absen 04:00 dan ONT 11:45 / 19:45).\n'
+                 'Jika hari ini sudah tercatat gagal, login absen otomatis baru dicoba lagi besok; gunakan /tacticallogin untuk sekarang.')
+    else:
+        reply = ('⏸️ Login otomatis Tactical NONAKTIF (absen dan ONT).\n'
+                 'Login manual tetap bisa lewat /tacticallogin dan /ontlogin. Nyalakan lagi dengan /ontactical.')
+    await update.message.reply_text(reply)
+    await log_bot_usage(update, '/ontactical' if enabled else '/offtactical', bot=context.bot)
+
+
 async def ensure_tactical_session(context: ContextTypes.DEFAULT_TYPE) -> tuple[bool, str]:
     if not parse_env_bool('TACTICAL_AUTO_LOGIN_ENABLED', False):
         return True, 'Login otomatis Tactical nonaktif.'
@@ -18246,6 +18269,8 @@ async def ensure_tactical_session(context: ContextTypes.DEFAULT_TYPE) -> tuple[b
     if ready['status'] != 'needs_login':
         logger.warning('Status sesi Tactical belum pasti; tidak mencoba login.')
         return False, 'Status sesi Tactical belum pasti.'
+    if not is_auto_login_on():
+        return False, TACTICAL_AUTO_LOGIN_OFF_DETAIL
     login = TacticalLoginSession(
         login_url=TACTICAL_LOGIN_URL, otp_url=TACTICAL_OTP_URL,
         username=TACTICAL_USERNAME, password=TACTICAL_PASSWORD,
@@ -20386,6 +20411,7 @@ def main() -> None:
     app.add_handler(CommandHandler("tacticalmonthsync", tactical_month_sync_command))
     app.add_handler(CommandHandler("tacticalmastersync", tactical_master_sync_command))
     app.add_handler(CommandHandler("tacticalsyncall", tactical_sync_all_command))
+    app.add_handler(CommandHandler(["ontactical", "offtactical"], tactical_switch_command))
     app.add_handler(CommandHandler("tacticalsummary", tactical_summary_command))
     app.add_handler(CommandHandler("lensasummary", tactical_summary_command))
     app.add_handler(CommandHandler("tacticalassurance", tactical_assurance_command))

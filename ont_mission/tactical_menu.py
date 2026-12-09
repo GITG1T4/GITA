@@ -16,6 +16,7 @@ from telegram.error import NetworkError
 from telegram.ext import ApplicationHandlerStop, CallbackQueryHandler, CommandHandler, MessageHandler, filters
 from gita.clients.tactical import TacticalAuthResult, TacticalLoginSession
 from tactical_auto_login import is_ollama_captcha_enabled, read_captcha_with_refresh
+from tactical_switch import is_auto_login_on
 from ont_mission.daily_brief import format_brief, read_brief_values
 
 AUTH = 'NEEDS_INTERACTIVE_AUTH'
@@ -233,7 +234,7 @@ def register_tactical_menu(app, owner_id, scheduled_script):
             attempt['busy'] = False
 
     async def scheduled_login(context):
-        if active is not None:
+        if active is not None or not is_auto_login_on():
             return
         state = await session_state(script.parent / 'run_keepalive.sh')
         logger.info('ONT scheduled session check state=%s', state)
