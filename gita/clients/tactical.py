@@ -151,7 +151,7 @@ class TacticalLoginSession:
 
         try:
             await self._fill_otp(otp_text)
-            await self._click_text(["Submit", "Masuk", "Login"])
+            await self._click_text(["Submit", "Masuk", "Login"], required=False)
             await self._wait_after_submit()
         except Exception as exc:
             if not self._is_navigation_race(exc):
@@ -464,7 +464,7 @@ class TacticalLoginSession:
             raise RuntimeError(f"Field Tactical tidak ditemukan untuk selector: {selectors[0]}")
         return False
 
-    async def _click_text(self, texts: list[str]) -> None:
+    async def _click_text(self, texts: list[str], *, required: bool = True) -> None:
         if self.page is None:
             return
         wanted = [text.lower() for text in texts]
@@ -491,7 +491,7 @@ class TacticalLoginSession:
             return false;
         }"""
         ok = await self.page.evaluate(script, wanted)
-        if not ok:
+        if not ok and required:
             raise RuntimeError(f"Tombol Tactical tidak ditemukan: {', '.join(texts)}")
 
     async def _wait_after_submit(self) -> None:

@@ -186,7 +186,8 @@ def register_tactical_menu(app, owner_id, scheduled_script):
         attempt['prompt'] = prompt.message_id
 
     async def fail_login(message, attempt, error):
-        logger.info('ONT login failed stage=%s type=%s', attempt.get('stage', 'start'), type(error).__name__)
+        logger.info('ONT login failed stage=%s type=%s detail=%s', attempt.get('stage', 'start'), type(error).__name__,
+                    str(error).splitlines()[0][:160] if str(error) else '-')
         await close_login(attempt)
         if isinstance(error, BlockingIOError):
             hint = 'Update masih berjalan. Tunggu selesai, lalu mulai /ontlogin lagi.'

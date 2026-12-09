@@ -93,3 +93,49 @@ class TacticalLoginSessionTests(unittest.IsolatedAsyncioTestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class _AutoSubmitOtpBoxes:
+    def __init__(self, page):
+        self.page = page
+        self.digits = []
+
+    async def count(self):
+        return 6
+
+    def nth(self, index):
+        return self
+
+    async def fill(self, digit):
+        self.digits.append(digit)
+        if len(self.digits) == 6:
+            self.page.url = "https://tacticalpro.co.id/migrasi_nte/dashboard"
+
+
+class _AutoSubmitOtpPage(_Page):
+    def __init__(self):
+        super().__init__(url="https://tacticalpro.co.id/auth/otp")
+        self.otp_boxes = _AutoSubmitOtpBoxes(self)
+
+    def locator(self, selector):
+        if selector == "input[maxlength='1']:visible":
+            return self.otp_boxes
+        return super().locator(selector)
+
+    async def evaluate(self, script, argument=None):
+        return False
+
+    async def wait_for_timeout(self, ms):
+        return None
+
+    async def wait_for_load_state(self, state, timeout=0):
+        return None
+
+
+class TacticalOtpSubmitTests(unittest.IsolatedAsyncioTestCase):
+    async def test_otp_page_that_submits_itself_still_counts_as_success(self):
+        page = _AutoSubmitOtpPage()
+        session = _session(page)
+        result = await session.submit_otp("123456")
+        self.assertEqual(result.status, "success")
+        self.assertEqual(page.otp_boxes.digits, list("123456"))
