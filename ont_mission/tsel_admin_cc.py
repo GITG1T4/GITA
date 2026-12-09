@@ -11,6 +11,7 @@ CALLS = {
     'rna': ('Not Contacted', '', 'RNA', 'Belum Berhasil Dihubungi', 'CALL ULANG'),
     'notcontactedtidaksetuju': ('Not Contacted', 'Tidak Setuju', '', 'Tidak Berminat', 'UPDATE KENDALA'),
     'tidakbisadihubungi': ('Not Contacted', '', 'Tidak Bisa Dihubungi', 'Belum Berhasil Dihubungi', 'CALL ULANG'),
+    'notcontacted': ('Not Contacted', '', '', 'Belum Berhasil Dihubungi', 'CALL ULANG'),
     'setuju': ('Contacted', 'Setuju', '', 'Berminat', 'KONFIRMASI JADWAL'),
     'tidaksetuju': ('Contacted', 'Tidak Setuju', '', 'Tidak Berminat', 'JANGAN DISPATCH'),
 }
@@ -39,6 +40,7 @@ def follow_up_rows(sheet):
         if (call,note,decision)==('notcontacted','rnaringnotanswer',''): mapped[35]='RNA'
         elif call == 'notcontacted' and decision == 'tidaksetuju': mapped[35] = 'Not Contacted Tidak Setuju'
         elif call == 'notcontacted' and note in {'tidakbisadihubungi','nomortidakdapatdihubungi'} and not decision: mapped[35]='Tidak Bisa Dihubungi'
+        elif (call,note,decision)==('notcontacted','',''): mapped[35]='Not Contacted'
         elif call=='contacted' and not note and decision in ('setuju','tidaksetuju'): mapped[35]=decision
         elif call or note or decision: raise InvalidWorkbook('ADMIN_CC_CALL_STATUS_UNKNOWN')
         yield mapped

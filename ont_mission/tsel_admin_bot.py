@@ -111,7 +111,8 @@ def register_admin_cc(app, owner_id, private_root, credentials, after_import=Non
             await update.effective_message.reply_text(
                 f"DAPROS terverifikasi · {stats.get('matched', 0)} WO cocok · {changed} WO diperbarui · "
                 f"{stats.get('invalid_nd', 0)} nomor tidak valid{refresh_note}.")
-        except InvalidWorkbook:
+        except InvalidWorkbook as error:
+            logger.warning('Admin CC file rejected reason=%s', str(error)[:80] or '-')
             await update.effective_message.reply_text('File ditolak. Gunakan format Excel Admin CC Telkomsel.')
         except Exception as error:
             logger.warning('Admin CC import failed type=%s detail=%s', type(error).__name__, str(error).splitlines()[0][:160] if str(error) else '-')
