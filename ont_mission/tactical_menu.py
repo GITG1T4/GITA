@@ -326,7 +326,8 @@ def register_tactical_menu(app, owner_id, scheduled_script):
                 [InlineKeyboardButton('Login Tactical ONT', callback_data='ont-tactical:login')],
                 [InlineKeyboardButton('Update sekarang', callback_data='ont-tactical:update')],
             ])
-            await message.reply_text('Tactical Replacement ONT\nJadwal otomatis 12.00 dan 20.00 WIB.',
+            await message.reply_text('Tactical Replacement ONT\nJadwal otomatis 12.00 dan 20.00 WIB.\n'
+                                     'Upload manual export dari browser: /ontexport',
                                      reply_markup=keyboard)
 
     async def command(update, context):

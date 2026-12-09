@@ -61,7 +61,7 @@ def import_file(path, credentials, backup_root):
     return stats, len({row for row, *_ in changes})
 
 
-def register_admin_cc(app, owner_id, private_root, credentials):
+def register_admin_cc(app, owner_id, private_root, credentials, after_import=None):
     root = Path(private_root)
     if not isinstance(owner_id, int) or owner_id <= 0 or not root.is_absolute() or root.is_symlink():
         raise ValueError('TSEL_UPLOAD_CONFIG_INVALID')
@@ -102,9 +102,12 @@ def register_admin_cc(app, owner_id, private_root, credentials):
                         raise InvalidWorkbook('PARTIAL_UPLOAD')
                     path.chmod(0o600)
                     stats, changed = await asyncio.to_thread(import_file, path, credentials, root)
+                    refreshed = await after_import() if changed and after_import else None
+            refresh_note = '' if not changed or after_import is None else (
+                f' · DAPROS {refreshed} baris diperbarui' if refreshed else ' · DAPROS belum diperbarui, cek log')
             await update.effective_message.reply_text(
                 f"DAPROS terverifikasi · {stats.get('matched', 0)} WO cocok · {changed} WO diperbarui · "
-                f"{stats.get('invalid_nd', 0)} nomor tidak valid.")
+                f"{stats.get('invalid_nd', 0)} nomor tidak valid{refresh_note}.")
         except InvalidWorkbook:
             await update.effective_message.reply_text('File ditolak. Gunakan format Excel Admin CC Telkomsel.')
         except Exception:

@@ -20473,9 +20473,15 @@ def main() -> None:
         ont_admin_cc_upload_dir = OntPath(
             ont_config.get('ONT_ADMIN_CC_UPLOAD_DIR') or OntPath.home() / 'ont_private' / 'admin_cc_upload'
         )
+        from ont_mission.ont_export_upload import refresh_dapros as refresh_ont_dapros
+        ont_pipeline_dir = OntPath(
+            ont_config.get('ONT_TACTICAL_SCHEDULE_SCRIPT')
+            or OntPath.home() / 'ont_priority70k_20261120' / 'run_scheduled.sh'
+        ).parent
         register_admin_cc(app, int(ont_config['TELEGRAM_OWNER_CHAT_ID']),
                           ont_admin_cc_upload_dir,
-                          ont_app_root / (ont_config.get('CREDENTIALS_FILE') or 'credentials.json'))
+                          ont_app_root / (ont_config.get('CREDENTIALS_FILE') or 'credentials.json'),
+                          after_import=lambda: refresh_ont_dapros(ont_pipeline_dir))
         logger.info('ONT Admin CC upload registered')
     except Exception:
         logger.warning('ONT Admin CC upload registration failed')
@@ -20507,6 +20513,12 @@ def main() -> None:
         logger.info('ONT Tactical owner menu registered')
     except Exception:
         logger.warning('ONT Tactical owner menu registration failed')
+    try:
+        from ont_mission.ont_export_upload import register_export_upload
+        register_export_upload(app, int(ont_config['TELEGRAM_OWNER_CHAT_ID']), OntPath(ont_tactical_schedule_script).parent)
+        logger.info('ONT export upload registered')
+    except Exception:
+        logger.warning('ONT export upload registration failed')
     from bima_update_pause import register_download_switch
     register_download_switch(app, __import__('sys').modules[__name__])
     logger.info('BIMA download switch registered')
