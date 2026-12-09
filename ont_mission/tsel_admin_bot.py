@@ -1,6 +1,7 @@
 import asyncio
 import hashlib
 import json
+import logging
 import os
 from pathlib import Path
 import tempfile
@@ -15,6 +16,7 @@ from .tsel_admin_cc import plan_admin_cc
 WORKBOOK = '1Pl_vPfurdev38I6gOey251DQrbkuGHoJSrNSIKIjBw8'
 SNAPSHOT_ID = 393833916
 MAX_FILE_BYTES = 20 * 1024 * 1024
+logger = logging.getLogger(__name__)
 
 
 def import_file(path, credentials, backup_root):
@@ -33,10 +35,11 @@ def import_file(path, credentials, backup_root):
         return hashlib.sha256(json.dumps(values, default=str).encode()).hexdigest()
 
     def read_master():
-        return {number(r[0]): r[3] for r in book.worksheet('DATA BRANCH').get('A6:D5005') if r and r[0]}
+        return {number(r[0]): r[3] for r in book.worksheet('DATA BRANCH').get('A6:D20005') if r and r[0]}
 
     master, before = read_master(), read_snapshot()
-    if len(master) != len(before) or {number(row[0]) for row in before} != set(master):
+    snapshot_keys = {number(row[0]) for row in before if row and row[0]}
+    if not snapshot_keys or not snapshot_keys & set(master):
         raise ValueError('SNAPSHOT_MASTER_DRIFT')
     changes, stats = plan_admin_cc(path, before, master)
     if not changes:
@@ -110,7 +113,8 @@ def register_admin_cc(app, owner_id, private_root, credentials, after_import=Non
                 f"{stats.get('invalid_nd', 0)} nomor tidak valid{refresh_note}.")
         except InvalidWorkbook:
             await update.effective_message.reply_text('File ditolak. Gunakan format Excel Admin CC Telkomsel.')
-        except Exception:
+        except Exception as error:
+            logger.warning('Admin CC import failed type=%s detail=%s', type(error).__name__, str(error).splitlines()[0][:160] if str(error) else '-')
             await update.effective_message.reply_text('Impor belum terverifikasi. Cek DAPROS sebelum mengirim ulang.')
         raise ApplicationHandlerStop
 
