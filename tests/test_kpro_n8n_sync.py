@@ -2,7 +2,6 @@ import asyncio
 import ast
 import base64
 import os
-import tempfile
 from pathlib import Path
 import unittest
 from unittest.mock import AsyncMock, Mock, patch
@@ -11,26 +10,12 @@ import kpro_n8n_sync as sync
 
 
 class SyncTests(unittest.IsolatedAsyncioTestCase):
-    async def test_expiry_notification_dedupes_across_checks_and_resets_after_recovery(self):
-        sender = Mock(send_message=AsyncMock())
-        with tempfile.TemporaryDirectory() as directory, patch.object(sync, 'ALERT_PATH', Path(directory) / 'alert.json'):
-            self.assertTrue(await sync.notify_session_expired(sender, 'owner-fixture'))
-            self.assertFalse(await sync.notify_session_expired(sender, 'owner-fixture'))
-            sender.send_message.assert_awaited_once()
-            await sync.clear_session_alert()
-            self.assertTrue(await sync.notify_session_expired(sender, 'owner-fixture'))
-            self.assertEqual(sender.send_message.await_count, 2)
+    def test_session_needs_login_only_on_real_expiry(self):
         self.assertFalse(sync.session_needs_login({'within_retention': True,
             'http_status': None, 'verification_error': 'timeout'}))
         self.assertFalse(sync.session_needs_login({'within_retention': False}))
         self.assertFalse(sync.session_needs_login({'within_retention': False, 'live_verified': True, 'http_status': 200}))
         self.assertTrue(sync.session_needs_login({'within_retention': True, 'http_status': 302}))
-
-    async def test_watchdog_only_requests_status_without_login_or_download(self):
-        with patch.object(sync, 'post_once', return_value={'within_retention': False}) as post:
-            status = await sync.check_session()
-        self.assertFalse(sync.session_needs_login(status))
-        self.assertEqual(post.call_args.args[1], {'operation': 'status'})
 
     def setUp(self):
         self.env = patch.dict(os.environ, {'KPRO_N8N_ENABLED': 'true',
@@ -80,30 +65,6 @@ class SyncTests(unittest.IsolatedAsyncioTestCase):
 
 
 class ChainTests(unittest.IsolatedAsyncioTestCase):
-    async def test_watchdog_alerts_primary_owner_but_not_on_network_failure(self):
-        tree = ast.parse(Path('bot.py').read_text(encoding='utf-8'))
-        function = next(n for n in tree.body if isinstance(n, ast.AsyncFunctionDef)
-                        and n.name == 'check_kpro_n8n_session_job')
-        function.args.args[0].annotation = None
-        function.returns = None
-        for status in ('expired', 'timeout', 'active'):
-            context = Mock()
-            ns = {'KPRO_N8N_JOB_LOCK': asyncio.Lock(), 'build_kpro_operator_chat_ids': lambda: ('owner','fachry','decky'),
-                  'logger': Mock()}
-            exec(compile(ast.Module(body=[function], type_ignores=[]), '<actual-watchdog>', 'exec'), ns)
-            with patch.object(sync, 'check_session', new=AsyncMock(
-                    side_effect=TimeoutError() if status == 'timeout' else None,
-                    return_value={'within_retention': status != 'expired', 'live_verified': status == 'active', 'http_status': 302 if status=='expired' else 200})), \
-                 patch.object(sync, 'notify_session_expired', new=AsyncMock()) as notice, \
-                 patch.object(sync, 'clear_session_alert', new=AsyncMock()) as clear:
-                await ns[function.name](context)
-            if status == 'expired':
-                notice.assert_awaited_once_with(context.bot, ('owner','fachry','decky'))
-            else:
-                notice.assert_not_awaited()
-            if status == 'active':
-                clear.assert_awaited_once()
-
     async def test_n8n_job_records_success_or_terminal_failure_without_local_fallback(self):
         tree = ast.parse(Path('bot.py').read_text(encoding='utf-8'))
         function = next(n for n in tree.body if isinstance(n, ast.AsyncFunctionDef)

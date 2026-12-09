@@ -1,6 +1,5 @@
 import asyncio
 import base64
-import json
 from datetime import date
 import os
 from pathlib import Path
@@ -11,8 +10,6 @@ import uuid
 from kpro_n8n_bot import checked_url, post_once
 
 SYNC_LOCK = asyncio.Lock()
-ALERT_LOCK = asyncio.Lock()
-ALERT_PATH = Path(__file__).resolve().parent / 'run' / 'kpro_n8n_session_alert.json'
 
 
 class KproSessionExpired(RuntimeError):
@@ -23,64 +20,6 @@ def session_needs_login(data):
     return (data.get('http_status') in (301, 302, 303, 401, 403)
             or (data.get('http_status') == 200 and data.get('live_verified') is False
                 and not data.get('verification_error')))
-
-
-async def check_session():
-    base = os.getenv('KPRO_N8N_BASE_URL', '').rstrip('/')
-    token = os.getenv('KPRO_N8N_BRIDGE_TOKEN', '')
-    if not enabled() or not base or not token:
-        raise RuntimeError('Bridge KPRO n8n belum dikonfigurasi')
-    return await asyncio.to_thread(post_once,
-        checked_url(base + '/webhook/kpro-session-status', base),
-        {'operation': 'status'}, token, 180)
-
-
-def _read_alert():
-    try:
-        return json.loads(ALERT_PATH.read_text(encoding='utf-8'))
-    except (OSError, ValueError):
-        return {}
-
-
-def _write_alert(value):
-    ALERT_PATH.parent.mkdir(parents=True, exist_ok=True)
-    temporary = ALERT_PATH.with_suffix('.tmp')
-    temporary.write_text(json.dumps(value), encoding='utf-8')
-    temporary.replace(ALERT_PATH)
-
-
-async def clear_session_alert():
-    async with ALERT_LOCK:
-        if _read_alert().get('notified'):
-            _write_alert({'notified': False})
-
-
-async def notify_session_expired(telegram_bot, owner_chat_id):
-    recipients = list(dict.fromkeys(str(value).strip() for value in (owner_chat_id if isinstance(owner_chat_id, (tuple, list)) else [owner_chat_id]) if value))
-    if not recipients:
-        return False
-    async with ALERT_LOCK:
-        state = _read_alert()
-        sent = set(state.get('recipient_ids') or [])
-        if state.get('notified') and 'recipient_ids' not in state:
-            sent.add(recipients[0])
-        delivered = False
-        for chat_id in recipients:
-            if chat_id in sent:
-                continue
-            try:
-                await telegram_bot.send_message(chat_id=chat_id, text=(
-                    '⚠️ Sesi KPRO n8n sudah tidak aktif. Perlu login ulang.\n'
-                    'Jalankan /kpron8nlogin di chat private bot SA, lalu isi CAPTCHA dan OTP.\n'
-                    'Data KPRO terakhir tetap tersimpan; tidak ada login otomatis.'))
-            except Exception:
-                import logging
-                logging.getLogger(__name__).exception('Notifikasi sesi KPRO gagal untuk operator %s', chat_id)
-                continue
-            sent.add(chat_id)
-            delivered = True
-            _write_alert({'notified': True, 'sent_at': time.time(), 'recipient_ids': sorted(sent)})
-        return delivered
 
 
 def enabled():

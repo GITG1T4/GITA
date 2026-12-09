@@ -129,7 +129,7 @@ class SnapshotCacheTests(unittest.TestCase):
             exec(code, env)
             sync = AsyncMock(side_effect=RuntimeError('test failure') if failed else None,
                              return_value={'run_id': 1, 'rows_written': 2})
-            with patch('kpro_queue_guard.expire_abandoned_jobs', return_value=0), patch('kpro_n8n_sync.enabled', return_value=True), patch('kpro_n8n_sync.sync_snapshot', sync), patch('kpro_n8n_sync.clear_session_alert', AsyncMock()), patch('report_snapshot_cache.queue_report_prewarm') as prepare:
+            with patch('kpro_queue_guard.expire_abandoned_jobs', return_value=0), patch('kpro_n8n_sync.enabled', return_value=True), patch('kpro_n8n_sync.sync_snapshot', sync), patch('report_snapshot_cache.queue_report_prewarm') as prepare:
                 await env['process_kpro_n8n_jobs'](SimpleNamespace(bot=Mock()))
                 prepare.assert_called_once()
                 (db.fail_integration_job if failed else db.complete_integration_job).assert_called_once()

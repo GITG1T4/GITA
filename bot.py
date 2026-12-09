@@ -17925,25 +17925,18 @@ async def process_bima_hybrid_job(context):
             logger.warning("BIMA hybrid sync failed (%s); snapshot terakhir dipertahankan",type(exc).__name__)
 
 
-async def check_kpro_n8n_session_job(context: ContextTypes.DEFAULT_TYPE) -> None:
-    from kpro_n8n_sync import (check_session, session_needs_login,
-                               notify_session_expired, clear_session_alert)
-    if KPRO_N8N_JOB_LOCK.locked():
+async def check_source_freshness_job(context: ContextTypes.DEFAULT_TYPE) -> None:
+    from source_freshness_alert import check_and_alert
+    if postgres_store is None:
         return
-    async with KPRO_N8N_JOB_LOCK:
-        try:
-            status = await check_session()
-            if session_needs_login(status):
-                await notify_session_expired(context.bot, build_kpro_operator_chat_ids())
-            elif status.get("live_verified") is True:
-                await clear_session_alert()
-        except Exception:
-            logger.warning("Pemeriksaan sesi KPRO n8n gagal; tidak dianggap sesi expired", exc_info=True)
+    try:
+        await check_and_alert(context.bot, postgres_store, build_kpro_operator_chat_ids())
+    except Exception:
+        logger.warning("Pemeriksaan kesegaran data BIMA/KPRO gagal", exc_info=True)
 
 
 async def process_kpro_n8n_jobs(context: ContextTypes.DEFAULT_TYPE) -> None:
-    from kpro_n8n_sync import (enabled as n8n_enabled, sync_snapshot, KproSessionExpired,
-                               notify_session_expired, clear_session_alert)
+    from kpro_n8n_sync import enabled as n8n_enabled, sync_snapshot
 
     if (not n8n_enabled() or KPRO_N8N_JOB_LOCK.locked()
             or postgres_store is None or not postgres_store.is_write_enabled()):
@@ -17969,7 +17962,6 @@ async def process_kpro_n8n_jobs(context: ContextTypes.DEFAULT_TYPE) -> None:
                 timeout=25 * 60)
             await asyncio.to_thread(postgres_store.complete_integration_job, int(job["id"]), worker,
                                     {**result, "status": "SUCCESS"})
-            await clear_session_alert()
             logger.info("KPRO n8n snapshot tersimpan cycle=%s run_id=%s rows=%s upstream=%s",
                         cycle_id, result.get("run_id"), result.get("rows_written"), upstream)
         except Exception as exc:
@@ -17980,11 +17972,6 @@ async def process_kpro_n8n_jobs(context: ContextTypes.DEFAULT_TYPE) -> None:
                 command="KPRO_ENDSTATE", status="ERROR", source="kpro_download",
                 filters={"sync_cycle_id": cycle_id, "upstream_bima_status": upstream},
                 detail=("KPRO n8n gagal; snapshot lama dipertahankan: " + str(exc)[:400]))
-            if isinstance(exc, KproSessionExpired):
-                try:
-                    await notify_session_expired(context.bot, build_kpro_operator_chat_ids())
-                except Exception:
-                    logger.warning("Notifikasi sesi KPRO ke owner gagal", exc_info=True)
         finally:
             try:
                 from report_snapshot_cache import queue_report_prewarm
@@ -19930,14 +19917,14 @@ def register_reminder_jobs(app: Application) -> None:
         if n8n_enabled():
             app.job_queue.run_repeating(process_kpro_n8n_jobs, interval=20, first=40,
                                         name="kpro_n8n_sync_queue")
-            app.job_queue.run_repeating(check_kpro_n8n_session_job, interval=300, first=60,
-                                        name="kpro_n8n_session_watchdog")
         app.job_queue.run_repeating(
             process_manual_wfm_sync_jobs,
             interval=20,
             first=20,
             name="wfm_manual_sync_queue",
         )
+        app.job_queue.run_repeating(check_source_freshness_job, interval=600, first=120,
+                                    name="bima_kpro_freshness_alert")
         if FFG_COMPLETION_REPORT_ENABLED and get_primary_owner_chat_id():
             app.job_queue.run_repeating(
                 process_ffg_cycle_report_jobs,
