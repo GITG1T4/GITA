@@ -31,9 +31,10 @@ def read_orders(credentials):
     client = gspread.service_account(filename=str(credentials), scopes=['https://www.googleapis.com/auth/spreadsheets.readonly'])
     client.set_timeout(20)
     book = client.open_by_key(WORKBOOK)
-    values = book.values_batch_get(["'DATA BRANCH'!A6:D5005", "'TSEL IMPORT SNAPSHOT'!A6:A961",
+    values = book.values_batch_get(["'DATA BRANCH'!A6:D20005", "'TSEL IMPORT SNAPSHOT'!A6:A961",
                                    "'TSEL IMPORT SNAPSHOT'!W6:W961"])['valueRanges']
-    master, references, results = (r.get('values', []) for r in values)
+    master_rows, references, results = (r.get('values', []) for r in values)
+    master = {number(row[0]): row[1:4] for row in master_rows if len(row) > 3 and row[0]}
     calling = {}
     for index, row in enumerate(references):
         if not row or not row[0]:
@@ -44,19 +45,16 @@ def read_orders(credentials):
         value = results[index] if index < len(results) else []
         calling[key] = str(value[0]).strip() if value else ''
     output = []
-    seen = set()
-    for row in master:
-        if not row or not row[0]:
+    for key, result in calling.items():
+        if key not in master:
             continue
-        key, area, sto, status = number(row[0]), *row[1:4]
-        if key in seen or SA_BY_STO.get(sto) != area or status not in ACTIVE | HANDLED:
+        area, sto, status = master[key]
+        if SA_BY_STO.get(sto) != area or status not in ACTIVE | HANDLED:
             raise ValueError('ONT_MASTER_INVALID')
-        seen.add(key)
-        result = calling.get(key, '')
         if result and result not in CALLS:
             result = 'Perlu Validasi'
         output.append((key, area, sto, status, result))
-    if not output or set(calling) != seen:
+    if not output:
         raise ValueError('ONT_CALL_MASTER_DRIFT')
     return output
 
