@@ -1010,13 +1010,17 @@ class TacticalSummaryClient:
             launch_kwargs["channel"] = "msedge"
         elif self.browser_name == "chrome":
             launch_kwargs["channel"] = "chrome"
-        self.browser = await self.playwright.chromium.launch(**launch_kwargs)
-        self.context = await self.browser.new_context(
-            accept_downloads=True,
-            viewport={"width": 1920, "height": 1080},
-            storage_state=str(self.storage_state_path),
-        )
-        self.page = await self.context.new_page()
+        try:
+            self.browser = await self.playwright.chromium.launch(**launch_kwargs)
+            self.context = await self.browser.new_context(
+                accept_downloads=True,
+                viewport={"width": 1920, "height": 1080},
+                storage_state=str(self.storage_state_path),
+            )
+            self.page = await self.context.new_page()
+        except BaseException:
+            await self.close()
+            raise
 
     async def _navigate_via_menu(self) -> None:
         try:
