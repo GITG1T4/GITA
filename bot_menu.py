@@ -28,9 +28,19 @@ add('monitoring','all',[('penilaian','Ranking teknisi dan penilaian Korlap / HSA
 add('monitoring','all',[('pekerjaanmanual','Pekerjaan manual produktivitas · HSA/Korlap')])
 add('monitoring','all',[('validasimapping','Validasi mapping STO / Real Job HSA dan Korlap')])
 add('integrasi','primary',[('bimaakun','Pilih akun BIMA 1 atau 2','[1/2]')])
+add('integrasi','primary',[('bimadownload','Atur download BIMA per jam','on/off/status')])
+add('integrasi','owner',[('ontactical','Nyalakan login otomatis Tactical'),('offtactical','Matikan login otomatis Tactical')])
+add('ont','all',[
+ ('replace','Daftar ONT yang perlu diganti'),('replaceall','Daftar replacement ONT semua STO'),('replaceprio','Daftar replacement ONT prioritas'),
+ ('ontcari','Cari ONT dari nomor layanan, tiket, atau SN','kunci')])
+add('ont','primary',[
+ ('ontupload','Impor Excel follow-up Admin CC Telkomsel'),('ontexport','Unggah export Tactical ONT manual dengan pratinjau'),
+ ('ontlist','Daftar order panggilan ONT per kategori','[kategori] [STO] [hal]'),('onttactical','Panel login dan update Tactical ONT'),
+ ('ontlogin','Login Tactical ONT'),('ontupdate','Update Tactical ONT sekarang'),('ontbrief','Ringkasan harian ONT'),
+ ('ontbatal','Hentikan alur login Tactical ONT'),('ontcancel','Batalkan unggah file ONT')])
 add('admin','primary',[('laporanprogres','Lihat laporan progres WO di chat pribadi'),('kprootp','Kelola relay OTP KPRO di chat pribadi')])
 ALIASES={'hadirkegiatan':'kegiatan','alasankegiatan':'kegiatan','briefing':'kegiatan','sbbsaya':'opssaya','rekapsbb':'rekapops','rejectsbb':'rejectops','sbb':'ops','approvesbb':'approveops','sbbselesai':'opsselesai','st':'surattugas','tactical_login':'tacticallogin','synctacticalabsen':'tacticalabsensync','lensasummary':'tacticalsummary','lensaassurance':'tacticalassurance'}
-LABELS={'utama':'Absensi & kegiatan','operasional':'OPS & surat tugas','monitoring':'Monitoring & AI','kpro':'Login KPRO','integrasi':'Integrasi data','admin':'Administrasi & layanan'}
+LABELS={'utama':'Absensi & kegiatan','operasional':'OPS & surat tugas','monitoring':'Monitoring & AI','ont':'ONT Replacement','kpro':'Login KPRO','integrasi':'Integrasi data','admin':'Administrasi & layanan'}
 
 def api_module():
     import sys
@@ -63,6 +73,9 @@ def page(role,category='home'):
             if _==category:text+='/'+cmd+(' '+escape(usage) if usage else '')+' — '+escape(description)+'\n'
         aliases=[f'/{alias} = /{cmd}' for alias,cmd in ALIASES.items() if any(r[0]==cmd and r[2]==category for r in available)]
         if aliases:text+='\n<b>Alias yang tetap aktif</b>\n'+'\n'.join(aliases)
+        if category=='ont':
+            from ont_mission.tsel import SA_BY_STO
+            text+='\nPer STO: '+' '.join('/replace'+sto.lower() for sto in SA_BY_STO)
         if category=='kpro':text+='\n\nJalankan login di chat pribadi bot; ikuti CAPTCHA dan OTP yang diminta.'
     buttons=[[InlineKeyboardButton(LABELS[key],callback_data='menuv2:'+key)] for key in categories if key!=category]
     if category!='home':buttons.append([InlineKeyboardButton('‹ Menu utama',callback_data='menuv2:home')])

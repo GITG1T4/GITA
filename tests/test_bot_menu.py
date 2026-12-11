@@ -25,6 +25,12 @@ class MenuTests(unittest.TestCase):
             for category in ['home',*menu.LABELS]:
                 text,keyboard=menu.page(role,category)
                 self.assertLess(len(text),4096)
+    def test_ont_commands_follow_access(self):
+        public={r[0] for r in menu.entries('all')};primary={r[0] for r in menu.entries('primary')}
+        self.assertTrue({'replace','ontcari'}<=public)
+        self.assertTrue({'ontupload','ontexport','bimadownload'}.isdisjoint(public))
+        self.assertTrue({'ontupload','ontexport','ontlist','bimadownload','offtactical'}<=primary)
+        self.assertIn('/replacebnt',menu.page('all','ont')[0])
     def test_unauthorized_category_falls_back(self):
         text,_=menu.page('all','admin')
         self.assertNotIn('/restartall',text)
