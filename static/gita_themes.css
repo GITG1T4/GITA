@@ -1,4 +1,13 @@
 /* Semantic palette layer. Classic intentionally retains gita.css. */
+.gita-theme-toolbar {display:none}
+:root[data-design]:not([data-design="classic"]) body.psre-redesign .gita-theme-toolbar {display:flex;align-items:center;justify-content:flex-end;gap:10px;flex-wrap:wrap;margin-bottom:12px}
+:root[data-design]:not([data-design="classic"]) .gita-theme-toolbar .gita-ai-launcher {position:static;inset:auto;transform:none;box-shadow:none;min-height:36px;padding:5px 10px}
+:root[data-design]:not([data-design="classic"]) .gita-theme-toolbar .gita-ai-face {width:22px;height:26px}
+:root[data-design]:not([data-design="classic"]) .gita-theme-toolbar .gita-ai-face svg {max-width:100%;max-height:100%}
+:root[data-theme][data-design]:not([data-design="classic"]) body.psre-redesign {background:var(--bg);--cyan:var(--accent-ink);--panel:var(--surface)}
+:root[data-theme][data-design]:not([data-design="classic"]) body.psre-redesign :is(.psre-header,.psre-hero,.psre-kpi) {background:var(--surface);border-color:var(--line)}
+:root[data-theme][data-design]:not([data-design="classic"]) body.psre-redesign .psre-header-clock {background:var(--surface-strong)!important}
+:root[data-theme][data-design]:not([data-design="classic"]) body.psre-redesign .psre-header-clock .eyebrow {color:var(--muted)}
 :root[data-design][data-theme] {color-scheme:dark}
 :root[data-design][data-theme="light"] {color-scheme:light}
 :root[data-design]:not([data-design="classic"]) {--gx-sidebar-width:240px;--gx-radius:12px;--gx-space-card:20px;--gx-space-card-compact:16px;--gx-space-section:20px;--gx-space-grid:16px}

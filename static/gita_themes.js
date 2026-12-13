@@ -18,6 +18,14 @@
  }catch(_){}
  const system=matchMedia('(prefers-color-scheme: dark)');
  let dialog,launcherHome;
+ function positionLauncher(){
+  const launcher=document.querySelector('.gita-ai-launcher');
+  const target=document.querySelector(document.body?.classList.contains('psre-redesign')?'.gita-theme-toolbar':'.topbar-meta');
+  if(launcher&&target){
+   if(!launcherHome){launcherHome=document.createComment('gita-launcher-home');launcher.before(launcherHome);}
+   if(root.dataset.design==='classic')launcherHome.after(launcher);else target.prepend(launcher);
+  }
+ }
  function apply(save=false) {
   const design=prefs.system?(system.matches?'command':'executive'):prefs.theme;
   const mode=design==='classic'?prefs.classicMode:(['executive','arctic','heritage'].includes(design)?'light':'dark');
@@ -33,11 +41,7 @@
    dialog.querySelector('#gitaClassicField').hidden=design!=='classic';
    dialog.querySelector('#gitaRoaming').checked=prefs.roaming;
   }
-  const launcher=document.querySelector('.gita-ai-launcher'),topbar=document.querySelector('.topbar-meta');
-  if(launcher&&topbar){
-   if(!launcherHome){launcherHome=document.createComment('gita-launcher-home');launcher.before(launcherHome);}
-   if(design==='classic')launcherHome.after(launcher);else topbar.prepend(launcher);
-  }
+  positionLauncher();
   document.dispatchEvent(new CustomEvent('gita:themechange',{detail:{design,mode,density:prefs.density}}));
  }
  apply();
@@ -66,6 +70,8 @@
    button.title='Tema & tampilan';button.setAttribute('aria-label','Tema & tampilan');button.setAttribute('aria-haspopup','dialog');button.setAttribute('aria-controls',dialog.id);button.addEventListener('click',open);
   }
   if(login){const b=document.createElement('button');b.type='button';b.className='gita-login-theme';b.textContent='◐ Tema & tampilan';b.setAttribute('aria-haspopup','dialog');b.setAttribute('aria-controls',dialog.id);b.addEventListener('click',open);document.body.append(b);}
+  const main=document.querySelector('.main-content');
+  if(main){const tools=document.createElement('div');tools.className='gita-theme-toolbar';const b=document.createElement('button');b.type='button';b.textContent='◐ Tema & tampilan';b.className='ghost-btn';b.setAttribute('aria-haspopup','dialog');b.addEventListener('click',open);tools.append(b);main.prepend(tools);new MutationObserver(positionLauncher).observe(document.body,{attributes:true,attributeFilter:['class']});}
   apply();
  }
  if(document.readyState==='loading')document.addEventListener('DOMContentLoaded',init,{once:true});else init();
