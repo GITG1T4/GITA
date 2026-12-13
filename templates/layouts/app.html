@@ -2,7 +2,6 @@
 <html lang="id" data-theme="light">
 <head>
     <meta charset="utf-8">
-    <script src="{{ url_for('static', filename='gita_themes.js', v='20261213-1') }}"></script>
     <meta name="csrf-token" content="{{ csrf_token() }}">
     <script src="{{ url_for('static',filename='csrf.js',v='20261205-1') }}"></script>
     <link rel="stylesheet" href="{{ url_for('static',filename='vendor/sweetalert2/sweetalert2.min.css') }}">
@@ -29,7 +28,6 @@
     <script src="{{ url_for('static', filename='vendor/datatables/dataTables.min.js') }}" defer></script>
     <script src="{{ url_for('static', filename='gita_ui.js', v='20261206-8') }}" defer></script>
     {% block head %}{% endblock %}
-    <link rel="stylesheet" href="{{ url_for('static', filename='gita_themes.css', v='20261213-1') }}">
 </head>
 <body{% if layout_bare %} class="gx-bare"{% endif %}>
     <div class="page-shell">
@@ -134,7 +132,6 @@
                     <h2>{% block page_title %}{% endblock %}</h2>
                 </div>
                 <div class="topbar-meta">
-                    <button type="button" class="ghost-btn gita-theme-open" aria-haspopup="dialog">◐ Tema & tampilan</button>
                     <div class="refresh-controls">
                         <button type="button" class="ghost-btn refresh-btn" id="manualRefreshBtn">Refresh</button>
                         <label class="refresh-select">
@@ -222,6 +219,23 @@
                     setSidebarState(minimized);
                 });
             }
+
+            const themeToggle = document.getElementById("themeToggle");
+            const themeKey = "gita-theme";
+            function setTheme(theme) {
+                document.documentElement.dataset.theme = theme;
+                if (!themeToggle) return;
+                const light = theme === "light";
+                const label = light ? "Gunakan tema gelap" : "Gunakan tema terang";
+                themeToggle.title = label;
+                themeToggle.querySelector("[aria-hidden]").textContent = light ? "☾" : "☀";
+                themeToggle.querySelector(".visually-hidden").textContent = label;
+            }
+            setTheme(readPreference(themeKey) === "dark" ? "dark" : "light");
+            if (themeToggle) themeToggle.addEventListener("click", () => {
+                const next = document.documentElement.dataset.theme === "light" ? "dark" : "light";
+                setTheme(next); writePreference(themeKey, next);
+            });
 
             const timeNode = document.getElementById("liveClockTime");
             const dateNode = document.getElementById("liveClockDate");
