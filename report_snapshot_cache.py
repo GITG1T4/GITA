@@ -89,7 +89,7 @@ class ReportSnapshotCache:
                 os.replace(temporary, path)
             finally:
                 temporary.unlink(missing_ok=True)
-            view = json.loads(json.dumps(key[:6], default=str)) if isinstance(key, (list, tuple)) and len(key) >= 6 else None
+            view = json.loads(json.dumps(key[:8], default=str)) if isinstance(key, (list, tuple)) and len(key) >= 6 else None
             if view:
                 views_path = self.directory / 'recent_views.meta'
                 try:
@@ -130,6 +130,8 @@ def _prewarm():
             queries = set()
             for view in views:
                 pairs = [('date', today), ('target_rate', str(float(view[5]) * 100))]
+                if len(view) > 7:
+                    pairs.append(("kpi_scope", view[7]))
                 for name, values in zip(('transaction', 'product', 'crm_order_type', 'order_category'), view[1:5]):
                     pairs.extend((name, value) for value in values)
                 queries.add('/bima-kpro-report?' + urlencode(pairs))
