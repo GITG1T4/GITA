@@ -17995,6 +17995,10 @@ async def send_kpro_auto_update(
         if postgres_store is None or not postgres_store.is_write_enabled():
             logger.error("KPRO n8n tidak dijalankan: PostgreSQL tidak aktif")
             return
+        # Expire abandoned work before deduplication so it cannot consume this slot.
+        if not KPRO_N8N_JOB_LOCK.locked():
+            from kpro_queue_guard import expire_abandoned_jobs
+            await asyncio.to_thread(expire_abandoned_jobs, postgres_store, KPRO_REMOTE_WORKER_JOB_TYPE)
         await asyncio.to_thread(postgres_store.enqueue_integration_job, {
             "job_type": KPRO_REMOTE_WORKER_JOB_TYPE, "priority": 10,
             "dedupe_key": "KPRO_ENDSTATE_AUTO", "requested_by": "AUTO_KPRO_N8N",

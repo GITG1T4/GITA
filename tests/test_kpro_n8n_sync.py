@@ -35,6 +35,22 @@ class SyncTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual([c['operation'] for c in calls], ['endstate', 'export_result'])
         self.assertEqual(calls[0]['request_id'], calls[1]['request_id'])
 
+    async def test_result_gateway_recovery_does_not_repeat_export(self):
+        for initial in (sync.Timeout(), {"export_pending": True}):
+            with patch.object(sync, "post_once", side_effect=[
+                    initial, sync.BridgeUnavailable(), sync.Timeout(), self.data]) as post, \
+                    patch.object(sync.asyncio, "sleep", new=AsyncMock()):
+                await sync.download_export("2026-01-01", "2026-10-08")
+            calls = [c.args[1] for c in post.call_args_list]
+            self.assertEqual([c["operation"] for c in calls], ["endstate"] + ["export_result"] * 3)
+            self.assertEqual(len({c["request_id"] for c in calls}), 1)
+
+    async def test_result_gateway_stops_on_rejection(self):
+        with patch.object(sync, "post_once", side_effect=[sync.Timeout(), ValueError("rejected")]) as post:
+            with self.assertRaises(ValueError):
+                await sync.download_export("2026-01-01", "2026-10-08")
+            self.assertEqual(post.call_count, 2)
+
     async def test_validated_snapshot_preserves_cycle_and_primary_source(self):
         persist = Mock(return_value={'enabled': True, 'run_id': 12, 'rows_written': 1})
         with patch.object(sync, 'post_once', return_value=self.data):

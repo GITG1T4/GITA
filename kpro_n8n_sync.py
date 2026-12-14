@@ -7,7 +7,8 @@ import tempfile
 import time
 import uuid
 
-from kpro_n8n_bot import checked_url, post_once
+from requests.exceptions import ConnectionError, Timeout
+from kpro_n8n_bot import BridgeUnavailable, checked_url, post_once
 
 SYNC_LOCK = asyncio.Lock()
 
@@ -37,20 +38,29 @@ async def download_export(start, end):
         raise RuntimeError('Konfigurasi bridge KPRO n8n belum lengkap')
     url = checked_url(base + '/webhook/kpro-session-status', base)
     request_id = uuid.uuid4().hex
+    deadline = time.monotonic() + 1200
     try:
         data = await asyncio.to_thread(post_once, url, {
             'operation': 'endstate', 'date_start': start, 'date_end': end,
             'request_id': request_id}, token, 540)
     except Exception:
-        deadline = time.monotonic() + 900
-        while True:
+        data = {'export_pending': True}
+    # Only read the same result. Never resubmit an export or start a login.
+    failures = 0
+    while data.get('export_pending') is True:
+        remaining = deadline - time.monotonic()
+        if remaining <= 10:
+            raise TimeoutError('Hasil unduhan n8n belum tersedia')
+        try:
             data = await asyncio.to_thread(post_once, url, {
-                'operation': 'export_result', 'request_id': request_id}, token, 180)
-            if data.get('export_pending') is not True:
-                break
-            if time.monotonic() >= deadline:
-                raise TimeoutError('Hasil unduhan n8n belum tersedia')
-            await asyncio.sleep(10)
+                'operation': 'export_result', 'request_id': request_id}, token, min(180, remaining - 10))
+            failures = 0
+        except (Timeout, ConnectionError, BridgeUnavailable):
+            failures += 1
+            if failures >= 4:
+                raise
+        if data.get('export_pending') is True:
+            await asyncio.sleep(min(60, 10 * 2**failures))
     if data.get('endstate_success') is not True:
         if session_needs_login(data):
             raise KproSessionExpired('Sesi KPRO n8n tidak aktif; perlu login ulang')
@@ -81,6 +91,9 @@ async def sync_snapshot(start, end, *, load_values, persist, cycle_id='', upstre
         with tempfile.TemporaryDirectory(prefix='kpro-n8n-') as directory:
             path = Path(directory) / ('endstate.' + fmt)
             await asyncio.to_thread(path.write_bytes, raw)
+            file_size = len(raw)
+            del raw
+            metadata.pop("file_base64", None)
             values = await asyncio.to_thread(load_values, path)
             if len(values) < 2:
                 raise ValueError('Ekspor KPRO tidak memiliki detail order')
@@ -105,4 +118,4 @@ async def sync_snapshot(start, end, *, load_values, persist, cycle_id='', upstre
                     or result.get('rows_written') != len(values) - 1):
                 raise RuntimeError('Snapshot KPRO belum tersimpan lengkap ke PostgreSQL')
             return {**result, 'sync_cycle_id': cycle_id, 'upstream_bima_status': upstream_status,
-                    'file_size': len(raw), 'date_start': start, 'date_end': end}
+                    'file_size': file_size, 'date_start': start, 'date_end': end}
