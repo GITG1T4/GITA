@@ -19,8 +19,9 @@ MAX_FILE_BYTES = 20 * 1024 * 1024
 logger = logging.getLogger(__name__)
 
 
-def import_file(path, credentials, backup_root):
-    client = gspread.service_account(filename=str(credentials), scopes=['https://www.googleapis.com/auth/spreadsheets'])
+def import_file(path, credentials, backup_root, *, preview=False):
+    scope = 'https://www.googleapis.com/auth/spreadsheets' + ('.readonly' if preview else '')
+    client = gspread.service_account(filename=str(credentials), scopes=[scope])
     client.set_timeout(25)
     book = client.open_by_key(WORKBOOK)
     snapshot = book.get_worksheet_by_id(SNAPSHOT_ID)
@@ -42,6 +43,11 @@ def import_file(path, credentials, backup_root):
     if not snapshot_keys or not snapshot_keys & set(master):
         raise ValueError('SNAPSHOT_MASTER_DRIFT')
     changes, stats = plan_admin_cc(path, before, master)
+    if stats.get('conflicting_call_skipped'):
+        logger.warning('Admin CC rows skipped reason=CONFLICTING_CALL_NOTE count=%d preview=%s',
+                       stats['conflicting_call_skipped'], preview)
+    if preview:
+        return stats, len({row for row, *_ in changes})
     if not changes:
         return stats, 0
     manual = read_manual()
@@ -51,7 +57,7 @@ def import_file(path, credentials, backup_root):
         json.dump({'sheet_id': SNAPSHOT_ID, 'cells': [(row, col, old) for row, col, old, _ in changes]}, stream)
         stream.flush()
         os.fsync(stream.fileno())
-    if read_snapshot() != before or read_master() != master:
+    if read_snapshot() != before or read_master() != master or read_manual() != manual:
         raise ValueError('SNAPSHOT_CHANGED_SINCE_PLAN')
     requests = []
     for row, col, _, new in changes:
@@ -92,6 +98,9 @@ def register_admin_cc(app, owner_id, private_root, credentials, after_import=Non
         doc = update.effective_message.document
         if (not doc.file_size or doc.file_size > MAX_FILE_BYTES or doc.mime_type != XLSX_MIME
                 or not (doc.file_name or '').lower().endswith('.xlsx')):
+            logger.warning('Admin CC file rejected reason=%s',
+                           'UPLOAD_SIZE' if not doc.file_size or doc.file_size > MAX_FILE_BYTES
+                           else 'UPLOAD_MIME' if doc.mime_type != XLSX_MIME else 'UPLOAD_EXTENSION')
             await update.effective_message.reply_text('Kirim file Excel .xlsx asli, maksimal 20 MB.')
             raise ApplicationHandlerStop
         context.user_data.pop(key, None)
@@ -110,12 +119,16 @@ def register_admin_cc(app, owner_id, private_root, credentials, after_import=Non
                 f' · DAPROS {refreshed} baris diperbarui' if refreshed else ' · DAPROS belum diperbarui, cek log')
             await update.effective_message.reply_text(
                 f"DAPROS terverifikasi · {stats.get('matched', 0)} WO cocok · {changed} WO diperbarui · "
+                f"{stats.get('conflicting_call_skipped', 0)} konflik status dilewati · "
                 f"{stats.get('invalid_nd', 0)} nomor tidak valid{refresh_note}.")
         except InvalidWorkbook as error:
-            logger.warning('Admin CC file rejected reason=%s', str(error)[:80] or '-')
+            reason = str(error)
+            logger.warning('Admin CC file rejected reason=%s',
+                           reason if reason.isascii() and reason.replace('_', '').isalpha()
+                           and reason.isupper() else 'INVALID_WORKBOOK')
             await update.effective_message.reply_text('File ditolak. Gunakan format Excel Admin CC Telkomsel.')
         except Exception as error:
-            logger.warning('Admin CC import failed type=%s detail=%s', type(error).__name__, str(error).splitlines()[0][:160] if str(error) else '-')
+            logger.warning('Admin CC import failed type=%s', type(error).__name__)
             await update.effective_message.reply_text('Impor belum terverifikasi. Cek DAPROS sebelum mengirim ulang.')
         raise ApplicationHandlerStop
 
