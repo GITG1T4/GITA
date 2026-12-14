@@ -46,9 +46,9 @@
       if(!response.ok)throw new Error('Status unavailable');
       const status=await response.json();if(id!==sequence)return;
       if(status.token&&status.token!==api.token){if(!await apply(status.token,controller.signal,id)){plan(20000);return;}}
-      if(status.state==='READY'){message('Snapshot lengkap Â· pembaruan selesai.');polls=0;plan(120000);}
+      if(status.state==='READY'){message('Snapshot lengkap · pembaruan selesai.');polls=0;plan(120000);}
       else if(status.state==='ERROR'){message('Pembaruan tertunda. Pemeriksaan otomatis dilanjutkan dalam 2 menit.');plan(120000,true);}
-      else{message(api.token?'Pembaruan berjalan Â· menampilkan snapshot lengkap terakhir.':'Menunggu snapshot lengkap pertama.');if(++polls<=30)plan(20000);else{message('Pembaruan masih berjalan. Pemeriksaan otomatis setiap 2 menit.');plan(120000);}}
+      else{message(api.token?'Pembaruan berjalan · menampilkan snapshot lengkap terakhir.':'Menunggu snapshot lengkap pertama.');if(++polls<=30)plan(20000);else{message('Pembaruan masih berjalan. Pemeriksaan otomatis setiap 2 menit.');plan(120000);}}
     }catch(error){if(!document.hidden && id===sequence){message('Status belum dapat diperiksa. Pemeriksaan otomatis dilanjutkan dalam 2 menit.');plan(120000);}}
     finally{clearTimeout(timeout);if(flight===controller)flight=null;}
   }
