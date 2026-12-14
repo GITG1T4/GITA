@@ -6,7 +6,7 @@
   const api=window.SAReportSnapshot={token:banner.dataset.token||'',refresh:()=>check(true)};
   function message(text){const node=banner.querySelector('[data-snapshot-state]');if(node)node.textContent=text;}
   function stamp(){const at=Number(banner.dataset.published);const node=banner.querySelector('[data-snapshot-time]');if(node&&at)node.textContent=new Intl.DateTimeFormat('id-ID',{dateStyle:'medium',timeStyle:'medium',timeZone:'Asia/Jakarta'}).format(new Date(at*1000))+' WIB';}
-  function plan(ms){clearTimeout(timer);if(!document.hidden)timer=setTimeout(()=>check(false),ms);}
+  function plan(ms,retry=false){clearTimeout(timer);if(!document.hidden)timer=setTimeout(()=>check(retry),ms);}
   async function apply(token,signal,id){
     if(window.SAReportUI&&!window.SAReportUI.canRefresh()){message('Data baru tersedia; pembaruan menunggu filter/detail selesai.');return false;}
     const url=new URL(location.href);url.searchParams.delete('report_snapshot');url.searchParams.delete('source_generation');
@@ -46,10 +46,10 @@
       if(!response.ok)throw new Error('Status unavailable');
       const status=await response.json();if(id!==sequence)return;
       if(status.token&&status.token!==api.token){if(!await apply(status.token,controller.signal,id)){plan(20000);return;}}
-      if(status.state==='READY'){message('Snapshot lengkap · pembaruan selesai.');polls=0;plan(120000);}
-      else if(status.state==='ERROR'){message('Pembaruan gagal/tertunda. Snapshot terakhir tetap ditampilkan; gunakan Periksa pembaruan.');}
-      else{message(api.token?'Pembaruan berjalan · menampilkan snapshot lengkap terakhir.':'Menunggu snapshot lengkap pertama.');if(++polls<=30)plan(20000);else message('Pembaruan masih berjalan. Gunakan Periksa pembaruan untuk mengecek lagi.');}
-    }catch(error){if(!document.hidden)message('Status belum dapat diperiksa. Snapshot terakhir tetap ditampilkan.');}
+      if(status.state==='READY'){message('Snapshot lengkap Â· pembaruan selesai.');polls=0;plan(120000);}
+      else if(status.state==='ERROR'){message('Pembaruan tertunda. Pemeriksaan otomatis dilanjutkan dalam 2 menit.');plan(120000,true);}
+      else{message(api.token?'Pembaruan berjalan Â· menampilkan snapshot lengkap terakhir.':'Menunggu snapshot lengkap pertama.');if(++polls<=30)plan(20000);else{message('Pembaruan masih berjalan. Pemeriksaan otomatis setiap 2 menit.');plan(120000);}}
+    }catch(error){if(!document.hidden && id===sequence){message('Status belum dapat diperiksa. Pemeriksaan otomatis dilanjutkan dalam 2 menit.');plan(120000);}}
     finally{clearTimeout(timeout);if(flight===controller)flight=null;}
   }
   document.addEventListener('click',event=>{if(event.target.closest('[data-snapshot-retry],#manualRefreshBtn')){event.preventDefault();event.stopImmediatePropagation();check(true);}},true);

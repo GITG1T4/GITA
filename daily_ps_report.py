@@ -110,7 +110,9 @@ async def send_scheduled_daily_ps_report(context):
     import bot
     now = datetime.now(bot.LOCAL_TIMEZONE)
     try:
-        image, caption, total = await asyncio.to_thread(capture_web_report, now.date(), now.strftime("%d/%m/%Y %H:%M WIB"))
+        from gita.shared.locks import BROWSER_AUTOMATION_LOCK
+        async with BROWSER_AUTOMATION_LOCK:
+            image, caption, total = await asyncio.to_thread(capture_web_report, now.date(), now.strftime("%d/%m/%Y %H:%M WIB"))
         kwargs = {}
         kwargs['message_thread_id'] = 193
         for chat_id in bot.WORK_ORDER_PROGRESS_REPORT_TARGET_CHAT_IDS:
