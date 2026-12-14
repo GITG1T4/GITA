@@ -2,6 +2,8 @@ import asyncio
 import base64
 from datetime import date
 import os
+import logging
+from datetime import datetime, timezone, timedelta
 from pathlib import Path
 import tempfile
 import time
@@ -83,10 +85,43 @@ async def download_export(start, end):
     return raw, fmt, data
 
 
+def audit_export(values, started, start, end):
+    """Return aggregate evidence only. Never log customer fields or order IDs."""
+    columns = {str(v).strip().upper().replace("_", "").replace(" ", ""): i
+               for i, v in enumerate(values[0])}
+    required = ("NO", "WONUM", "DATECREATED", "DISTRICTTIF")
+    if not all(k in columns for k in required):
+        return {"schema_known": False}
+    indexes = [columns[k] for k in required]
+    seen = set()
+    seq = set()
+    wrong_area = invalid = late = 0
+    latest = None
+    for row in values[1:]:
+        number, wo, created, area = (str(row[i] or "").strip() if i < len(row) else "" for i in indexes)
+        if wo:
+            seen.add(wo.upper())
+        if number.isdecimal() and len(number) < 10 and 0 < int(number) < len(values):
+            seq.add(int(number))
+        wrong_area += area.upper() != "PALANGKARAYA"
+        try:
+            at = datetime.fromisoformat(created)
+            if at.tzinfo:
+                at = at.astimezone(timezone(timedelta(hours=7))).replace(tzinfo=None)
+            invalid += not (start <= at.date().isoformat() <= end)
+            late += at > started
+            latest = max(latest, at) if latest else at
+        except ValueError:
+            invalid += 1
+    return dict(unique_wo=len(seen),sequence=len(seq),other_area=wrong_area,
+                invalid_dates=invalid,created_after_request=late,latest=str(latest))
+
+
 async def sync_snapshot(start, end, *, load_values, persist, cycle_id='', upstream_status=''):
     if SYNC_LOCK.locked():
         raise RuntimeError('Sinkronisasi KPRO n8n sebelumnya masih berjalan')
     async with SYNC_LOCK:
+        started = datetime.now(timezone(timedelta(hours=7))).replace(tzinfo=None)
         raw, fmt, metadata = await download_export(start, end)
         with tempfile.TemporaryDirectory(prefix='kpro-n8n-') as directory:
             path = Path(directory) / ('endstate.' + fmt)
@@ -102,6 +137,8 @@ async def sync_snapshot(start, end, *, load_values, persist, cycle_id='', upstre
                 raise ValueError('Header detail order KPRO tidak dikenali')
             total = metadata.get('total_orders')
             if isinstance(total, int) and total > 0 and len(values) - 1 != total:
+                evidence = await asyncio.to_thread(audit_export, values, started, start, end)
+                logging.getLogger(__name__).warning("KPRO_EXPORT_AUDIT total=%s rows=%s %s", total, len(values)-1, evidence)
                 raise ValueError('Jumlah detail KPRO berbeda dari total ekspor: excel=%s, total_n8n=%s, scope=PALANGKARAYA' % (len(values) - 1, total))
             filters = {
                 'territory': 'TIF', 'area': 'AREA 4', 'regional': 'KALIMANTAN',
