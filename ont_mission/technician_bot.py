@@ -14,6 +14,7 @@ WORKBOOK = '1Pl_vPfurdev38I6gOey251DQrbkuGHoJSrNSIKIjBw8'
 PAGE_SIZE = 3
 LOCATION_KEY = 'ont_location_request'
 NEARBY_RADIUS_METERS = 3000
+PREMIUM_MIN_MBPS = 200
 
 
 PRIORITY_AREAS = {
@@ -23,13 +24,21 @@ PRIORITY_AREAS = {
 }
 
 
+def recommended_ont(required, speed):
+    if required:
+        return f'{required} (data Telkomsel)'
+    if not speed:
+        return ''
+    return ('Premium' if int(speed) >= PREMIUM_MIN_MBPS else 'Dual Band') + ' (perkiraan dari paket)'
+
+
 def read_open_orders(credentials, *, include_closed=False):
     client = gspread.service_account(filename=str(credentials), scopes=['https://www.googleapis.com/auth/spreadsheets.readonly'])
     client.set_timeout(20)
     book = client.open_by_key(WORKBOOK)
-    master_data, snapshot_data, dapros_ids, dapros_types = book.values_batch_get(
-        ["'DATA BRANCH'!A6:H", "'TSEL IMPORT SNAPSHOT'!A6:W",
-         "'DAPROS CALLING TELKOMSEL'!B10:B", "'DAPROS CALLING TELKOMSEL'!W10:W"],
+    branch_data, snapshot_data, master_ids, master_required = book.values_batch_get(
+        ["'DATA BRANCH'!A5:R", "'TSEL IMPORT SNAPSHOT'!A6:W",
+         "'MASTER ALL SOURCES'!A2:A", "'MASTER ALL SOURCES'!AC2:AC"],
         params={'valueRenderOption': 'FORMATTED_VALUE'},
     )['valueRanges']
     snapshot = {}
@@ -39,14 +48,16 @@ def read_open_orders(credentials, *, include_closed=False):
             if key in snapshot:
                 raise ValueError('Duplicate ONT snapshot key')
             snapshot[key] = row + [''] * (23 - len(row))
-    replacement_types = {
+    required_types = {
         number(row[0]): str(result[0]).strip()
-        for row, result in zip(dapros_ids.get('values', []), dapros_types.get('values', []))
+        for row, result in zip(master_ids.get('values', []), master_required.get('values', []))
         if row and row[0] and result and result[0]
     }
+    header, *branch_rows = branch_data.get('values', []) or [[]]
+    has_speed = len(header) > 17 and header[17] == 'Paket Mbps'
     orders = []
     seen = set()
-    for row in master_data.get('values', []):
+    for row in branch_rows:
         if not row or not row[0]:
             continue
         key, sto, status = number(row[0]), str(row[2]).strip().upper(), str(row[3]).strip().upper()
@@ -56,12 +67,14 @@ def read_open_orders(credentials, *, include_closed=False):
         if include_closed or status == 'OPEN':
             detail = snapshot.get(key, [''] * 23)
             point = str(detail[8]).split(',')
+            speed = str(row[17]).strip() if has_speed and len(row) > 17 else ''
+            speed = next((value for value in (speed, str(detail[9]).strip()) if value.isdecimal() and int(value)), '')
             orders.append(Order(key, sto, status, insera=str(detail[18]), contact=str(detail[4]),
                                 note=' · '.join(dict.fromkeys(str(v).strip() for v in detail[13:15] if v)),
                                 address=str(detail[6]), coordinates=coordinates(*point) if len(point) == 2 else None,
-                                replacement_type=replacement_types.get(key, '') if detail[9] else '',
+                                replacement_type=recommended_ont(required_types.get(key, ''), speed),
                                 old_type=str(detail[10]), old_serial=str(row[6]) if len(row) > 6 else '',
-                                speed_mbps=str(detail[9]), ticket_dsc=str(detail[19]), tactical_ticket=str(row[5]) if len(row) > 5 else '',
+                                speed_mbps=speed, ticket_dsc=str(detail[19]), tactical_ticket=str(row[5]) if len(row) > 5 else '',
                                 new_serial=str(row[7]) if len(row) > 7 else '',
                                 calling_result=str(detail[22]).strip()))
     return orders
