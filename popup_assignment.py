@@ -2,6 +2,21 @@ import json
 from psycopg import sql
 
 UNASSIGNED = 'Belum di-assign'
+TECHNICIAN_TYPE_UNKNOWN = 'Belum terdata'
+
+
+def technician_type_label(schema, name_column, nik_column):
+    return sql.SQL("""CASE WHEN nullif(trim(a.{name}),'') IS NOT NULL THEN coalesce((
+        SELECT CASE upper(replace(trim(master.raw->>'JENIS TEKNISI'),' ','_'))
+                   WHEN 'TEKNISI_TA' THEN 'Telkom Akses'
+                   WHEN 'TEKNISI_FREELANCE' THEN 'Freelance'
+                   WHEN 'TEKNISI_MITRA' THEN 'Mitra' END
+        FROM {s}.tactical_master_rows master
+        WHERE master.nik=trim(a.{nik})
+        ORDER BY master.snapshot_date DESC LIMIT 1
+    ),{unknown}) END""").format(
+        s=sql.Identifier(schema),name=sql.Identifier(name_column),nik=sql.Identifier(nik_column),
+        unknown=sql.Literal(TECHNICIAN_TYPE_UNKNOWN))
 
 
 def assignment_join(schema, canonical, wonum):
@@ -45,6 +60,7 @@ def assignment_join(schema, canonical, wonum):
                    concat_ws(' / ',nullif(trim(a.main_technician_nik),''),
                                    nullif(trim(a.partner_technician_nik),'')) AS web_technician_nik,
                    array_remove(ARRAY[a.main_technician_nik,a.partner_technician_nik],NULL) AS web_technician_niks,
+                   nullif(concat_ws(' / ',{main_type},{partner_type}),'') AS web_technician_type,
                    CASE WHEN a.id IS NOT NULL
                        THEN coalesce(nullif(a.status,''),'ASSIGNED') || coalesce(': ' || nullif(trim(latest.note),''),'')
                        WHEN history.status='RELEASED' THEN 'RELEASED'
@@ -63,13 +79,16 @@ def assignment_join(schema, canonical, wonum):
             ) latest ON TRUE
             WHERE w.match_priority=w.best_priority AND w.matches_at_priority=1
         ) web_team ON TRUE
-    """).format(s=sql.Identifier(schema),canonical=canonical,wonum=wonum)
+    """).format(s=sql.Identifier(schema),canonical=canonical,wonum=wonum,
+        main_type=technician_type_label(schema,'main_technician_name','main_technician_nik'),
+        partner_type=technician_type_label(schema,'partner_technician_name','partner_technician_nik'))
 
 
 def reporting_source(schema):
     return sql.SQL("""(SELECT co.*,coalesce(web_technician,{label}) AS assigned_technician,
         coalesce(web_technician_nik,'') AS assigned_technician_nik,
         coalesce(web_technician_niks,ARRAY[]::text[]) AS assigned_technician_niks,
+        coalesce(web_technician_type,'') AS assigned_technician_type,
         web_work_order_id,web_assignment_id,coalesce(web_field_status,'UNASSIGNED') AS assigned_field_status,
         web_field_status_at AS assigned_field_status_at
         FROM {s}.reporting_canonical_orders co {team}) assignment_details""").format(
@@ -81,18 +100,18 @@ def attach_assignments(rows):
     import postgres_store as store
     if not rows:return rows
     for row in rows:
-        row.update(technician=UNASSIGNED,technician_nik='',assigned_technician_niks=[],field_status='UNASSIGNED',field_status_at=None)
+        row.update(technician=UNASSIGNED,technician_nik='',technician_type='',assigned_technician_niks=[],field_status='UNASSIGNED',field_status_at=None)
     targets=[dict(idx=i,canonical=str(r.get('order_no') or r.get('canonical_order_id') or ''),
                   wonum=str(r.get('work_order_no') or r.get('wonum') or '')) for i,r in enumerate(rows)]
     query=sql.SQL("""SELECT target.idx,web_work_order_id,web_assignment_id,web_technician,
-        web_technician_nik,web_technician_niks,web_field_status,web_field_status_at FROM jsonb_to_recordset(%s::jsonb)
+        web_technician_nik,web_technician_niks,web_field_status,web_field_status_at,web_technician_type FROM jsonb_to_recordset(%s::jsonb)
         AS target(idx int,canonical text,wonum text) {team}""").format(
         team=assignment_join(store._schema_name(),sql.SQL('target.canonical'),sql.SQL('target.wonum')))
     with store._connect() as conn:
       with conn.cursor() as cur:
         cur.execute(query,(json.dumps(targets),))
-        for idx,work_id,assignment_id,name,nik,niks,field_status,field_status_at in cur.fetchall():
-            rows[idx].update(technician=name or UNASSIGNED,technician_nik=nik or '',
+        for idx,work_id,assignment_id,name,nik,niks,field_status,field_status_at,technician_type in cur.fetchall():
+            rows[idx].update(technician=name or UNASSIGNED,technician_nik=nik or '',technician_type=technician_type or '',
                              assigned_technician_niks=niks or [],assignment_id=assignment_id,
                              field_status=field_status or 'UNASSIGNED',field_status_at=str(field_status_at) if field_status_at else None)
             if work_id:rows[idx]['work_order_id']=work_id

@@ -8781,6 +8781,7 @@ def fetch_bima_kpro_reporting_details(
         "final_status": "final_status",
         "crm_order_type": "crm_order_type",
         "technician": "assigned_technician",
+        "technician_type": "assigned_technician_type",
         "field_status": "assigned_field_status",
         "customer": "customer",
         "kendala": "kendala",
@@ -8842,6 +8843,7 @@ def fetch_bima_kpro_reporting_details(
         "date_modified": "ps_at",
         "schedule_date": "schedule_at",
         "technician": "assigned_technician",
+        "technician_type": "assigned_technician_type",
         "field_status": "assigned_field_status",
         "customer": "customer",
     }
@@ -8872,7 +8874,8 @@ def fetch_bima_kpro_reporting_details(
                                 when schedule_at::date = %s + 2 then 'H++'
                                 else 'H+++ DAN SETERUSNYA' end as manja,
                            greatest(0, %s - schedule_at::date) as overdue_days,
-                           assigned_technician as technician, assigned_technician_nik as technician_nik, customer,
+                           assigned_technician as technician, assigned_technician_nik as technician_nik,
+                           assigned_technician_type as technician_type, customer,
                            web_work_order_id as work_order_id, web_assignment_id as assignment_id, assigned_technician_niks,
                            assigned_field_status as field_status, to_char(assigned_field_status_at, 'DD/MM/YYYY HH24:MI:SS') as field_status_at,
                            kendala, suberrorcode, technician_note as catatan_teknisi,

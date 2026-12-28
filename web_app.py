@@ -4945,7 +4945,7 @@ def _filtered_bima_kpro_detail_rows() -> tuple[list[dict[str, Any]], dict[str, A
     exact_fields = set(facet_fields)
     filter_fields = (
         "order_no", "work_order_no", "source", "service_area", "sto", "area", "final_status", "date_created",
-        "date_modified", "schedule_date", "manja", "overdue_days", "technician", "field_status", "customer", "crm_order_type", "kendala",
+        "date_modified", "schedule_date", "manja", "overdue_days", "technician", "technician_type", "field_status", "customer", "crm_order_type", "kendala",
         "suberrorcode", "catatan_teknisi", "measurement", "activity", "engineer_memo", "evidence",
         "order_category", "data_conflicts",
     )
@@ -5130,7 +5130,7 @@ def bima_kpro_report_details_excel():
         ("date_created", "Date Created"), ("date_modified", "Date Modified"),
         ("schedule_date", "TGL_MANJA / Booking Date"), ("manja", "Kategori MANJA"),
         ("overdue_days", "Umur Terlambat (hari)"), ("technician", "Teknisi"),
-        ("field_status", "STATUS LAPANGAN"),
+        ("technician_type", "Jenis Teknisi"), ("field_status", "STATUS LAPANGAN"),
         ("technician_nik", "NIK Teknisi"), ("customer", "Pelanggan"), ("kendala", "Kendala"),
         ("suberrorcode", "SUBERRORCODE (KPRO)"), ("catatan_teknisi", "CATATAN_TEKNISI (KPRO)"),
         ("measurement", "Measurement"), ("activity", "Description / Aktivitas"),

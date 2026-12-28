@@ -26,8 +26,8 @@ class AssignLinkTests(unittest.TestCase):
   import postgres_store
   from saldo_report_layout import attach_work_order_ids
   connection=MagicMock();cursor=connection.__enter__.return_value.cursor.return_value.__enter__.return_value
-  cursor.fetchall.return_value=[(0,1,11,'MAIN / PARTNER','111 / 222',['111','222'],'BLOCKED: test',None),
-                              (1,3,None,None,None,None,None,None),(2,None,None,None,None,None,None,None)]
+  cursor.fetchall.return_value=[(0,1,11,'MAIN / PARTNER','111 / 222',['111','222'],'BLOCKED: test',None,''),
+                              (1,3,None,None,None,None,None,None,''),(2,None,None,None,None,None,None,None,'')]
   rows=[{'order_no':'AO1','work_order_no':'WO1'},{'order_no':'AO2','work_order_no':'WO3'},{'order_no':'AO2'}]
   with patch.object(postgres_store,'_connect',return_value=connection),patch.object(postgres_store,'sql',MagicMock()):
    attach_work_order_ids(rows)
@@ -45,10 +45,21 @@ class AssignLinkTests(unittest.TestCase):
   import postgres_store
   from popup_assignment import attach_assignments
   connection=MagicMock();cursor=connection.__enter__.return_value.cursor.return_value.__enter__.return_value
-  cursor.fetchall.return_value=[(0,1,None,None,'',[],None,None)]
+  cursor.fetchall.return_value=[(0,1,None,None,'',[],None,None,None)]
   rows=[dict(order_no='AO1',technician='SOURCE ENGINEER',technician_nik='999')]
   with patch.object(postgres_store,'_connect',return_value=connection):attach_assignments(rows)
   self.assertEqual(rows[0]['technician'],'Belum di-assign')
   self.assertEqual(rows[0]['technician_nik'],'')
+  self.assertEqual(rows[0]['technician_type'],'')
+
+ def test_technician_type_follows_assignment(self):
+  from unittest.mock import MagicMock,patch
+  import postgres_store
+  from popup_assignment import attach_assignments
+  connection=MagicMock();cursor=connection.__enter__.return_value.cursor.return_value.__enter__.return_value
+  cursor.fetchall.return_value=[(0,1,2,'A / B','1 / 2',['1','2'],'ASSIGNED',None,'Telkom Akses / Freelance')]
+  rows=[dict(order_no='AO1')]
+  with patch.object(postgres_store,'_connect',return_value=connection):attach_assignments(rows)
+  self.assertEqual(rows[0]['technician_type'],'Telkom Akses / Freelance')
 
 if __name__=='__main__':unittest.main()
