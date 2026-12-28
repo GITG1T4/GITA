@@ -47,6 +47,24 @@ class AlertJobTests(unittest.IsolatedAsyncioTestCase):
   with patch.object(a,'load_snapshot') as load:
    await a.tick(SimpleNamespace(),datetime(2026,10,18,18,1,tzinfo=a.TZ))
   load.assert_not_called()
+ async def test_checks_once_per_half_hour_and_keeps_hourly_recap(self):
+  client=SimpleNamespace(send_message=AsyncMock());saved={};checked=[];hourly=[]
+  row={'nik':'1','name':'A','username':'','sto':'PLK','active':0,'blocked':0,'ps':0}
+  def save(data):saved.clear();saved.update(data)
+  with patch.object(a,'load_snapshot',return_value=[row]) as load,patch.object(a,'read_state',side_effect=lambda:dict(saved)),patch.object(a,'write_state',side_effect=save):
+   for minute in range(7*60,18*60+1):
+    now=datetime(2026,10,18,minute//60,minute%60,40,tzinfo=a.TZ);loads=load.call_count;sends=client.send_message.call_count
+    await a.tick(SimpleNamespace(bot=client),now)
+    if load.call_count>loads:checked.append(now.minute)
+    if client.send_message.call_count>sends:hourly.append((now.hour,now.minute))
+  self.assertEqual(len(checked),23);self.assertEqual(set(checked),{0,30})
+  self.assertEqual(hourly,[(hour,0) for hour in range(7,19)])
+ async def test_new_low_technician_waits_for_next_half_hour(self):
+  client=SimpleNamespace(send_message=AsyncMock());row={'nik':'1','name':'A','username':'','sto':'PLK','active':0,'blocked':0,'ps':0}
+  state={'date':'2026-10-18','levels':{'1':3},'last_hour':11,'checked_at':'2026-10-18T11:00:40+07:00'}
+  with patch.object(a,'load_snapshot',return_value=[row]),patch.object(a,'read_state',return_value=state),patch.object(a,'write_state'):
+   await a.tick(SimpleNamespace(bot=client),datetime(2026,10,18,11,29,tzinfo=a.TZ));client.send_message.assert_not_called()
+   await a.tick(SimpleNamespace(bot=client),datetime(2026,10,18,11,30,tzinfo=a.TZ));client.send_message.assert_called_once()
  async def test_failure_does_not_commit_dedup_state(self):
   client=SimpleNamespace(send_message=AsyncMock(side_effect=RuntimeError('Telegram down')))
   row={'nik':'1','name':'A','username':'','sto':'PLK','active':1,'blocked':0,'ps':0}

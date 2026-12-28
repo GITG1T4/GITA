@@ -13,12 +13,20 @@ TZ=ZoneInfo('Asia/Jakarta')
 CHAT_ID=-1003936924358
 THREAD_ID=193
 STATE_PATH=Path(__file__).resolve().parent/'run'/'low_order_alert_state.json'
+CHECK_INTERVAL_MINUTES=30
 LOCK=asyncio.Lock()
 logger=logging.getLogger(__name__)
 
 
 def in_window(now):
     return 7 <= now.hour < 18 or now.hour==18 and now.minute==0
+
+
+def already_checked(state,now):
+    if not state.get('checked_at'):return False
+    previous=datetime.fromisoformat(state['checked_at']).astimezone(TZ)
+    slot=lambda moment:(moment.date(),moment.hour,moment.minute//CHECK_INTERVAL_MINUTES)
+    return slot(previous)==slot(now)
 
 
 def build_snapshot(day,technicians,schedules,orders,ps_rows):
@@ -96,8 +104,9 @@ async def tick(context,now=None):
     if not in_window(now) or LOCK.locked():return
     async with LOCK:
         try:
-            rows=await asyncio.to_thread(load_snapshot,now.date())
             state=await asyncio.to_thread(read_state)
+            if already_checked(state,now):return
+            rows=await asyncio.to_thread(load_snapshot,now.date())
             selected,hourly=choose(rows,state,now)
             for text in pages(selected,now,hourly):
                 await context.bot.send_message(chat_id=CHAT_ID,message_thread_id=THREAD_ID,text=text,parse_mode='HTML',disable_web_page_preview=True)
