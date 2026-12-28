@@ -3670,41 +3670,38 @@ with base as (
         rows.id,
         rows.run_id,
         rows.row_number,
-        rows.raw_object,
-        nullif(rows.raw_object->>'STO', '') as sto2,
-        nullif(rows.raw_object->>'DISTRICT_TIF', '') as service_area,
-        coalesce(nullif(rows.raw_object->>'REGIONAL BARU', ''), nullif(rows.raw_object->>'REGIONAL_TIF', '')) as branch,
-        coalesce(nullif(rows.raw_object->>'DATEL BARU', ''), nullif(rows.raw_object->>'DATEL LAMA', '')) as sub_branch,
-        nullif(rows.raw_object->>'STATUS', '') as status,
-        nullif(rows.raw_object->>'ERRORCODE', '') as errorcode,
-        nullif(rows.raw_object->>'SUBERRORCODE', '') as suberrorcode,
+        nullif(rows.sto2, '') as sto2,
+        nullif(rows.service_area, '') as service_area,
+        nullif(rows.branch, '') as branch,
+        nullif(rows.sub_branch, '') as sub_branch,
+        nullif(rows.area, '') as area,
+        nullif(rows.status, '') as status,
+        nullif(rows.errorcode, '') as errorcode,
+        nullif(rows.suberrorcode, '') as suberrorcode,
         nullif(rows.raw_object->>'STATUS_TASK', '') as status_task,
         nullif(rows.raw_object->>'STATUS_ODP', '') as status_odp,
-        nullif(rows.raw_object->>'SCORDERNO', '') as scorderno,
-        nullif(rows.raw_object->>'PRODUCT', '') as product,
+        nullif(rows.sc_order, '') as scorderno,
+        nullif(rows.product, '') as product,
         nullif(rows.raw_object->>'PACKAGE_NAME', '') as package_name,
-        nullif(rows.raw_object->>'ODP_NAME', '') as odp,
-        nullif(rows.raw_object->>'WONUM', '') as wonum,
+        nullif(rows.odp, '') as odp,
+        nullif(rows.wonum, '') as wonum,
         nullif(rows.raw_object->>'CHIEF_CODE', '') as technician_nik,
-        nullif(rows.raw_object->>'CHIEF_NAME', '') as technician_name,
+        nullif(rows.technician_name, '') as technician_name,
         nullif(rows.raw_object->>'CUSTOMER_NAME', '') as customer_name,
-        case
+        nullif(rows.raw_object->>'SERVICENUM', '') as service_number,
+        rows.tgl_re,
+        rows.tgl_update,
+        coalesce(case
             when coalesce(rows.raw_object->>'DATECREATED', '') ~ '^\\d{4}-\\d{2}-\\d{2}'
             then (rows.raw_object->>'DATECREATED')::timestamp
             else null
-        end as datecreated_ts,
-        case
-            when coalesce(rows.raw_object->>'TGL_PI_AKHIR', '') ~ '^\\d{4}-\\d{2}-\\d{2}'
-            then (rows.raw_object->>'TGL_PI_AKHIR')::timestamp
-            when coalesce(rows.raw_object->>'TGL_PI_AWAL', '') ~ '^\\d{4}-\\d{2}-\\d{2}'
-            then (rows.raw_object->>'TGL_PI_AWAL')::timestamp
-            else null
-        end as tgl_pi_ts,
-        case
+        end, rows.tgl_re::timestamp) as datecreated_ts,
+        rows.tgl_update::timestamp as tgl_pi_ts,
+        coalesce(case
             when coalesce(rows.raw_object->>'TGL_MANJA', '') ~ '^\\d{4}-\\d{2}-\\d{2}'
             then (rows.raw_object->>'TGL_MANJA')::timestamp
             else null
-        end as tgl_manja_ts,
+        end, rows.tgl_manja::timestamp) as tgl_manja_ts,
         case
             when coalesce(rows.raw_object->>'STATUSDATE', '') ~ '^\\d{4}-\\d{2}-\\d{2}'
             then (rows.raw_object->>'STATUSDATE')::timestamp
@@ -3714,35 +3711,23 @@ with base as (
         sto_map.branch as mapped_branch,
         sto_map.sub_branch as mapped_sub_branch,
         odc_map.area as mapped_area
-    from {schema}.integration_data_rows rows
+    from {schema}.kpro_endstated_branch_rows rows
     left join {schema}.kpro_sto_mapping sto_map
-        on upper(nullif(rows.raw_object->>'STO', '')) = sto_map.sto2
+        on upper(rows.sto2) = sto_map.sto2
     left join {schema}.kpro_odc_area_mapping odc_map
-        on upper(
-            case
-                when coalesce(rows.raw_object->>'ODP_NAME', '') = '' then ''
-                else replace(split_part(split_part(rows.raw_object->>'ODP_NAME', ' ', 1), '/', 1), 'ODP-', 'ODC-')
-            end
-        ) = odc_map.odc
-    where rows.run_id = %s
+        on upper(replace(split_part(split_part(coalesce(rows.odp, ''), ' ', 1), '/', 1), 'ODP-', 'ODC-')) = odc_map.odc
+    where rows.source = 'kpro_download'
 ),
 processed as (
     select
         id,
         run_id,
         row_number,
-        raw_object,
         sto2,
         coalesce(mapped_service_area, service_area, '-') as service_area,
         coalesce(mapped_branch, branch, '-') as branch,
         coalesce(mapped_sub_branch, sub_branch, '-') as sub_branch,
-        coalesce(
-            mapped_area,
-            nullif(raw_object->>'TERRITORY_TIF', ''),
-            nullif(raw_object->>'DISTRICT BARU', ''),
-            nullif(raw_object->>'DISTRICT LAMA', ''),
-            '-'
-        ) as area,
+        coalesce(mapped_area, area, '-') as area,
         status,
         errorcode,
         suberrorcode,
@@ -3756,6 +3741,9 @@ processed as (
         technician_nik,
         technician_name,
         customer_name,
+        service_number,
+        tgl_re,
+        tgl_update,
         datecreated_ts,
         tgl_pi_ts,
         tgl_manja_ts,
@@ -3816,7 +3804,8 @@ processed as (
             when left(coalesce(substring(coalesce(scorderno, '') from '-([^_]+)_'), ''), 2) = 'MO' then 'MODIFY'
             when left(coalesce(substring(coalesce(scorderno, '') from '-([^_]+)_'), ''), 2) = 'AO'
                  and upper(coalesce(product, '')) = 'ORBIT' then 'ORBIT'
-            else 'DEACTIVE'
+            when left(coalesce(substring(coalesce(scorderno, '') from '-([^_]+)_'), ''), 2) = 'DO' then 'DEACTIVE'
+            else 'LAINNYA'
         end as transaksi,
         case
             when coalesce(odp, '') = '' then ''
@@ -3826,93 +3815,7 @@ processed as (
 )
 """
 
-
-KPRO_HISTORY_PROCESSED_CTE = """
-with processed as (
-    select
-        id,
-        run_id,
-        row_number,
-        raw_object,
-        coalesce(nullif(sto2, ''), '-') as sto2,
-        coalesce(nullif(service_area, ''), '-') as service_area,
-        coalesce(nullif(branch, ''), '-') as branch,
-        coalesce(nullif(sub_branch, ''), '-') as sub_branch,
-        coalesce(nullif(area, ''), '-') as area,
-        nullif(status, '') as status,
-        nullif(errorcode, '') as errorcode,
-        nullif(suberrorcode, '') as suberrorcode,
-        nullif(raw_object->>'STATUS_TASK', '') as status_task,
-        nullif(raw_object->>'STATUS_ODP', '') as status_odp,
-        nullif(sc_order, '') as scorderno,
-        nullif(product, '') as product,
-        nullif(raw_object->>'PACKAGE_NAME', '') as package_name,
-        nullif(odp, '') as odp,
-        nullif(wonum, '') as wonum,
-        nullif(raw_object->>'CHIEF_CODE', '') as technician_nik,
-        nullif(technician_name, '') as technician_name,
-        nullif(raw_object->>'CUSTOMER_NAME', '') as customer_name,
-        tgl_re::timestamp as datecreated_ts,
-        tgl_update::timestamp as tgl_pi_ts,
-        tgl_manja::timestamp as tgl_manja_ts,
-        tgl_update::timestamp as statusdate_ts,
-        case
-            when status = 'WORKFAIL' then coalesce(nullif(errorcode, ''), status)
-            else coalesce(nullif(status, ''), '-')
-        end as new_status,
-        coalesce(nullif(status, ''), '-') as validation,
-        coalesce(nullif(raw_object->>'STATUS PROGRES', ''), nullif(raw_object->>'STATUS PROGRESS', ''),
-            case
-                when status = 'COMPWORK' then 'COMPLETE'
-                when status in ('CANCLWORK', 'WORKFAIL') then coalesce(nullif(errorcode, ''), 'KENDALA')
-                else coalesce(nullif(status, ''), '-')
-            end
-        ) as status_progress,
-        coalesce(nullif(raw_object->>'GROUPING', ''), nullif(group_status, ''),
-            case
-                when status = 'COMPWORK' then 'COMPLETED PS HI'
-                when coalesce(errorcode, '') ilike '%%PELANGGAN%%' then 'KENDALA PELANGGAN'
-                when coalesce(errorcode, '') ilike '%%TEKNIK%%' then 'KENDALA TEKNIK'
-                when status in ('CANCLWORK', 'WORKFAIL') then 'KENDALA LAINNYA'
-                when status in ('STARTWORK', 'APPOINTMENT') then 'ANTRIAN PROGRES'
-                else coalesce(nullif(status, ''), '-')
-            end
-        ) as grouping,
-        coalesce(nullif(histori_manja, ''),
-            case
-                when tgl_manja is null then '-'
-                when tgl_manja = current_date then 'MANJA HI'
-                when tgl_manja = current_date + 1 then 'MANJA +'
-                when tgl_manja = current_date + 2 then 'MANJA ++'
-                when tgl_manja < current_date then 'LEWAT MANJA'
-                else 'MANJA +++'
-            end
-        ) as histori_manja,
-        coalesce(nullif(raw_object->>'UMUR RE', ''),
-            case
-                when tgl_re is null then '-'
-                when current_date - tgl_re <= 1 then '0-1 Hari'
-                when current_date - tgl_re <= 3 then '1-3 Hari'
-                when current_date - tgl_re <= 7 then '4-7 Hari'
-                else '> 7 Hari'
-            end
-        ) as umur_re,
-        coalesce(nullif(raw_object->>'JAM RE', ''),
-            case
-                when tgl_re is null then '-'
-                else 'RE PAGI'
-            end
-        ) as jam_re,
-        coalesce(nullif(sc_order, ''), nullif(raw_object->>'SC ORDER', ''), '') as sc_order,
-        coalesce(nullif(transaksi, ''), '-') as transaksi,
-        case
-            when coalesce(odp, '') = '' then ''
-            else split_part(odp, ' ', 1)
-        end as odp_clean
-    from {schema}.kpro_endstated_branch_rows
-    where source = 'gsheet:ENDSTATED_BRANCH'
-)
-"""
+KPRO_SEARCH_CONDITION = "(concat_ws(' ', wonum, scorderno, technician_name, technician_nik, customer_name, service_number, sto2, status, errorcode, suberrorcode, odp) ilike %s)"
 
 
 def _first_non_empty(raw: dict[str, Any], *keys: str) -> str:
@@ -4207,26 +4110,16 @@ def fetch_kpro_kendala_overview(
 
     with _connect() as conn:
         with conn.cursor() as cur:
-            cur.execute(
-                sql.SQL(
-                    "select exists(select 1 from {}.kpro_endstated_branch_rows "
-                    "where source = %s limit 1)"
-                ).format(sql.Identifier(schema)),
-                ("gsheet:ENDSTATED_BRANCH",),
-            )
-            if bool(cur.fetchone()[0]):
-                spatial_parts.append(sql.SQL("source = %s"))
-                spatial_params.append("gsheet:ENDSTATED_BRANCH")
-
             spatial_clause = sql.SQL("")
             if spatial_parts:
                 spatial_clause = sql.SQL(" where ") + sql.SQL(" and ").join(spatial_parts)
             where_prefix = sql.SQL("and") if spatial_parts else sql.SQL("where")
 
             cur.execute(
-                sql.SQL(
+                _kpro_processed_cte(schema)
+                + sql.SQL(
                     """
-                    with kendala_source as (
+                    , kendala_source as (
                         select
                             coalesce(nullif(branch, ''), '-')::text as branch,
                             coalesce(nullif(service_area, ''), '-')::text as service_area,
@@ -4238,7 +4131,7 @@ def fetch_kpro_kendala_overview(
                                 then 'KENDALA PELANGGAN'
                                 else 'KENDALA TEKNIK'
                             end as kendala_group
-                        from {schema}.kpro_endstated_branch_rows
+                        from processed
                         {spatial_clause}
                           {where_prefix} transaksi = any(%s)
                           and status = any(%s)
@@ -4296,7 +4189,6 @@ def fetch_kpro_kendala_overview(
                         kendala
                     """
                 ).format(
-                    schema=sql.Identifier(schema),
                     spatial_clause=spatial_clause,
                     where_prefix=where_prefix,
                 ),
@@ -4318,16 +4210,16 @@ def fetch_kpro_kendala_overview(
             kendala_total = teknik_total + pelanggan_total
 
             cur.execute(
-                sql.SQL(
+                _kpro_processed_cte(schema)
+                + sql.SQL(
                     """
                     select count(*)::int
-                    from {schema}.kpro_endstated_branch_rows
+                    from processed
                     {spatial_clause}
                       {where_prefix} transaksi = any(%s)
                       and status = 'STARTWORK'
                     """
                 ).format(
-                    schema=sql.Identifier(schema),
                     spatial_clause=spatial_clause,
                     where_prefix=where_prefix,
                 ),
@@ -4374,9 +4266,9 @@ def _kpro_detail_filter(
     search_text = str(search or "").strip()
     if search_text:
         parts.append(sql.SQL(
-            "(raw_object::text ilike %s or coalesce(wonum, '') ilike %s or coalesce(technician_name, '') ilike %s or coalesce(technician_nik, '') ilike %s)"
+            KPRO_SEARCH_CONDITION
         ))
-        params.extend([f"%{search_text}%"] * 4)
+        params.append(f"%{search_text}%")
     for column, values in (("branch", branch), ("service_area", service_area), ("sto2", sto2)):
         selected = _filter_values(values)
         if selected:
@@ -4406,17 +4298,9 @@ def _kpro_detail_filter(
     return clause, params
 
 
-def _kpro_processed_source(cur: Any, schema: str, run: dict[str, Any] | None) -> tuple[sql.Composable, list[Any]] | None:
-    cur.execute(
-        sql.SQL("select exists(select 1 from {}.kpro_endstated_branch_rows where source = %s limit 1)").format(sql.Identifier(schema)),
-        ("gsheet:ENDSTATED_BRANCH",),
-    )
+def _kpro_processed_cte(schema: str) -> sql.SQL:
     quoted_schema = '"' + schema.replace('"', '""') + '"'
-    if bool(cur.fetchone()[0]):
-        return sql.SQL(KPRO_HISTORY_PROCESSED_CTE.replace("{schema}", quoted_schema)), []
-    if not run:
-        return None
-    return sql.SQL(KPRO_PROCESSED_CTE.replace("{schema}", quoted_schema)), [int(run["id"])]
+    return sql.SQL(KPRO_PROCESSED_CTE.replace("{schema}", quoted_schema))
 
 
 def fetch_kpro_analysis_rows(*, limit: int = 25, offset: int = 0, **filters: Any) -> tuple[list[dict[str, Any]], int]:
@@ -4426,12 +4310,8 @@ def fetch_kpro_analysis_rows(*, limit: int = 25, offset: int = 0, **filters: Any
     filter_clause, filter_params = _kpro_detail_filter(**filters)
     with _connect() as conn:
         with conn.cursor() as cur:
-            source = _kpro_processed_source(cur, schema, get_latest_success_integration_run("KPRO"))
-            if source is None:
-                return [], 0
-            cte, cte_params = source
             cur.execute(
-                cte
+                _kpro_processed_cte(schema)
                 + sql.SQL(
                     """
                     select row_number, wonum, sto2, area, technician_nik, technician_name, product, status,
@@ -4444,7 +4324,7 @@ def fetch_kpro_analysis_rows(*, limit: int = 25, offset: int = 0, **filters: Any
                 )
                 + filter_clause
                 + sql.SQL(" order by row_number asc limit %s offset %s"),
-                [*cte_params, *filter_params, max(1, min(int(limit), 100)), max(0, int(offset))],
+                [*filter_params, max(1, min(int(limit), 100)), max(0, int(offset))],
             )
             columns = [desc.name for desc in cur.description]
             rows = [dict(zip(columns, row)) for row in cur.fetchall()]
@@ -4485,14 +4365,11 @@ def fetch_kpro_analysis_overview(
     kendala_history_filter_params: list[Any] = []
     if search_text:
         search_clause = sql.SQL(
-            "(raw_object::text ilike %s or coalesce(wonum, '') ilike %s or coalesce(technician_name, '') ilike %s or coalesce(technician_nik, '') ilike %s)"
+            KPRO_SEARCH_CONDITION
         )
-        history_search_clause = sql.SQL(
-            "(raw_object::text ilike %s or coalesce(wonum, '') ilike %s or coalesce(technician_name, '') ilike %s or coalesce(raw_object->>'CHIEF_CODE', '') ilike %s)"
-        )
-        search_params = [f"%{search_text}%", f"%{search_text}%", f"%{search_text}%", f"%{search_text}%"]
+        search_params = [f"%{search_text}%"]
         non_date_filter_parts.append(search_clause)
-        daily_history_filter_parts.append(history_search_clause)
+        daily_history_filter_parts.append(search_clause)
         non_date_filter_params.extend(search_params)
         daily_history_filter_params.extend(search_params)
 
@@ -4571,40 +4448,13 @@ def fetch_kpro_analysis_overview(
 
     with _connect() as conn:
         with conn.cursor() as cur:
-            cur.execute(
-                sql.SQL("select exists(select 1 from {}.kpro_endstated_branch_rows where source = %s limit 1)").format(
-                    sql.Identifier(schema)
-                ),
-                ("gsheet:ENDSTATED_BRANCH",),
-            )
-            use_history_source = bool(cur.fetchone()[0])
-            if not use_history_source and not run:
-                return {"run": None, "summary": {}, "groups": {}, "rows": [], "total": 0}
-            quoted_schema = '"' + schema.replace('"', '""') + '"'
-            if use_history_source:
-                cte = sql.SQL(KPRO_HISTORY_PROCESSED_CTE.replace("{schema}", quoted_schema))
-                cte_params: list[Any] = []
-                if daily_history_filter_parts:
-                    daily_history_filter_clause = daily_history_filter_clause + sql.SQL(" and source = %s")
-                else:
-                    daily_history_filter_clause = sql.SQL(" where source = %s")
-                daily_history_filter_params = [*daily_history_filter_params, "gsheet:ENDSTATED_BRANCH"]
-                if kendala_history_filter_parts:
-                    kendala_history_filter_clause = kendala_history_filter_clause + sql.SQL(" and source = %s")
-                else:
-                    kendala_history_filter_clause = sql.SQL(" where source = %s")
-                kendala_history_filter_params = [*kendala_history_filter_params, "gsheet:ENDSTATED_BRANCH"]
-            else:
-                cte = sql.SQL(KPRO_PROCESSED_CTE.replace("{schema}", quoted_schema))
-                cte_params = [int(run["id"])]
-            kendala_where_prefix = sql.SQL("and") if (use_history_source or kendala_history_filter_parts) else sql.SQL("where")
+            kendala_where_prefix = sql.SQL("and") if kendala_history_filter_parts else sql.SQL("where")
             cur.execute(sql.SQL("drop table if exists kpro_processed_tmp"))
             cur.execute(sql.SQL("drop table if exists kpro_filtered_tmp"))
             cur.execute(
                 sql.SQL("create temp table kpro_processed_tmp on commit drop as ")
-                + cte
+                + _kpro_processed_cte(schema)
                 + sql.SQL("select * from processed"),
-                cte_params,
             )
             cur.execute(
                 sql.SQL("create temp table kpro_filtered_tmp on commit drop as select * from kpro_processed_tmp")
@@ -4863,7 +4713,7 @@ def fetch_kpro_analysis_overview(
                             coalesce(nullif(status, ''), '-')::text as status,
                             tgl_re,
                             tgl_update
-                        from {schema}.kpro_endstated_branch_rows
+                        from kpro_processed_tmp
                         {daily_history_filter_clause}
                     ),
                     daily_keys as (
@@ -4960,7 +4810,7 @@ def fetch_kpro_analysis_overview(
                         group by branch, selection
                         union all
                         select
-                            'BRANCH ' || branch,
+                            'TOTAL ' || branch,
                             '',
                             '',
                             sum(re_total)::int,
@@ -5041,7 +4891,7 @@ def fetch_kpro_analysis_overview(
                                 then 'KENDALA PELANGGAN'
                                 else 'KENDALA TEKNIK'
                             end as kendala_group
-                        from {schema}.kpro_endstated_branch_rows
+                        from kpro_processed_tmp
                         {daily_history_filter_clause}
                           {where_prefix} transaksi = 'NEW SALES'
                           and status in ('WORKFAIL', 'CANCLWORK')
@@ -5135,7 +4985,7 @@ def fetch_kpro_analysis_overview(
                 sql.SQL(
                     """
                     select count(*)::int
-                    from {schema}.kpro_endstated_branch_rows
+                    from kpro_processed_tmp
                     {daily_history_filter_clause}
                       {where_prefix} transaksi = 'NEW SALES'
                       and status = 'STARTWORK'
