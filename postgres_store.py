@@ -5546,6 +5546,23 @@ def fetch_ops_request_events(request_id: str, limit: int = 100) -> list[dict[str
             return [dict(zip(columns, row)) for row in cur.fetchall()]
 
 
+def claim_ops_request_decision(request_id: str, status: str) -> bool | None:
+    if not is_write_enabled():
+        return None
+    with _connect() as conn:
+        with conn.cursor() as cur:
+            cur.execute(
+                sql.SQL(
+                    """
+                    update {}.ops_requests set status = %s
+                    where request_id = %s and upper(coalesce(status, '')) in ('', 'PENDING')
+                    """
+                ).format(sql.Identifier(_schema_name())),
+                (status, request_id),
+            )
+            return cur.rowcount == 1
+
+
 def update_ops_request_fields(request_id: str, updates: dict[str, Any]) -> bool:
     if not is_write_enabled():
         return False

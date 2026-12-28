@@ -74,7 +74,7 @@
       try {
         const response = await fetch(options.assignUrl(workId), {method: 'POST', body: new FormData(form)}), data = await response.json();
         if (!response.ok || !data.ok) throw new Error(data.error || 'Assignment gagal disimpan.');
-        await context(generation); await options.onSaved(); result.textContent = `Assignment tersimpan. Telegram: ${data.telegram_sent || 0}.`;
+        await context(generation); await options.onSaved(); result.textContent = data.telegram_failed ? `Order sudah dibagi, tetapi ${data.telegram_failed} pesan Telegram belum terkirim. Jangan membagi ulang.` : `Order sudah dibagi. Pesan Telegram terkirim: ${data.telegram_sent || 0}.`;
       } catch (error) { result.textContent = error.message; }
       finally { saving = false; submit.disabled = false; }
     });

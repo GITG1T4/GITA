@@ -144,7 +144,10 @@ class GitaAiGatewayTests(unittest.TestCase):
         with self.client.application.test_request_context():
             session["web_authenticated"] = True
             session["web_username"] = "noe"
-            self.assertEqual(render_template_string(render), "True/True")
+            with patch.object(ai_gateway, "service_is_reachable", return_value=True):
+                self.assertEqual(render_template_string(render), "True/True")
+            with patch.object(ai_gateway, "service_is_reachable", return_value=False):
+                self.assertEqual(render_template_string(render), "False/True")
             with patch.dict(os.environ, {"GITA_AI_GATEWAY_TOKEN_FILE": str(Path(self.folder.name) / "missing")}):
                 self.assertEqual(render_template_string(render), "False/False")
 

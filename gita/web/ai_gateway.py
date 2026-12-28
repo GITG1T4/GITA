@@ -4,9 +4,11 @@ import json
 import logging
 import os
 import re
+import socket
+import time
 from pathlib import Path
 from urllib.error import HTTPError, URLError
-from urllib.parse import quote
+from urllib.parse import quote, urlsplit
 from urllib.request import ProxyHandler, Request, build_opener
 
 from flask import Flask, Response, abort, jsonify, render_template, request, session
@@ -18,6 +20,7 @@ audit_logger = logging.getLogger("audit")
 security_logger = logging.getLogger("security")
 
 SERVICE_TIMEOUT_SECONDS = 8
+SERVICE_CHECK_SECONDS = 30
 MAX_REPLY_BYTES = 2 * 1024 * 1024
 MAX_MESSAGE_CHARS = 600
 CHAT_REQUESTS_PER_MINUTE = 10
@@ -31,10 +34,25 @@ UNAVAILABLE_MESSAGE = "GITA AI sedang tidak tersedia. Coba lagi beberapa saat."
 
 chat_limiter = AccountRateLimiter(CHAT_REQUESTS_PER_MINUTE, default_store_path())
 service_opener = build_opener(ProxyHandler({}))
+service_status = {"checked_until": 0.0, "reachable": False}
 
 
 def service_url() -> str:
     return os.getenv("GITA_AI_SERVICE_URL", "http://127.0.0.1:8775").rstrip("/")
+
+
+def service_is_reachable() -> bool:
+    now = time.monotonic()
+    if now < service_status["checked_until"]:
+        return service_status["reachable"]
+    address = urlsplit(service_url())
+    try:
+        with socket.create_connection((address.hostname, address.port or 80), timeout=0.3):
+            service_status["reachable"] = True
+    except OSError:
+        service_status["reachable"] = False
+    service_status["checked_until"] = now + SERVICE_CHECK_SECONDS
+    return service_status["reachable"]
 
 
 def gateway_token() -> str:
@@ -195,5 +213,5 @@ def install(app: Flask) -> None:
     @app.context_processor
     def inject_gita_ai_identity() -> dict[str, object]:
         identity = current_identity() if gateway_token() else None
-        return {"gita_ai_enabled": identity is not None,
+        return {"gita_ai_enabled": identity is not None and service_is_reachable(),
                 "gita_ai_office": identity is not None and identity["role"] in OFFICE_ROLES}

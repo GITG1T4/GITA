@@ -38,7 +38,7 @@
 
 <section class="card-grid five technician-kpis">
     <article class="metric-card">
-        <span>Absen Bulan Ini</span>
+        <span>Absen lewat bot bulan ini</span>
         <strong>{{ profile_360.attendance_month.total or 0 }}</strong>
         <small>Hadir {{ profile_360.attendance_month.hadir or 0 }} · Telat {{ profile_360.attendance_month.telat or 0 }}</small>
     </article>
@@ -83,13 +83,13 @@
     <article class="surface-card">
         <div class="section-heading"><h3>Absensi Terakhir</h3></div>
         <dl class="detail-grid">
-            <dt>Waktu Input</dt><dd>{{ latest.timestamp or "Belum ada histori" }}</dd>
-            <dt>Tanggal Absen</dt><dd>{{ latest.tanggal_absen or "Belum ada histori" }}</dd>
-            <dt>Keterangan</dt><dd>{{ latest.keterangan or "Belum ada histori" }}</dd>
-            <dt>Status Absen</dt><dd>{{ latest.status_absen or "Belum ada histori" }}</dd>
-            <dt>Stream</dt><dd>{{ latest.stream or "Belum ada histori" }}</dd>
+            <dt>Waktu Input</dt><dd>{{ latest.timestamp or "Belum ada" }}</dd>
+            <dt>Tanggal Absen</dt><dd>{{ latest.tanggal_absen or "Belum ada" }}</dd>
+            <dt>Keterangan</dt><dd>{{ latest.keterangan or "Belum ada" }}</dd>
+            <dt>Status Absen</dt><dd>{{ latest.status_absen or "Belum ada" }}</dd>
+            <dt>Stream</dt><dd>{{ latest.stream or "Belum ada" }}</dd>
             <dt>Freetext</dt><dd>{{ latest.freetext or "Tidak ada catatan" }}</dd>
-            <dt>Evident</dt><dd class="mono">{{ latest.evident or "Belum ada histori" }}</dd>
+            <dt>Evident</dt><dd class="mono">{{ latest.evident or "Belum ada" }}</dd>
         </dl>
     </article>
 </section>
@@ -174,15 +174,15 @@
             <tbody>
                 {% for row in recent_entries %}
                 <tr>
-                    <td>{{ row.tanggal_absen or "Belum ada histori" }}</td>
-                    <td>{{ row.timestamp or "Belum ada histori" }}</td>
-                    <td>{{ row.keterangan or "Belum ada histori" }}</td>
-                    <td>{{ row.status_absen or "Belum ada histori" }}</td>
-                    <td>{{ row.stream or "Belum ada histori" }}</td>
+                    <td>{{ row.tanggal_absen or "Belum ada" }}</td>
+                    <td>{{ row.timestamp or "Belum ada" }}</td>
+                    <td>{{ row.keterangan or "Belum ada" }}</td>
+                    <td>{{ row.status_absen or "Belum ada" }}</td>
+                    <td>{{ row.stream or "Belum ada" }}</td>
                     <td>{{ row.freetext or "Tidak ada catatan" }}</td>
                 </tr>
                 {% else %}
-                <tr><td colspan="6">Belum ada histori absensi.</td></tr>
+                <tr><td colspan="6">Belum ada absen lewat bot. Kehadiran Tactical tampil di status atas.</td></tr>
                 {% endfor %}
             </tbody>
         </table>

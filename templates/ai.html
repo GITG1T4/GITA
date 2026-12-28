@@ -1,75 +1,38 @@
 {% extends "layouts/app.html" %}
 
-{% block page_title %}AI Center{% endblock %}
+{% block page_title %}Tanya Data{% endblock %}
 
 {% block content %}
-<section class="hero-panel">
-    <div class="hero-copy">
-        <div class="hero-tags">
-            <span class="tag-chip">AI CENTER</span>
-            <span class="tag-chip muted">{{ real_ai_provider }}</span>
-        </div>
-        <div class="eyebrow">AI Query</div>
-        <h3>Tanya data absensi, teknisi, OPS, dan Google Drive dalam satu ruang kerja.</h3>
-        <p>
-            {% if real_ai_enabled %}
-            AI live aktif via <strong>{{ real_ai_provider }}</strong> dengan model <strong>{{ real_ai_model }}</strong>. Kamu bisa ngobrol lebih natural, dan sistem tetap memakai konteks data internal bot.
-            {% else %}
-            AI live belum aktif. Halaman ini masih memakai mesin AI lokal/rule-based yang sama dengan command <code>/ai</code> di bot Telegram.
-            {% endif %}
-        </p>
-        {% if real_ai_enabled %}
-        <p class="hint-line">Base URL aktif: {{ real_ai_base_url }}</p>
-        {% endif %}
-    </div>
-    <div class="hero-visual">
-        <div class="hero-screen compact-screen">
-            <div class="screen-row">
-                <span class="screen-label">Provider</span>
-                <strong>{{ real_ai_provider }}</strong>
-            </div>
-            <div class="screen-row">
-                <span class="screen-label">Model</span>
-                <strong>{{ real_ai_model }}</strong>
-            </div>
-            <div class="screen-row">
-                <span class="screen-label">Mode</span>
-                <strong>{{ "LIVE" if real_ai_enabled else "LOCAL" }}</strong>
-            </div>
-        </div>
-    </div>
-</section>
-
 <section class="surface-card">
     <form class="ai-form" method="post" enctype="multipart/form-data">
         <input type="hidden" name="date" value="{{ selected_date_value }}">
         <div class="composer-shell">
-            <textarea id="aiPromptInput" name="q" rows="4" aria-label="Pertanyaan untuk asisten AI" placeholder="Tulis pertanyaan, minta ringkasan dokumen, atau lanjutkan obrolan sebelumnya...">{{ query }}</textarea>
+            <textarea id="aiPromptInput" name="q" rows="4" aria-label="Pertanyaan" placeholder="Tulis pertanyaan, minta ringkasan dokumen, atau lanjutkan obrolan sebelumnya...">{{ query }}</textarea>
             <label class="upload-box">
-                <span>Upload Dokumen</span>
+                <span>Lampirkan dokumen</span>
                 <input type="file" name="attachment" accept=".txt,.md,.csv,.json,.log,.pdf">
             </label>
         </div>
         <div class="inline-actions">
-            <button type="submit" class="primary-btn">Kirim ke AI</button>
-            <button type="submit" name="reset" value="1" class="ghost-btn">Reset Sesi AI</button>
-            <button type="button" class="ghost-btn" id="voiceInputBtn">Mic Input</button>
+            <button type="submit" class="primary-btn">Kirim pertanyaan</button>
+            <button type="submit" name="reset" value="1" class="ghost-btn">Mulai percakapan baru</button>
+            <button type="button" class="ghost-btn" id="voiceInputBtn">Bicara</button>
         </div>
-        <div class="hint-line" id="voiceStatus">Mic siap dipakai di browser yang mendukung speech recognition.</div>
+        <div class="hint-line" id="voiceStatus">Anda bisa mengetik atau berbicara.</div>
     </form>
     {% if uploaded_docs %}
     <div class="upload-context-list">
         {% for item in uploaded_docs %}
         <div class="upload-context-item">
             <strong>{{ item.name }}</strong>
-            <span>aktif di konteks AI</span>
+            <span>dipakai untuk menjawab</span>
         </div>
         {% endfor %}
     </div>
     {% endif %}
     <div class="example-row">
         {% for item in examples %}
-        <a class="chip-link" href="{{ url_for('ai_page', date=selected_date_value, q=item) }}">{{ item }}</a>
+        <button type="button" class="chip-link" data-question="{{ item }}">{{ item }}</button>
         {% endfor %}
     </div>
     {% if error_message %}
@@ -79,13 +42,13 @@
 
 <section class="surface-card">
     <div class="section-heading">
-        <h3>Riwayat Obrolan AI</h3>
+        <h3>Riwayat percakapan</h3>
         <span class="pill">{{ chat_history|length }} pesan</span>
     </div>
     <div class="chat-stack chat-panel">
         {% for item in chat_history %}
         <article class="chat-bubble {{ item.role }}">
-            <div class="chat-role">{{ "Kamu" if item.role == "user" else "AI" }}</div>
+            <div class="chat-role">{{ "Kamu" if item.role == "user" else "Asisten" }}</div>
             <div class="chat-text">{{ item.content }}</div>
         </article>
         {% else %}
@@ -105,13 +68,17 @@
         const prompt = document.getElementById("aiPromptInput");
         const button = document.getElementById("voiceInputBtn");
         const status = document.getElementById("voiceStatus");
+        document.querySelectorAll("[data-question]").forEach((example) => example.addEventListener("click", () => {
+            prompt.value = example.dataset.question;
+            prompt.focus();
+        }));
         const SpeechRecognition = window.SpeechRecognition || window.webkitSpeechRecognition;
 
         if (!button || !prompt || !status) return;
 
         if (!SpeechRecognition) {
             button.disabled = true;
-            status.textContent = "Browser ini belum mendukung voice input.";
+            status.textContent = "Browser ini belum mendukung suara.";
             return;
         }
 
@@ -132,16 +99,16 @@
                 return;
             }
             prompt.value = prompt.value ? `${prompt.value}\n${transcript}` : transcript;
-            status.textContent = "Hasil suara sudah dimasukkan ke kolom prompt.";
+            status.textContent = "Hasil suara sudah dimasukkan ke kolom pertanyaan.";
         });
 
         recognition.addEventListener("error", (event) => {
-            status.textContent = `Voice input gagal: ${event.error}`;
+            status.textContent = `Suara belum terbaca. Coba lagi.`;
         });
 
         recognition.addEventListener("end", () => {
             if (status.textContent === "Mendengarkan suara kamu...") {
-                status.textContent = "Voice input selesai.";
+                status.textContent = "Selesai mendengarkan.";
             }
         });
     })();

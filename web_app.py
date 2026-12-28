@@ -32,10 +32,11 @@ import attendance_control
 from bima_kpro_analysis import build_bima_kpro_report, build_reporting_month_snapshot, select_bima_kpro_detail_rows, _source_freshness
 from report_snapshot_cache import ReportSnapshotCache
 import web_security
-from gita.web import ai_gateway, layout
+from gita.web import ai_gateway, export_guard, layout
 from gita.web.data_guard import ajax
+from gita.web.upload_context import UploadContextStore
 from gita.log_monitor.service import LOG_STATUS_OPTIONS, remember_integration_columns
-from web_security import LoginThrottle, client_fingerprint, csrf_token, security_logger
+from web_security import LoginThrottle, client_fingerprint, client_ip, csrf_token, security_logger
 from ffg_worker_api import init_ffg_worker_api
 from kpro_worker_api import init_kpro_worker_api
 
@@ -88,13 +89,13 @@ AI_EXAMPLES = [
     "/ai drive SOP LENSA",
     "/ai ringkas dokumen drive SOP LENSA",
 ]
-WEB_AI_UPLOAD_CONTEXTS: dict[str, list[dict[str, str]]] = {}
+WEB_AI_UPLOADS = UploadContextStore()
 WEB_APPROVAL_ACTOR = os.getenv("WEB_APPROVAL_ACTOR_LABEL", "WEB PANEL")
 WEB_APPROVAL_REJECT_REASON = os.getenv("WEB_APPROVAL_REJECT_REASON", "Ditolak via web approval.")
 WEB_DATA_TIMEOUT_SECONDS = max(1, int(os.getenv("WEB_DATA_TIMEOUT_SECONDS", "4") or "4"))
 WEB_DATA_CIRCUIT_BREAK_SECONDS = max(15, int(os.getenv("WEB_DATA_CIRCUIT_BREAK_SECONDS", "90") or "90"))
 WEB_DATA_EXECUTOR = concurrent.futures.ThreadPoolExecutor(max_workers=4, thread_name_prefix="web-data")
-WEB_DATA_DISABLED_UNTIL = 0.0
+WEB_DATA_PAUSED_UNTIL: dict[str, float] = {}
 WEB_ACTION_TIMEOUT_SECONDS = max(5, int(os.getenv("WEB_ACTION_TIMEOUT_SECONDS", "90") or "90"))
 WEB_ACTION_EXECUTOR = concurrent.futures.ThreadPoolExecutor(max_workers=2, thread_name_prefix="web-action")
 WEB_LOG_EXECUTOR = concurrent.futures.ThreadPoolExecutor(max_workers=1, thread_name_prefix="web-log")
@@ -189,6 +190,7 @@ def require_web_login():
 
 
 web_security.install(app)
+export_guard.install(app)
 
 
 def web_session_is_valid() -> bool:
@@ -233,12 +235,12 @@ def login():
     if request.method == "POST":
         username = request.form.get("username", "")[:120]
         password = request.form.get("password", "")[:256]
-        client_ip = request.remote_addr or "-"
-        locked_seconds = WEB_LOGIN_THROTTLE.seconds_until_unlocked(username, client_ip)
+        visitor_ip = client_ip()
+        locked_seconds = WEB_LOGIN_THROTTLE.seconds_until_unlocked(username, visitor_ip)
         if locked_seconds:
             login_error = f"Terlalu banyak percobaan gagal. Coba lagi dalam {locked_seconds // 60 + 1} menit."
         elif verify_web_credentials(username, password):
-            WEB_LOGIN_THROTTLE.record_success(username, client_ip)
+            WEB_LOGIN_THROTTLE.record_success(username, visitor_ip)
             now = int(time.time())
             session.clear()
             session.permanent = True
@@ -251,8 +253,8 @@ def login():
             security_logger.info("Login web berhasil untuk %s", WEB_LOGIN_USERNAME)
             return redirect(next_url if is_safe_login_target(next_url) else url_for("dashboard"))
         else:
-            WEB_LOGIN_THROTTLE.record_failure(username, client_ip)
-            security_logger.warning("Percobaan login web gagal untuk username %r dari IP %s", username.strip()[:60], client_ip)
+            WEB_LOGIN_THROTTLE.record_failure(username, visitor_ip)
+            security_logger.warning("Percobaan login web gagal untuk username %r dari IP %s", username.strip()[:60], visitor_ip)
             login_error = "Username atau password tidak sesuai."
 
     return render_template(
@@ -270,38 +272,30 @@ def logout():
     return redirect(url_for("login"))
 
 
-def safe_web_data(label: str, builder: Any, fallback: Any, warnings: list[str]) -> Any:
-    global WEB_DATA_DISABLED_UNTIL
+def public_error(error: Exception, fallback: str = "Ada gangguan sistem. Coba lagi sebentar.") -> str:
+    return str(error) if type(error) is ValueError else fallback
 
-    now = time.monotonic()
-    if now < WEB_DATA_DISABLED_UNTIL:
-        remaining = int(WEB_DATA_DISABLED_UNTIL - now)
-        message = f"{label} dilewati sementara karena sumber data sedang lambat ({remaining}s)"
-        if message not in warnings:
-            warnings.append(message)
+
+def month_label(value: date) -> str:
+    return f"{bot.SURAT_TUGAS_MONTH_NAMES[value.month]} {value.year}"
+
+
+def safe_web_data(label: str, builder: Any, fallback: Any, warnings: list[str]) -> Any:
+    message = f"{label} belum bisa dimuat. Angka yang kosong bukan berarti nol; coba lagi sebentar."
+    if time.monotonic() < WEB_DATA_PAUSED_UNTIL.get(label, 0.0):
+        warnings.append(message)
         return fallback
 
     future = WEB_DATA_EXECUTOR.submit(builder)
     try:
         return future.result(timeout=WEB_DATA_TIMEOUT_SECONDS)
     except concurrent.futures.TimeoutError:
-        message = f"{label} timeout lebih dari {WEB_DATA_TIMEOUT_SECONDS} detik"
-        app.logger.warning(message)
-        warnings.append(message)
-        WEB_DATA_DISABLED_UNTIL = max(
-            WEB_DATA_DISABLED_UNTIL,
-            time.monotonic() + WEB_DATA_CIRCUIT_BREAK_SECONDS,
-        )
-        return fallback
-    except Exception as exc:
-        message = f"{label} belum tersedia: {exc}"
-        app.logger.warning(message, exc_info=True)
-        warnings.append(message)
-        WEB_DATA_DISABLED_UNTIL = max(
-            WEB_DATA_DISABLED_UNTIL,
-            time.monotonic() + WEB_DATA_CIRCUIT_BREAK_SECONDS,
-        )
-        return fallback
+        app.logger.warning("%s melewati batas %s detik", label, WEB_DATA_TIMEOUT_SECONDS)
+    except Exception:
+        app.logger.warning("%s gagal dimuat", label, exc_info=True)
+    warnings.append(message)
+    WEB_DATA_PAUSED_UNTIL[label] = time.monotonic() + WEB_DATA_CIRCUIT_BREAK_SECONDS
+    return fallback
 
 
 def build_empty_absen_stats(target_date: datetime | None = None) -> dict[str, Any]:
@@ -977,7 +971,7 @@ def build_empty_tactical_monthly_overview(target_month: datetime) -> dict[str, A
     day_count = calendar.monthrange(period.year, period.month)[1]
     return {
         "period_value": period.strftime("%Y-%m"),
-        "period_label": target_month.strftime("%B %Y"),
+        "period_label": month_label(target_month),
         "days": list(range(1, day_count + 1)),
         "rows": [],
         "real_job_rows": [],
@@ -1129,7 +1123,7 @@ def build_tactical_monthly_overview(
     real_job_rows = sorted(real_job_totals.values(), key=lambda item: item["real_job"])
     return {
         "period_value": period.strftime("%Y-%m"),
-        "period_label": target_month.strftime("%B %Y"),
+        "period_label": month_label(target_month),
         "days": list(range(1, day_count + 1)),
         "rows": matrix_rows,
         "real_job_rows": real_job_rows,
@@ -1282,13 +1276,14 @@ def build_work_order_update_keyboard(assignment_id: int) -> InlineKeyboardMarkup
 
 def send_work_order_assignment_notification(assignment_id: int) -> dict[str, Any]:
     if postgres_store is None:
-        return {"sent": 0, "skipped": 0, "error": "Postgres store tidak aktif"}
+        return {"sent": 0, "skipped": 0, "failed": 0, "error": "Postgres store tidak aktif"}
     assignment = postgres_store.get_work_order_assignment(assignment_id)
     if not assignment:
-        return {"sent": 0, "skipped": 0, "error": "Assignment tidak ditemukan"}
+        return {"sent": 0, "skipped": 0, "failed": 0, "error": "Assignment tidak ditemukan"}
 
     sent = 0
     skipped = 0
+    failed = 0
     recipients = [
         assignment.get("main_technician_chat_id"),
         assignment.get("partner_technician_chat_id"),
@@ -1297,23 +1292,31 @@ def send_work_order_assignment_notification(assignment_id: int) -> dict[str, Any
     keyboard = build_work_order_update_keyboard(int(assignment_id))
 
     async def notify(telegram_bot: TelegramBot) -> None:
-        nonlocal sent, skipped
+        nonlocal sent, skipped, failed
         for raw_chat_id in recipients:
             chat_id = str(raw_chat_id or "").strip()
             if not chat_id:
                 skipped += 1
                 continue
-            sent_message = await telegram_bot.send_message(chat_id=chat_id, text=message, parse_mode="HTML", reply_markup=keyboard)
-            from wo_live_messages import track_assignment_message
-            await asyncio.to_thread(track_assignment_message, assignment, chat_id, sent_message.message_id)
-            from technician_location import send_prompt as send_location_prompt
-            await send_location_prompt(telegram_bot, postgres_store, assignment, chat_id)
+            try:
+                sent_message = await telegram_bot.send_message(chat_id=chat_id, text=message, parse_mode="HTML", reply_markup=keyboard)
+            except Exception:
+                failed += 1
+                app.logger.exception("Pesan assignment %s gagal terkirim", assignment_id)
+                continue
             sent += 1
+            try:
+                from wo_live_messages import track_assignment_message
+                await asyncio.to_thread(track_assignment_message, assignment, chat_id, sent_message.message_id)
+                from technician_location import send_prompt as send_location_prompt
+                await send_location_prompt(telegram_bot, postgres_store, assignment, chat_id)
+            except Exception:
+                app.logger.exception("Pelengkap pesan assignment %s gagal", assignment_id)
 
     run_telegram_task(notify)
     if sent:
         postgres_store.mark_work_order_assignment_sent(assignment_id)
-    return {"sent": sent, "skipped": skipped, "error": ""}
+    return {"sent": sent, "skipped": skipped, "failed": failed, "error": ""}
 
 
 def send_work_order_assignment_group_notification(assignment: dict[str, Any]) -> dict[str, Any]:
@@ -1356,8 +1359,9 @@ def send_work_order_assignment_group_notification(assignment: dict[str, Any]) ->
             from wo_live_messages import track_assignment_message
             await asyncio.to_thread(track_assignment_message, message_order, group_chat_id, sent_message.message_id)
             result["sent"] = True
-        except Exception as exc:
-            result["detail"] = f"{topic_label}: {str(exc)[:180]}"
+        except Exception:
+            app.logger.exception("Pesan grup assignment gagal")
+            result["detail"] = f"{topic_label}: pesan belum terkirim"
 
     run_telegram_task(notify)
     return result
@@ -1815,6 +1819,12 @@ def append_browser_location_to_analysis(
     if not base:
         return location_line
     return f"{base}\n{location_line}"
+
+
+def is_photo(upload_file: Any) -> bool:
+    header = upload_file.stream.read(12)
+    upload_file.stream.seek(0)
+    return header.startswith((b"\xff\xd8\xff", b"\x89PNG\r\n\x1a\n")) or (header[:4] == b"RIFF" and header[8:12] == b"WEBP")
 
 
 def save_ops_capture_upload(request_id: str, kind: str, upload_file: Any) -> tuple[str, str]:
@@ -2608,7 +2618,7 @@ def append_ai_chat_message(role: str, content: str) -> list[dict[str, str]]:
 
 
 def get_web_upload_context(conversation_key: str) -> str:
-    docs = WEB_AI_UPLOAD_CONTEXTS.get(conversation_key, [])
+    docs = WEB_AI_UPLOADS.documents(conversation_key)
     if not docs:
         return ""
 
@@ -2719,13 +2729,14 @@ def reject_pending_account_web_action(identifier: str) -> tuple[bool, str]:
         return False, "Request akun pending tidak ditemukan."
 
     reason = WEB_APPROVAL_REJECT_REASON
-    if bot.db_write_available() and postgres_store is not None:
-        postgres_store.resolve_pending_account_approval(
-            pending_entry.get("key") or pending_entry["nik"],
-            "REJECTED",
-            reason=reason,
-            actor_full_name=WEB_APPROVAL_ACTOR,
-        )
+    if not bot.db_write_available() or postgres_store is None:
+        return False, "Penolakan belum tersimpan karena database tidak bisa ditulis. Coba lagi nanti."
+    postgres_store.resolve_pending_account_approval(
+        pending_entry.get("key") or pending_entry["nik"],
+        "REJECTED",
+        reason=reason,
+        actor_full_name=WEB_APPROVAL_ACTOR,
+    )
     log_web_action("/rejectakun", detail=f"{pending_entry['nik']} | {reason}")
     run_telegram_task(lambda telegram_bot: notify_pending_account_rejected_web(telegram_bot, pending_entry, reason))
     return True, f"Pengajuan akun NIK {pending_entry['nik']} berhasil ditolak."
@@ -2739,6 +2750,8 @@ def approve_ops_web_action(request_id: str) -> tuple[bool, str]:
     if str(entry.get("status", "")).upper() not in {"", "PENDING"}:
         return False, f"Request {normalized_request_id} tidak bisa di-approve karena status saat ini {entry.get('status', '-')}."
 
+    if postgres_store is not None and postgres_store.claim_ops_request_decision(normalized_request_id, "APPROVED") is False:
+        return False, f"Request {normalized_request_id} baru saja diproses orang lain. Muat ulang halaman."
     nominal_approved = bot.parse_positive_integer(str(entry.get("nominal", ""))) or 0
     approved_by = WEB_APPROVAL_ACTOR
     now_text = datetime.now(bot.LOCAL_TIMEZONE).strftime("%d/%m/%Y %H:%M:%S")
@@ -2793,6 +2806,8 @@ def reject_ops_web_action(request_id: str) -> tuple[bool, str]:
     if str(entry.get("status", "")).upper() not in {"", "PENDING"}:
         return False, f"Request {normalized_request_id} tidak bisa di-reject karena status saat ini {entry.get('status', '-')}."
 
+    if postgres_store is not None and postgres_store.claim_ops_request_decision(normalized_request_id, "REJECTED") is False:
+        return False, f"Request {normalized_request_id} baru saja diproses orang lain. Muat ulang halaman."
     reason = WEB_APPROVAL_REJECT_REASON
     approved_by = WEB_APPROVAL_ACTOR
     now_text = datetime.now(bot.LOCAL_TIMEZONE).strftime("%d/%m/%Y %H:%M:%S")
@@ -2880,6 +2895,9 @@ def upload_ops_capture_web_action(request_id: str, kind: str) -> tuple[bool, str
         if typed_odo is None:
             return False, "ODO sesudah wajib diisi dengan angka yang valid.", None
 
+    if not is_photo(upload_file):
+        return False, "Berkas bukan foto JPG, PNG, atau WEBP.", None
+
     filename, file_path = save_ops_capture_upload(str(entry.get("request id", "")).strip(), kind, upload_file)
 
     updates: dict[str, str] = {
@@ -2887,7 +2905,6 @@ def upload_ops_capture_web_action(request_id: str, kind: str) -> tuple[bool, str
     }
     extra_response: dict[str, Any] = {
         "filename": filename,
-        "file_path": file_path,
     }
 
     if capture_config["analysis_field_name"]:
@@ -3077,7 +3094,7 @@ def teknisi_list() -> str:
             rows = build_teknisi_rows(page["target_date"])
         except Exception as exc:
             app.logger.warning("Daftar teknisi PostgreSQL belum tersedia: %s", exc, exc_info=True)
-            data_warnings.append(f"Daftar teknisi PostgreSQL belum tersedia: {exc}")
+            data_warnings.append("Daftar teknisi belum bisa dimuat. Coba lagi sebentar.")
             rows = []
     else:
         rows = safe_web_data(
@@ -4157,8 +4174,9 @@ def _build_bima_kpro_report_from_args() -> tuple[dict[str, Any], dict[str, Any],
                     limit=limit,
                 )
                 bima_rows = postgres_store.fetch_reporting_fixed_rows(source="BIMA") + bima_rows
-            except Exception as exc:
-                data_warnings.append(f"Data BIMA belum bisa dibaca dari database: {exc}")
+            except Exception:
+                app.logger.exception("Data BIMA gagal dibaca")
+                data_warnings.append("Data BIMA belum bisa dimuat. Coba lagi sebentar.")
             try:
                 kpro_rows = postgres_store.fetch_latest_integration_data_rows(
                     [
@@ -4173,8 +4191,9 @@ def _build_bima_kpro_report_from_args() -> tuple[dict[str, Any], dict[str, Any],
                 )
                 kpro_rows = postgres_store.fetch_reporting_fixed_rows(source="KPRO") + kpro_rows
                 kpro_mapping_rows = postgres_store.fetch_kpro_endstated_order_mapping()
-            except Exception as exc:
-                data_warnings.append(f"Data KPRO belum bisa dibaca dari database: {exc}")
+            except Exception:
+                app.logger.exception("Data KPRO gagal dibaca")
+                data_warnings.append("Data KPRO belum bisa dimuat. Coba lagi sebentar.")
         else:
             data_warnings.append("Database belum aktif, report BIMA+KPRO belum bisa membaca data.")
 
@@ -4404,12 +4423,12 @@ def performance_dashboard_page() -> str:
         start_date = selected.date()
         end_date = selected.date()
         grain = "two_hour"
-        period_label = selected.strftime("%d %B %Y")
+        period_label = f"{selected.day} {month_label(selected)}"
     else:
         start_date = date(selected.year, selected.month, 1)
         end_date = date(selected.year, selected.month, calendar.monthrange(selected.year, selected.month)[1])
         grain = "day"
-        period_label = selected.strftime("%B %Y")
+        period_label = month_label(selected)
 
     requested_start = str(request.args.get("start_date") or "").strip()
     requested_end = str(request.args.get("end_date") or "").strip()
@@ -4450,7 +4469,7 @@ def performance_dashboard_page() -> str:
             )
         except Exception as exc:
             app.logger.warning("Dashboard performansi gagal dibaca: %s", exc, exc_info=True)
-            data_warnings.append(f"Dashboard performansi belum dapat membaca canonical PostgreSQL: {exc}")
+            data_warnings.append("Data performansi belum bisa dimuat. Coba lagi sebentar.")
     else:
         data_warnings.append("PostgreSQL belum aktif; dashboard performansi belum memiliki sumber canonical.")
 
@@ -4599,7 +4618,7 @@ def ffg_warranty_page() -> str:
             monitoring_settings = postgres_store.get_ffg_monitoring_settings() or monitoring_settings
         except Exception as exc:
             app.logger.warning("Dashboard FFG gagal dibaca: %s", exc, exc_info=True)
-            warning = f"Dashboard FFG belum dapat membaca PostgreSQL: {exc}"
+            warning = "Data garansi belum bisa dimuat. Coba lagi sebentar."
     page = build_page_context(selected)
     last_result_at = measurement_control.get("last_result_at")
     last_heartbeat_at = measurement_control.get("last_heartbeat_at")
@@ -4653,7 +4672,7 @@ def enqueue_ffg_warranty_measurement():
         return jsonify({"ok": True, **result})
     except Exception as exc:
         app.logger.exception("Gagal membuat antrean pengukuran FFG")
-        return jsonify({"ok": False, "error": str(exc)}), 400
+        return jsonify({"ok": False, "error": public_error(exc)}), 400
 
 
 @app.post("/api/ffg-warranty/monitoring")
@@ -4678,7 +4697,7 @@ def update_ffg_warranty_monitoring():
         return jsonify({"ok": True, "settings": result})
     except Exception as exc:
         app.logger.exception("Gagal memperbarui monitoring FFG")
-        return jsonify({"ok": False, "error": str(exc)}), 400
+        return jsonify({"ok": False, "error": public_error(exc)}), 400
 
 
 _FFG_MEASUREMENT_METRICS = {
@@ -4732,7 +4751,7 @@ def ffg_warranty_details():
                         "per_page": per_page, "date": selected.isoformat(), "metric": metric})
     except Exception as exc:
         app.logger.exception("Detail FFG gagal dibaca")
-        return jsonify({"ok": False, "error": str(exc)}), 400
+        return jsonify({"ok": False, "error": public_error(exc)}), 400
 
 
 def _ffg_signal_status(row: dict[str, Any]) -> str:
@@ -4816,7 +4835,7 @@ def ffg_warranty_details_excel():
                         headers={"Content-Disposition": f'attachment; filename="{filename}"'})
     except Exception as exc:
         app.logger.exception("Export detail FFG gagal")
-        return Response(f"Export gagal: {exc}", status=400, mimetype="text/plain")
+        return Response(f"Unduhan belum bisa dibuat. {public_error(exc)}", status=400, mimetype="text/plain")
 
 
 def _report_source_rows(limit: int | None = None) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
@@ -4849,7 +4868,7 @@ def validate_bima_kpro_period():
         return jsonify({"ok": True, **snapshot["validation"]})
     except Exception as exc:
         app.logger.exception("Validasi periode BIMA KPRO gagal")
-        return jsonify({"ok": False, "error": str(exc)}), 400
+        return jsonify({"ok": False, "error": public_error(exc)}), 400
 
 
 @app.post("/api/bima-kpro-report/period/fix")
@@ -4866,7 +4885,7 @@ def fix_bima_kpro_period():
         return jsonify({"ok": True, **result, "validation": snapshot["validation"]})
     except Exception as exc:
         app.logger.exception("Penetapan periode FIXED gagal")
-        return jsonify({"ok": False, "error": str(exc)}), 400
+        return jsonify({"ok": False, "error": public_error(exc)}), 400
 
 
 @app.post("/api/bima-kpro-report/period/reopen")
@@ -4879,7 +4898,7 @@ def reopen_bima_kpro_period():
         return jsonify({"ok": True, **result})
     except Exception as exc:
         app.logger.exception("Buka kembali periode gagal")
-        return jsonify({"ok": False, "error": str(exc)}), 400
+        return jsonify({"ok": False, "error": public_error(exc)}), 400
 
 
 @app.get("/api/bima-kpro-report/bima-status")
@@ -5326,9 +5345,9 @@ def kpro_analysis_page() -> str:
             crm_type=kendala_crm_type,
             report_date=kendala_date[0] if kendala_date else today_value,
         )
-    except Exception as exc:
+    except Exception:
         app.logger.warning("Analisa KPRO belum tersedia", exc_info=True)
-        data_warnings.append(f"Analisa KPRO belum tersedia: {exc}")
+        data_warnings.append("Analisa KPRO belum bisa dimuat. Coba lagi sebentar.")
         overview = {
             "run": None,
             "summary": {},
@@ -5886,7 +5905,7 @@ def work_orders_sync() -> Any:
         log_web_action("WORK_ORDER_SYNC", "SUCCESS", json.dumps(result, ensure_ascii=False))
     except Exception as exc:
         app.logger.exception("Sync work order gagal")
-        flash(f"Sync WO gagal: {str(exc)[:300]}", "error")
+        flash(f"Order belum bisa disinkronkan. {public_error(exc)}", "error")
         log_web_action("WORK_ORDER_SYNC", "ERROR", str(exc)[:500])
     return redirect(url_for("work_orders_page"))
 
@@ -5906,6 +5925,22 @@ def work_order_detail_page(work_order_id: int) -> str:
         release_assignment_csrf=csrf_token(),
         data_warnings=[],
     )
+
+
+def notify_saved_assignment(assignment: dict[str, Any], notify_technicians: bool) -> tuple[dict[str, Any], dict[str, Any]]:
+    technician_result: dict[str, Any] = {"sent": 0, "skipped": 0, "failed": 0}
+    if notify_technicians:
+        try:
+            technician_result = send_work_order_assignment_notification(int(assignment["id"]))
+        except Exception:
+            app.logger.exception("Pesan teknisi untuk assignment %s gagal", assignment["id"])
+            technician_result["failed"] = 1
+    try:
+        group_result = send_work_order_assignment_group_notification(assignment)
+    except Exception:
+        app.logger.exception("Pesan grup untuk assignment %s gagal", assignment["id"])
+        group_result = {"sent": False, "detail": "Pesan grup belum terkirim"}
+    return technician_result, group_result
 
 
 @app.route("/api/bima-kpro-report/<int:work_order_id>/assign", methods=["POST"], endpoint="bima_kpro_report_assign_api")
@@ -5935,46 +5970,37 @@ def work_order_assign(work_order_id: int) -> Any:
             target_date=request.form.get("target_date", ""),
             note=request.form.get("note", ""),
         )
-        notify_result = (
-            send_work_order_assignment_notification(int(assignment["id"]))
-            if notify_telegram
-            else {"sent": 0, "skipped": True}
-        )
-        group_result = send_work_order_assignment_group_notification(assignment)
-        if not notify_telegram:
-            flash(
-                "WO berhasil di-assign untuk kontrol Admin/Korlap tanpa notifikasi Telegram.",
-                "success",
-            )
-        elif notify_result.get("sent"):
-            flash(
-                f"WO berhasil di-assign dan dikirim ke {notify_result['sent']} akun Telegram.",
-                "success",
-            )
-        else:
-            flash(
-                "WO berhasil di-assign, tetapi chat ID teknisi belum tersedia atau Telegram belum bisa dikirimi pesan.",
-                "warn",
-            )
-        if group_result.get("sent"):
-            flash(f"WO juga dikirim ke grup topik {group_result['detail']}.", "success")
-        elif group_result.get("detail") not in {"Pengiriman grup dinonaktifkan", "Routing topik STO/Area belum tersedia"}:
-            flash(f"Assignment tersimpan, tetapi pengiriman grup gagal: {group_result.get('detail')}", "warn")
-        log_web_action(
-            "WORK_ORDER_ASSIGN",
-            "SUCCESS",
-            f"work_order_id={work_order_id}; assignment_id={assignment['id']}; "
-            f"notify_telegram={int(notify_telegram)}; sent={notify_result.get('sent', 0)}; "
-            f"group_sent={int(bool(group_result.get('sent')))}; group={group_result.get('detail', '')}",
-        )
-        if api_request:
-            return jsonify(ok=True, assignment_id=assignment["id"], telegram_sent=notify_result.get("sent", 0), group_sent=bool(group_result.get("sent")), group_detail=group_result.get("detail", ""))
     except Exception as exc:
         app.logger.exception("Assign work order gagal")
-        flash(f"Assign WO gagal: {str(exc)[:300]}", "error")
         log_web_action("WORK_ORDER_ASSIGN", "ERROR", str(exc)[:500])
+        reason = public_error(exc, "Order belum dibagi karena gangguan sistem. Coba lagi sebentar.")
         if api_request:
-            return jsonify(ok=False, error="Assignment gagal disimpan. Periksa log server."), 500
+            return jsonify(ok=False, error=reason), 409 if isinstance(exc, ValueError) else 500
+        flash(reason, "error")
+        return redirect(redirect_target)
+
+    notify_result, group_result = notify_saved_assignment(assignment, notify_telegram)
+    sent = int(notify_result.get("sent") or 0)
+    failed = int(notify_result.get("failed") or 0)
+    if not notify_telegram:
+        flash("Order sudah dibagi tanpa pesan Telegram.", "success")
+    elif sent and not failed:
+        flash(f"Order sudah dibagi dan dikirim ke {sent} akun Telegram.", "success")
+    else:
+        flash(f"Order sudah dibagi dan tersimpan, tetapi pesan Telegram baru sampai ke {sent} teknisi. Beri tahu tim langsung; jangan membagi ulang.", "warn")
+    if group_result.get("sent"):
+        flash(f"Order juga dikirim ke grup topik {group_result['detail']}.", "success")
+    elif group_result.get("detail") not in {"Pengiriman grup dinonaktifkan", "Routing topik STO/Area belum tersedia"}:
+        flash("Order sudah tersimpan, tetapi pesan ke grup belum terkirim.", "warn")
+    log_web_action(
+        "WORK_ORDER_ASSIGN",
+        "SUCCESS",
+        f"work_order_id={work_order_id}; assignment_id={assignment['id']}; "
+        f"notify_telegram={int(notify_telegram)}; sent={sent}; failed={failed}; "
+        f"group_sent={int(bool(group_result.get('sent')))}; group={group_result.get('detail', '')}",
+    )
+    if api_request:
+        return jsonify(ok=True, assignment_id=assignment["id"], telegram_sent=sent, telegram_failed=failed, group_sent=bool(group_result.get("sent")), group_detail=group_result.get("detail", ""))
     return redirect(redirect_target)
 
 
@@ -6072,15 +6098,15 @@ def work_order_admin_update(work_order_id: int) -> Any:
             )
         except Exception as exc:
             app.logger.exception("Update status real WO gagal")
-            flash(f"Update status gagal: {str(exc)[:300]}", "error")
+            flash(f"Status belum tersimpan. {public_error(exc)}", "error")
     return redirect(redirect_target)
 
 
 @app.route("/ai", methods=["GET", "POST"])
 def ai_page() -> str:
     page = build_page_context(parse_selected_date(request.values.get("date")))
-    query = request.values.get("q", "").strip()
-    reset_requested = request.values.get("reset", "").strip() == "1"
+    query = request.form.get("q", "").strip()
+    reset_requested = request.form.get("reset", "").strip() == "1"
     result_html: Markup | None = None
     error_message = ""
     conversation_key = session.get("ai_conversation_key")
@@ -6091,7 +6117,7 @@ def ai_page() -> str:
     if reset_requested:
         bot.clear_ai_conversation(conversation_key)
         session["ai_chat_history"] = []
-        WEB_AI_UPLOAD_CONTEXTS.pop(conversation_key, None)
+        WEB_AI_UPLOADS.clear(conversation_key)
         query = ""
         result_html = Markup(
             f"{bot.report_title('♻️ SESI AI WEB DIRESET')}\n\n{bot.REPORT_SEPARATOR}\nSekarang kamu bisa mulai obrolan baru."
@@ -6101,14 +6127,7 @@ def ai_page() -> str:
     if uploaded_file and str(getattr(uploaded_file, "filename", "") or "").strip():
         extracted_text = extract_uploaded_file_text(uploaded_file)
         if extracted_text:
-            docs = WEB_AI_UPLOAD_CONTEXTS.setdefault(conversation_key, [])
-            docs.append(
-                {
-                    "name": uploaded_file.filename,
-                    "text": extracted_text,
-                }
-            )
-            docs[:] = docs[-3:]
+            WEB_AI_UPLOADS.add(conversation_key, str(uploaded_file.filename), extracted_text)
             append_ai_chat_message("assistant", f"Dokumen upload masuk ke konteks AI: {uploaded_file.filename}")
         else:
             error_message = "File belum bisa dibaca. Gunakan TXT, MD, CSV, JSON, LOG, atau PDF yang teksnya bisa diekstrak."
@@ -6124,7 +6143,7 @@ def ai_page() -> str:
             append_ai_chat_message("assistant", bot.strip_html_report(ai_result))
             result_html = Markup(ai_result)
         except Exception as exc:
-            error_message = str(exc)
+            error_message = public_error(exc, "Pertanyaan belum bisa dijawab. Coba lagi sebentar.")
     return render_template(
         "ai.html",
         **page,
@@ -6133,47 +6152,27 @@ def ai_page() -> str:
         error_message=error_message,
         examples=AI_EXAMPLES,
         chat_history=session.get("ai_chat_history", []),
-        uploaded_docs=WEB_AI_UPLOAD_CONTEXTS.get(conversation_key, []),
+        uploaded_docs=WEB_AI_UPLOADS.documents(conversation_key),
     )
 
 
 @app.route("/health")
 def health():
-    database = {"ok": False, "configured": False}
+    database = {"ok": False}
     if postgres_store is not None:
         try:
             database = postgres_store.health_check()
-        except Exception as exc:
-            database = {"ok": False, "configured": True, "error": str(exc)}
-
-    google_sheets: dict[str, Any] = {
-        "optional": True,
-        "read_fallback_enabled": bot.GSHEET_READ_FALLBACK_ENABLED,
-        "write_backup_enabled": bot.GSHEET_WRITE_BACKUP_ENABLED,
-        "checked": False,
-        "ok": None,
-    }
-    if request.args.get("check_google") == "1":
-        try:
-            bot.get_google_worksheet(bot.WORKSHEET_NAME)
-            google_sheets.update({"checked": True, "ok": True})
-        except Exception as exc:
-            google_sheets.update({"checked": True, "ok": False, "error": str(exc)})
-
-    payload = {
-        "status": "ok",
-        "timestamp": datetime.now(bot.LOCAL_TIMEZONE).isoformat(),
-        "app": "ok",
-        "database": database,
-        "google_sheets": google_sheets,
-        "bot_config": {
-            "telegram_token_configured": bool(bot.TOKEN),
-            "group_chat_configured": bool(bot.GROUP_CHAT_ID),
-            "owner_chat_configured": bool(bot.OWNER_CHAT_ID),
-        },
-    }
-    status_code = 200 if database.get("ok") else 503
-    return jsonify(payload), status_code
+        except Exception:
+            app.logger.exception("Pemeriksaan database gagal")
+    healthy = bool(database.get("ok"))
+    payload: dict[str, Any] = {"status": "ok" if healthy else "error"}
+    if session.get("web_authenticated") is True and web_session_is_valid():
+        payload.update(
+            timestamp=datetime.now(bot.LOCAL_TIMEZONE).isoformat(),
+            database=database,
+            telegram_token_configured=bool(bot.TOKEN),
+        )
+    return jsonify(payload), 200 if healthy else 503
 
 
 if postgres_store is not None:

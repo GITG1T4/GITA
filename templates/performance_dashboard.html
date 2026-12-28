@@ -136,7 +136,7 @@
       <div class="kpi-head"><span>Kendala final</span><span class="pill">WORKFAIL + CANCLWORK</span></div>
       <strong>{{ "{:,}".format(issue_count)|replace(",", ".") }}</strong>
       <p>{{ "%.1f"|format(summary.issue_rate or 0)|replace(".", ",") }}% dari RE · WORKFAIL {{ summary.workfail_count or 0 }} · CANCLWORK {{ summary.canclwork_count or 0 }}</p>
-      <div class="kpi-progress" style="--bar:var(--danger)"><span style="--width:{{ [((summary.issue_rate or 0) * 5),100]|min }}%"></span></div>
+      <div class="kpi-progress" style="--bar:var(--danger)"><span style="--width:{{ [summary.issue_rate or 0,100]|min }}%"></span></div>
     </article>
   </section>
 

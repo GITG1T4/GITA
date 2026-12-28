@@ -26,4 +26,4 @@
   </div>
 </dialog>
 <script type="application/json" id="popupAssignTechnicians">[{% for tech in technicians %}{{ {'id':tech.id,'full_name':tech.full_name,'nik':tech.nik,'sto':tech.sto}|tojson }}{% if not loop.last %},{% endif %}{% endfor %}]</script>
-<script src="{{ url_for('static',filename='popup_assign_compact.js',v='20261206-3') }}"></script>
+<script src="{{ url_for('static',filename='popup_assign_compact.js',v='20261228-1') }}"></script>

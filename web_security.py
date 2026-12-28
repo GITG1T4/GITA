@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import hashlib
+import ipaddress
 import logging
 import os
 import secrets
@@ -23,6 +24,8 @@ SIGNED_TELEGRAM_HEADER = "X-Telegram-Init-Data"
 HEADER_AUTHENTICATED_PREFIXES = ("/api/internal/", "/api/ont/jobs")
 TELEGRAM_MINIAPP_PATHS = ("/miniapp/", "/konseling", "/siklus-provisioning")
 TELEGRAM_WEB_ORIGINS = "https://web.telegram.org"
+MAX_UPLOAD_BYTES = 15 * 1024 * 1024
+LARGE_UPLOAD_PREFIXES = ("/api/internal/", "/api/ont", "/ont")
 STALE_PAGE_MESSAGE = "Sesi halaman kedaluwarsa. Muat ulang halaman lalu coba lagi."
 
 
@@ -133,6 +136,42 @@ def client_fingerprint() -> str:
     return hashlib.sha256(user_agent.encode("utf-8")).hexdigest()[:32]
 
 
+def trusted_proxy_networks() -> list[ipaddress.IPv4Network | ipaddress.IPv6Network]:
+    networks = []
+    for entry in os.getenv("WEB_TRUSTED_PROXIES", "").split(","):
+        try:
+            network = ipaddress.ip_network(entry.strip()) if entry.strip() else None
+        except ValueError:
+            security_logger.error("Isi WEB_TRUSTED_PROXIES tidak valid dan diabaikan")
+            continue
+        if network is not None and network.prefixlen > 0:
+            networks.append(network)
+    return networks
+
+
+def client_ip() -> str:
+    peer = request.remote_addr or "-"
+    try:
+        from_trusted_proxy = any(ipaddress.ip_address(peer) in network for network in trusted_proxy_networks())
+        if from_trusted_proxy:
+            return str(ipaddress.ip_address(request.headers.get("CF-Connecting-IP", "").strip()))
+    except ValueError:
+        pass
+    return peer
+
+
+def limit_upload_size() -> None:
+    if not request.path.startswith(LARGE_UPLOAD_PREFIXES):
+        request.max_content_length = MAX_UPLOAD_BYTES
+
+
+def upload_too_large(_error):
+    message = "Berkas terlalu besar. Batasnya 15 MB."
+    if wants_json_response():
+        return jsonify(ok=False, error=message, message=message), 413
+    return message, 413, {"Content-Type": "text/plain; charset=utf-8"}
+
+
 class LoginThrottle:
     def __init__(self, max_failures: int = 5, window_seconds: int = 900, lock_seconds: int = 900, max_failures_per_ip: int = 20, store_path: Path | None = None):
         self.max_failures = max_failures
@@ -190,5 +229,7 @@ class LoginThrottle:
 
 def install(app: Flask) -> None:
     app.jinja_env.globals.update(csrf_token=csrf_token, csp_nonce=csp_nonce)
+    app.register_error_handler(413, upload_too_large)
+    app.before_request(limit_upload_size)
     app.before_request(enforce_csrf)
     app.after_request(apply_security_headers)
