@@ -15,7 +15,14 @@ from kpro_n8n_bot import BridgeUnavailable, checked_url, post_once
 SYNC_LOCK = asyncio.Lock()
 
 
+EXPORT_RETRY_WINDOW_SECONDS = 600
+
+
 class KproSessionExpired(RuntimeError):
+    pass
+
+
+class ExportCountMismatch(ValueError):
     pass
 
 
@@ -121,38 +128,50 @@ async def sync_snapshot(start, end, *, load_values, persist, cycle_id='', upstre
     if SYNC_LOCK.locked():
         raise RuntimeError('Sinkronisasi KPRO n8n sebelumnya masih berjalan')
     async with SYNC_LOCK:
-        started = datetime.now(timezone(timedelta(hours=7))).replace(tzinfo=None)
-        raw, fmt, metadata = await download_export(start, end)
-        with tempfile.TemporaryDirectory(prefix='kpro-n8n-') as directory:
-            path = Path(directory) / ('endstate.' + fmt)
-            await asyncio.to_thread(path.write_bytes, raw)
-            file_size = len(raw)
-            del raw
-            metadata.pop("file_base64", None)
-            values = await asyncio.to_thread(load_values, path)
-            if len(values) < 2:
-                raise ValueError('Ekspor KPRO tidak memiliki detail order')
-            headers = {str(cell).strip().upper().replace(' ', '').replace('_', '') for cell in values[0]}
-            if not headers.intersection({'WONUM', 'WORKORDER', 'ORDERID', 'AO'}):
-                raise ValueError('Header detail order KPRO tidak dikenali')
-            total = metadata.get('total_orders')
-            if isinstance(total, int) and total > 0 and len(values) - 1 != total:
-                evidence = await asyncio.to_thread(audit_export, values, started, start, end)
-                logging.getLogger(__name__).warning("KPRO_EXPORT_AUDIT total=%s rows=%s %s", total, len(values)-1, evidence)
-                raise ValueError('Jumlah detail KPRO berbeda dari total ekspor: excel=%s, total_n8n=%s, scope=PALANGKARAYA' % (len(values) - 1, total))
-            filters = {
-                'territory': 'TIF', 'area': 'AREA 4', 'regional': 'KALIMANTAN',
-                'branch': 'PALANGKARAYA', 'mode': 'ALL', 'date_start': start,
-                'date_end': end, 'transaksi': 'ALL', 'product': 'ALL',
-                'reseller': 'ALL', 'tbg': 'ALL', 'homepassid': 'ALL',
-                'sync_cycle_id': cycle_id, 'upstream_bima_status': upstream_status,
-            }
-            result = await asyncio.to_thread(persist, integration='KPRO', command='KPRO_ENDSTATE',
-                values=values, filters=filters, source='kpro_download',
-                detail='Excel melalui server n8n; sesi tersimpan', sync_targets=['PostgreSQL'])
-            if (not result.get('enabled') or result.get('error')
-                    or result.get('validation_status') == 'INVALID'
-                    or result.get('rows_written') != len(values) - 1):
-                raise RuntimeError('Snapshot KPRO belum tersimpan lengkap ke PostgreSQL')
-            return {**result, 'sync_cycle_id': cycle_id, 'upstream_bima_status': upstream_status,
-                    'file_size': file_size, 'date_start': start, 'date_end': end}
+        began = time.monotonic()
+        options = dict(load_values=load_values, persist=persist, cycle_id=cycle_id, upstream_status=upstream_status)
+        try:
+            return await _sync_export(start, end, **options)
+        except ExportCountMismatch:
+            if time.monotonic() - began > EXPORT_RETRY_WINDOW_SECONDS:
+                raise
+            logging.getLogger(__name__).warning("KPRO: jumlah baris berbeda, ekspor diambil ulang satu kali")
+        return await _sync_export(start, end, **options)
+
+
+async def _sync_export(start, end, *, load_values, persist, cycle_id, upstream_status):
+    started = datetime.now(timezone(timedelta(hours=7))).replace(tzinfo=None)
+    raw, fmt, metadata = await download_export(start, end)
+    with tempfile.TemporaryDirectory(prefix='kpro-n8n-') as directory:
+        path = Path(directory) / ('endstate.' + fmt)
+        await asyncio.to_thread(path.write_bytes, raw)
+        file_size = len(raw)
+        del raw
+        metadata.pop("file_base64", None)
+        values = await asyncio.to_thread(load_values, path)
+        if len(values) < 2:
+            raise ValueError('Ekspor KPRO tidak memiliki detail order')
+        headers = {str(cell).strip().upper().replace(' ', '').replace('_', '') for cell in values[0]}
+        if not headers.intersection({'WONUM', 'WORKORDER', 'ORDERID', 'AO'}):
+            raise ValueError('Header detail order KPRO tidak dikenali')
+        total = metadata.get('total_orders')
+        if isinstance(total, int) and total > 0 and len(values) - 1 != total:
+            evidence = await asyncio.to_thread(audit_export, values, started, start, end)
+            logging.getLogger(__name__).warning("KPRO_EXPORT_AUDIT total=%s rows=%s %s", total, len(values)-1, evidence)
+            raise ExportCountMismatch('Jumlah detail KPRO berbeda dari total ekspor: excel=%s, total_n8n=%s, scope=PALANGKARAYA' % (len(values) - 1, total))
+        filters = {
+            'territory': 'TIF', 'area': 'AREA 4', 'regional': 'KALIMANTAN',
+            'branch': 'PALANGKARAYA', 'mode': 'ALL', 'date_start': start,
+            'date_end': end, 'transaksi': 'ALL', 'product': 'ALL',
+            'reseller': 'ALL', 'tbg': 'ALL', 'homepassid': 'ALL',
+            'sync_cycle_id': cycle_id, 'upstream_bima_status': upstream_status,
+        }
+        result = await asyncio.to_thread(persist, integration='KPRO', command='KPRO_ENDSTATE',
+            values=values, filters=filters, source='kpro_download',
+            detail='Excel melalui server n8n; sesi tersimpan', sync_targets=['PostgreSQL'])
+        if (not result.get('enabled') or result.get('error')
+                or result.get('validation_status') == 'INVALID'
+                or result.get('rows_written') != len(values) - 1):
+            raise RuntimeError('Snapshot KPRO belum tersimpan lengkap ke PostgreSQL')
+        return {**result, 'sync_cycle_id': cycle_id, 'upstream_bima_status': upstream_status,
+                'file_size': file_size, 'date_start': start, 'date_end': end}
