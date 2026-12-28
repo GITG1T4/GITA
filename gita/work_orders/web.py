@@ -2,6 +2,8 @@ from __future__ import annotations
 
 from flask import current_app, jsonify, render_template, request
 
+import bima_hybrid_store
+import postgres_store
 from gita.web.data_guard import InvalidTableRequest, ajax, bounded_int, read_filter
 from gita.work_orders.listing import (
     LIST_KINDS,
@@ -17,6 +19,7 @@ from gita.work_orders.listing import (
 
 FILTERS_OUTSIDE_DATA = {"tampil", "page", "limit", "reset"}
 UNAVAILABLE_MESSAGE = "Daftar order belum bisa dimuat. Coba lagi sebentar."
+REFRESHING_MESSAGE = "Data order sedang diperbarui. Coba lagi sebentar."
 
 contexts = ContextCache()
 
@@ -36,15 +39,17 @@ def current_context() -> dict:
         raise InvalidTableRequest("loaded_at") from error
     context = contexts.fetch(filter_key(), not_before)
     if context is None:
+        if bima_hybrid_store.health(postgres_store)["status"] in {"PROCESSING", "UNAVAILABLE"}:
+            raise OrdersUnavailable(REFRESHING_MESSAGE)
         context = current_app.extensions["work_order_context"]()
     if context["data_warnings"]:
-        raise OrdersUnavailable
+        raise OrdersUnavailable(UNAVAILABLE_MESSAGE)
     return context
 
 
 @ajax.errorhandler(OrdersUnavailable)
 def report_unavailable_orders(error: OrdersUnavailable):
-    return jsonify(ok=False, error=UNAVAILABLE_MESSAGE), 503
+    return jsonify(ok=False, error=str(error)), 503
 
 
 @ajax.route("/work-orders/rows", methods=["POST"])

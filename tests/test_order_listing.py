@@ -87,6 +87,12 @@ class OrderEndpointTests(unittest.TestCase):
         summary = self.post("summary", {}, context(rows)).json
         self.assertEqual((summary["counts"]["due"], summary["counts"]["blocked"], summary["overdue"]), (1, 1, {"days": 3, "sto": "PLK"}))
 
+    def test_half_written_source_is_never_read(self):
+        with patch("bima_hybrid_store.health", return_value={"status": "PROCESSING"}):
+            response = self.post("summary", {}, context([order(1)]))
+        self.assertEqual(response.status_code, 503)
+        self.assertIn("sedang diperbarui", response.json["error"])
+
     def test_visitors_cannot_read_orders(self):
         response = web_app.app.test_client().post("/ajax/work-orders/rows", data={"start": 0}, headers={"X-Requested-With": "XMLHttpRequest"})
         self.assertNotEqual(response.status_code, 200)
