@@ -1,6 +1,7 @@
 import unittest
 from types import SimpleNamespace
 from unittest.mock import patch, AsyncMock
+from telegram.error import BadRequest, Forbidden, NetworkError, TimedOut
 import bot
 import wo_live_messages as live
 
@@ -48,6 +49,22 @@ class LiveMessagesTests(unittest.IsolatedAsyncioTestCase):
         with patch.object(live,'candidates',return_value=[row]),patch.object(live.store,'is_write_enabled',return_value=True),patch.object(live,'render',return_value=('same',keyboard)),patch.object(live,'save_result'):
             await live.refresh_live_messages(SimpleNamespace(bot=client))
         client.edit_message_text.assert_not_called()
+
+    async def refresh_with_error(self,error):
+        keyboard=bot.build_bot_assignment_keyboard(8)
+        row={'chat_id':'123','message_id':44,'content_hash':'old'}
+        client=SimpleNamespace(edit_message_text=AsyncMock(side_effect=error))
+        with patch.object(live,'candidates',return_value=[row]),patch.object(live.store,'is_write_enabled',return_value=True),patch.object(live,'render',return_value=('new',keyboard)),patch.object(live,'save_result') as save,self.assertLogs(live.logger,'WARNING'):
+            await live.refresh_live_messages(SimpleNamespace(bot=client))
+        return save.call_args.args[1:]
+
+    async def test_permanent_rejection_stops_further_edits(self):
+        for error in (Forbidden('Forbidden: user is deactivated'),BadRequest('Message to edit not found'),BadRequest("Message can't be edited")):
+            self.assertEqual(await self.refresh_with_error(error),(None,True),str(error))
+
+    async def test_temporary_failure_is_tried_again(self):
+        for error in (TimedOut(),NetworkError('httpx.ConnectError'),Forbidden('Forbidden: bot was blocked by the user')):
+            self.assertEqual(await self.refresh_with_error(error),(None,False),str(error))
 
     async def test_incomplete_order_is_distributed_without_waiting(self):
         notification={'id':7,'work_order_id':9,'canonical_order_id':'AO1'}

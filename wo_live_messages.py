@@ -6,6 +6,7 @@ from psycopg import sql
 import postgres_store as store
 
 logger = logging.getLogger(__name__)
+PERMANENT_EDIT_ERRORS = ('message to edit not found', "message can't be edited", 'user is deactivated')
 
 def table():
     return sql.Identifier(store._schema_name(), 'work_order_live_messages')
@@ -87,7 +88,7 @@ async def refresh_live_messages(context):
             except Exception as exc:
                 error=str(exc).lower()
                 if 'message is not modified' not in error:
-                    if 'message to edit not found' in error or "message can't be edited" in error:disabled=True
+                    disabled=any(reason in error for reason in PERMANENT_EDIT_ERRORS)
                     digest=None
                     logger.warning('WO message refresh %s/%s: %s',row['chat_id'],row['message_id'],str(exc)[:180])
         except Exception:
