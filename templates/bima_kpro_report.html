@@ -219,7 +219,7 @@
         {{ multi_select('product', 'Produk', report.product_options, report.product) }}
         {{ multi_select('order_category', 'Kategori Order', report.order_category_options, report.order_category) }}
         {{ multi_select('crm_order_type', 'CRM Order Type', report.crm_order_type_options, report.crm_order_type) }}
-        <label><span class="filter-label">Cakupan KPI</span><select name="kpi_scope"><option value="BRANCH PALANGKARAYA" {% if report.kpi_scope == 'BRANCH PALANGKARAYA' %}selected{% endif %}>Branch Palangkaraya</option><option value="SA PALANGKARAYA" {% if report.kpi_scope == 'SA PALANGKARAYA' %}selected{% endif %}>SA Palangkaraya</option><option value="SA MUARA TEWEH" {% if report.kpi_scope == 'SA MUARA TEWEH' %}selected{% endif %}>SA Muara Teweh</option></select></label>
+        <label><span class="filter-label">Cakupan KPI</span><select name="kpi_scope" data-native><option value="BRANCH PALANGKARAYA" {% if report.kpi_scope == 'BRANCH PALANGKARAYA' %}selected{% endif %}>Branch Palangkaraya</option><option value="SA PALANGKARAYA" {% if report.kpi_scope == 'SA PALANGKARAYA' %}selected{% endif %}>SA Palangkaraya</option><option value="SA MUARA TEWEH" {% if report.kpi_scope == 'SA MUARA TEWEH' %}selected{% endif %}>SA Muara Teweh</option></select></label>
         <label><span class="filter-label">Target minimal</span><select name="target_rate"><option value="85" {% if report.target_rate == 0.85 %}selected{% endif %}>85%</option><option value="80" {% if report.target_rate == 0.8 %}selected{% endif %}>80%</option><option value="90" {% if report.target_rate == 0.9 %}selected{% endif %}>90%</option><option value="100" {% if report.target_rate == 1 %}selected{% endif %}>100%</option></select></label>
         <div class="report-filter-actions"><button class="primary-btn" type="submit">Terapkan</button><a class="ghost-btn" href="{{ url_for('bima_kpro_report_page') }}">Reset</a></div>
     </form>
@@ -823,7 +823,7 @@ window.SAReportDetailInit();
 <link rel="stylesheet" href="{{ url_for('static', filename='psre_redesign.css', v='20261206-4') }}">
 <script src="{{ url_for('static',filename='sa_order_palette.js',v='20261101-global-v1') }}"></script>
 <script src="{{ url_for('static', filename='psre_redesign.js', v='20261228-jenis-teknisi') }}"></script>
-<script src="{{ url_for('static',filename='report_snapshot_live.js',v='20261104-snapshot-v1') }}"></script>
+<script src="{{ url_for('static',filename='report_snapshot_live.js',v='20261214-retry1') }}"></script>
 </div>
 {% include 're_distribution.html' %}
 {% endblock %}

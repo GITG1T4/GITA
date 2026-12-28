@@ -5,20 +5,10 @@
     <meta name="viewport" content="width=device-width, initial-scale=1">
     <meta name="robots" content="noindex, nofollow">
     <title>Masuk | {{ app_title }}</title>
-    <script nonce="{{ csp_nonce() }}">
-        try
-        {
-            if (window.localStorage.getItem("gita-theme") === "dark")
-            {
-                document.documentElement.dataset.theme = "dark";
-            }
-        }
-        catch (_)
-        {
-        }
-    </script>
+    <script src="{{ url_for('static', filename='gita_themes.js', v='20261213-2') }}"></script>
     <link rel="stylesheet" href="{{ url_for('static', filename='vendor/fonts/plus-jakarta-sans/plus-jakarta-sans.css') }}">
     <link rel="stylesheet" href="{{ url_for('static', filename='gita.css', v='20261206-20') }}">
+    <link rel="stylesheet" href="{{ url_for('static', filename='gita_themes.css', v='20261213-2') }}">
     <link rel="icon" type="image/svg+xml" href="{{ url_for('static', filename='img/gita/favicon.svg', v='20261206-1') }}">
 </head>
 {% macro batang_garing(height, delay_start, class_name) %}

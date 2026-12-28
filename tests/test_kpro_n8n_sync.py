@@ -35,6 +35,33 @@ class SyncTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual([c['operation'] for c in calls], ['endstate', 'export_result'])
         self.assertEqual(calls[0]['request_id'], calls[1]['request_id'])
 
+    def test_mismatch_audit_counts_invalid_rows_without_identifiers(self):
+        from datetime import datetime
+        rows = [["NO", "WONUM", "DATECREATED", "DISTRICT_TIF"],
+                [1, "WO-A", "2026-10-08 08:00:00", "PALANGKARAYA"],
+                [2, "WO-A", "2026-10-08 09:20:00", "PALANGKARAYA"],
+                [4, "WO-C", "", "OTHER"]]
+        audit = sync.audit_export(rows, datetime(2026,10,8,9), "2026-01-01", "2026-10-08")
+        self.assertEqual(audit, dict(unique_wo=2, sequence=2, other_area=1, invalid_dates=1,
+                                     created_after_request=1, latest="2026-10-08 09:20:00"))
+        self.assertNotIn("WO-A", str(audit))
+
+    async def test_result_gateway_recovery_does_not_repeat_export(self):
+        for initial in (sync.Timeout(), {"export_pending": True}):
+            with patch.object(sync, "post_once", side_effect=[
+                    initial, sync.BridgeUnavailable(), sync.Timeout(), self.data]) as post, \
+                    patch.object(sync.asyncio, "sleep", new=AsyncMock()):
+                await sync.download_export("2026-01-01", "2026-10-08")
+            calls = [c.args[1] for c in post.call_args_list]
+            self.assertEqual([c["operation"] for c in calls], ["endstate"] + ["export_result"] * 3)
+            self.assertEqual(len({c["request_id"] for c in calls}), 1)
+
+    async def test_result_gateway_stops_on_rejection(self):
+        with patch.object(sync, "post_once", side_effect=[sync.Timeout(), ValueError("rejected")]) as post:
+            with self.assertRaises(ValueError):
+                await sync.download_export("2026-01-01", "2026-10-08")
+            self.assertEqual(post.call_count, 2)
+
     async def test_validated_snapshot_preserves_cycle_and_primary_source(self):
         persist = Mock(return_value={'enabled': True, 'run_id': 12, 'rows_written': 1})
         with patch.object(sync, 'post_once', return_value=self.data):

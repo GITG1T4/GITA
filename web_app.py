@@ -4081,6 +4081,8 @@ def _build_bima_kpro_report_from_args() -> tuple[dict[str, Any], dict[str, Any],
     except ValueError:
         target_rate_percent = 85.0
     target_rate = max(1.0, min(target_rate_percent, 100.0)) / 100.0
+    from report_read_model import normalize_kpi_scope
+    kpi_scope = normalize_kpi_scope(request.args.get("kpi_scope"))
     limit = None
     cache_key = (
         page["selected_date_value"],
@@ -4090,6 +4092,7 @@ def _build_bima_kpro_report_from_args() -> tuple[dict[str, Any], dict[str, Any],
         tuple(order_category),
         target_rate,
         limit,
+        kpi_scope,
     )
     if not getattr(g, 'report_snapshot_worker', False):
         from report_read_model import SnapshotStore, SnapshotUnavailable, directory, query_for_view, queue_worker
@@ -4184,6 +4187,7 @@ def _build_bima_kpro_report_from_args() -> tuple[dict[str, Any], dict[str, Any],
             product=product,
             crm_order_type=crm_order_type,
             order_category=order_category,
+            kpi_scope=kpi_scope,
         )
         from saldo_report_layout import enrich_saldo
         enrich_saldo(report)

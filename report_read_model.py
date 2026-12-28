@@ -88,9 +88,16 @@ class SnapshotStore:
 
 def directory():return Path(__file__).resolve().parent/'run'/'report_read_snapshots'
 
+def normalize_kpi_scope(value):
+    value = (value or "").strip().upper()
+    return value if value in {"SA PALANGKARAYA", "SA MUARA TEWEH"} else "BRANCH PALANGKARAYA"
+
+
 def query_for_view(view):
     from urllib.parse import urlencode
     key=view[0];pairs=[('date',key[0]),('target_rate',str(key[5]*100))]
+    if len(key) > 7:
+        pairs.append(("kpi_scope", normalize_kpi_scope(key[7])))
     for name,values in zip(('transaction','product','crm_order_type','order_category'),key[1:5]):
         pairs.extend((name,x) for x in values)
     return urlencode(pairs)
@@ -105,7 +112,7 @@ def request_view(web):
     except ValueError:rate=.85
     day=web.parse_selected_date(request.args.get('date')) or web.bot.get_target_absen_date()
     key=[day.strftime('%Y-%m-%d'),values('transaction','NEW SALES'),values('product','INDIHOME'),
-         values('crm_order_type','ALL'),values('order_category','ALL'),rate,None]
+         values('crm_order_type','ALL'),values('order_category','ALL'),rate,None,normalize_kpi_scope(request.args.get("kpi_scope"))]
     scope=SnapshotStore.digest([session.get('web_username'),session.get('web_role'),session.get('web_authenticated')])
     return [key,scope,ReportSnapshotCache('').code_version(Path(web.__file__).resolve().parent)]
 

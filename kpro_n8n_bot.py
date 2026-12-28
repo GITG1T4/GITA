@@ -26,10 +26,16 @@ def checked_url(value, base, callback=False):
     return value
 
 
+class BridgeUnavailable(ValueError):
+    """Gateway temporarily unable to return an existing export."""
+
+
 def post_once(url, payload, token, read_timeout=180):
     with requests.Session() as client:
         response = client.post(url, json=payload, headers={'X-KPRO-Bridge-Key': token},
                                timeout=(10, read_timeout), allow_redirects=False)
+        if response.status_code in (502, 503, 504, 520, 522, 524):
+            raise BridgeUnavailable(f"Gateway n8n HTTP {response.status_code}")
         if response.status_code != 200:
             raise ValueError('Bridge n8n menolak permintaan')
         data = response.json()

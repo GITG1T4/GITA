@@ -14446,7 +14446,8 @@ async def send_tactical_summary_to_chat(
     )
 
     try:
-        result = await client.capture_summary_teknisi(unit=unit, craft=craft)
+        async with BROWSER_AUTOMATION_LOCK:
+            result = await client.capture_summary_teknisi(unit=unit, craft=craft)
     except Exception as exc:
         logger.exception("Gagal auto capture Tactical Summary %s", title, exc_info=exc)
         await bot.send_message(
@@ -17916,7 +17917,8 @@ async def process_bima_hybrid_job(context):
     from bima_hybrid import enabled
     if not enabled() or BIMA_HYBRID_JOB_LOCK.locked() or postgres_store is None:
         return
-    async with BIMA_HYBRID_JOB_LOCK:
+    # Keep the memory-intensive projection separate from scheduled Chromium sessions.
+    async with BIMA_HYBRID_JOB_LOCK, BROWSER_AUTOMATION_LOCK:
         try:
             from bima_hybrid_store import run_sync
             result = await asyncio.wait_for(asyncio.to_thread(run_sync, postgres_store), timeout=480)
@@ -17993,6 +17995,10 @@ async def send_kpro_auto_update(
         if postgres_store is None or not postgres_store.is_write_enabled():
             logger.error("KPRO n8n tidak dijalankan: PostgreSQL tidak aktif")
             return
+        # Expire abandoned work before deduplication so it cannot consume this slot.
+        if not KPRO_N8N_JOB_LOCK.locked():
+            from kpro_queue_guard import expire_abandoned_jobs
+            await asyncio.to_thread(expire_abandoned_jobs, postgres_store, KPRO_REMOTE_WORKER_JOB_TYPE)
         await asyncio.to_thread(postgres_store.enqueue_integration_job, {
             "job_type": KPRO_REMOTE_WORKER_JOB_TYPE, "priority": 10,
             "dedupe_key": "KPRO_ENDSTATE_AUTO", "requested_by": "AUTO_KPRO_N8N",

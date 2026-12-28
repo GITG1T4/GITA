@@ -173,8 +173,13 @@ async function start(){
     else await loadState();
   }catch{connected("Gagal memuat");}
 }
-if($("theme"))$("theme").onclick=()=>{document.body.classList.toggle("light");localStorage.setItem("office-theme",document.body.classList.contains("light")?"light":"dark");};
-if(localStorage.getItem("office-theme")==="light")document.body.classList.add("light");
+if(window.GitaAppearance){
+  if($("theme"))$("theme").onclick=()=>window.GitaAppearance.open();
+  document.body.classList.toggle("light",document.documentElement.dataset.theme==="light");
+}else{
+  if($("theme"))$("theme").onclick=()=>{document.body.classList.toggle("light");try{localStorage.setItem("office-theme",document.body.classList.contains("light")?"light":"dark");}catch(_){}};
+  try{if(localStorage.getItem("office-theme")==="light")document.body.classList.add("light");}catch(_){}
+}
 $("history-mode").onchange=render;
 $("create").onclick=()=>send("create",{scenario:$("scenario").value,objective:$("objective").value.trim()});
 document.querySelectorAll("[data-cmd]").forEach(b=>b.onclick=()=>send(b.dataset.cmd));
