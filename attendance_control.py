@@ -3,6 +3,7 @@ from __future__ import annotations
 import calendar
 import math
 import re
+from collections import Counter
 from datetime import date, datetime, time
 from zoneinfo import ZoneInfo
 from briefing_rules import presence_time,evidence_time,presence_label,evidence_label
@@ -69,6 +70,25 @@ def record_activity(technician_id, now=None, reason=""):
         absence_reason=excluded.absence_reason""", (now.date(), technician_id, None if reason else now, reason or None))
 
 
+def group_by_day(rows, field):
+    grouped = {}
+    for row in rows:
+        grouped.setdefault(day(row.get(field)), []).append(row)
+    return grouped
+
+
+def trips_on(target, trips):
+    labels = {}
+    for trip in trips:
+        start, end = day(trip.get("tanggal_mulai")), day(trip.get("tanggal_selesai"))
+        if not (start and end and start <= target <= end) or str(trip.get("status") or "").upper() in {"REJECTED", "CANCELLED", "DITOLAK"}:
+            continue
+        label = f"{trip.get('lokasi') or trip.get('kota_tujuan') or '-'} | {start:%d/%m}–{end:%d/%m/%Y}"
+        for nik in {store.normalize_nik(v) for v in re.split(r"[,;\s]+", str(trip.get("nik") or ""))}:
+            labels.setdefault(nik, []).append(label)
+    return labels
+
+
 def assemble(target, technicians, schedules, tactical, briefings, checkins, trips, now=None):
     target = day(target)
     now = now or datetime.now(TZ)
@@ -82,6 +102,7 @@ def assemble(target, technicians, schedules, tactical, briefings, checkins, trip
     actual = {store.normalize_nik(r.get("nik")): r for r in tactical if day(r.get("status_date")) == target}
     evidence = {int(r["technician_id"]): r for r in briefings}
     activities = {int(r["technician_id"]): r for r in checkins}
+    travelling = trips_on(target, trips)
     result = []
     for tech in technicians:
         nik = store.normalize_nik(tech.get("nik"))
@@ -111,12 +132,7 @@ def assemble(target, technicians, schedules, tactical, briefings, checkins, trip
         if submitted and submitted.tzinfo:
             submitted = submitted.astimezone(TZ)
         late_minutes = max(0, math.ceil((submitted - datetime.combine(target, evidence_time(target), TZ)).total_seconds() / 60)) if submitted else None
-        trip_labels = []
-        for trip in trips:
-            start, end = day(trip.get("tanggal_mulai")), day(trip.get("tanggal_selesai"))
-            trip_niks = {store.normalize_nik(v) for v in re.split(r"[,;\s]+", str(trip.get("nik") or ""))}
-            if nik and nik in trip_niks and start and end and start <= target <= end and str(trip.get("status") or "").upper() not in {"REJECTED", "CANCELLED", "DITOLAK"}:
-                trip_labels.append(f"{trip.get('lokasi') or trip.get('kota_tujuan') or '-'} | {start:%d/%m}–{end:%d/%m/%Y}")
+        trip_labels = travelling.get(nik, []) if nik else []
         result.append({"id": ident, "nik": nik, "name": tech.get("full_name"), "real_job": real_job(tech),
             "username": tech.get("telegram_username"), "telegram_id": tech.get("telegram_user_id") or tech.get("telegram_chat_id") or tech.get("chat_id"),
             "schedule": scheduled or "—", "note": schedule.get("note") or "", "present": present,
@@ -316,11 +332,14 @@ def build_month_matrix(target, technicians, schedules, tactical, briefings, chec
         "sa":master_label(t.get("service_area")),"sto":master_label(t.get("sto")),"job":real_job(t),"cells":[],
         "counts":{c:0 for c in sorted(CODES)},"empty":0} for t in people}
     daily = []
+    schedules_by_day = group_by_day(schedules, "schedule_date")
+    tactical_by_day = group_by_day(tactical, "status_date")
+    proofs_by_day = group_by_day(briefings, "briefing_date")
+    activities_by_day = group_by_day(checkins, "activity_date")
     for calendar_day in days:
         current = calendar_day["date"]
-        proofs = [r for r in briefings if day(r.get("briefing_date")) == current]
-        activities = [r for r in checkins if day(r.get("activity_date")) == current]
-        projected = assemble(current,people,schedules,tactical,proofs,activities,trips,now)
+        projected = assemble(current,people,schedules_by_day.get(current,[]),tactical_by_day.get(current,[]),
+            proofs_by_day.get(current,[]),activities_by_day.get(current,[]),trips,now)
         counts = {c:sum(r["schedule"]==c for r in projected) for c in sorted(CODES)}
         stats = totals(projected)
         required = [r for r in projected if r["schedule"] == "M"]
@@ -336,7 +355,9 @@ def build_month_matrix(target, technicians, schedules, tactical, briefings, chec
             else:
                 entry["empty"]+=1
     counts = {c:sum(r["counts"][c] for r in matrix.values()) for c in sorted(CODES)}
-    return {"rows":list(matrix.values()),"days":days,"daily":daily,"counts":counts,
+    cells = [cell for row in matrix.values() for cell in row["cells"]]
+    usual = {field:Counter(cell[field] for cell in cells).most_common(1)[0][0] if cells else "" for field in ("attendance","presence_time")}
+    return {"rows":list(matrix.values()),"days":days,"daily":daily,"counts":counts,"usual":usual,
         "empty":sum(r["empty"] for r in matrix.values()),"technician_count":len(people),"codes":["M","L","I","S","C","A"],
         "compare_day":reference_day,"reference_date":reference,"activity_name":activity_name(reference),
         "sa_options":sorted({master_label(t.get("service_area")) for t in technicians}),
