@@ -8,6 +8,15 @@ from psycopg import sql
 _cache = OrderedDict()
 _lock = Lock()
 TZ = ZoneInfo('Asia/Jakarta')
+SERVICE_AREAS = ('SA PALANGKARAYA', 'SA MUARA TEWEH')
+ORDER_TYPES = ('INDIHOME', 'INDIBIZ', 'ORBIT', 'MO', 'PDA', 'DISCONNECT', 'LAINNYA', 'PERLU VALIDASI')
+SUMMARY_COLUMNS = ('day', 'sa', 'sto', 'flag', 'morning', 'noon', 'afternoon', 'night', 'night_same', 'ps', 'kendala')
+ORDER_TYPE_SQL = sql.SQL("""(CASE WHEN product IN ('ORBIT','INDIBIZ') THEN product
+               WHEN order_prefix IN ('MO','PDA') THEN order_prefix
+               WHEN order_prefix='AO' AND product='INDIHOME' THEN 'INDIHOME'
+               WHEN coalesce(order_prefix,'')='' AND product='INDIHOME' AND upper(crm_order_type)='DISCONNECT' THEN 'DISCONNECT'
+               WHEN coalesce(order_prefix,'')='' THEN 'LAINNYA'
+               ELSE 'PERLU VALIDASI' END)""")
 
 
 def validate_range(start, end, today=None):
@@ -34,7 +43,7 @@ def fetch_distribution(store, first, last):
             return cached[1]
         schema = sql.Identifier(store._schema_name())
         query = sql.SQL('''WITH events AS (
-          SELECT re_at::date AS day, service_area, sto, order_prefix, product,
+          SELECT re_at::date AS day, service_area, sto, {order_type} AS flag,
             count(*) FILTER(WHERE extract(hour FROM re_at)<10)::int AS morning,
             count(*) FILTER(WHERE extract(hour FROM re_at)>=10 AND extract(hour FROM re_at)<15)::int AS noon,
             count(*) FILTER(WHERE extract(hour FROM re_at)>=15 AND extract(hour FROM re_at)<17)::int AS afternoon,
@@ -45,31 +54,25 @@ def fetch_distribution(store, first, last):
           FROM {s}.reporting_canonical_orders
           WHERE re_at >= %s AND re_at < %s
             AND service_area IN ('SA PALANGKARAYA','SA MUARA TEWEH')
-            AND order_prefix IN ('AO','MO','PDA','SC')
-          GROUP BY 1,2,3,4,5
+          GROUP BY 1,2,3,4
           UNION ALL
-          SELECT ps_at::date, service_area, sto, order_prefix, product,
+          SELECT ps_at::date, service_area, sto, {order_type},
             0,0,0,0,0,count(*)::int,0
           FROM {s}.reporting_canonical_orders
           WHERE ps_at >= %s AND ps_at < %s AND final_status='COMPWORK'
             AND service_area IN ('SA PALANGKARAYA','SA MUARA TEWEH')
-            AND order_prefix IN ('AO','MO','PDA','SC')
-          GROUP BY 1,2,3,4,5
-        ) SELECT day::text,service_area,coalesce(sto,'BELUM MAPPING'),
-          CASE WHEN product IN ('ORBIT','INDIBIZ') THEN product
-               WHEN order_prefix IN ('MO','PDA') THEN order_prefix
-               WHEN order_prefix='AO' AND product='INDIHOME' THEN 'INDIHOME'
-               ELSE 'PERLU VALIDASI' END AS flag,
+          GROUP BY 1,2,3,4
+        ) SELECT day::text,service_area,coalesce(nullif(sto,''),'BELUM MAPPING'),flag,
           sum(morning)::int,sum(noon)::int,sum(afternoon)::int,sum(night)::int,
           sum(night_same)::int,sum(ps)::int,sum(kendala)::int
-        FROM events GROUP BY 1,2,3,4 ORDER BY 1,2,3,4''').format(s=schema)
+        FROM events GROUP BY 1,2,3,4 ORDER BY 1,2,3,4''').format(s=schema, order_type=ORDER_TYPE_SQL)
         with store.get_connection() as conn, conn.cursor() as cur:
             cur.execute('SET LOCAL statement_timeout=8000')
             cur.execute("SET LOCAL TIME ZONE 'Asia/Jakarta'")
             cur.execute(query, (first, last+timedelta(days=1), first, last+timedelta(days=1)))
-            rows = [dict(zip(('day','sa','sto','flag','morning','noon','afternoon','night','night_same','ps','kendala'), row)) for row in cur.fetchall()]
+            rows = [list(row) for row in cur.fetchall()]
         result = dict(start=first.isoformat(), end=last.isoformat(),
-                      observed_at=datetime.now(TZ).isoformat(), rows=rows)
+                      observed_at=datetime.now(TZ).isoformat(), columns=SUMMARY_COLUMNS, rows=rows)
         _cache[key] = (monotonic(), result)
         _cache.move_to_end(key)
         while len(_cache)>4:
@@ -77,7 +80,7 @@ def fetch_distribution(store, first, last):
         return result
 
 
-def detail_conditions(first, last, metric, area='', sto='', flag='', search=''):
+def detail_conditions(first, last, metric, area='', sto='', flags=(), search=''):
     periods = {
         'RE': '', 'PS': '', 'MORNING': 'extract(hour FROM re_at)<10',
         'NOON': 'extract(hour FROM re_at)>=10 AND extract(hour FROM re_at)<15',
@@ -88,27 +91,27 @@ def detail_conditions(first, last, metric, area='', sto='', flag='', search=''):
     }
     if metric not in periods:
         raise ValueError('Jenis rincian tidak valid.')
-    if area not in ('', 'SA PALANGKARAYA', 'SA MUARA TEWEH'):
+    if area and area not in SERVICE_AREAS:
         raise ValueError('Service Area tidak valid.')
-    if flag not in ('', 'INDIHOME', 'INDIBIZ', 'ORBIT', 'MO', 'PDA', 'PERLU VALIDASI'):
-        raise ValueError('Flagging tidak valid.')
+    if any(flag not in ORDER_TYPES for flag in flags):
+        raise ValueError('Jenis order tidak valid.')
     column = 'ps_at' if metric=='PS' else 're_at'
     clauses = [sql.SQL(f'{column} >= %s AND {column} < %s'),
-               sql.SQL("service_area IN ('SA PALANGKARAYA','SA MUARA TEWEH')"),
-               sql.SQL("order_prefix IN ('AO','MO','PDA','SC')")]
+               sql.SQL("service_area IN ('SA PALANGKARAYA','SA MUARA TEWEH')")]
     params = [first, last+timedelta(days=1)]
     if metric=='PS':
         clauses.append(sql.SQL("final_status='COMPWORK'"))
     if periods[metric]:
         clauses.append(sql.SQL(periods[metric]))
-    for name,value in [('service_area',area),('sto',sto)]:
-        if value:
-            clauses.append(sql.SQL('{}=%s').format(sql.Identifier(name)));params.append(value)
-    if flag:
-        clauses.append(sql.SQL("""(CASE WHEN product IN ('ORBIT','INDIBIZ') THEN product
-            WHEN order_prefix IN ('MO','PDA') THEN order_prefix
-            WHEN order_prefix='AO' AND product='INDIHOME' THEN 'INDIHOME'
-            ELSE 'PERLU VALIDASI' END)=%s"""));params.append(flag)
+    if area:
+        clauses.append(sql.SQL('service_area=%s'))
+        params.append(area)
+    if sto:
+        clauses.append(sql.SQL("coalesce(nullif(sto,''),'BELUM MAPPING')=%s"))
+        params.append(sto)
+    if flags:
+        clauses.append(sql.SQL('{}=ANY(%s)').format(ORDER_TYPE_SQL))
+        params.append(list(flags))
     if search.strip():
         clauses.append(sql.SQL('(canonical_order_id ILIKE %s OR work_order_no ILIKE %s)'))
         term=search.strip()[:100].replace('\\','\\\\').replace('%','\\%').replace('_','\\_')
@@ -116,9 +119,9 @@ def detail_conditions(first, last, metric, area='', sto='', flag='', search=''):
     return sql.SQL(' AND ').join(clauses),params,column
 
 
-def fetch_details(store, first, last, metric, area='', sto='', flag='', search='', page=1):
+def fetch_details(store, first, last, metric, area='', sto='', flags=(), search='', page=1):
     from popup_assignment import assignment_join
-    where,params,column=detail_conditions(first,last,metric,area,sto,flag,search)
+    where,params,column=detail_conditions(first,last,metric,area,sto,flags,search)
     page=max(1,min(int(page),2000));size=50;schema=sql.Identifier(store._schema_name())
     with store.get_connection() as conn,conn.cursor() as cur:
         cur.execute('SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY')
@@ -126,7 +129,8 @@ def fetch_details(store, first, last, metric, area='', sto='', flag='', search='
         cur.execute("SET LOCAL TIME ZONE 'Asia/Jakarta'")
         cur.execute(sql.SQL('SELECT count(*) FROM {}.reporting_canonical_orders WHERE {}').format(schema,where),params)
         total=cur.fetchone()[0]
-        query=sql.SQL('''SELECT co.canonical_order_id,co.work_order_no,co.service_area,co.sto,co.order_category,co.final_status,
+        query=sql.SQL('''SELECT co.canonical_order_id,co.work_order_no,co.service_area,co.sto,
+           coalesce(nullif(co.order_category,''),nullif(co.product,''),'Belum terdata') AS order_category,co.final_status,
            to_char(co.re_at,'DD/MM/YYYY HH24:MI') AS re_at,
            to_char(co.ps_at,'DD/MM/YYYY HH24:MI') AS ps_at,
            coalesce(web_team.web_technician,'Belum di-assign') AS technician,

@@ -1,125 +1,1048 @@
-(() => {
-  const root=document.getElementById('reDistribution');if(!root||root.dataset.ready)return;root.dataset.ready='1';
-  const $=id=>document.getElementById(id),start=$('reTrendStart'),end=$('reTrendEnd'),sa=$('reTrendSA'),sto=$('reTrendSTO'),flag=$('reTrendFlag'),status=$('reTrendStatus'),results=$('reTrendResults');
-  const today=new Intl.DateTimeFormat('en-CA',{timeZone:'Asia/Jakarta',year:'numeric',month:'2-digit',day:'2-digit'}).format(new Date());
-  const storageKey='sa.reDistribution.v1';let data=null,loadedKey='',requestId=0;
-  start.value=today.slice(0,8)+'01';end.value=today;start.max=end.max=today;
-  let saved={};try{saved=JSON.parse(localStorage.getItem(storageKey)||'{}');if(/^\d{4}-\d{2}-\d{2}$/.test(saved.start))start.value=saved.start;if(/^\d{4}-\d{2}-\d{2}$/.test(saved.end)&&saved.end<=today)end.value=saved.end;sa.value=saved.sa||'';flag.value=saved.flag||'';}catch(_){}
-  const number=n=>Number(n||0).toLocaleString('id-ID'),pct=(n,d)=>d?`${(n/d*100).toLocaleString('id-ID',{maximumFractionDigits:1})}%`:'—';
-  const keys=['morning','noon','afternoon','night','night_same','ps','kendala'];
-  function sum(rows){const v=Object.fromEntries(keys.map(k=>[k,0]));rows.forEach(r=>keys.forEach(k=>v[k]+=Number(r[k]||0)));v.re=v.morning+v.noon+v.afternoon+v.night;return v;}
-  function node(tag,text,cls){const el=document.createElement(tag);if(text!==undefined)el.textContent=text;if(cls)el.className=cls;return el;}
-  function save(){try{localStorage.setItem(storageKey,JSON.stringify({start:start.value,end:end.value,sa:sa.value,sto:sto.value,flag:flag.value}))}catch(_){}}
-  function refreshSTO(wanted=sto.value){sto.replaceChildren(new Option('Semua STO',''));const options=[...new Set((data?.rows||[]).filter(r=>!sa.value||r.sa===sa.value).map(r=>r.sto))].sort();options.forEach(v=>sto.add(new Option(v,v)));sto.value=options.includes(wanted)?wanted:'';}
-  function card(label,value,detail,metric,ratioValues){const el=node('button',undefined,'re-trend-card');el.type='button';el.dataset.detailMetric=metric;el.append(node('span',label),node('strong',value),node('small',detail+' · Klik untuk rincian'));if(ratioValues)el.querySelector('strong').classList.add(window.SAReTrendStats.ratioClass(...ratioValues));el.onclick=()=>openDetail(metric,sa.value,sto.value,label);return el;}
-  const timeColors=['#22c6df','#6486ef','#f7b84b','#bb7fdd'],psColor='#4ade80';
-  const flagColors={INDIHOME:'#48baff',INDIBIZ:'#b38aff',ORBIT:'#54d6b0',MO:'#ffb454',PDA:'#42ddd0','PERLU VALIDASI':'#aab6c4'};
-  function renderStatistics(totals){
-    const stats=window.SAReTrendStats.daily(totals),tbody=$('reTrendStatistics');tbody.replaceChildren();
-    for(const [key,label,isRatio] of [['re','RE',false],['ps','PS',false],['ratio','PS/RE',true]]){
-      const value=stats[key],format=n=>n.toLocaleString('id-ID',{maximumFractionDigits:isRatio?1:2})+(isRatio?'%':'');
-      const row=node('tr'),mode=value.modes.length?value.modes.slice(0,5).map(format).join(' / ')+(value.modes.length>5?` (+${value.modes.length-5} nilai)`:'')+` · ${value.frequency} kali`:'Tidak ada';
-      [label,value.mean===null?'—':format(value.mean),mode,`${value.count} hari`].forEach(text=>row.append(node('td',text)));
-      if(key==='ratio'&&value.mean!==null)row.children[1].classList.add(window.SAReTrendStats.ratioClass(value.mean,100));
-      if(value.modes.length)row.children[2].title=value.modes.map(format).join(' / ');
-      tbody.append(row);
+(function ()
+{
+    'use strict';
+
+    const root = document.getElementById('reDistribution');
+    if (!root || root.dataset.ready)
+    {
+        return;
     }
-  }
-  const legend=$('reTrendLegend');
-  [['Dini + pagi 00:00–10:00',timeColors[0]],['Siang 10:00–15:00',timeColors[1]],['Sore 15:00–17:00',timeColors[2]],['Malam 17:00–24:00',timeColors[3]],['PS harian',psColor]].forEach(([text,color],i)=>{
-    const label=node('span'),swatch=node('i',undefined,i===4?'re-swatch re-swatch-line':'re-swatch');swatch.style.background=color;label.append(swatch,document.createTextNode(text));legend.append(label);
-  });
-  function drawChart(rows){
-    const chart=$('reTrendChart');chart.replaceChildren();const days=[];for(let day=new Date(start.value+'T00:00:00Z');day<=new Date(end.value+'T00:00:00Z');day.setUTCDate(day.getUTCDate()+1))days.push(day.toISOString().slice(0,10));
-    const totals=days.map(day=>sum(rows.filter(r=>r.day===day))),width=Math.max(680,days.length*40),height=290,max=Math.max(4,Math.ceil(Math.max(1,...totals.map(v=>Math.max(v.re,v.ps)))/4)*4);chart.setAttribute('viewBox',`0 0 ${width} ${height}`);chart.style.minWidth=width+'px';
-    const colors=timeColors,ns='http://www.w3.org/2000/svg';
-    function svg(tag,attrs,text){const el=document.createElementNS(ns,tag);Object.entries(attrs).forEach(([k,v])=>el.setAttribute(k,v));if(text!==undefined)el.textContent=text;chart.append(el);return el;}
-    for(let i=0;i<=4;i++){const val=max*i/4,y=245-i*52;svg('line',{x1:36,x2:width-10,y1:y,y2:y,stroke:'#294158'});svg('text',{x:30,y:y+4,'text-anchor':'end',fill:'#a9bfd0','font-size':10},Math.round(val));}
-    totals.forEach((v,i)=>{const step=(width-50)/days.length,x=40+i*step,w=Math.max(2,step*.66);let bottom=245;
-      keys.slice(0,4).forEach((k,j)=>{const h=v[k]/max*208;const rect=svg('rect',{x,y:bottom-h,width:w,height:h,fill:colors[j]});const title=document.createElementNS(ns,'title');title.textContent=`${days[i]} · ${['Dini + pagi','Siang','Sore','Malam'][j]}: ${v[k]} RE`;rect.append(title);bottom-=h;});
-      svg('text',{x:x+w/2,y:bottom-7,'text-anchor':'middle',fill:'#e7f1fb','font-size':10},v.re);
-      const label=days.length<=31?days[i].slice(8)+(days[i]===today?'*':''):days[i].slice(5);
-      if(days.length<=45||i%Math.ceil(days.length/35)===0)svg('text',{x:x+w/2,y:267,'text-anchor':'middle',fill:'#a9bfd0','font-size':10},label);
-    });
-    const step=(width-50)/days.length,barWidth=Math.max(2,step*.66);
-    const points=totals.map((v,i)=>[40+i*step+barWidth/2,245-v.ps/max*208]);
-    svg('polyline',{points:points.map(p=>p.join(',')).join(' '),fill:'none',stroke:psColor,'stroke-width':3,'stroke-linejoin':'round','data-ps-line':'true'});
-    points.forEach(([x,y],i)=>{const point=svg('circle',{cx:x,cy:y,r:4,fill:psColor,stroke:'#082019','stroke-width':1,'data-ps-value':totals[i].ps});const title=document.createElementNS(ns,'title');title.textContent=`${days[i]} · PS ${totals[i].ps} · RE ${totals[i].re} · PS/RE ${pct(totals[i].ps,totals[i].re)}`;point.append(title);});
-    renderStatistics(totals);
-  }
-  function render(){
-    if(!data)return;
-    const rows=data.rows.filter(r=>(!sa.value||r.sa===sa.value)&&(!sto.value||r.sto===sto.value)&&(!flag.value||r.flag===flag.value)),v=sum(rows);
-    $('reTrendCards').replaceChildren(card('Total RE',number(v.re),'Tanggal/jam RE dalam rentang','RE'),card('Total PS',number(v.ps),'Tanggal PS dalam rentang','PS'),card('PS/RE aktual',pct(v.ps,v.re),'PS ÷ RE · lintas umur WO','RE',[v.ps,v.re]),card('RE malam ≥17:00',number(v.night),`${pct(v.night,v.re)} dari RE`,'NIGHT'),card('Kendala WFM dari RE',number(v.kendala),`${pct(v.kendala,v.re)} dari RE · status akhir saat ini`,'KENDALA'));
-    drawChart(rows);
-    const composition=$('reTrendComposition');composition.replaceChildren();
-    ['INDIHOME','INDIBIZ','ORBIT','MO','PDA','PERLU VALIDASI'].forEach(f=>{const a=sum(rows.filter(r=>r.flag===f));if(flag.value&&flag.value!==f)return;const item=node('div',undefined,'re-composition-item'),label=node('div',undefined,'re-composition-label'),track=node('div',undefined,'re-composition-track'),bar=node('div',undefined,'re-composition-fill');label.append(node('span',f),node('strong',`${number(a.re)} RE · ${pct(a.re,v.re)}`));bar.style.width=(v.re?a.re/v.re*100:0)+'%';bar.style.background=flagColors[f];label.firstChild.style.color=flagColors[f];track.append(bar);item.append(label,track);composition.append(item);});
-    const simulatedDen=v.re-v.night,simulatedPS=v.ps-v.night_same,nightBox=node('div',undefined,'re-trend-night-values');
-    for(const text of [`${number(v.night)} RE malam · ${pct(v.night,v.re)} dari RE`,`${number(v.night_same)} PS pada hari RE yang sama`,`${number(v.night-v.night_same)} tidak PS pada hari RE`,`Simulasi tanpa malam: ${pct(simulatedPS,simulatedDen)}`])nightBox.append(node('strong',text));
-    $('reTrendNight').replaceChildren(nightBox,node('p','Rumus simulasi: (PS periode − PS dari RE malam pada hari yang sama) ÷ (RE periode − RE malam). “Tidak PS hari RE” bukan jumlah outstanding saat ini.'));
-    const tbody=$('reTrendTable');tbody.replaceChildren();
-    function tableRow(label,items,subtotal,scopeSA,scopeSTO){
-      const a=sum(items),tr=node('tr',undefined,subtotal?'subtotal':'');
-      const texts=[label,number(a.morning),number(a.noon),number(a.afternoon),number(a.night),number(a.re),number(a.ps),pct(a.ps,a.re),number(a.kendala),pct(a.kendala,a.re),pct(a.night,a.re),number(a.night-a.night_same)];
-      const metrics=['','MORNING','NOON','AFTERNOON','NIGHT','RE','PS','RE','KENDALA','KENDALA','NIGHT','NIGHT_NOT_SAME'];
-      texts.forEach((text,i)=>{const td=node('td');if(!i)td.textContent=text;else{const button=node('button',text,'re-metric-link');button.type='button';button.dataset.detailMetric=metrics[i];if(i===7)button.classList.add(window.SAReTrendStats.ratioClass(a.ps,a.re));button.onclick=()=>openDetail(metrics[i],scopeSA,scopeSTO,`${label} · ${i===7?'PS/RE':metrics[i]}`);td.append(button);}tr.append(td);});tbody.append(tr);
+    root.dataset.ready = '1';
+
+    const stats = window.SAReTrendStats;
+    const byId = (id) => document.getElementById(id);
+    const startInput = byId('reTrendStart');
+    const endInput = byId('reTrendEnd');
+    const areaSelect = byId('reTrendSA');
+    const stoSelect = byId('reTrendSTO');
+    const statusText = byId('reTrendStatus');
+    const results = byId('reTrendResults');
+    const chartHost = byId('reTrendChart');
+    const detailDialog = byId('reTrendDetailDialog');
+
+    const SVG_NS = 'http://www.w3.org/2000/svg';
+    const STORAGE_KEY = 'sa.orderTrend.v2';
+    const SERVICE_AREAS = ['SA PALANGKARAYA', 'SA MUARA TEWEH'];
+    const ORDER_TYPES = [
+        ['INDIHOME', 'AO IndiHome'],
+        ['INDIBIZ', 'Indibiz'],
+        ['ORBIT', 'Orbit'],
+        ['MO', 'MO'],
+        ['PDA', 'PDA'],
+        ['DISCONNECT', 'Disconnect'],
+        ['LAINNYA', 'Enterprise dan lainnya'],
+        ['PERLU VALIDASI', 'Perlu validasi']
+    ];
+    const TYPE_LABELS = Object.fromEntries(ORDER_TYPES);
+    const HOURS = [
+        ['morning', 'Pagi', '00.00–10.00', 'var(--re-hour-1)'],
+        ['noon', 'Siang', '10.00–15.00', 'var(--re-hour-2)'],
+        ['afternoon', 'Sore', '15.00–17.00', 'var(--re-hour-3)'],
+        ['night', 'Malam', '17.00–24.00', 'var(--re-hour-4)']
+    ];
+    const VIEW_TITLES = { volume: 'RE dan PS', ratio: 'PS/RE', hours: 'Jam masuk RE', table: 'RE dan PS' };
+    const GRANULARITY_TITLES = { day: 'per hari', week: 'per minggu', month: 'per bulan' };
+    const PLOT = { top: 16, height: 232, axisWidth: 48, minStep: 34, stripRow: 20 };
+
+    const today = new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Jakarta', year: 'numeric', month: '2-digit', day: '2-digit' }).format(new Date());
+    const state = { preset: 'month', types: new Set(), sto: '', view: 'volume', granularity: '', rows: [], observedAt: '', loadedRange: '' };
+    let pendingSummary = null;
+    let pendingDetails = null;
+    let detailQuery = null;
+    let renderedWidth = 0;
+
+    const formatNumber = (value, digits = 0) => Number(value || 0).toLocaleString('id-ID', { maximumFractionDigits: digits });
+    const formatPercent = (part, whole) => (whole ? formatNumber(part / whole * 100, 1) + '%' : '—');
+
+    function element(tag, className, text)
+    {
+        const node = document.createElement(tag);
+        if (className)
+        {
+            node.className = className;
+        }
+        if (text !== undefined)
+        {
+            node.textContent = text;
+        }
+        return node;
     }
-    tableRow(sa.value||'BRANCH PALANGKARAYA',rows,true,sa.value,sto.value);
-    for(const area of ['SA PALANGKARAYA','SA MUARA TEWEH']){const items=rows.filter(r=>r.sa===area);if(sa.value&&sa.value!==area)continue;if(!sa.value)tableRow(area,items,true,area,sto.value);for(const code of [...new Set(items.map(r=>r.sto))].sort())tableRow('↳ '+code,items.filter(r=>r.sto===code),false,area,code);}
-    const notes=$('reTrendInsights');notes.replaceChildren();const add=text=>notes.append(node('li',text));
-    if(!v.re){add('Tidak ada RE pada rentang dan filter ini. PS dapat berasal dari WO yang masuk sebelum rentang tersebut.');}
-    else{
-      const groups=[...new Set(rows.map(r=>r.flag))].map(f=>({f,v:sum(rows.filter(r=>r.flag===f))})).sort((a,b)=>b.v.re-a.v.re);
-      if(groups[0])add(`Flagging dominan: ${groups[0].f}, ${number(groups[0].v.re)} RE (${pct(groups[0].v.re,v.re)}).`);
-      add(`Kendala WFM dari RE: ${number(v.kendala)} WO (${pct(v.kendala,v.re)}), berstatus akhir WORKFAIL/CANCLWORK saat ini. Evaluasi penyebab dan tindak lanjut; bukan seluruh WO yang belum PS.`);
-      const gap=Math.max(0,Math.ceil(v.re*.85)-v.ps);add(gap?`Target 85%: perlu ${number(gap)} PS tambahan jika RE tetap. PS/RE aktual ${pct(v.ps,v.re)}.`:`Target 85% tercapai pada filter ini. PS/RE aktual ${pct(v.ps,v.re)}.`);
-      add(`RE malam ${pct(v.night,v.re)} dari RE. ${number(v.night_same)} WO sudah PS pada hari masuk; ${number(v.night-v.night_same)} tidak PS pada hari masuk. Evaluasi kesiapan pelanggan dan rencana assignment H+1, bukan menganggap semuanya masih tertunda.`);
-      const regions=[...new Set(rows.map(r=>r.sto))].map(code=>({code,v:sum(rows.filter(r=>r.sto===code))})).filter(x=>x.v.re>=5).sort((a,b)=>b.v.night/b.v.re-a.v.night/a.v.re);
-      if(regions[0]?.v.night)add(`Fokus waktu masuk: STO ${regions[0].code} memiliki porsi malam tertinggi (${pct(regions[0].v.night,regions[0].v.re)}, ${number(regions[0].v.night)} RE malam; pembanding minimal 5 RE). Siapkan kapasitas tim pagi berikutnya.`);
-      if(v.ps>v.re)add('PS melebihi RE dapat terjadi karena penyelesaian WO dari hari/periode sebelumnya.');
+
+    function shape(parent, tag, attributes, text)
+    {
+        const node = document.createElementNS(SVG_NS, tag);
+        Object.entries(attributes).forEach(([name, value]) => node.setAttribute(name, value));
+        if (text !== undefined)
+        {
+            node.textContent = text;
+        }
+        parent.append(node);
+        return node;
     }
-    status.textContent=`${start.value} s.d. ${end.value} · ${sa.value||'Branch Palangkaraya'} · ${sto.value||'Semua STO'} · ${flag.value||'Semua flagging'} · Data diambil ${new Date(data.observed_at).toLocaleString('id-ID',{timeZone:'Asia/Jakarta'})} WIB${end.value===today?' · Hari ini belum penuh':''}`;
-    results.hidden=false;save();
-  }
-  const detailDialog=$('reTrendDetailDialog');let detailState=null,detailRequest=0;
-  function openDetail(metric,area,code,title){
-    detailState={metric,sa:area||'',sto:code||'',flag:flag.value,start:start.value,end:end.value,page:1,q:''};
-    $('reTrendDetailTitle').textContent='Rincian WO · '+title;
-    $('reTrendDetailScope').textContent=`${start.value} s.d. ${end.value} · ${area||'Branch Palangkaraya'} · ${code||'Semua STO'} · ${flag.value||'Semua flagging'}`;
-    $('reTrendDetailMetric').value=metric;$('reTrendDetailSearch').value='';
-    if(!detailDialog.matches(':modal'))detailDialog.showModal();loadDetails();
-  }
-  async function loadDetails(){
-    if(!detailState)return;const token=++detailRequest;
-    $('reTrendDetailRows').replaceChildren();$('reTrendDetailStatus').textContent='Memuat rincian WO…';
-    $('reTrendDetailPrevious').disabled=$('reTrendDetailNext').disabled=true;
-    try{
-      const response=await fetch('/api/bima-kpro-report/re-distribution/details?'+new URLSearchParams(detailState),{headers:{Accept:'application/json'}});
-      if(!(response.headers.get('content-type')||'').includes('application/json'))throw Error('Sesi login berakhir. Muat ulang halaman dan login.');
-      const payload=await response.json();if(!response.ok)throw Error(payload.error||'Gagal memuat rincian.');if(token!==detailRequest)return;
-      const body=$('reTrendDetailRows');
-      payload.rows.forEach(r=>{const tr=node('tr'),first=node('td');first.append(node('strong',r.canonical_order_id),node('small',r.work_order_no||'—'));tr.append(first);
-        for(const value of [`${r.service_area} / ${r.sto}`,r.order_category,r.re_at,r.ps_at,r.final_status,r.technician,r.field_status])tr.append(node('td',value||'—'));
-        const action=node('td');if(r.work_order_id){const link=node('a','Buka detail');link.href='/work-orders/'+encodeURIComponent(r.work_order_id);link.target='_blank';link.rel='noopener';action.append(link);}else action.textContent='—';tr.append(action);body.append(tr);
-      });
-      $('reTrendDetailStatus').textContent=`${number(payload.total)} WO sesuai filter · Data saat popup dibuka${payload.total===0?' · Tidak ada WO':''}`;
-      $('reTrendDetailPage').textContent=`Halaman ${payload.page} / ${Math.max(1,Math.ceil(payload.total/payload.per_page))}`;
-      $('reTrendDetailPrevious').disabled=payload.page<=1;$('reTrendDetailNext').disabled=payload.page*payload.per_page>=payload.total;
-    }catch(error){if(token===detailRequest)$('reTrendDetailStatus').textContent=error.message;}
-  }
-  $('reTrendDetailClose').onclick=()=>detailDialog.close();detailDialog.onclose=()=>{detailRequest++;};
-  $('reTrendDetailForm').onsubmit=e=>{e.preventDefault();detailState.q=$('reTrendDetailSearch').value;detailState.page=1;loadDetails();};
-  $('reTrendDetailMetric').onchange=()=>{detailState.metric=$('reTrendDetailMetric').value;detailState.page=1;loadDetails();};
-  $('reTrendDetailPrevious').onclick=()=>{detailState.page--;loadDetails();};$('reTrendDetailNext').onclick=()=>{detailState.page++;loadDetails();};
-  async function load(){
-    if(!start.value||!end.value||start.value>end.value||end.value>today){status.textContent='Periksa rentang tanggal. Tanggal akhir maksimal hari ini.';results.hidden=true;return;}
-    const key=start.value+'|'+end.value;if(key===loadedKey&&data){render();return;}
-    const id=++requestId;status.textContent='Memuat agregat distribusi RE…';results.hidden=true;
-    try{const r=await fetch('/api/bima-kpro-report/re-distribution?'+new URLSearchParams({start:start.value,end:end.value}),{headers:{Accept:'application/json'}});const type=r.headers.get('content-type')||'';if(!type.includes('application/json'))throw Error('Sesi login berakhir. Silakan muat ulang dan login.');const payload=await r.json();if(!r.ok)throw Error(payload.error||'Data belum tersedia. Coba lagi.');if(id!==requestId)return;data=payload;loadedKey=key;refreshSTO(sto.value||saved.sto||'');render();}catch(error){if(id===requestId){status.textContent=error.message;results.hidden=true;}}
-  }
-  $('reTrendForm').onsubmit=e=>{e.preventDefault();load()};
-  [sa,sto,flag].forEach(control=>control.onchange=()=>{if(control===sa)refreshSTO('');if(loadedKey!==start.value+'|'+end.value){status.textContent='Rentang berubah. Tekan Terapkan untuk memuat data.';results.hidden=true;}else render();});
-  [start,end].forEach(control=>control.onchange=()=>{requestId++;results.hidden=true;status.textContent='Rentang berubah. Tekan Terapkan untuk memuat data.';});
-  document.querySelectorAll('[data-re-preset]').forEach(button=>button.onclick=()=>{const day=new Date(today+'T00:00:00Z'),kind=button.dataset.rePreset;end.value=today;if(kind==='yesterday'){day.setUTCDate(day.getUTCDate()-1);start.value=end.value=day.toISOString().slice(0,10);}else if(kind==='week'){day.setUTCDate(day.getUTCDate()-6);start.value=day.toISOString().slice(0,10);}else start.value=kind==='today'?today:today.slice(0,8)+'01';load();});
-  if('IntersectionObserver' in window){const observer=new IntersectionObserver(entries=>{if(entries.some(x=>x.isIntersecting)){observer.disconnect();load();}},{rootMargin:'150px'});observer.observe(root);}else load();
+
+    function linkButton(text, className, onClick)
+    {
+        const button = element('button', className, text);
+        button.type = 'button';
+        button.addEventListener('click', onClick);
+        return button;
+    }
+
+    function restorePreferences()
+    {
+        let saved = {};
+        try
+        {
+            saved = JSON.parse(localStorage.getItem(STORAGE_KEY) || '{}') || {};
+        }
+        catch (_)
+        {
+            saved = {};
+        }
+        const range = stats.presetRange(saved.preset, today);
+        const customRangeIsValid = /^\d{4}-\d{2}-\d{2}$/.test(saved.start) && /^\d{4}-\d{2}-\d{2}$/.test(saved.end) && saved.start <= saved.end && saved.end <= today;
+        state.preset = range ? saved.preset : (customRangeIsValid ? '' : 'month');
+        const [start, end] = range || (customRangeIsValid ? [saved.start, saved.end] : stats.presetRange('month', today));
+        startInput.max = endInput.max = today;
+        startInput.value = start;
+        endInput.value = end;
+        areaSelect.value = SERVICE_AREAS.includes(saved.area) ? saved.area : '';
+        state.sto = typeof saved.sto === 'string' ? saved.sto : '';
+        state.types = new Set((Array.isArray(saved.types) ? saved.types : []).filter((type) => type in TYPE_LABELS));
+        state.view = saved.view in VIEW_TITLES ? saved.view : 'volume';
+    }
+
+    function savePreferences()
+    {
+        try
+        {
+            localStorage.setItem(STORAGE_KEY, JSON.stringify({
+                preset: state.preset, start: startInput.value, end: endInput.value, area: areaSelect.value,
+                sto: stoSelect.value, types: [...state.types], view: state.view
+            }));
+        }
+        catch (_)
+        {
+            return;
+        }
+    }
+
+    function rowsInRegion()
+    {
+        return state.rows.filter((row) => (!areaSelect.value || row.sa === areaSelect.value) && (!stoSelect.value || row.sto === stoSelect.value));
+    }
+
+    function typeSelectionLabel()
+    {
+        return state.types.size ? ORDER_TYPES.filter(([type]) => state.types.has(type)).map(([, label]) => label).join(', ') : 'Semua jenis order';
+    }
+
+    function regionLabel(area, sto)
+    {
+        return (area || 'Branch Palangkaraya') + ', ' + (sto ? 'STO ' + sto : 'semua STO');
+    }
+
+    function refreshStoOptions(wanted)
+    {
+        const codes = [...new Set(state.rows.filter((row) => !areaSelect.value || row.sa === areaSelect.value).map((row) => row.sto))].sort();
+        stoSelect.replaceChildren(new Option('Semua STO', ''), ...codes.map((code) => new Option(code, code)));
+        stoSelect.value = codes.includes(wanted) ? wanted : '';
+    }
+
+    function markPressed(container, attribute, activeValue)
+    {
+        container.querySelectorAll('[' + attribute + ']').forEach((button) =>
+        {
+            button.setAttribute('aria-pressed', String(button.getAttribute(attribute) === activeValue));
+        });
+    }
+
+    function renderTypeFilter(regionRows)
+    {
+        const host = byId('reTrendTypes');
+        const focusedType = document.activeElement && host.contains(document.activeElement) ? document.activeElement.dataset.type : null;
+        const totalsByType = new Map(ORDER_TYPES.map(([type]) => [type, stats.sum(regionRows.filter((row) => row.flag === type))]));
+        const visibleTypes = ORDER_TYPES.filter(([type]) => totalsByType.get(type).re || totalsByType.get(type).ps || state.types.has(type));
+        const chips = [['', 'Semua', stats.sum(regionRows)]].concat(visibleTypes.map(([type, label]) => [type, label, totalsByType.get(type)]));
+        host.replaceChildren(...chips.map(([type, label, totals]) =>
+        {
+            const chip = linkButton('', 're-chip', () => toggleType(type));
+            chip.dataset.type = type;
+            chip.setAttribute('aria-pressed', String(type ? state.types.has(type) : !state.types.size));
+            chip.append(element('span', '', label), element('small', '', formatNumber(totals.re) + ' RE'));
+            return chip;
+        }));
+        if (focusedType !== null)
+        {
+            host.querySelector('[data-type="' + focusedType + '"]')?.focus();
+        }
+    }
+
+    function toggleType(type)
+    {
+        if (!type)
+        {
+            state.types.clear();
+        }
+        else if (!state.types.delete(type))
+        {
+            state.types.add(type);
+        }
+        render();
+    }
+
+    function kpi(label, value, note, metric, className)
+    {
+        const tile = linkButton('', 're-kpi ' + (className || ''), () => openDetail({ metric, title: label }));
+        tile.append(element('span', 're-kpi-label', label), element('strong', '', value), element('span', 're-kpi-note', note));
+        return tile;
+    }
+
+    function renderKpis(totals, days)
+    {
+        const needed = stats.psNeeded(totals.ps, totals.re);
+        const targetNote = !totals.re ? 'Belum ada RE pada filter ini' : needed ? 'Butuh ' + formatNumber(needed) + ' PS lagi menuju ' + stats.TARGET_PERCENT + '%' : 'Target ' + stats.TARGET_PERCENT + '% tercapai';
+        const ratio = kpi('PS/RE', formatPercent(totals.ps, totals.re), targetNote, 'PS', 're-kpi-lead');
+        ratio.querySelector('strong').classList.add(stats.ratioClass(totals.ps, totals.re));
+        const track = element('span', 're-kpi-track');
+        const fill = element('i');
+        fill.style.width = (totals.re ? Math.min(100, totals.ps / totals.re * 100) : 0) + '%';
+        const target = element('b');
+        target.style.left = stats.TARGET_PERCENT + '%';
+        track.append(fill, target);
+        ratio.querySelector('strong').after(track);
+        byId('reTrendCards').replaceChildren(
+            ratio,
+            kpi('RE', formatNumber(totals.re), formatNumber(totals.re / days, 1) + ' per hari', 'RE', 're-kpi-re'),
+            kpi('PS', formatNumber(totals.ps), formatNumber(totals.ps / days, 1) + ' per hari', 'PS', 're-kpi-ps'),
+            kpi('RE malam', formatNumber(totals.night), formatPercent(totals.night, totals.re) + ' dari RE', 'NIGHT'),
+            kpi('Kendala WFM', formatNumber(totals.kendala), formatPercent(totals.kendala, totals.re) + ' dari RE', 'KENDALA')
+        );
+    }
+
+    function columnPath(x, y, width, height)
+    {
+        const radius = Math.min(4, width / 2, height);
+        return 'M' + x + ' ' + (y + height) + 'V' + (y + radius) + 'q0 ' + -radius + ' ' + radius + ' ' + -radius + 'h' + (width - 2 * radius) + 'q' + radius + ' 0 ' + radius + ' ' + radius + 'V' + (y + height) + 'Z';
+    }
+
+    function drawLine(svg, points, className)
+    {
+        let path = '';
+        let penDown = false;
+        points.forEach((point) =>
+        {
+            if (!point)
+            {
+                penDown = false;
+                return;
+            }
+            path += (penDown ? 'L' : 'M') + point[0] + ' ' + point[1];
+            penDown = true;
+        });
+        shape(svg, 'path', { d: path, class: 're-line-halo' });
+        shape(svg, 'path', { d: path, class: className });
+    }
+
+    function tooltipFor(host)
+    {
+        const tooltip = element('div', 're-tooltip');
+        tooltip.hidden = true;
+        host.append(tooltip);
+        return tooltip;
+    }
+
+    function tooltipLine(value, label, color)
+    {
+        const line = element('div', 're-tooltip-line');
+        const key = element('i');
+        key.style.background = color || 'transparent';
+        line.append(key, element('strong', '', value), element('span', '', label));
+        return line;
+    }
+
+    function fillTooltip(tooltip, bucket, view, typeBuckets)
+    {
+        const totals = bucket.totals;
+        const includesToday = bucket.end === today;
+        tooltip.replaceChildren(element('p', '', bucket.title + (includesToday ? ', belum penuh' : '')));
+        if (view === 'hours')
+        {
+            HOURS.forEach(([key, label, , color]) => tooltip.append(tooltipLine(formatNumber(totals[key]), label, color)));
+            tooltip.append(tooltipLine(formatNumber(totals.re), 'Total RE'));
+            return;
+        }
+        tooltip.append(
+            tooltipLine(formatNumber(totals.re), 'RE', 'var(--re-in)'),
+            tooltipLine(formatNumber(totals.ps), 'PS', 'var(--re-done)'),
+            tooltipLine(formatPercent(totals.ps, totals.re), 'PS/RE')
+        );
+        const activeTypes = (typeBuckets || []).filter((entry) => entry.bucket.totals.re || entry.bucket.totals.ps);
+        if (activeTypes.length > 1)
+        {
+            const table = element('table');
+            const head = element('tr');
+            ['Jenis', 'RE', 'PS'].forEach((text) => head.append(element('th', '', text)));
+            table.append(head);
+            activeTypes.forEach(({ label, bucket: typeBucket }) =>
+            {
+                const row = element('tr');
+                [label, formatNumber(typeBucket.totals.re), formatNumber(typeBucket.totals.ps)].forEach((text) => row.append(element('td', '', text)));
+                table.append(row);
+            });
+            tooltip.append(table);
+        }
+    }
+
+    function placeTooltip(tooltip, host, x)
+    {
+        tooltip.hidden = false;
+        const hostWidth = host.clientWidth;
+        const width = tooltip.offsetWidth;
+        const preferred = x + 16 + width <= hostWidth ? x + 16 : x - 16 - width;
+        tooltip.style.left = Math.max(4, Math.min(preferred, hostWidth - width - 4)) + 'px';
+    }
+
+    function chartMaximum(buckets, view)
+    {
+        if (view === 'ratio')
+        {
+            return Math.max(100, ...buckets.map(({ totals }) => (totals.re ? totals.ps / totals.re * 100 : 0)));
+        }
+        return Math.max(1, ...buckets.map(({ totals }) => (view === 'hours' ? totals.re : Math.max(totals.re, totals.ps))));
+    }
+
+    function drawColumns(svg, buckets, geometry, view)
+    {
+        const { x, y, base, columnWidth } = geometry;
+        buckets.forEach((bucket, index) =>
+        {
+            const left = x(index) - columnWidth / 2;
+            const className = bucket.end === today ? ' is-running' : '';
+            if (view === 'volume')
+            {
+                if (bucket.totals.re)
+                {
+                    shape(svg, 'path', { d: columnPath(left, y(bucket.totals.re), columnWidth, base - y(bucket.totals.re)), class: 're-column' + className });
+                }
+                return;
+            }
+            const filled = HOURS.filter(([key]) => bucket.totals[key]);
+            let stacked = 0;
+            filled.forEach(([key, , , color], position) =>
+            {
+                const bottom = y(stacked) - (position ? 2 : 0);
+                stacked += bucket.totals[key];
+                const height = Math.max(1, bottom - y(stacked));
+                const attributes = { class: 're-hour' + className, style: 'fill:' + color };
+                if (position === filled.length - 1)
+                {
+                    shape(svg, 'path', Object.assign(attributes, { d: columnPath(left, bottom - height, columnWidth, height) }));
+                }
+                else
+                {
+                    shape(svg, 'rect', Object.assign(attributes, { x: left, y: bottom - height, width: columnWidth, height }));
+                }
+            });
+        });
+    }
+
+    function stripRows(view)
+    {
+        if (view === 'hours')
+        {
+            return [['RE', ({ totals }) => formatNumber(totals.re)], ['Malam', ({ totals }) => formatNumber(totals.night)]];
+        }
+        return [
+            ['RE', ({ totals }) => formatNumber(totals.re)],
+            ['PS', ({ totals }) => formatNumber(totals.ps)],
+            ['PS/RE', ({ totals }) => (totals.re ? formatNumber(totals.ps / totals.re * 100) + '%' : '—')]
+        ];
+    }
+
+    function drawChart(buckets, typeSeries)
+    {
+        const view = state.view;
+        const viewport = Math.max(260, chartHost.clientWidth - PLOT.axisWidth);
+        const showStrip = buckets.length <= 31;
+        const step = Math.max(viewport / buckets.length, showStrip ? PLOT.minStep : 8);
+        const width = Math.max(viewport, step * buckets.length);
+        const scale = stats.niceScale(chartMaximum(buckets, view));
+        const base = PLOT.top + PLOT.height;
+        const rows = showStrip ? stripRows(view) : [];
+        const hasNotes = showStrip && buckets.some((bucket) => bucket.note);
+        const stripTop = base + (hasNotes ? 50 : 34);
+        const height = showStrip ? stripTop + rows.length * PLOT.stripRow : base + 30;
+        const x = (index) => (index + 0.5) * step;
+        const y = (value) => base - value / scale.maximum * PLOT.height;
+
+        const axis = document.createElementNS(SVG_NS, 'svg');
+        axis.setAttribute('class', 're-axis');
+        axis.setAttribute('aria-hidden', 'true');
+        axis.setAttribute('width', PLOT.axisWidth);
+        axis.setAttribute('height', height);
+        const plot = document.createElementNS(SVG_NS, 'svg');
+        plot.setAttribute('class', 're-plot');
+        plot.setAttribute('width', width);
+        plot.setAttribute('height', height);
+        plot.setAttribute('aria-hidden', 'true');
+
+        scale.ticks.forEach((tick) =>
+        {
+            shape(axis, 'text', { x: PLOT.axisWidth - 10, y: y(tick) + 4, 'text-anchor': 'end' }, formatNumber(tick) + (view === 'ratio' ? '%' : ''));
+            shape(plot, 'line', { x1: 0, x2: width, y1: y(tick), y2: y(tick), class: tick ? 're-grid' : 're-baseline' });
+        });
+        rows.forEach(([label], index) =>
+        {
+            shape(axis, 'text', { x: PLOT.axisWidth - 10, y: stripTop + index * PLOT.stripRow + 13, 'text-anchor': 'end', class: 're-strip-label' }, label);
+        });
+
+        const highlight = shape(plot, 'rect', { x: 0, y: PLOT.top - 8, width: step, height: height - PLOT.top + 8, rx: 6, class: 're-highlight', visibility: 'hidden' });
+        const columnWidth = Math.max(2, Math.min(32, step * 0.62));
+        if (view === 'ratio')
+        {
+            shape(plot, 'line', { x1: 0, x2: width, y1: y(stats.TARGET_PERCENT), y2: y(stats.TARGET_PERCENT), class: 're-target' });
+            shape(plot, 'text', { x: 6, y: y(stats.TARGET_PERCENT) - 6, class: 're-target-label' }, 'Target ' + stats.TARGET_PERCENT + '%');
+        }
+        else
+        {
+            drawColumns(plot, buckets, { x, y, base, columnWidth }, view);
+        }
+        if (view !== 'hours')
+        {
+            const points = buckets.map(({ totals }, index) =>
+            {
+                if (view === 'ratio')
+                {
+                    return totals.re ? [x(index), y(totals.ps / totals.re * 100)] : null;
+                }
+                return [x(index), y(totals.ps)];
+            });
+            drawLine(plot, points, 're-line');
+            points.filter(Boolean).forEach(([cx, cy]) =>
+            {
+                if (step >= 14 || buckets.length === 1)
+                {
+                    shape(plot, 'circle', { cx, cy, r: 4.5, class: 're-point' });
+                }
+            });
+        }
+
+        const labelEvery = Math.max(1, Math.ceil((showStrip ? 28 : 46) / step));
+        buckets.forEach((bucket, index) =>
+        {
+            if (index % labelEvery === 0)
+            {
+                const isSunday = bucket.note === 'Min';
+                const label = showStrip || bucket.note.length === 4 ? bucket.label : stats.shortDate(bucket.start);
+                const labelX = showStrip ? x(index) : Math.max(22, Math.min(width - 22, x(index)));
+                shape(plot, 'text', { x: labelX, y: base + 20, 'text-anchor': 'middle', class: 're-tick' + (isSunday ? ' is-sunday' : '') }, label);
+                if (hasNotes)
+                {
+                    shape(plot, 'text', { x: x(index), y: base + 35, 'text-anchor': 'middle', class: 're-tick-note' + (isSunday ? ' is-sunday' : '') }, bucket.note);
+                }
+            }
+            rows.forEach(([, read], rowIndex) =>
+            {
+                shape(plot, 'text', { x: x(index), y: stripTop + rowIndex * PLOT.stripRow + 13, 'text-anchor': 'middle', class: 're-strip-value' }, read(bucket));
+            });
+        });
+        if (rows.length)
+        {
+            shape(axis, 'line', { x1: 0, x2: PLOT.axisWidth, y1: stripTop - 4, y2: stripTop - 4, class: 're-grid' });
+            shape(plot, 'line', { x1: 0, x2: width, y1: stripTop - 4, y2: stripTop - 4, class: 're-grid' });
+        }
+
+        const scroller = element('div', 're-chart-scroll');
+        scroller.tabIndex = 0;
+        scroller.setAttribute('role', 'group');
+        scroller.setAttribute('aria-label', VIEW_TITLES[view] + ' ' + GRANULARITY_TITLES[state.granularity] + '. Gunakan panah kiri dan kanan untuk membaca nilai, Enter untuk membuka daftar WO.');
+        scroller.append(plot);
+        const readout = element('p', 're-visually-hidden');
+        readout.setAttribute('aria-live', 'polite');
+        chartHost.replaceChildren(axis, scroller, readout);
+        scroller.scrollLeft = scroller.scrollWidth;
+        const tooltip = tooltipFor(chartHost);
+        let activeIndex = -1;
+
+        function activate(index)
+        {
+            activeIndex = Math.max(0, Math.min(buckets.length - 1, index));
+            const bucket = buckets[activeIndex];
+            highlight.setAttribute('x', activeIndex * step);
+            highlight.setAttribute('visibility', 'visible');
+            fillTooltip(tooltip, bucket, view, typeSeries.map((entry) => ({ label: entry.label, bucket: entry.buckets[activeIndex] })));
+            placeTooltip(tooltip, chartHost, PLOT.axisWidth + x(activeIndex) - scroller.scrollLeft);
+        }
+
+        function deactivate()
+        {
+            activeIndex = -1;
+            tooltip.hidden = true;
+            highlight.setAttribute('visibility', 'hidden');
+        }
+
+        function openActive()
+        {
+            const bucket = buckets[activeIndex];
+            if (bucket)
+            {
+                openDetail({ metric: view === 'volume' || view === 'ratio' ? 'PS' : 'RE', title: bucket.title, start: bucket.start, end: bucket.end });
+            }
+        }
+
+        plot.addEventListener('pointermove', (event) => activate(Math.floor((event.clientX - plot.getBoundingClientRect().left) / step)));
+        plot.addEventListener('pointerleave', deactivate);
+        plot.addEventListener('click', openActive);
+        scroller.addEventListener('blur', deactivate);
+        scroller.addEventListener('keydown', (event) =>
+        {
+            const moves = { ArrowLeft: activeIndex < 0 ? buckets.length - 1 : activeIndex - 1, ArrowRight: activeIndex + 1, Home: 0, End: buckets.length - 1 };
+            if (event.key in moves)
+            {
+                event.preventDefault();
+                const target = Math.max(0, Math.min(buckets.length - 1, moves[event.key]));
+                scroller.scrollLeft = x(target) - scroller.clientWidth / 2;
+                activate(target);
+                const { totals, title } = buckets[activeIndex];
+                readout.textContent = title + ': RE ' + formatNumber(totals.re) + ', PS ' + formatNumber(totals.ps) + ', PS/RE ' + formatPercent(totals.ps, totals.re);
+            }
+            else if (event.key === 'Enter')
+            {
+                openActive();
+            }
+            else if (event.key === 'Escape')
+            {
+                deactivate();
+            }
+        });
+    }
+
+    function renderLegend()
+    {
+        const entries = {
+            volume: [['RE masuk', 'var(--re-in)', 're-key'], ['PS selesai', 'var(--re-done)', 're-key re-key-line']],
+            ratio: [['PS/RE', 'var(--re-done)', 're-key re-key-line'], ['Target ' + stats.TARGET_PERCENT + '%', 'var(--muted)', 're-key re-key-target']],
+            hours: HOURS.map(([, label, range, color]) => [label + ' ' + range, color, 're-key']),
+            table: []
+        }[state.view];
+        const legend = byId('reTrendLegend');
+        legend.hidden = !entries.length;
+        legend.replaceChildren(...entries.map(([label, color, className]) =>
+        {
+            const entry = element('span', '', label);
+            const key = element('i', className);
+            key.style.setProperty('--re-key', color);
+            entry.prepend(key);
+            return entry;
+        }));
+    }
+
+    function renderBucketTable(buckets)
+    {
+        const table = element('table', 're-table');
+        const head = element('tr');
+        ['Periode', 'RE', 'PS', 'PS/RE'].concat(HOURS.map(([, label]) => label), 'Kendala WFM').forEach((label) =>
+        {
+            const cell = element('th', '', label);
+            cell.scope = 'col';
+            head.append(cell);
+        });
+        const thead = element('thead');
+        thead.append(head);
+        const body = element('tbody');
+        buckets.slice().reverse().forEach((bucket) =>
+        {
+            const { totals } = bucket;
+            const row = element('tr');
+            const title = element('th', '', bucket.title);
+            title.scope = 'row';
+            row.append(title);
+            const cells = [['RE', totals.re], ['PS', totals.ps], ['', formatPercent(totals.ps, totals.re)], ['MORNING', totals.morning], ['NOON', totals.noon], ['AFTERNOON', totals.afternoon], ['NIGHT', totals.night], ['KENDALA', totals.kendala]];
+            cells.forEach(([metric, value]) => row.append(metricCell(metric, value, { title: bucket.title, start: bucket.start, end: bucket.end }, totals)));
+            body.append(row);
+        });
+        table.append(thead, body);
+        byId('reTrendBuckets').replaceChildren(table);
+    }
+
+    function metricCell(metric, value, scope, totals)
+    {
+        const cell = element('td');
+        if (!metric)
+        {
+            cell.textContent = value;
+            if (totals)
+            {
+                cell.className = stats.ratioClass(totals.ps, totals.re);
+            }
+            return cell;
+        }
+        if (!value)
+        {
+            cell.append(element('span', 're-zero', '0'));
+            return cell;
+        }
+        cell.append(linkButton(formatNumber(value), 're-metric-link', () => openDetail(Object.assign({ metric }, scope))));
+        return cell;
+    }
+
+    function drawTypeChart(host, buckets, label)
+    {
+        const width = Math.max(180, host.clientWidth);
+        const height = 96;
+        const top = 14;
+        const base = height - 18;
+        const step = width / buckets.length;
+        const maximum = Math.max(1, ...buckets.map(({ totals }) => Math.max(totals.re, totals.ps)));
+        const x = (index) => (index + 0.5) * step;
+        const y = (value) => base - value / maximum * (base - top);
+        const svg = document.createElementNS(SVG_NS, 'svg');
+        svg.setAttribute('width', width);
+        svg.setAttribute('height', height);
+        svg.setAttribute('role', 'img');
+        svg.setAttribute('aria-label', 'Tren RE dan PS ' + label);
+        shape(svg, 'line', { x1: 0, x2: width, y1: top, y2: top, class: 're-grid' });
+        shape(svg, 'line', { x1: 0, x2: width, y1: base, y2: base, class: 're-baseline' });
+        shape(svg, 'text', { x: 0, y: top - 4 }, formatNumber(maximum));
+        const highlight = shape(svg, 'rect', { x: 0, y: top, width: step, height: base - top, class: 're-highlight', visibility: 'hidden' });
+        drawColumns(svg, buckets, { x, y, base, columnWidth: Math.max(1.5, Math.min(18, step * 0.62)) }, 'volume');
+        drawLine(svg, buckets.map(({ totals }, index) => [x(index), y(totals.ps)]), 're-line');
+        if (buckets.length === 1)
+        {
+            shape(svg, 'circle', { cx: x(0), cy: y(buckets[0].totals.ps), r: 4.5, class: 're-point' });
+        }
+        shape(svg, 'text', { x: 0, y: height - 4 }, stats.shortDate(buckets[0].start));
+        if (buckets.length > 1)
+        {
+            shape(svg, 'text', { x: width, y: height - 4, 'text-anchor': 'end' }, stats.shortDate(buckets[buckets.length - 1].end));
+        }
+        host.replaceChildren(svg);
+        const tooltip = tooltipFor(host);
+        svg.addEventListener('pointermove', (event) =>
+        {
+            const index = Math.max(0, Math.min(buckets.length - 1, Math.floor((event.clientX - svg.getBoundingClientRect().left) / step)));
+            highlight.setAttribute('x', index * step);
+            highlight.setAttribute('visibility', 'visible');
+            fillTooltip(tooltip, buckets[index], 'volume');
+            placeTooltip(tooltip, host, x(index));
+        });
+        svg.addEventListener('pointerleave', () =>
+        {
+            tooltip.hidden = true;
+            highlight.setAttribute('visibility', 'hidden');
+        });
+    }
+
+    function renderTypePanels(typeSeries, totalRe)
+    {
+        byId('reTrendTypeSection').hidden = typeSeries.length < 2;
+        const panels = typeSeries.map((entry) =>
+        {
+            const panel = element('article', 're-type-panel');
+            const heading = element('h5', '', entry.label);
+            const ratio = element('strong', stats.ratioClass(entry.totals.ps, entry.totals.re), formatPercent(entry.totals.ps, entry.totals.re));
+            const head = element('div', 're-type-head');
+            head.append(heading, ratio);
+            const facts = element('p', 're-type-facts');
+            const scope = { title: entry.label, types: [entry.type] };
+            facts.append(
+                linkButton(formatNumber(entry.totals.re) + ' RE', 're-metric-link', () => openDetail(Object.assign({ metric: 'RE' }, scope))),
+                linkButton(formatNumber(entry.totals.ps) + ' PS', 're-metric-link', () => openDetail(Object.assign({ metric: 'PS' }, scope))),
+                element('span', '', formatPercent(entry.totals.re, totalRe) + ' dari RE')
+            );
+            const chart = element('div', 're-type-chart');
+            panel.append(head, facts, chart);
+            return { panel, chart, entry };
+        });
+        byId('reTrendTypePanels').replaceChildren(...panels.map(({ panel }) => panel));
+        if (typeSeries.length > 1)
+        {
+            panels.forEach(({ chart, entry }) => drawTypeChart(chart, entry.buckets, entry.label));
+        }
+    }
+
+    function renderStatistics(dailyTotals)
+    {
+        const summary = stats.daily(dailyTotals);
+        const rows = [['re', 'RE', false], ['ps', 'PS', false], ['ratio', 'PS/RE', true]].map(([key, label, isRatio]) =>
+        {
+            const value = summary[key];
+            const format = (number) => formatNumber(number, isRatio ? 1 : 2) + (isRatio ? '%' : '');
+            const extraModes = value.modes.length > 3 ? ' dan ' + (value.modes.length - 3) + ' nilai lain' : '';
+            const mode = value.modes.length ? value.modes.slice(0, 3).map(format).join(', ') + extraModes + ' (' + value.frequency + ' kali)' : 'Tidak ada yang berulang';
+            const row = element('tr');
+            const heading = element('th', '', label);
+            heading.scope = 'row';
+            row.append(heading, element('td', '', value.mean === null ? '—' : format(value.mean)), element('td', '', mode), element('td', '', String(value.count)));
+            return row;
+        });
+        byId('reTrendStatistics').replaceChildren(...rows);
+    }
+
+    function renderNight(totals)
+    {
+        const facts = [
+            ['RE malam', formatNumber(totals.night) + ' (' + formatPercent(totals.night, totals.re) + ')'],
+            ['PS pada hari yang sama', formatNumber(totals.night_same)],
+            ['Tidak PS pada hari itu', formatNumber(totals.night - totals.night_same)],
+            ['PS/RE tanpa RE malam', formatPercent(totals.ps - totals.night_same, totals.re - totals.night)]
+        ];
+        byId('reTrendNight').replaceChildren(...facts.map(([label, value]) =>
+        {
+            const fact = element('div');
+            fact.append(element('dt', '', label), element('dd', '', value));
+            return fact;
+        }));
+    }
+
+    function regionRow(label, rows, className, area, sto)
+    {
+        const totals = stats.sum(rows);
+        const row = element('tr', className);
+        const heading = element('th', '', label);
+        heading.scope = 'row';
+        row.append(heading);
+        const scope = { title: label, area, sto };
+        [
+            ['RE', totals.re], ['PS', totals.ps], ['', formatPercent(totals.ps, totals.re), totals],
+            ['MORNING', totals.morning], ['NOON', totals.noon], ['AFTERNOON', totals.afternoon], ['NIGHT', totals.night],
+            ['', formatPercent(totals.night, totals.re)], ['NIGHT_NOT_SAME', totals.night - totals.night_same],
+            ['KENDALA', totals.kendala], ['', formatPercent(totals.kendala, totals.re)]
+        ].forEach(([metric, value, ratioTotals]) => row.append(metricCell(metric, value, scope, ratioTotals)));
+        return row;
+    }
+
+    function renderRegions(rows)
+    {
+        const area = areaSelect.value;
+        const sto = stoSelect.value;
+        const tableRows = area ? [] : [regionRow('Branch Palangkaraya', rows, 'is-branch', '', sto)];
+        SERVICE_AREAS.filter((name) => !area || name === area).forEach((name) =>
+        {
+            const areaRows = rows.filter((row) => row.sa === name);
+            if (!areaRows.length && !area)
+            {
+                return;
+            }
+            tableRows.push(regionRow(name, areaRows, 'is-area', name, sto));
+            [...new Set(areaRows.map((row) => row.sto))].sort().forEach((code) =>
+            {
+                tableRows.push(regionRow(code, areaRows.filter((row) => row.sto === code), 'is-sto', name, code));
+            });
+        });
+        byId('reTrendTable').replaceChildren(...tableRows);
+    }
+
+    function insightTexts(rows, totals, typeSeries)
+    {
+        if (!totals.re)
+        {
+            return ['Tidak ada RE pada periode dan filter ini. PS yang tampil berasal dari order yang masuk sebelumnya.'];
+        }
+        const texts = [];
+        const largest = typeSeries.slice().sort((a, b) => b.totals.re - a.totals.re)[0];
+        const lowest = typeSeries.filter((entry) => entry.totals.re >= 10).sort((a, b) => a.totals.ps / a.totals.re - b.totals.ps / b.totals.re)[0];
+        const needed = stats.psNeeded(totals.ps, totals.re);
+        texts.push(needed ? 'Perlu ' + formatNumber(needed) + ' PS lagi untuk mencapai ' + stats.TARGET_PERCENT + '% bila RE tidak bertambah.' : 'Target ' + stats.TARGET_PERCENT + '% sudah tercapai pada filter ini.');
+        if (typeSeries.length > 1)
+        {
+            texts.push('RE terbanyak dari ' + largest.label + ': ' + formatNumber(largest.totals.re) + ' order (' + formatPercent(largest.totals.re, totals.re) + ').');
+            if (lowest)
+            {
+                texts.push('PS/RE terendah pada ' + lowest.label + ': ' + formatPercent(lowest.totals.ps, lowest.totals.re) + ' dari ' + formatNumber(lowest.totals.re) + ' RE. Pembanding minimal 10 RE.');
+            }
+        }
+        if (totals.kendala)
+        {
+            texts.push(formatNumber(totals.kendala) + ' order masuk berakhir kendala (' + formatPercent(totals.kendala, totals.re) + '). Periksa penyebab dan tindak lanjutnya.');
+        }
+        const nightRegions = [...new Set(rows.map((row) => row.sto))].map((code) => ({ code, totals: stats.sum(rows.filter((row) => row.sto === code)) }))
+            .filter((region) => region.totals.re >= 5 && region.totals.night).sort((a, b) => b.totals.night / b.totals.re - a.totals.night / a.totals.re);
+        if (nightRegions.length)
+        {
+            const { code, totals: region } = nightRegions[0];
+            texts.push('Porsi RE malam tertinggi di STO ' + code + ': ' + formatPercent(region.night, region.re) + ' (' + formatNumber(region.night) + ' order). Siapkan tim pagi berikutnya.');
+        }
+        if (totals.ps > totals.re)
+        {
+            texts.push('PS melebihi RE karena ada order dari periode sebelumnya yang selesai pada periode ini.');
+        }
+        return texts;
+    }
+
+    function syncGranularity(days)
+    {
+        const available = stats.availableGranularities(days);
+        if (!available.includes(state.granularity))
+        {
+            state.granularity = stats.defaultGranularity(days);
+        }
+        const host = byId('reTrendGranularity');
+        host.hidden = available.length < 2;
+        host.querySelectorAll('button').forEach((button) => { button.hidden = !available.includes(button.dataset.reGranularity); });
+        markPressed(host, 'data-re-granularity', state.granularity);
+    }
+
+    function renderCharts(rows, totals)
+    {
+        const start = startInput.value;
+        const end = endInput.value;
+        const buckets = stats.rollup(rows, start, end, state.granularity);
+        const typeSeries = ORDER_TYPES.map(([type, label]) => ({ type, label, rows: rows.filter((row) => row.flag === type) }))
+            .filter((entry) => entry.rows.length)
+            .map((entry) => Object.assign(entry, { totals: stats.sum(entry.rows), buckets: stats.rollup(entry.rows, start, end, state.granularity) }));
+        byId('reTrendChartTitle').textContent = VIEW_TITLES[state.view] + ' ' + GRANULARITY_TITLES[state.granularity];
+        markPressed(byId('reTrendViews'), 'data-re-view', state.view);
+        renderLegend();
+        const showsTable = state.view === 'table';
+        chartHost.hidden = showsTable;
+        byId('reTrendBuckets').hidden = !showsTable;
+        if (showsTable)
+        {
+            renderBucketTable(buckets);
+        }
+        else
+        {
+            drawChart(buckets, typeSeries);
+        }
+        renderTypePanels(typeSeries, totals.re);
+        return typeSeries;
+    }
+
+    function render()
+    {
+        const regionRows = rowsInRegion();
+        const rows = state.types.size ? regionRows.filter((row) => state.types.has(row.flag)) : regionRows;
+        const totals = stats.sum(rows);
+        const days = stats.dayCount(startInput.value, endInput.value);
+        results.hidden = false;
+        renderTypeFilter(regionRows);
+        renderKpis(totals, days);
+        syncGranularity(days);
+        const typeSeries = renderCharts(rows, totals);
+        renderStatistics(stats.rollup(rows, startInput.value, endInput.value, 'day').map((bucket) => bucket.totals));
+        renderNight(totals);
+        renderRegions(rows);
+        byId('reTrendInsights').replaceChildren(...insightTexts(rows, totals, typeSeries).map((text) => element('li', '', text)));
+        const observedAt = new Date(state.observedAt).toLocaleTimeString('id-ID', { timeZone: 'Asia/Jakarta', hour: '2-digit', minute: '2-digit' });
+        statusText.textContent = stats.rangeLabel(startInput.value, endInput.value) + ' ' + endInput.value.slice(0, 4) + ', ' + regionLabel(areaSelect.value, stoSelect.value) + '. ' + typeSelectionLabel() + '. Data pukul ' + observedAt + ' WIB' + (endInput.value === today ? ', hari ini belum penuh.' : '.');
+        renderedWidth = chartHost.clientWidth;
+        savePreferences();
+    }
+
+    function requestMessage(request, fallback)
+    {
+        if (request.status === 401)
+        {
+            return 'Sesi berakhir. Muat ulang halaman lalu masuk kembali.';
+        }
+        return request.responseJSON?.error || fallback;
+    }
+
+    function load()
+    {
+        const start = startInput.value;
+        const end = endInput.value;
+        markPressed(byId('reTrendPresets'), 'data-re-preset', state.preset);
+        pendingSummary?.abort();
+        if (!start || !end || start > end || end > today || stats.dayCount(start, end) > 366)
+        {
+            statusText.textContent = 'Periksa tanggal. Tanggal awal tidak boleh melewati tanggal akhir, dan rentang paling lama 366 hari.';
+            results.hidden = true;
+            return;
+        }
+        if (state.loadedRange === start + '|' + end)
+        {
+            render();
+            return;
+        }
+        statusText.textContent = 'Memuat data tren…';
+        root.setAttribute('aria-busy', 'true');
+        const request = jQuery.ajax({ url: '/ajax/order-trend/summary', method: 'POST', dataType: 'json', data: { start, end } });
+        pendingSummary = request;
+        request.done((payload) =>
+        {
+            state.rows = payload.rows.map((values) => Object.fromEntries(payload.columns.map((column, index) => [column, values[index]])));
+            state.observedAt = payload.observed_at;
+            state.loadedRange = start + '|' + end;
+            refreshStoOptions(stoSelect.value || state.sto);
+            render();
+        }).fail((failure) =>
+        {
+            if (failure.statusText !== 'abort')
+            {
+                statusText.textContent = requestMessage(failure, 'Data tren gagal dimuat. Periksa koneksi lalu coba lagi.');
+                results.hidden = true;
+                state.loadedRange = '';
+            }
+        }).always(() =>
+        {
+            if (pendingSummary === request)
+            {
+                pendingSummary = null;
+                root.removeAttribute('aria-busy');
+            }
+        });
+    }
+
+    function openDetail(scope)
+    {
+        detailQuery = {
+            metric: scope.metric,
+            sa: scope.area ?? areaSelect.value,
+            sto: scope.sto ?? stoSelect.value,
+            types: scope.types || [...state.types],
+            start: scope.start || startInput.value,
+            end: scope.end || endInput.value,
+            q: '',
+            page: 1
+        };
+        const typeNames = detailQuery.types.length ? detailQuery.types.map((type) => TYPE_LABELS[type]).join(', ') : 'Semua jenis order';
+        byId('reTrendDetailTitle').textContent = 'Rincian WO: ' + scope.title;
+        byId('reTrendDetailScope').textContent = stats.rangeLabel(detailQuery.start, detailQuery.end) + ' ' + detailQuery.end.slice(0, 4) + ', ' + regionLabel(detailQuery.sa, detailQuery.sto) + '. ' + typeNames + '.';
+        byId('reTrendDetailMetric').value = scope.metric;
+        byId('reTrendDetailSearch').value = '';
+        if (!detailDialog.open)
+        {
+            detailDialog.showModal();
+        }
+        loadDetails();
+    }
+
+    function detailRow(order)
+    {
+        const row = element('tr');
+        const identity = element('td');
+        identity.append(element('strong', '', order.canonical_order_id), element('small', '', order.work_order_no || '—'));
+        row.append(identity);
+        [order.service_area + ' / ' + (order.sto || 'Belum mapping'), order.order_category, order.re_at, order.ps_at, order.final_status, order.technician, order.field_status].forEach((value) => row.append(element('td', '', value || '—')));
+        const action = element('td', '', order.work_order_id ? undefined : '—');
+        if (order.work_order_id)
+        {
+            const link = element('a', 'text-link', 'Buka detail');
+            link.href = '/work-orders/' + encodeURIComponent(order.work_order_id);
+            link.target = '_blank';
+            link.rel = 'noopener';
+            action.append(link);
+        }
+        row.append(action);
+        return row;
+    }
+
+    function loadDetails()
+    {
+        const previous = byId('reTrendDetailPrevious');
+        const next = byId('reTrendDetailNext');
+        const detailStatus = byId('reTrendDetailStatus');
+        pendingDetails?.abort();
+        previous.disabled = next.disabled = true;
+        detailStatus.textContent = 'Memuat daftar WO…';
+        pendingDetails = jQuery.ajax({ url: '/ajax/order-trend/details', method: 'POST', dataType: 'json', traditional: true, data: detailQuery });
+        pendingDetails.done((payload) =>
+        {
+            const pageCount = Math.max(1, Math.ceil(payload.total / payload.per_page));
+            byId('reTrendDetailRows').replaceChildren(...payload.rows.map(detailRow));
+            detailStatus.textContent = payload.total ? formatNumber(payload.total) + ' WO sesuai filter' : 'Tidak ada WO yang cocok. Ubah jenis rincian atau kata pencarian.';
+            byId('reTrendDetailPage').textContent = 'Halaman ' + payload.page + ' dari ' + pageCount;
+            previous.disabled = payload.page <= 1;
+            next.disabled = payload.page >= pageCount;
+        }).fail((failure) =>
+        {
+            if (failure.statusText !== 'abort')
+            {
+                byId('reTrendDetailRows').replaceChildren();
+                detailStatus.textContent = requestMessage(failure, 'Daftar WO gagal dimuat. Periksa koneksi lalu coba lagi.');
+            }
+        });
+    }
+
+    function changeDetailPage(offset)
+    {
+        detailQuery.page += offset;
+        loadDetails();
+    }
+
+    function bindControls()
+    {
+        byId('reTrendForm').addEventListener('submit', (event) => event.preventDefault());
+        byId('reTrendPresets').addEventListener('click', (event) =>
+        {
+            const button = event.target.closest('[data-re-preset]');
+            if (button)
+            {
+                state.preset = button.dataset.rePreset;
+                [startInput.value, endInput.value] = stats.presetRange(state.preset, today);
+                load();
+            }
+        });
+        [startInput, endInput].forEach((input) => input.addEventListener('change', () =>
+        {
+            state.preset = '';
+            load();
+        }));
+        areaSelect.addEventListener('change', () =>
+        {
+            refreshStoOptions('');
+            load();
+        });
+        stoSelect.addEventListener('change', load);
+        byId('reTrendViews').addEventListener('click', (event) =>
+        {
+            const button = event.target.closest('[data-re-view]');
+            if (button)
+            {
+                state.view = button.dataset.reView;
+                render();
+            }
+        });
+        byId('reTrendGranularity').addEventListener('click', (event) =>
+        {
+            const button = event.target.closest('[data-re-granularity]');
+            if (button)
+            {
+                state.granularity = button.dataset.reGranularity;
+                render();
+            }
+        });
+        byId('reTrendDetailClose').addEventListener('click', () => detailDialog.close());
+        detailDialog.addEventListener('close', () => pendingDetails?.abort());
+        byId('reTrendDetailForm').addEventListener('submit', (event) =>
+        {
+            event.preventDefault();
+            Object.assign(detailQuery, { q: byId('reTrendDetailSearch').value, page: 1 });
+            loadDetails();
+        });
+        byId('reTrendDetailMetric').addEventListener('change', (event) =>
+        {
+            Object.assign(detailQuery, { metric: event.target.value, page: 1 });
+            loadDetails();
+        });
+        byId('reTrendDetailPrevious').addEventListener('click', () => changeDetailPage(-1));
+        byId('reTrendDetailNext').addEventListener('click', () => changeDetailPage(1));
+    }
+
+    function watchVisibility()
+    {
+        const observer = new IntersectionObserver((entries) =>
+        {
+            if (entries.some((entry) => entry.isIntersecting))
+            {
+                observer.disconnect();
+                load();
+            }
+        }, { rootMargin: '200px' });
+        observer.observe(root);
+        new ResizeObserver(() =>
+        {
+            if (!results.hidden && !chartHost.hidden && Math.abs(chartHost.clientWidth - renderedWidth) > 4)
+            {
+                window.requestAnimationFrame(render);
+            }
+        }).observe(root);
+    }
+
+    restorePreferences();
+    bindControls();
+    jQuery(watchVisibility);
 })();

@@ -43,6 +43,7 @@ try:
     import postgres_store
     import gita.kpro_analysis.web
     import gita.log_monitor.web
+    import gita.order_trend.web
 except Exception as exc:
     postgres_store = None
     bot.logger.warning("Postgres store web tidak aktif: %s", exc)
@@ -4965,43 +4966,6 @@ def _filtered_bima_kpro_detail_rows() -> tuple[list[dict[str, Any]], dict[str, A
     if search:
         rows = [row for row in rows if any(search in str(value or "").casefold() for value in row.values())]
     return rows, report, facets
-
-
-@app.get("/api/bima-kpro-report/re-distribution")
-def re_distribution_api():
-    from re_distribution import validate_range, fetch_distribution
-    try:
-        first, last = validate_range(request.args.get("start", ""), request.args.get("end", ""))
-    except ValueError as exc:
-        return jsonify(error=str(exc)), 400
-    try:
-        result = jsonify(fetch_distribution(postgres_store, first, last))
-        result.headers["Cache-Control"] = "private, no-store"
-        return result
-    except Exception:
-        app.logger.warning("RE distribution aggregate unavailable", exc_info=True)
-        return jsonify(error="Agregat RE belum tersedia. Silakan coba lagi."), 503
-
-
-@app.get("/api/bima-kpro-report/re-distribution/details")
-def re_distribution_details_api():
-    from re_distribution import validate_range, fetch_details, detail_conditions
-    try:
-        first,last=validate_range(request.args.get("start", ""),request.args.get("end", ""))
-        metric=request.args.get("metric", "RE").upper()
-        area=request.args.get("sa", "").strip();sto=request.args.get("sto", "").strip()
-        flag=request.args.get("flag", "").strip();search=request.args.get("q", "").strip()
-        page=max(1,min(int(request.args.get("page", "1")),2000))
-        detail_conditions(first,last,metric,area,sto,flag,search)
-    except ValueError as exc:
-        return jsonify(error=str(exc)),400
-    try:
-        result=jsonify(fetch_details(postgres_store,first,last,metric,area,sto,flag,search,page))
-        result.headers["Cache-Control"]="private, no-store"
-        return result
-    except Exception:
-        app.logger.warning("RE distribution details unavailable",exc_info=True)
-        return jsonify(error="Rincian WO belum tersedia. Silakan coba lagi."),503
 
 
 @app.route("/api/bima-kpro-report/details")
