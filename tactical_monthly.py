@@ -12,7 +12,7 @@ TACTICAL_MONTHLY_STATUS_MAP = {
     "MASUK": "MASUK",
     "L": "LIBUR",
     "LIBUR": "LIBUR",
-    "S": "SAKIT",
+    "S": "CUTI",
     "SAKIT": "SAKIT",
     "C": "CUTI",
     "CUTI": "CUTI",

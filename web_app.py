@@ -1107,7 +1107,7 @@ def build_tactical_monthly_overview(
                 else:
                     non_masuk_count += 1
                     group["non_masuk"] += 1
-                label = raw_code or normalized[:1]
+                label = normalized_code or raw_code or normalized[:1]
                 state = normalized.lower()
                 title = normalized
             elif raw_code:

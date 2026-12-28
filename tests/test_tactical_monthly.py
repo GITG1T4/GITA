@@ -25,6 +25,8 @@ class TacticalMonthlyParserTests(unittest.TestCase):
         self.assertEqual(parsed.available_dates, (date(2026, 8, 1), date(2026, 8, 2), date(2026, 8, 3)))
         unknown = next(row for row in parsed.rows if row["raw_code"] == "A")
         self.assertIsNone(unknown["normalized_status"])
+        leave = next(row for row in parsed.rows if row["raw_code"] == "S")
+        self.assertEqual(leave["normalized_status"], "CUTI")
 
     def test_parser_rejects_file_without_required_headers(self):
         with self.assertRaisesRegex(ValueError, "Header rekap bulanan"):
@@ -79,6 +81,18 @@ class TacticalMonthlyWebTests(unittest.TestCase):
                 "raw_code": "A",
                 "normalized_status": None,
             },
+            {
+                "status_date": date(2026, 8, 3),
+                "nik": "22020116",
+                "full_name": "ADITYA",
+                "service_area_db": "PALANGKARAYA",
+                "sto_db": "PLK, PYM",
+                "real_job_db": "TEKNISI_B2C",
+                "mitra_db": "TELKOM AKSES",
+                "master_active": True,
+                "raw_code": "S",
+                "normalized_status": "CUTI",
+            },
         ]
         with (
             patch("web_app.web_db_read_enabled", return_value=True),
@@ -94,14 +108,15 @@ class TacticalMonthlyWebTests(unittest.TestCase):
 
         self.assertEqual(overview["technician_count"], 1)
         self.assertEqual(overview["masuk_count"], 1)
-        self.assertEqual(overview["non_masuk_count"], 0)
+        self.assertEqual(overview["non_masuk_count"], 1)
         self.assertEqual(overview["unknown_status_count"], 1)
-        self.assertEqual(overview["available_days"], [1])
+        self.assertEqual(overview["available_days"], [1, 3])
         self.assertEqual(overview["rows"][0]["service_area"], "SA PALANGKARAYA")
         self.assertEqual(overview["rows"][0]["cells"][1]["state"], "unknown")
+        self.assertEqual(overview["rows"][0]["cells"][2]["label"], "C")
         self.assertEqual(
             overview["rows"][0]["status_totals"],
-            {"M": 1, "L": 0, "S": 0, "C": 0, "I": 0, "A": 1},
+            {"M": 1, "L": 0, "S": 0, "C": 1, "I": 0, "A": 1},
         )
 
     def test_monthly_template_explains_person_day_and_unknown_codes(self):
