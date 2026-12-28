@@ -28,7 +28,7 @@ class ReportingTests(unittest.TestCase):
              patch.object(web.postgres_store, 'fetch_active_technicians', return_value=[]), \
              patch.object(web, 'render_template', side_effect=lambda name, **context: context):
             result = web.work_orders_page()
-        self.assertEqual(result['work_orders']['total'], 1)
+        self.assertEqual(result['list_counts']['active'], 1)
         self.assertEqual(result['branch_progress_total']['saldo'], 1)
         self.assertEqual(result['individual_ps_validation']['actual'], 1)
         self.assertTrue(result['individual_ps_validation']['is_aligned'])

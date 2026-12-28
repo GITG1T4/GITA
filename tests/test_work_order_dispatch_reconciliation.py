@@ -29,29 +29,19 @@ class WorkOrderDispatchReconciliationTests(unittest.TestCase):
         self.assertIn("SAMUARATEWEH','SAMUARATAWEH", source)
         self.assertIn("then 'SA MUARA TEWEH'", source)
 
-    def test_dispatch_template_exposes_hierarchical_progress_monitoring(self):
-        template = (Path(__file__).parents[1] / "templates" / "work_orders.html").read_text(encoding="utf-8")
+    def test_order_page_keeps_regions_technicians_and_filters(self):
+        folder = Path(__file__).parents[1] / "templates"
+        page = (folder / "work_orders.html").read_text(encoding="utf-8")
+        regions = (folder / "work_orders" / "regions.html").read_text(encoding="utf-8")
+        rows = (folder / "work_orders" / "rows.html").read_text(encoding="utf-8")
 
-        self.assertIn("RINGKASAN BRANCH CANONICAL", template)
-        self.assertIn("PER SA, STO &amp; KATEGORI ORDER", template)
-        self.assertIn("category.order_prefix", template)
-        self.assertIn("category.order_category", template)
-        self.assertIn("DETAIL PROGRESS INDIVIDUAL TEKNISI", template)
-        self.assertIn("BRANCH PALANGKARAYA", template)
-        self.assertIn("DONE AHR", template)
-        self.assertIn("hierarchy-toggle", template)
-        self.assertIn("WONUM {{ row.wonum }}", template)
-        self.assertIn("STO / AREA", template)
-        self.assertIn("MANJA", template)
-        self.assertIn("Pendamping:", template)
-        self.assertIn("Kendala:", template)
-        self.assertIn("PRIORITAS", template)
-        self.assertIn('name="order_prefix"', template)
-        self.assertIn('name="product"', template)
-        self.assertIn('name="order_category"', template)
-        self.assertIn('name="crm_order_type"', template)
-        self.assertIn('id="dispatchFilterForm"', template)
-        self.assertIn("restoreDispatchFiltersFromUrl", template)
+        for text in ("Branch Palangkaraya", "category.order_prefix", "category.order_category", "Selesai, menunggu PS", "data-expand"):
+            self.assertIn(text, regions)
+        for text in ("WONUM {{ row.wonum }}", "Kendala:", "pendamping", "Prioritas", "promise_text"):
+            self.assertIn(text, rows)
+        for name in ("order_prefix", "product", "order_category", "crm_order_type", "service_area", "sto2"):
+            self.assertIn(f"'{name}', filter_options", page)
+        self.assertIn('id="orderFilterForm"', page)
 
     def test_every_live_final_status_has_a_distinct_dispatch_color_class(self):
         live_statuses = (
@@ -63,24 +53,24 @@ class WorkOrderDispatchReconciliationTests(unittest.TestCase):
         self.assertEqual(len(classes), len(set(classes)))
         self.assertNotIn("status-unknown", classes)
         self.assertEqual(web_app.dispatch_final_status_class("BARU"), "status-unknown")
-        template = (Path(__file__).parents[1] / "templates" / "work_orders.html").read_text(encoding="utf-8")
+        root = Path(__file__).parents[1]
+        template = (root / "templates" / "work_orders" / "rows.html").read_text(encoding="utf-8")
+        styles = (root / "static" / "gita_pages.css").read_text(encoding="utf-8")
         for css_class in classes:
-            self.assertIn(f".dispatch-status.final.{css_class}", template)
+            self.assertIn(f".wo-final.{css_class}::before", styles)
         self.assertIn("row.final_status_class", template)
 
     def test_dispatch_kpis_are_action_oriented_and_filtered(self):
         page_source = inspect.getsource(web_app.work_orders_page)
         template = (Path(__file__).parents[1] / "templates" / "work_orders.html").read_text(encoding="utf-8")
 
-        self.assertIn('filtered_summary["due_unassigned"]', page_source)
-        self.assertIn('filtered_summary["stale_progress"]', page_source)
-        self.assertIn('filtered_summary["done_waiting_ps"]', page_source)
-        self.assertIn('filtered_summary["coverage_pct"]', page_source)
+        self.assertIn('count_kinds(monitoring_rows)', page_source)
         self.assertIn('service_area=service_area', page_source)
-        self.assertIn("Perlu Assign HI / Terlambat", template)
-        self.assertIn("Progress Tidak Bergerak", template)
-        self.assertIn("MASUK · Tanpa WO aktif", template)
-        self.assertIn("MASUK · Belum ada PS", template)
+        self.assertIn("Janji hari ini atau lewat", template)
+        self.assertIn("Tanpa kabar 2 jam", template)
+        self.assertIn("Teknisi masuk tanpa order", template)
+        idle = (Path(__file__).parents[1] / "templates" / "work_orders" / "idle.html").read_text(encoding="utf-8")
+        self.assertIn("Masuk, belum ada PS", idle)
 
     def test_hierarchy_aggregates_canonical_orders_by_sa_and_sto(self):
         source = inspect.getsource(postgres_store.fetch_work_order_progress_by_sa_sto)
@@ -101,7 +91,9 @@ class WorkOrderDispatchReconciliationTests(unittest.TestCase):
     def test_individual_monitoring_includes_daily_ps_orders_and_sorts_by_ps(self):
         fetch_source = inspect.getsource(postgres_store.fetch_work_orders)
         page_source = inspect.getsource(web_app.work_orders_page)
-        template = (Path(__file__).parents[1] / "templates" / "work_orders.html").read_text(encoding="utf-8")
+        folder = Path(__file__).parents[1] / "templates" / "work_orders"
+        technicians = (folder / "technicians.html").read_text(encoding="utf-8")
+        rows = (folder / "rows.html").read_text(encoding="utf-8")
 
         self.assertIn("co.ps_at::date = %s", fetch_source)
         self.assertIn('final_status="COMPWORK"', page_source)
@@ -109,9 +101,9 @@ class WorkOrderDispatchReconciliationTests(unittest.TestCase):
         self.assertIn("ps_date=None if start_date or end_date else selected_ps_date", page_source)
         self.assertIn("-int(item.get(\"ps\") or 0)", page_source)
         self.assertIn("canonical_technician_nik", page_source)
-        self.assertIn("tech.active_count", template)
-        self.assertIn("row.is_ps_order", template)
-        self.assertIn("individual_ps_validation", template)
+        self.assertIn("tech.active_count", technicians)
+        self.assertIn("row.is_ps_order", rows)
+        self.assertIn("individual_ps_validation", technicians)
         self.assertIn("TEKNISI BELUM TERIDENTIFIKASI", page_source)
 
     def test_assignment_and_actual_technician_are_reconciled_without_overwrite(self):
@@ -172,9 +164,11 @@ class WorkOrderDispatchReconciliationTests(unittest.TestCase):
         detail_template = (Path(__file__).parents[1] / "templates" / "work_order_detail.html").read_text(encoding="utf-8")
 
         self.assertIn('request.form.get("notify_telegram"', source)
-        self.assertIn("if notify_telegram", source)
+        self.assertIn("notify_saved_assignment(assignment, notify_telegram)", source)
+        self.assertIn("if notify_technicians", inspect.getsource(web_app.notify_saved_assignment))
         self.assertIn('name="notify_telegram"', dispatch_template)
-        self.assertIn("Assign Tanpa Telegram", dispatch_template)
+        script = (Path(__file__).parents[1] / "static" / "work_orders.js").read_text(encoding="utf-8")
+        self.assertIn("Simpan tanpa Telegram", script)
         self.assertIn('name="notify_telegram"', detail_template)
 
     def test_work_order_presentation_prefers_unmasked_bima_and_formats_fields(self):

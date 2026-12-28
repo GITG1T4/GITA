@@ -1,0 +1,12 @@
+<div class="gp-search"><input type="search" id="technicianSearch" placeholder="Cari teknisi, NIK, atau STO" aria-label="Cari teknisi"><select id="technicianSchedule" aria-label="Saring jadwal"><option value="">Semua jadwal</option>{% for schedule in ['MASUK', 'LIBUR', 'IZIN', 'SAKIT', 'CUTI', 'BELUM ADA JADWAL'] %}<option value="{{ schedule }}">{{ schedule|capitalize }}</option>{% endfor %}</select></div>
+<div class="table-wrap"><table class="gp-table gp-numbers" data-native><thead><tr><th>Teknisi</th><th>STO</th><th>Jadwal</th><th>Jenis order</th><th>Order aktif</th><th>Dikerjakan</th><th>Terkendala</th><th>Belum ada kabar</th><th>PS</th></tr></thead><tbody>
+{% for section in individual_sections %}{% for tech in section.technicians %}
+<tr data-technician-row data-schedule="{{ tech.schedule }}" data-search="{{ tech.name }} {{ tech.nik }} {{ tech.sto }}">
+  <td data-label="Teknisi"><button type="button" class="gp-link" data-technician="{{ tech.key }}" data-kind="all" data-name="{{ tech.name }}">{{ tech.name }}</button><small>{{ tech.nik or 'NIK belum ada' }} · {{ section.service_area }}</small>{% if tech.partner_names %}<small>Pendamping: {{ tech.partner_names|join(', ') }}</small>{% endif %}</td>
+  <td data-label="STO">{{ tech.sto }}</td><td data-label="Jadwal">{{ (tech.schedule or 'Belum ada jadwal')|capitalize }}</td>
+  <td data-label="Jenis order">{% for kind in tech.order_types %}{{ kind.label|replace('PERLU VALIDASI', 'Perlu dicek') }} {{ kind.count }}{{ ' · ' if not loop.last }}{% else %}-{% endfor %}</td>
+  {% for value, kind, label in [(tech.active_count, 'active', 'Order aktif'), (tech.in_progress, 'progress', 'Dikerjakan'), (tech.blocked, 'blocked', 'Terkendala'), (tech.no_update, 'no_update', 'Belum ada kabar'), (tech.ps, 'done', 'PS')] %}<td data-label="{{ label }}">{% if value %}<button type="button" class="gp-link" data-technician="{{ tech.key }}" data-kind="{{ kind }}" data-name="{{ tech.name }}" aria-label="{{ value }} {{ label }} {{ tech.name }}">{{ value }}</button>{% else %}0{% endif %}</td>{% endfor %}
+</tr>
+{% endfor %}{% else %}<tr class="gp-empty"><td colspan="9">Belum ada data teknisi.</td></tr>{% endfor %}
+</tbody></table></div>
+<p class="gp-note">Order tim dihitung pada teknisi utama. Jadwal mengikuti tanggal terpilih.{% if not individual_ps_validation.is_aligned %} <strong>PS per teknisi {{ individual_ps_validation.actual }}, sedangkan ringkasan {{ individual_ps_validation.expected }}; selisih {{ individual_ps_validation.difference }}.</strong>{% endif %}</p>

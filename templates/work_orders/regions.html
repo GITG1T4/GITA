@@ -1,0 +1,17 @@
+{% set columns = [('saldo', 'Order aktif'), ('unassigned', 'Belum dibagi'), ('assigned', 'Sudah dibagi'), ('accepted', 'Diterima'), ('otw', 'Menuju lokasi'), ('on_site', 'Di lokasi'), ('in_progress', 'Dikerjakan'), ('kendala', 'Terkendala'), ('done_ahr', 'Selesai, menunggu PS'), ('ps', 'PS')] %}
+{% macro numbers(values) %}{% for key, label in columns %}<td data-label="{{ label }}"{% if key == 'kendala' and values[key] %} class="gp-problem"{% endif %}>{{ values[key] or 0 }}</td>{% endfor %}{% endmacro %}
+<div class="table-wrap"><table class="gp-table gp-numbers" data-native><thead><tr><th>Wilayah</th>{% for key, label in columns %}<th>{{ label }}</th>{% endfor %}</tr></thead><tbody>
+<tr class="gp-total"><td data-label="Wilayah">Branch Palangkaraya</td>{{ numbers(branch_progress_total) }}</tr>
+{% for section in sa_progress_sections %}
+<tr class="gp-subtotal"><td data-label="Wilayah">{{ section.service_area }}</td>{{ numbers(section.total) }}</tr>
+{% for row in section.rows %}{% set group = 'sto-' ~ loop.index0 ~ '-' ~ section.service_area|replace(' ', '') %}
+<tr><td data-label="Wilayah">{% if row.categories %}<button type="button" class="gp-link" data-expand="{{ group }}" aria-expanded="false">{{ row.sto or 'STO belum diketahui' }}</button>{% else %}{{ row.sto or 'STO belum diketahui' }}{% endif %}</td>{{ numbers(row) }}</tr>
+{% for category in row.categories or [] %}<tr class="gp-category" data-group="{{ group }}" hidden><td data-label="Jenis order">{{ category.order_prefix }} · {{ category.order_category }}</td>{{ numbers(category) }}</tr>{% endfor %}
+{% endfor %}{% endfor %}
+</tbody></table></div>
+<p class="gp-note">Tekan nama STO untuk melihat rincian per jenis order.</p>
+<h3>Per jenis order</h3>
+<div class="table-wrap"><table class="gp-table gp-numbers" data-native><thead><tr><th>Jenis</th>{% for key, label in columns %}<th>{{ label }}</th>{% endfor %}</tr></thead><tbody>
+{% for card in dispatch_cards %}<tr><td data-label="Jenis">{{ card.category|replace('PERLU VALIDASI', 'Perlu dicek') }}</td>{{ numbers(card) }}</tr>{% endfor %}
+</tbody></table></div>
+<p class="gp-note">Order MO milik Indibiz dihitung di Indibiz. Satu order dihitung sekali.</p>

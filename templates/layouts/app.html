@@ -20,7 +20,7 @@
     <link rel="stylesheet" href="{{ url_for('static', filename='vendor/select2/select2.min.css') }}">
     <link rel="stylesheet" href="{{ url_for('static', filename='vendor/flatpickr/flatpickr.min.css') }}">
     <link rel="stylesheet" href="{{ url_for('static', filename='vendor/datatables/dataTables.dataTables.min.css') }}">
-    <link rel="stylesheet" href="{{ url_for('static', filename='gita.css', v='20261206-20') }}">
+    <link rel="stylesheet" href="{{ url_for('static', filename='gita.css', v='20261228-1') }}">
     <script src="{{ url_for('static', filename='vendor/jquery/jquery.min.js') }}"></script>
     <script src="{{ url_for('static', filename='vendor/select2/select2.min.js') }}" defer></script>
     <script src="{{ url_for('static', filename='vendor/select2/id.js') }}" defer></script>
@@ -45,32 +45,32 @@
             </div>
             {% set endpoint = request.endpoint %}
             {% set nav_groups = [
-                ('Operasi', [
-                    ('Ringkasan', url_for('dashboard', date=selected_date_value), ['dashboard'], 'home', none),
-                    ('Work Order', url_for('work_orders_page', date=selected_date_value), ['work_orders_page', 'work_order_detail_page'], 'box', none),
-                    ('Peta WO & Rute', '/peta-wo', ['wo_map_page'], 'map', none),
+                ('Kerja harian', [
+                    ('Beranda', url_for('dashboard', date=selected_date_value), ['dashboard'], 'home', none),
+                    ('Order', url_for('work_orders_page', date=selected_date_value), ['work_orders_page', 'work_order_detail_page'], 'box', none),
+                    ('Peta & rute', '/peta-wo', ['wo_map_page'], 'map', none),
                     ('OPS & BBM', url_for('ops_page', date=selected_date_value), ['ops_page', 'ops_detail_page', 'ops_capture_page'], 'wallet', none),
-                    ('Surat Tugas', url_for('surat_tugas_page', date=selected_date_value), ['surat_tugas_page', 'surat_tugas_detail_page'], 'doc', none),
-                    ('Approval', url_for('approval_page', date=selected_date_value), ['approval_page'], 'check', none),
+                    ('Surat tugas', url_for('surat_tugas_page', date=selected_date_value), ['surat_tugas_page', 'surat_tugas_detail_page'], 'doc', none),
+                    ('Persetujuan', url_for('approval_page', date=selected_date_value), ['approval_page'], 'check', none),
                 ]),
-                ('Personel', [
-                    ('Master Teknisi', url_for('master_teknisi_page', date=selected_date_value), ['master_teknisi_page', 'teknisi_edit', 'teknisi_detail_by_id'], 'people', none),
-                    ('Kehadiran Teknisi', url_for('teknisi_list', date=selected_date_value), ['teknisi_list'], 'clock', none),
-                    ('Jadwal Kehadiran', url_for('jadwal_kehadiran_page', month=selected_month_value), ['jadwal_kehadiran_page'], 'calendar', none),
-                    ('Rekap Bulanan', url_for('tactical_monthly_attendance_page', month=selected_month_value), ['tactical_monthly_attendance_page'], 'table', none),
-                    ('Ranking & Penilaian', '/ranking-teknisi', [], 'star', none),
+                ('Tim', [
+                    ('Data teknisi', url_for('master_teknisi_page', date=selected_date_value), ['master_teknisi_page', 'teknisi_edit', 'teknisi_detail_by_id'], 'people', none),
+                    ('Kehadiran', url_for('teknisi_list', date=selected_date_value), ['teknisi_list'], 'clock', none),
+                    ('Jadwal', url_for('jadwal_kehadiran_page', month=selected_month_value), ['jadwal_kehadiran_page'], 'calendar', none),
+                    ('Rekap bulanan', url_for('tactical_monthly_attendance_page', month=selected_month_value), ['tactical_monthly_attendance_page'], 'table', none),
+                    ('Penilaian', '/ranking-teknisi', [], 'star', none),
                 ]),
-                ('Analitik', [
+                ('Laporan', [
                     ('BIMA + KPRO', url_for('bima_kpro_report_page', date=selected_date_value), ['bima_kpro_report_page'], 'bars', none),
                     ('KPRO Analysis', url_for('kpro_analysis_page', date=selected_date_value), ['kpro_analysis_page'], 'pie', none),
                     ('Dashboard Performansi', url_for('performance_dashboard_page', date=selected_date_value), ['performance_dashboard_page'], 'trend', none),
                     ('Siklus Provisioning', '/siklus-provisioning', [], 'cycle', none),
                     ('FFG Garansi', url_for('ffg_warranty_page', date=selected_date_value), ['ffg_warranty_page'], 'shield', none),
                 ]),
-                ('Kontrol', [
-                    ('Command Center', url_for('command_center_page', date=selected_date_value), ['command_center_page'], 'terminal', none),
-                    ('Log Monitor', url_for('log_monitor_page', date=selected_date_value), ['log_monitor_page', 'integration_detail_page'], 'list', none),
-                    ('AI Center', url_for('ai_page', date=selected_date_value), ['ai_page'], 'spark', none),
+                ('Pengelola', [
+                    ('Perintah', url_for('command_center_page', date=selected_date_value), ['command_center_page'], 'terminal', none),
+                    ('Catatan sistem', url_for('log_monitor_page', date=selected_date_value), ['log_monitor_page', 'integration_detail_page'], 'list', none),
+                    ('Tanya data', url_for('ai_page', date=selected_date_value), ['ai_page'], 'spark', none),
                 ] + ([('Virtual Office', '/virtual-office', ['virtual_office_page'], 'office', none)] if gita_ai_office else [])),
             ] %}
             {% set icon_paths = {
@@ -104,7 +104,7 @@
                     {% set current = endpoint in endpoints or (not endpoints and request.path == href) %}
                     <a class="gx-nav-link{% if current %} active{% endif %}" href="{{ href }}" title="{{ label }}"{% if current %} aria-current="page"{% endif %}><svg viewBox="0 0 24 24" aria-hidden="true"><path d="{{ icon_paths[icon] }}"></path></svg><span>{{ label }}</span></a>
                     {% endfor %}
-                    {% if group_label == 'Analitik' %}{% include 'ont_site_navigation.html' %}{% endif %}
+                    {% if group_label == 'Laporan' %}{% include 'ont_site_navigation.html' %}{% endif %}
                 </div>
                 {% endfor %}
                 <div class="gx-nav-group">
@@ -129,33 +129,28 @@
         <main class="main-content">
             {% if not layout_bare %}
             <header class="topbar">
-                <div>
-                    <div class="eyebrow">Tanggal operasional · {{ target_label }}</div>
-                    <h2>{% block page_title %}{% endblock %}</h2>
-                </div>
+                <h2>{% block page_title %}{% endblock %}</h2>
                 <div class="topbar-meta">
-                    <button type="button" class="ghost-btn gita-theme-open" aria-haspopup="dialog">◐ Tema & tampilan</button>
+                    <div class="live-clock-card">
+                        <span class="live-clock-date" id="liveClockDate"></span>
+                        <span class="live-clock-time" id="liveClockTime"></span>
+                        <span class="live-clock-note" id="autoRefreshStatus" role="status"></span>
+                    </div>
                     <div class="refresh-controls">
-                        <button type="button" class="ghost-btn refresh-btn" id="manualRefreshBtn">Refresh</button>
                         <label class="refresh-select">
-                            <span>Auto refresh</span>
+                            <span class="visually-hidden">Muat ulang otomatis</span>
                             <select id="autoRefreshMinutes">
-                                <option value="0">Off</option>
-                                <option value="1">1 menit</option>
-                                <option value="3">3 menit</option>
-                                <option value="5">5 menit</option>
-                                <option value="10">10 menit</option>
-                                <option value="15">15 menit</option>
+                                <option value="0">Otomatis: mati</option>
+                                <option value="1">Tiap 1 menit</option>
+                                <option value="3">Tiap 3 menit</option>
+                                <option value="5">Tiap 5 menit</option>
+                                <option value="10">Tiap 10 menit</option>
+                                <option value="15">Tiap 15 menit</option>
                             </select>
                         </label>
-                        <button type="button" class="primary-btn refresh-toggle" id="autoRefreshToggle">Mulai Auto</button>
+                        <button type="button" class="ghost-btn refresh-btn" id="manualRefreshBtn">Muat ulang</button>
                     </div>
-                    <div class="live-clock-card">
-                        <div class="eyebrow">Clock / WIB</div>
-                        <div class="live-clock-time" id="liveClockTime">--:--:--</div>
-                        <div class="live-clock-date" id="liveClockDate">--</div>
-                        <div class="live-clock-note" id="autoRefreshStatus">Auto refresh nonaktif</div>
-                    </div>
+                    <button type="button" class="ghost-btn gita-theme-open" aria-haspopup="dialog">Tampilan</button>
                 </div>
             </header>
             {% endif %}
@@ -173,7 +168,7 @@
             {% if data_warnings %}
                 <section class="flash-stack">
                     <div class="alert warn">
-                        Data utama sedang lambat, halaman ditampilkan dengan cache/fallback agar web tetap responsif.
+                        Sebagian data belum bisa dimuat.
                         {% for warning in data_warnings[:3] %}
                             <div>{{ warning }}</div>
                         {% endfor %}
@@ -183,6 +178,14 @@
 
             {% block content %}{% endblock %}
         </main>
+        {% if not layout_bare %}
+        <nav class="gx-bottom-nav" aria-label="Menu cepat">
+            {% for label, href, names in [('Beranda', url_for('dashboard', date=selected_date_value), ['dashboard']), ('Order', url_for('work_orders_page', date=selected_date_value), ['work_orders_page', 'work_order_detail_page']), ('Kehadiran', url_for('teknisi_list', date=selected_date_value), ['teknisi_list'])] %}
+            <a class="gx-bottom-link" href="{{ href }}"{% if request.endpoint in names %} aria-current="page"{% endif %}>{{ label }}</a>
+            {% endfor %}
+            <button type="button" id="bottomMenuButton" aria-controls="appNavigation">Menu</button>
+        </nav>
+        {% endif %}
     </div>
 
     <script nonce="{{ csp_nonce() }}">
@@ -212,6 +215,10 @@
                     const open = pageShell.classList.toggle("mobile-nav-open");
                     mobileNavToggle.setAttribute("aria-expanded", String(open));
                 });
+                document.getElementById("bottomMenuButton")?.addEventListener("click", () => {
+                    window.scrollTo(0, 0);
+                    mobileNavToggle.click();
+                });
             }
 
             if (pageShell && sidebarToggle) {
@@ -228,23 +235,20 @@
             const statusNode = document.getElementById("autoRefreshStatus");
             const refreshButton = document.getElementById("manualRefreshBtn");
             const refreshSelect = document.getElementById("autoRefreshMinutes");
-            const toggleButton = document.getElementById("autoRefreshToggle");
             if (!timeNode || !dateNode) return;
 
             const timeFormat = new Intl.DateTimeFormat("id-ID", {
                 timeZone: "Asia/Jakarta",
                 hour: "2-digit",
                 minute: "2-digit",
-                second: "2-digit",
                 hour12: false,
             });
 
             const dateFormat = new Intl.DateTimeFormat("id-ID", {
                 timeZone: "Asia/Jakarta",
                 weekday: "long",
-                day: "2-digit",
+                day: "numeric",
                 month: "long",
-                year: "numeric",
             });
 
             const storageMinutesKey = "absen-lensa-auto-refresh-minutes";
@@ -257,6 +261,12 @@
                 const now = new Date();
                 timeNode.textContent = timeFormat.format(now);
                 dateNode.textContent = dateFormat.format(now);
+            }
+
+            function showStatus(text) {
+                if (!statusNode) return;
+                statusNode.textContent = text;
+                statusNode.classList.toggle("is-on", Boolean(text));
             }
 
             function readMinutes() {
@@ -281,19 +291,13 @@
                 if (updateStorage) {
                     window.localStorage.setItem(storageEnabledKey, "0");
                 }
-                if (toggleButton) {
-                    toggleButton.textContent = "Mulai Auto";
-                }
-                if (statusNode) {
-                    statusNode.textContent = "Auto refresh nonaktif";
-                }
+                showStatus("");
             }
 
             function updateCountdownLabel(minutes) {
-                if (!statusNode) return;
                 const mm = String(Math.floor(secondsLeft / 60)).padStart(2, "0");
                 const ss = String(secondsLeft % 60).padStart(2, "0");
-                statusNode.textContent = `Auto refresh ${minutes} menit • reload dalam ${mm}:${ss}`;
+                showStatus(`Dimuat ulang dalam ${mm}.${ss}`);
             }
 
             function startAutoRefresh() {
@@ -309,10 +313,6 @@
 
                 secondsLeft = minutes * 60;
                 updateCountdownLabel(minutes);
-                if (toggleButton) {
-                    toggleButton.textContent = "Stop Auto";
-                }
-
                 countdownTimer = window.setInterval(() => {
                     secondsLeft -= 1;
                     if (secondsLeft <= 0) {
@@ -344,21 +344,7 @@
                         stopAutoRefresh();
                         return;
                     }
-                    if (isEnabled()) {
-                        startAutoRefresh();
-                    } else if (statusNode) {
-                        statusNode.textContent = `Auto refresh siap ${refreshSelect.value} menit`;
-                    }
-                });
-            }
-
-            if (toggleButton) {
-                toggleButton.addEventListener("click", () => {
-                    if (isEnabled()) {
-                        stopAutoRefresh();
-                    } else {
-                        startAutoRefresh();
-                    }
+                    startAutoRefresh();
                 });
             }
 
@@ -368,14 +354,14 @@
                     if (reloadTimer) window.clearTimeout(reloadTimer);
                     if (countdownTimer) window.clearInterval(countdownTimer);
                     reloadTimer = null; countdownTimer = null;
-                    if (statusNode) statusNode.textContent = 'Auto refresh dijeda: tab tidak aktif';
+                    showStatus('Muat otomatis dijeda');
                 } else if (window.localStorage.getItem(storageEnabledKey) === '1') startAutoRefresh();
             });
             window.setInterval(tick, 1000);
             if (isEnabled() && readMinutes() > 0) {
                 startAutoRefresh();
-            } else if (statusNode && readMinutes() > 0) {
-                statusNode.textContent = `Auto refresh siap ${readMinutes()} menit`;
+            } else if (refreshSelect) {
+                refreshSelect.value = "0";
             }
         })();
     </script>

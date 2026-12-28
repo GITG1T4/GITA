@@ -1,45 +1,44 @@
 {% extends "layouts/app.html" %}
 
-{% block page_title %}Ringkasan Operasi{% endblock %}
+{% block page_title %}Beranda{% endblock %}
+
+{% block head %}
+<link rel="stylesheet" href="{{ url_for('static', filename='gita_pages.css', v='20261228-1') }}">
+{% endblock %}
+
+{% macro task(number, title, detail, href, action, key='') %}
+<li{% if key %} data-task="{{ key }}"{% endif %}><b>{{ number }}</b><div><strong>{{ title }}</strong><small>{{ detail }}</small></div><a class="ghost-btn" href="{{ href }}">{{ action }}</a></li>
+{% endmacro %}
 
 {% block content %}
-<section class="unified-hero">
-    <div class="unified-hero-copy">
-        <div class="hero-tags"><span class="tag-chip">OPERASI TERPADU</span><span class="tag-chip muted">PERSONEL & KEHADIRAN</span></div>
-        <div class="eyebrow">Branch Palangkaraya · {{ stats.tanggal_absen }}</div>
-        <h3>Kondisi operasional hari ini</h3>
-
+<div class="gp-page" id="homePage" data-date="{{ selected_date_value }}">
+    <div class="gp-home">
+        <section class="surface-card is-main" aria-labelledby="todoTitle">
+            <div class="gp-list-head"><h3 id="todoTitle">Perlu dikerjakan sekarang</h3><span class="gp-note" id="orderFreshness" role="status">Memuat data order…</span></div>
+            <ul class="gp-todo">
+                {{ task('…', 'Order belum ada teknisi', 'Janji hari ini atau sudah lewat', url_for('work_orders_page', date=selected_date_value, tampil='due'), 'Bagi order', 'due') }}
+                {{ task('…', 'Order tanpa kabar 2 jam', 'Sudah dibagi, status belum berubah', url_for('work_orders_page', date=selected_date_value, tampil='stale'), 'Lihat', 'stale') }}
+                {{ task('…', 'Order terkendala', 'Menunggu keputusan Korlap', url_for('work_orders_page', date=selected_date_value, tampil='blocked'), 'Lihat', 'blocked') }}
+                {% if briefing_overview.data_available %}
+                {{ task(briefing_overview.totals.missing, 'Teknisi belum mengisi kehadiran', 'Dari ' ~ briefing_overview.totals.scheduled ~ ' teknisi aktif, ' ~ briefing_overview.totals.masuk ~ ' sudah masuk', url_for('teknisi_list', date=selected_date_value, status='belum ada status'), 'Lihat') }}
+                {{ task(briefing_overview.totals.no_briefing, 'Bukti briefing belum sah', briefing_overview.totals.briefing_valid ~ ' sah, ' ~ briefing_overview.totals.evidence_rejected ~ ' ditolak', '#briefing-followup', 'Lihat') }}
+                {% else %}
+                {{ task('?', 'Kehadiran teknisi', 'Data kehadiran belum tersedia', url_for('teknisi_list', date=selected_date_value), 'Lihat') }}
+                {% endif %}
+                {{ task(approval_overview.total_pending if approval_overview.data_available else '?', 'Persetujuan menunggu', (approval_overview.pending_account_count ~ ' akun, ' ~ approval_overview.pending_ops_count ~ ' OPS') if approval_overview.data_available else 'Data persetujuan belum tersedia', url_for('approval_page', date=selected_date_value), 'Lihat') }}
+            </ul>
+        </section>
+        <section class="surface-card is-side is-stack" aria-labelledby="rateTitle">
+            <div><h3 id="rateTitle">Capaian PS/RE {{ target_label }}</h3><div id="rateToday"><p class="gp-note">Memuat…</p></div></div>
+            <table class="gp-table" data-native><caption class="visually-hidden">Capaian per wilayah</caption><thead><tr><th>Wilayah</th><th>RE</th><th>PS</th><th>Capaian</th></tr></thead><tbody id="rateAreas"><tr class="gp-empty"><td colspan="4">Memuat…</td></tr></tbody></table>
+        </section>
+        <section class="surface-card is-full" aria-labelledby="weekTitle">
+            <h3 id="weekTitle">Capaian tujuh hari</h3>
+            <div id="rateWeek"><p class="gp-note">Memuat…</p></div>
+        </section>
     </div>
-    <form class="unified-date-control" method="get">
-        <label><span>Tanggal operasional</span><input type="date" name="date" value="{{ selected_date_value }}"></label>
-        <button type="submit" class="primary-btn">Tampilkan</button>
-    </form>
-</section>
-
-<section class="truth-kpi-grid {{ 'data-unavailable' if not briefing_overview.data_available else '' }}">
-    <article class="truth-kpi"><span>Valid DB TACC</span><strong>{{ briefing_overview.totals.scheduled if briefing_overview.data_available else '—' }}</strong><small>{{ 'Teknisi aktif dalam cakupan' if briefing_overview.data_available else 'Sumber belum tersedia' }}</small></article>
-    <article class="truth-kpi"><span>Status Tactical terisi</span><strong>{{ briefing_overview.totals.submitted if briefing_overview.data_available else '—' }}</strong><small>{{ 'MASUK dan status sah lainnya' if briefing_overview.data_available else 'Tidak diubah menjadi nol' }}</small></article>
-    <article class="truth-kpi success"><span>MASUK</span><strong>{{ briefing_overview.totals.masuk if briefing_overview.data_available else '—' }}</strong><small>{{ 'Status dipilih teknisi di TACC' if briefing_overview.data_available else 'Menunggu sumber Tactical' }}</small></article>
-    <article class="truth-kpi warn"><span>Belum ada status</span><strong>{{ briefing_overview.totals.missing if briefing_overview.data_available else '—' }}</strong><small>{{ 'Masih perlu tindak lanjut' if briefing_overview.data_available else 'Belum dapat dihitung' }}</small></article>
-    <article class="truth-kpi"><span>Briefing valid</span><strong>{{ briefing_overview.totals.briefing_valid if briefing_overview.data_available else '—' }}</strong><small>{{ 'Evidence lolos validasi' if briefing_overview.data_available else 'Sumber belum tersedia' }}</small></article>
-</section>
-
-<section class="command-grid">
-    <article class="surface-card command-panel command-panel-wide">
-        <div class="section-heading"><div><span class="eyebrow">Fokus Hari Ini</span><h3>Perlu tindak lanjut</h3></div><span class="pill">{% if briefing_overview.data_available %}{{ briefing_overview.totals.missing }} belum status · {{ briefing_overview.totals.no_briefing }} belum briefing{% else %}Data belum tersedia{% endif %}</span></div>
-        <div class="action-lanes">
-            <a href="{{ url_for('teknisi_list', date=selected_date_value, status='belum ada status') }}" class="action-lane"><span class="lane-icon danger">!</span><div><strong>Belum mengisi status Tactical</strong><small>{{ briefing_overview.totals.missing ~ ' teknisi sesuai Valid DB TACC' if briefing_overview.data_available else 'Belum dapat dihitung' }}</small></div><b>→</b></a>
-            <a href="#briefing-followup" class="action-lane"><span class="lane-icon warn">⌁</span><div><strong>Briefing belum valid</strong><small>{% if briefing_overview.data_available %}{{ briefing_overview.totals.no_briefing }} belum valid · {{ briefing_overview.totals.evidence_rejected }} ditolak{% else %}Belum dapat dihitung{% endif %}</small></div><b>→</b></a>
-            <a href="{{ url_for('approval_page', date=selected_date_value) }}" class="action-lane"><span class="lane-icon">✓</span><div><strong>Approval menunggu</strong><small>{{ approval_overview.total_pending ~ ' request dari sumber approval' if approval_overview.data_available else 'Sumber belum tersedia' }}</small></div><b>→</b></a>
-        </div>
-    </article>
-    <article class="surface-card command-panel">
-        <div class="section-heading"><div><span class="eyebrow">Akses Cepat</span><h3>Buka modul</h3></div></div>
-        <div class="quick-module-grid">
-            <a href="{{ url_for('master_teknisi_page', date=selected_date_value) }}"><span>01</span><b>Personel</b><small>Master & rekonsiliasi</small></a><a href="{{ url_for('teknisi_list', date=selected_date_value) }}"><span>02</span><b>Kehadiran</b><small>Status Tactical</small></a><a href="{{ url_for('work_orders_page', date=selected_date_value) }}"><span>03</span><b>Pekerjaan</b><small>WO Dispatch</small></a><a href="{{ url_for('ops_page', date=selected_date_value) }}"><span>04</span><b>OPS & BBM</b><small>{{ ops_overview.total_requests ~ ' request' if ops_overview.data_available else 'Belum tersedia' }}</small></a><a href="{{ url_for('surat_tugas_page', date=selected_date_value) }}"><span>05</span><b>Surat Tugas</b><small>{{ surat_tugas_overview.total_requests ~ ' request' if surat_tugas_overview.data_available else 'Belum tersedia' }}</small></a><a href="{{ url_for('jadwal_kehadiran_page', month=selected_month_value) }}"><span>06</span><b>Jadwal</b><small>Roster operasional</small></a>
-        </div>
-    </article>
-</section>
+    <form method="get" class="gp-date"><label><span class="gp-note">Lihat tanggal lain</span><input type="date" name="date" value="{{ selected_date_value }}"></label><button type="submit" class="ghost-btn">Tampilkan</button></form>
+</div>
 
 <details class="surface-card source-health"><summary>Kesehatan sumber · {{ 'Tersedia' if briefing_overview.data_available else 'Belum tersedia' }}</summary>
 <p>Personel dan wilayah mengikuti master aktif; status harian mengikuti Tactical. Waktu operasional: {{ target_label }} WIB.</p>
@@ -86,11 +85,11 @@
                     </td>
                     {% for cell in row.cells %}
                     <td class="matrix-number-cell matrix-cell-{{ cell.key }}">
-                        {% if cell.total %}<button type="button" class="hierarchy-total matrix-total" data-detail-title="{{ row.label }} · {{ cell.label }}" data-technicians="{{ cell.technicians|tojson|forceescape }}">{{ cell.total }}</button>{% else %}<span class="matrix-zero">0</span>{% endif %}
+                        {% if cell.total %}<button type="button" class="hierarchy-total matrix-total" data-detail-title="{{ row.label }} · {{ cell.label }}" data-people="{{ cell.people|join(' ') }}">{{ cell.total }}</button>{% else %}<span class="matrix-zero">0</span>{% endif %}
                     </td>
                     {% endfor %}
                     <td>
-                        {% if row.has_data %}<button type="button" class="hierarchy-total matrix-grand-total" data-detail-title="{{ row.label }} · TOTAL" data-technicians="{{ row.technicians|tojson|forceescape }}">{{ row.total }}</button>{% else %}<span class="empty-value">—</span>{% endif %}
+                        {% if row.has_data %}<button type="button" class="hierarchy-total matrix-grand-total" data-detail-title="{{ row.label }} · TOTAL" data-people="{{ row.people|join(' ') }}">{{ row.total }}</button>{% else %}<span class="empty-value">—</span>{% endif %}
                     </td>
                 </tr>
             {% else %}
@@ -123,11 +122,12 @@
 </details>
 
 <section class="operational-snapshots">
-    <article class="surface-card snapshot-card"><div class="section-heading"><h3>OPS & BBM</h3><a href="{{ url_for('ops_page', date=selected_date_value) }}" class="text-link">Buka</a></div><div class="snapshot-number">{{ ops_overview.total_requests if ops_overview.data_available else '—' }}</div><p>{% if ops_overview.data_available %}Request pada {{ stats.tanggal_absen }} · {{ ops_overview.status_counts['PENDING'] }} pending · {{ ops_overview.status_counts['COMPLETED'] }} selesai.{% else %}Sumber OPS belum tersedia; nilai tidak diubah menjadi nol.{% endif %}</p></article>
+    <article class="surface-card snapshot-card"><div class="section-heading"><h3>OPS & BBM</h3><a href="{{ url_for('ops_page', date=selected_date_value) }}" class="text-link">Buka</a></div><div class="snapshot-number">{{ ops_overview.total_requests if ops_overview.data_available else '—' }}</div><p>{% if ops_overview.data_available %}Request pada {{ target_label }} · {{ ops_overview.status_counts['PENDING'] }} pending · {{ ops_overview.status_counts['COMPLETED'] }} selesai.{% else %}Sumber OPS belum tersedia; nilai tidak diubah menjadi nol.{% endif %}</p></article>
     <article class="surface-card snapshot-card"><div class="section-heading"><h3>Surat Tugas</h3><a href="{{ url_for('surat_tugas_page', date=selected_date_value) }}" class="text-link">Buka</a></div><div class="snapshot-number">{{ surat_tugas_overview.total_requests if surat_tugas_overview.data_available else '—' }}</div><p>{% if surat_tugas_overview.data_available %}Total request pada tanggal aktif. Tidak diasumsikan sebagai draft.{% else %}Sumber surat tugas belum tersedia; nilai tidak diubah menjadi nol.{% endif %}</p></article>
     <article class="surface-card snapshot-card"><div class="section-heading"><h3>Approval</h3><a href="{{ url_for('approval_page', date=selected_date_value) }}" class="text-link">Buka</a></div><div class="snapshot-number">{{ approval_overview.total_pending if approval_overview.data_available else '—' }}</div><p>{% if approval_overview.data_available %}{{ approval_overview.pending_account_count }} akun · {{ approval_overview.pending_ops_count }} OPS menunggu.{% else %}Sumber approval belum tersedia; nilai tidak diubah menjadi nol.{% endif %}</p></article>
 </section>
 
+<script type="application/json" id="personnelPeople">{{ briefing_overview.personnel_hierarchy.people|default([])|tojson }}</script>
 <dialog class="personnel-detail-dialog" id="personnelDetailDialog">
     <div class="personnel-dialog-head"><div><span class="eyebrow">Detail Teknisi</span><h3 id="personnelDetailTitle">Personel</h3><p id="personnelDetailMeta"></p></div><button type="button" class="ghost-btn" id="personnelDetailClose">Tutup</button></div>
     <div class="personnel-dialog-body table-wrap"><table><thead><tr><th>Nama / NIK</th><th>SA / STO</th><th>Real Job</th><th>Job ID Tactical / Craft</th><th>Mitra</th><th>Jenis TACC</th></tr></thead><tbody id="personnelDetailBody"></tbody></table></div>
@@ -180,13 +180,14 @@
             refresh();
         }));
 
+        const people = JSON.parse(document.getElementById("personnelPeople").textContent);
         const dialog = document.getElementById("personnelDetailDialog");
         const body = document.getElementById("personnelDetailBody");
         const title = document.getElementById("personnelDetailTitle");
         const meta = document.getElementById("personnelDetailMeta");
         const escapeHtml = (value) => String(value ?? "").replace(/[&<>'"]/g, (char) => ({"&":"&amp;","<":"&lt;",">":"&gt;","'":"&#39;",'"':"&quot;"}[char]));
         document.querySelectorAll(".hierarchy-total").forEach((button) => button.addEventListener("click", () => {
-            const technicians = JSON.parse(button.dataset.technicians || "[]");
+            const technicians = (button.dataset.people || "").split(" ").filter(Boolean).map((index) => people[Number(index)]);
             title.textContent = button.dataset.detailTitle || "Personel";
             meta.textContent = `${technicians.length} NIK aktif unik`;
             body.innerHTML = technicians.map((item) => {
@@ -203,4 +204,5 @@
         refresh();
     })();
 </script>
+<script src="{{ url_for('static', filename='home.js', v='20261228-1') }}" defer></script>
 {% endblock %}

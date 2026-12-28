@@ -35,6 +35,8 @@ import web_security
 from gita.web import ai_gateway, export_guard, layout
 from gita.web.data_guard import ajax
 from gita.web.upload_context import UploadContextStore
+from gita.work_orders.listing import LIST_KINDS, PAGE_LENGTH, STATUS_LABELS, count_kinds, describe_promise, least_loaded, number_technicians, select_rows
+from gita.work_orders.web import contexts as work_order_contexts, filter_key
 from gita.log_monitor.service import LOG_STATUS_OPTIONS, remember_integration_columns
 from web_security import LoginThrottle, client_fingerprint, client_ip, csrf_token, security_logger
 from ffg_worker_api import init_ffg_worker_api
@@ -610,6 +612,8 @@ def build_partner_personnel_hierarchy(
     flatten(branch, "", 0)
 
     matrix_rows: list[dict[str, Any]] = []
+    people: list[dict[str, Any]] = []
+    people_index: dict[str, int] = {}
     matrix_sequence = 0
     matrix_columns = (
         ("telkom_ta", "TELKOM AKSES · TEKNISI_TA"),
@@ -628,6 +632,13 @@ def build_partner_personnel_hierarchy(
         if mitra == "WAHANA SOLUSI MANDIRI" and technician_type == "TEKNISI_MITRA":
             return "wahana_mitra"
         return "other"
+
+    def person_index(member: dict[str, Any]) -> int:
+        content = json.dumps(member, sort_keys=True, default=str)
+        if content not in people_index:
+            people_index[content] = len(people)
+            people.append(member)
+        return people_index[content]
 
     def matrix_row(
         *,
@@ -652,7 +663,7 @@ def build_partner_personnel_hierarchy(
                 "key": key,
                 "label": label_text,
                 "total": len(grouped[key]),
-                "technicians": grouped[key],
+                "people": [person_index(member) for member in grouped[key]],
             }
             for key, label_text in matrix_columns
         ]
@@ -664,7 +675,7 @@ def build_partner_personnel_hierarchy(
                 "kind": kind,
                 "label": label,
                 "total": len(sorted_members) if sorted_members else None,
-                "technicians": sorted_members,
+                "people": [person_index(member) for member in sorted_members],
                 "cells": cells,
                 "has_data": bool(sorted_members),
                 "has_children": has_children,
@@ -762,6 +773,7 @@ def build_partner_personnel_hierarchy(
     return {
         "rows": flat_rows,
         "matrix_rows": matrix_rows,
+        "people": people,
         "unique_total": len(branch["members"]),
         "placement_total": sum(
             len(node["members"])
@@ -1918,60 +1930,6 @@ def build_group_overview(stats: dict[str, Any]) -> list[dict[str, Any]]:
     return rows
 
 
-def build_attendance_trend(target_date: datetime | None = None, days: int = 14) -> list[dict[str, Any]]:
-    if web_db_read_enabled():
-        return build_db_attendance_trend(target_date, days)
-
-    end_date = (target_date or bot.get_target_absen_date()).date()
-    start_date = end_date - timedelta(days=days - 1)
-    headers = bot.sheet_call("row_values", 1)
-    all_rows = bot.sheet_call("get_all_values")
-    nama_column = bot.get_nama_teknisi_column_index(headers)
-    tanggal_column = bot.get_tanggal_absen_column_index(headers)
-    timestamp_column = bot.get_timestamp_column_index(headers)
-    total_teknisi = len(bot.get_teknisi_options())
-
-    attendance_by_day: dict[str, dict[str, datetime | None]] = {}
-    if None not in {nama_column, tanggal_column, timestamp_column}:
-        for row in all_rows[1:]:
-            nama = row[nama_column - 1].strip() if len(row) >= nama_column else ""
-            tanggal = row[tanggal_column - 1].strip() if len(row) >= tanggal_column else ""
-            timestamp_value = row[timestamp_column - 1].strip() if len(row) >= timestamp_column else ""
-            if not nama or not tanggal:
-                continue
-            parsed_timestamp = bot.parse_sheet_timestamp(timestamp_value)
-            if parsed_timestamp is None:
-                continue
-            current = attendance_by_day.setdefault(tanggal, {})
-            previous = current.get(nama)
-            if previous is None or parsed_timestamp < previous:
-                current[nama] = parsed_timestamp
-
-    series: list[dict[str, Any]] = []
-    for offset in range(days):
-        current_date = start_date + timedelta(days=offset)
-        tanggal_label = current_date.strftime("%d/%m/%Y")
-        entries = attendance_by_day.get(tanggal_label, {})
-        hadir = len(entries)
-        telat = sum(1 for timestamp in entries.values() if timestamp and bot.is_late_submission(timestamp))
-        tepat = max(hadir - telat, 0)
-        belum = max(total_teknisi - hadir, 0)
-        percent = round((hadir / total_teknisi) * 100, 1) if total_teknisi else 0.0
-        series.append(
-            {
-                "date": tanggal_label,
-                "short_label": current_date.strftime("%d/%m"),
-                "hadir": hadir,
-                "belum": belum,
-                "telat": telat,
-                "tepat": tepat,
-                "percent": percent,
-                "total": total_teknisi,
-            }
-        )
-    return series
-
-
 def build_db_attendance_trend(target_date: datetime | None = None, days: int = 14) -> list[dict[str, Any]]:
     target = target_date or bot.get_target_absen_date()
     end_date = target.date()
@@ -2036,62 +1994,6 @@ def build_db_attendance_trend(target_date: datetime | None = None, days: int = 1
             }
         )
     return series
-
-
-def build_attendance_heatmap(target_date: datetime | None = None, days: int = 35) -> list[dict[str, Any]]:
-    trend = build_attendance_trend(target_date, days)
-    heatmap: list[dict[str, Any]] = []
-    for item in trend:
-        percent = item["percent"]
-        if percent >= 90:
-            level = 4
-        elif percent >= 75:
-            level = 3
-        elif percent >= 50:
-            level = 2
-        elif percent > 0:
-            level = 1
-        else:
-            level = 0
-        heatmap.append(
-            {
-                "date": item["date"],
-                "short_label": item["short_label"],
-                "hadir": item["hadir"],
-                "total": item["total"],
-                "percent": percent,
-                "level": level,
-            }
-        )
-    return heatmap
-
-
-def build_web_late_ranking(target_date: datetime | None = None, limit: int = 10) -> list[tuple[str, int]]:
-    if not web_db_read_enabled():
-        return bot.build_late_ranking(bot.sheet_call("row_values", 1))[:limit]
-
-    end_date = (target_date or bot.get_target_absen_date()).date()
-    start_date = datetime(2020, 1, 1).date()
-    rows = postgres_store.fetch_attendance_between_dates(start_date, end_date)
-    late_dates_by_name: dict[str, set[str]] = {}
-    display_name_by_key: dict[str, str] = {}
-    for row in rows:
-        if not is_late_attendance_row(row):
-            continue
-        full_name = str(row.get("full_name") or "").strip()
-        attendance_date = row.get("attendance_date")
-        if not full_name or not attendance_date:
-            continue
-        normalized_name = str(row.get("normalized_name") or postgres_store.normalize_name(full_name))
-        display_name_by_key.setdefault(normalized_name, full_name)
-        late_dates_by_name.setdefault(normalized_name, set()).add(attendance_date.strftime("%Y-%m-%d"))
-
-    ranking = [
-        (display_name_by_key.get(normalized_name, normalized_name), len(dates))
-        for normalized_name, dates in late_dates_by_name.items()
-    ]
-    ranking.sort(key=lambda item: (-item[1], item[0]))
-    return ranking[:limit]
 
 
 def summarize_ops_entries(selected_date: str, filtered_rows: list[dict[str, Any]]) -> dict[str, Any]:
@@ -2979,49 +2881,6 @@ def dashboard() -> str:
     else:
         briefing_overview = briefing_fallback
         data_warnings.append("Rekap Valid DB TACC belum tersedia karena pembacaan PostgreSQL nonaktif")
-    if web_db_read_enabled():
-        try:
-            stats = build_web_absen_stats(page["target_date"])
-            top_late = build_web_late_ranking(page["target_date"])[:10]
-            trend = build_attendance_trend(page["target_date"], 14)
-            heatmap = build_attendance_heatmap(page["target_date"], 35)
-        except Exception as exc:
-            app.logger.warning("Data PostgreSQL dashboard belum tersedia: %s", exc, exc_info=True)
-            data_warnings.append(f"Data PostgreSQL dashboard belum tersedia: {exc}")
-            stats = build_empty_absen_stats(page["target_date"])
-            top_late = []
-            trend = []
-            heatmap = []
-    else:
-        stats = safe_web_data(
-            "Data absensi dashboard",
-            lambda: bot.build_absen_stats(page["target_date"]),
-            build_empty_absen_stats(page["target_date"]),
-            data_warnings,
-        )
-        if data_warnings:
-            top_late = []
-            trend = []
-            heatmap = []
-        else:
-            top_late = safe_web_data(
-                "Ranking telat",
-                lambda: build_web_late_ranking(page["target_date"])[:10],
-                [],
-                data_warnings,
-            )
-            trend = safe_web_data(
-                "Tren kehadiran",
-                lambda: build_attendance_trend(page["target_date"], 14),
-                [],
-                data_warnings,
-            )
-            heatmap = safe_web_data(
-                "Heatmap kehadiran",
-                lambda: build_attendance_heatmap(page["target_date"], 35),
-                [],
-                data_warnings,
-            )
     ops_overview = safe_web_data(
         "Ringkasan OPS",
         lambda: build_ops_overview(page["target_date"]),
@@ -3043,11 +2902,6 @@ def dashboard() -> str:
     return render_template(
         "dashboard.html",
         **page,
-        stats=stats,
-        top_late=top_late,
-        group_overview=build_group_overview(stats),
-        attendance_trend=trend,
-        attendance_heatmap=heatmap,
         ops_overview=ops_overview,
         surat_tugas_overview=surat_tugas_overview,
         approval_overview=approval_overview,
@@ -5521,15 +5375,6 @@ def work_orders_page(_context_only=False) -> str:
     dispatch_group = request.args.get("dispatch_group", "").strip().upper()
     if dispatch_group not in CATEGORIES:
         dispatch_group = ""
-    try:
-        limit = max(10, min(int(request.args.get("limit", "100") or "100"), 500))
-    except ValueError:
-        limit = 100
-    try:
-        page_number = max(1, int(request.args.get("page", "1") or "1"))
-    except ValueError:
-        page_number = 1
-    offset = 0
     warnings: list[str] = []
     try:
         work_orders = postgres_store.fetch_work_orders(
@@ -5548,7 +5393,7 @@ def work_orders_page(_context_only=False) -> str:
             crm_order_type=crm_order_type,
             technician_id=int(technician_id) if technician_id.isdigit() else None,
             limit=None,
-            offset=offset,
+            offset=0,
         )
         filter_options = postgres_store.fetch_work_order_filter_options()
         ps_work_orders = postgres_store.fetch_work_orders(
@@ -5572,12 +5417,11 @@ def work_orders_page(_context_only=False) -> str:
             offset=0,
         )
         technicians = postgres_store.fetch_active_technicians()
-    except Exception as exc:
+    except Exception:
         app.logger.warning("Work order queue belum tersedia", exc_info=True)
-        warnings.append(f"Work order queue belum tersedia: {exc}")
-        work_orders = {"rows": [], "total": 0, "summary": {}, "limit": limit, "offset": offset}
+        warnings.append("Daftar order belum bisa dimuat. Angka 0 di halaman ini belum tentu benar.")
+        work_orders = {"rows": [], "total": 0, "summary": {}}
         filter_options = {}
-        progress_by_flag = []
         progress_by_sa_sto = []
         progress_by_sa_sto_category = []
         ps_by_technician = []
@@ -5599,13 +5443,9 @@ def work_orders_page(_context_only=False) -> str:
     )
     work_orders.update(rows=snapshot["active"], total=len(snapshot["active"]), summary=snapshot["summary"])
     ps_work_orders.update(rows=snapshot["completed"], total=len(snapshot["completed"]))
-    progress_by_flag = [dict(saldo_active=len(snapshot["active"]))]
     progress_by_sa_sto = snapshot["sto"]
     progress_by_sa_sto_category = snapshot["categories"]
     ps_by_technician = snapshot["technicians"]
-    total = int(work_orders.get("total") or 0)
-    roadmap_saldo = sum(int(row.get("saldo_active") or 0) for row in progress_by_flag)
-    work_orders.setdefault("summary", {})["ps_today"] = int(ps_work_orders.get("total") or 0)
 
     metric_keys = (
         "saldo", "unassigned", "assigned", "accepted", "otw",
@@ -5635,7 +5475,8 @@ def work_orders_page(_context_only=False) -> str:
     active_rows = work_orders.get("rows") or []
     ps_rows = ps_work_orders.get("rows") or []
     monitoring_rows = [*active_rows, *ps_rows]
-    for row in monitoring_rows:
+    listed = {id(row) for row in monitoring_rows}
+    for row in [*monitoring_rows, *(row for row in search_results if id(row) not in listed)]:
         row["dispatch_category"] = classify_order(row)
         row["service_area"] = _normalize_dispatch_service_area(row.get("service_area"))
         manja_value = row.get("booking_date") or row.get("tgl_manja") or row.get("target_date")
@@ -5677,34 +5518,6 @@ def work_orders_page(_context_only=False) -> str:
             or "Perlu tindak lanjut Korlap"
         ) if row["is_kendala"] else ""
 
-    filtered_summary = work_orders.setdefault("summary", {})
-    filtered_rows = work_orders.get("rows") or []
-    actionable_statuses = {"ASSIGNED", "ACCEPTED", "OTW", "ON_SITE", "PROGRESS"}
-    filtered_summary["due_unassigned"] = sum(
-        1
-        for row in filtered_rows
-        if str(row.get("assignment_status") or "UNASSIGNED").upper() == "UNASSIGNED"
-        and str(row.get("manja_label") or "") in {"H-", "HI"}
-    )
-    filtered_summary["stale_progress"] = sum(
-        1
-        for row in filtered_rows
-        if str(row.get("assignment_status") or "").upper() in actionable_statuses
-        and isinstance(row.get("status_updated_at") or row.get("assigned_at"), datetime)
-        and (
-            now_local
-            - (
-                (row.get("status_updated_at") or row.get("assigned_at")).replace(tzinfo=bot.LOCAL_TIMEZONE)
-                if (row.get("status_updated_at") or row.get("assigned_at")).tzinfo is None
-                else (row.get("status_updated_at") or row.get("assigned_at")).astimezone(bot.LOCAL_TIMEZONE)
-            )
-        ).total_seconds() >= 7200
-    )
-    filtered_summary["done_waiting_ps"] = int(filtered_summary.get("ahr_done") or 0)
-    filtered_summary["coverage_pct"] = round(
-        ((total - int(filtered_summary.get("unassigned") or 0)) / total * 100.0) if total else 0.0,
-        1,
-    )
     active_filter_count = sum(
         bool(value)
         for value in (
@@ -5714,10 +5527,6 @@ def work_orders_page(_context_only=False) -> str:
         )
     )
 
-    unassigned_rows = [
-        row for row in active_rows
-        if str(row.get("assignment_status") or "UNASSIGNED").upper() == "UNASSIGNED"
-    ]
     individual_monitoring_rows = [
         row for row in monitoring_rows
         if row.get("is_ps_order") or str(row.get("assignment_status") or "UNASSIGNED").upper() != "UNASSIGNED"
@@ -5832,45 +5641,57 @@ def work_orders_page(_context_only=False) -> str:
     except Exception:
         app.logger.warning("Jadwal compact dispatch belum tersedia", exc_info=True)
         enrich_sections(individual_sections, technicians, [], (parse_selected_date(selected_ps_date) or now_local).date(), service_area, sto2, include_idle=False)
+    actionable_statuses = {"ASSIGNED", "ACCEPTED", "OTW", "ON_SITE", "PROGRESS"}
     for row in monitoring_rows:
         updated = row.get("status_updated_at") or row.get("assigned_at")
         row["dispatch_stale"] = (str(row.get("assignment_status") or "").upper() in actionable_statuses
             and isinstance(updated, datetime)
             and (now_local - (updated.replace(tzinfo=bot.LOCAL_TIMEZONE) if updated.tzinfo is None else updated.astimezone(bot.LOCAL_TIMEZONE))).total_seconds() >= 7200)
 
-    if _context_only:
-        return {"individual_sections": individual_sections, "data_warnings": warnings,
-                "monitoring_last_update": datetime.now(bot.LOCAL_TIMEZONE).isoformat()}
-
-    return render_template(
-        "work_orders.html",
-        **page,
-        work_orders=work_orders,
-        dispatch_search_results=search_results,
-        dispatch_group=dispatch_group,
-        dispatch_cards=card_snapshot["cards"],
-        technician_kpis=technician_kpis,
-        filter_options=filter_options,
-        progress_by_flag=progress_by_flag,
-        sa_progress_sections=sa_progress_sections,
-        branch_progress_total=branch_total,
-        active_filter_count=active_filter_count,
-        individual_sections=individual_sections,
-        unassigned_rows=unassigned_rows,
-        individual_ps_validation={
+    number_technicians(individual_sections)
+    context = {
+        "individual_sections": individual_sections,
+        "data_warnings": warnings,
+        "monitoring_last_update": now_local.strftime("%H.%M"),
+        "order_rows": monitoring_rows,
+        "search_rows": search_results,
+        "today": now_local.date(),
+        "dispatch_cards": card_snapshot["cards"],
+        "technician_kpis": technician_kpis,
+        "sa_progress_sections": sa_progress_sections,
+        "branch_progress_total": branch_total,
+        "individual_ps_validation": {
             "expected": expected_ps_total,
             "actual": individual_ps_total,
             "difference": individual_ps_total - expected_ps_total,
             "is_aligned": individual_ps_total == expected_ps_total,
         },
-        monitoring_last_update=datetime.now(bot.LOCAL_TIMEZONE).strftime("%d/%m/%Y %H:%M:%S"),
-        dispatch_reconciliation={
-            "saldo_canonical": roadmap_saldo,
-            "queue_total": total,
-            "is_aligned": roadmap_saldo == total,
-        },
-        technicians=technicians,
-        data_warnings=warnings,
+    }
+    loaded_at = time.time() if warnings else work_order_contexts.store(filter_key(), context)
+    if _context_only:
+        return context
+
+    requested_list = request.args.get("tampil", "")
+    if requested_list not in LIST_KINDS:
+        requested_list = "found" if search else "unassigned"
+    first_rows = select_rows(search_results if requested_list == "found" else monitoring_rows, requested_list)
+    return render_template(
+        "work_orders.html",
+        **page,
+        **context,
+        loaded_at=loaded_at,
+        list_kind=requested_list,
+        list_total=len(first_rows),
+        page_length=PAGE_LENGTH,
+        rows=first_rows[:PAGE_LENGTH],
+        list_counts={**count_kinds(monitoring_rows), "found": len(search_results)},
+        free_technicians=least_loaded(individual_sections),
+        technician_choices=[{key: technician.get(key) for key in ("id", "nik", "full_name", "sto")} for technician in technicians],
+        dispatch_group=dispatch_group,
+        filter_options=filter_options,
+        active_filter_count=active_filter_count,
+        status_labels=STATUS_LABELS,
+        promise=describe_promise,
         filters={
             "q": search,
             "start_date": start_date,
@@ -5885,12 +5706,11 @@ def work_orders_page(_context_only=False) -> str:
             "order_category": order_category,
             "crm_order_type": crm_order_type,
             "technician_id": technician_id,
-            "limit": limit,
         },
-        page_number=page_number,
-        has_previous=page_number > 1,
-        has_next=offset + len(work_orders.get("rows") or []) < total,
     )
+
+
+app.extensions["work_order_context"] = lambda: work_orders_page(_context_only=True)
 
 
 @app.route("/work-orders/sync", methods=["POST"])

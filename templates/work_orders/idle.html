@@ -1,0 +1,14 @@
+{% macro person_table(title, people, empty) %}
+<h3>{{ title }} ({{ people|length }})</h3>
+<div class="table-wrap"><table class="gp-table" data-native><thead><tr><th>Teknisi</th><th>Wilayah</th><th>Order aktif</th><th>PS</th></tr></thead><tbody>
+{% for person in people %}
+<tr><td data-label="Teknisi"><strong>{{ person.name }}</strong><small>{{ person.nik }}</small></td><td data-label="Wilayah">{{ person.service_area }}<small>{{ person.sto or 'STO belum diketahui' }}</small></td>
+{% for orders, label in [(person.active_orders, 'Order aktif'), (person.ps_orders, 'PS')] %}<td data-label="{{ label }}">{% if orders %}<details><summary>{{ orders|length }}</summary><ul>{% for order in orders %}<li>{% if order.id %}<a href="{{ url_for('work_order_detail_page', work_order_id=order.id) }}">{{ order.order }}</a>{% else %}{{ order.order }}{% endif %} · {{ order.role }} · {{ order.final_status or order.status }}{% if order.note %} · {{ order.note }}{% endif %}</li>{% endfor %}</ul></details>{% else %}0{% endif %}</td>{% endfor %}</tr>
+{% else %}<tr class="gp-empty"><td colspan="4">{{ empty }}</td></tr>{% endfor %}
+</tbody></table></div>
+{% endmacro %}
+{% if technician_kpis.available %}
+{{ person_table('Masuk, belum memegang order', technician_kpis.no_wo, 'Semua teknisi yang masuk sudah memegang order.') }}
+{{ person_table('Masuk, belum ada PS', technician_kpis.no_ps, 'Semua teknisi yang masuk sudah punya PS.') }}
+<p class="gp-note">Dari {{ technician_kpis.scheduled }} teknisi yang dijadwalkan masuk pada {{ technician_kpis.date }}. Order pendamping ikut dihitung, dan saringan jenis order tidak memengaruhi daftar ini.</p>
+{% else %}<p class="gp-note">Jadwal teknisi belum bisa dibaca. Muat ulang sebentar lagi.</p>{% endif %}
