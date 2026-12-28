@@ -143,6 +143,44 @@ class NotificationTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(sent['message_thread_id'],193)
             mark.assert_called_once_with(9)
 
+    async def test_rejected_message_waits_an_hour_without_blocking_others(self):
+        import bot
+        from telegram.error import Forbidden
+        clock=[1000.0]
+        rejected,healthy=[dict(id=i,chat_id=str(i),thread_id=None,message='x') for i in (1,2)]
+        async def send(**kwargs):
+            if kwargs['chat_id']=='1' and clock[0]<5000:
+                raise Forbidden("bot can't initiate conversation with a user")
+        context=SimpleNamespace(bot_data={},bot=SimpleNamespace(send_message=AsyncMock(side_effect=send)))
+        sent_to=lambda: [call.kwargs['chat_id'] for call in context.bot.send_message.call_args_list]
+        with patch('attendance_control.pending_notifications',side_effect=[[rejected,healthy],[rejected],[rejected]]),patch('attendance_control.mark_sent') as mark,patch.object(bot.time,'monotonic',side_effect=lambda: clock[0]):
+            await bot._deliver_attendance_notifications(context)
+            self.assertEqual(sent_to(),['1','2'])
+            mark.assert_called_once_with(2)
+            clock[0]+=30
+            await bot._deliver_attendance_notifications(context)
+            self.assertEqual(sent_to(),['1','2'])
+            clock[0]=5000.0
+            await bot._deliver_attendance_notifications(context)
+            self.assertEqual(sent_to(),['1','2','1'])
+            self.assertEqual(mark.call_args.args,(1,))
+
+    async def test_temporary_failure_is_retried_on_next_round(self):
+        import bot
+        from telegram.error import TimedOut
+        item=dict(id=3,chat_id='3',thread_id=None,message='x')
+        context=SimpleNamespace(bot_data={},bot=SimpleNamespace(send_message=AsyncMock(side_effect=[TimedOut(),None])))
+        with patch('attendance_control.pending_notifications',return_value=[item]),patch('attendance_control.mark_sent') as mark:
+            await bot._deliver_attendance_notifications(context)
+            mark.assert_not_called()
+            await bot._deliver_attendance_notifications(context)
+            mark.assert_called_once_with(3)
+
+    def test_pending_query_stops_after_three_days(self):
+        with patch.object(ac,'_rows',return_value=[]) as rows:
+            ac.pending_notifications()
+        self.assertIn("interval '3 days'",rows.call_args.args[0])
+
 
 if __name__=='__main__':
     unittest.main()

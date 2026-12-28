@@ -39,7 +39,7 @@ from telegram import (
     ReplyKeyboardRemove,
     Update,
 )
-from telegram.error import TelegramError
+from telegram.error import BadRequest, Forbidden, TelegramError
 from telegram.ext import (
     Application,
     ApplicationBuilder,
@@ -12064,6 +12064,9 @@ async def activity_attendance_command(update: Update, context: ContextTypes.DEFA
     from kegiatan_app import kegiatan_command
     await kegiatan_command(update, context)
 
+ATTENDANCE_NOTIFICATION_RETRY_SECONDS = 3600
+
+
 async def deliver_attendance_notifications(context: ContextTypes.DEFAULT_TYPE) -> None:
     lock = context.bot_data.setdefault("attendance_notification_lock", asyncio.Lock())
     async with lock:
@@ -12074,13 +12077,20 @@ async def _deliver_attendance_notifications(context: ContextTypes.DEFAULT_TYPE) 
     import attendance_control
     try:
         notifications = await asyncio.to_thread(attendance_control.pending_notifications)
+        retry_at = context.bot_data.setdefault("attendance_notification_retry_at", {})
         for notification in notifications:
+            if time.monotonic() < retry_at.get(notification['id'], 0):
+                continue
             try:
                 message = escape(notification['message'])
                 message = re.sub(r'tg://user\?id=(\d+)', r'<a href="tg://user?id=\1">Profil Telegram</a>', message)
                 from kegiatan_notifications import send_notification
                 await send_notification(context.bot, notification, message)
                 await asyncio.to_thread(attendance_control.mark_sent, notification['id'])
+                retry_at.pop(notification['id'], None)
+            except (Forbidden, BadRequest) as error:
+                retry_at[notification['id']] = time.monotonic() + ATTENDANCE_NOTIFICATION_RETRY_SECONDS
+                logger.warning("Notifikasi jadwal %s ditolak Telegram, dicoba lagi 1 jam lagi: %s", notification['id'], error)
             except Exception:
                 logger.exception("Notifikasi jadwal %s belum terkirim", notification['id'])
     except Exception:

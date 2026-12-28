@@ -280,7 +280,7 @@ def queue_report(now=None):
 
 
 def pending_notifications():
-    return _rows("select * from {s}.attendance_notifications where sent_at is null order by id limit 50")
+    return _rows("select * from {s}.attendance_notifications where sent_at is null and created_at > now() - interval '3 days' order by id limit 50")
 
 
 def mark_sent(ident):
