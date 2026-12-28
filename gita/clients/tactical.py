@@ -1,11 +1,23 @@
 from __future__ import annotations
 
+import logging
 import re
 import time
 from dataclasses import dataclass
 from datetime import date, datetime
 from pathlib import Path
 from typing import Any
+
+logger = logging.getLogger(__name__)
+OTP_FIELD_SELECTOR = (
+    "input:not([type='hidden']):not([type='submit']):not([type='button'])"
+    ":not([type='checkbox']):not([type='radio']):visible"
+)
+OTP_FIELD_TIMEOUT_MS = 15_000
+
+
+class TacticalOtpPageError(RuntimeError):
+    pass
 
 
 @dataclass
@@ -123,7 +135,7 @@ class TacticalLoginSession:
             await self._wait_after_submit()
 
         if await self.is_otp_page():
-            return TacticalAuthResult("otp_required", "OTP Tactical diperlukan.", current_url=self.page.url)
+            return await self._otp_page_result()
         if await self.is_authenticated():
             await self.save_state()
             return TacticalAuthResult("success", "Login Tactical berhasil tanpa OTP.", current_url=self.page.url)
@@ -131,7 +143,7 @@ class TacticalLoginSession:
         if await self.has_sso_timeout():
             return TacticalAuthResult("sso_timeout", "SSO Tactical timeout.", current_url=self.page.url)
         alert = await self.login_alert_text()
-        if "TERKUNCI" in alert.upper():
+        if any(phrase in alert.upper() for phrase in ("TERKUNCI", "PASSWORD SALAH")):
             return TacticalAuthResult("locked", alert, current_url=self.page.url)
 
         captcha_path = await self.capture_captcha()
@@ -148,6 +160,8 @@ class TacticalLoginSession:
         otp_text = "".join(ch for ch in (otp_text or "") if ch.isdigit())
         if len(otp_text) != 6:
             return TacticalAuthResult("otp_required", "OTP Tactical harus tepat 6 digit.")
+        if await self.has_sso_timeout():
+            return TacticalAuthResult("sso_timeout", "SSO Tactical timeout.", current_url=self.page.url)
 
         try:
             await self._fill_otp(otp_text)
@@ -172,6 +186,28 @@ class TacticalLoginSession:
                 current_url=self.page.url,
             )
         return TacticalAuthResult("error", "Status login Tactical belum bisa dipastikan.", current_url=self.page.url)
+
+    async def _otp_page_result(self) -> TacticalAuthResult:
+        if await self.has_sso_timeout():
+            return TacticalAuthResult("sso_timeout", "SSO Tactical timeout.", current_url=self.page.url)
+        try:
+            await self.page.locator(OTP_FIELD_SELECTOR).first.wait_for(state="visible", timeout=OTP_FIELD_TIMEOUT_MS)
+        except Exception as exc:
+            if await self.has_sso_timeout():
+                return TacticalAuthResult("sso_timeout", "SSO Tactical timeout.", current_url=self.page.url)
+            raise await self._otp_page_error() from exc
+        return TacticalAuthResult("otp_required", "OTP Tactical diperlukan.", current_url=self.page.url)
+
+    async def _otp_page_error(self) -> TacticalOtpPageError:
+        try:
+            state = await self.page.evaluate(
+                "() => ({path: location.pathname, inputs: document.querySelectorAll('input').length,"
+                " frames: document.querySelectorAll('iframe').length, text: document.body.innerText.trim().length})"
+            )
+        except Exception:
+            state = None
+        logger.warning("Halaman OTP Tactical tanpa kolom isian: %s", state)
+        return TacticalOtpPageError("Halaman OTP Tactical terbuka tanpa kolom isian.")
 
     def _is_navigation_race(self, exc: Exception) -> bool:
         text = str(exc).lower()
@@ -445,7 +481,7 @@ class TacticalLoginSession:
         }"""
         ok = await self.page.evaluate(script, value)
         if not ok:
-            raise RuntimeError("Field OTP Tactical tidak ditemukan.")
+            raise await self._otp_page_error()
 
     async def _fill_first(self, selectors: list[str], value: str, *, raise_on_missing: bool = True) -> bool:
         if self.page is None:

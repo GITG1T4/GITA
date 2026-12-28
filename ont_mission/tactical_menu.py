@@ -14,7 +14,7 @@ import re
 from telegram import ForceReply, InlineKeyboardButton, InlineKeyboardMarkup
 from telegram.error import NetworkError
 from telegram.ext import ApplicationHandlerStop, CallbackQueryHandler, CommandHandler, MessageHandler, filters
-from gita.clients.tactical import TacticalAuthResult, TacticalLoginSession
+from gita.clients.tactical import TacticalAuthResult, TacticalLoginSession, TacticalOtpPageError
 from tactical_auto_login import is_ollama_captcha_enabled, read_captcha_with_refresh
 from tactical_switch import is_auto_login_on
 from ont_mission.daily_brief import format_brief, read_brief_values
@@ -161,9 +161,9 @@ def register_tactical_menu(app, owner_id, scheduled_script):
             return
 
         if result.status == 'locked':
-            logger.warning('ONT login stopped: Tactical account locked')
+            logger.warning('ONT login stopped: Tactical rejected the account or password')
             await close_login(attempt)
-            await message.reply_text(f'Akun Tactical ONT terkunci: {result.message}\nAktifkan ulang lewat portal sebelum /ontlogin lagi.')
+            await message.reply_text(f'Tactical menolak akun ONT: {result.message}\nJangan ulangi /ontlogin sebelum akun dan passwordnya dipastikan benar.')
             return
 
         if result.status == 'captcha_required' and result.captcha_path:
@@ -194,6 +194,8 @@ def register_tactical_menu(app, owner_id, scheduled_script):
             hint = 'Update masih berjalan. Tunggu selesai, lalu mulai /ontlogin lagi.'
         elif isinstance(error, TimeoutError):
             hint = 'Tactical tidak merespons tepat waktu. Mulai /ontlogin lagi beberapa menit lagi.'
+        elif isinstance(error, TacticalOtpPageError):
+            hint = f'{error} Password tidak ditolak. Coba /ontlogin lagi beberapa menit lagi.'
         else:
             hint = 'Login Tactical ONT gagal. Mulai /ontlogin lagi.'
         await message.reply_text(hint)
@@ -326,7 +328,7 @@ def register_tactical_menu(app, owner_id, scheduled_script):
                 [InlineKeyboardButton('Login Tactical ONT', callback_data='ont-tactical:login')],
                 [InlineKeyboardButton('Update sekarang', callback_data='ont-tactical:update')],
             ])
-            await message.reply_text('Tactical Replacement ONT\nJadwal otomatis 12.00 dan 20.00 WIB.\n'
+            await message.reply_text('Tactical Replacement ONT\nData diperbarui lewat tab SINKRON di Google Sheet.\n'
                                      'Upload manual export dari browser: /ontexport',
                                      reply_markup=keyboard)
 

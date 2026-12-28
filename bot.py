@@ -97,9 +97,6 @@ from kpro_otp_relay import (
     validate_session_id as validate_kpro_otp_relay_session_id,
 )
 from gita.clients.tactical import TacticalLoginSession, TacticalSummaryClient
-from auto_login import complete_login_automatically
-from tactical_auto_login import is_ollama_captcha_enabled
-from tactical_auto_login import read_captcha as read_tactical_captcha
 from tactical_auto_login import recover as recover_tactical_login
 from tactical_switch import is_auto_login_on, set_auto_login
 from tactical_monthly import parse_tactical_monthly_presence
@@ -13192,7 +13189,7 @@ async def tactical_login_command(update: Update, context: ContextTypes.DEFAULT_T
         await cleanup_tactical_session(session_key)
         await update.message.reply_text(
             "❌ Browser Tactical melewati batas waktu dan sudah ditutup. "
-            "Bot tetap aktif; silakan ulangi /tacticallogin."
+            "Silakan ulangi /tacticallogin."
         )
         return ConversationHandler.END
     except Exception as exc:
@@ -13204,37 +13201,9 @@ async def tactical_login_command(update: Update, context: ContextTypes.DEFAULT_T
     if result.status == "success":
         await cleanup_tactical_session(session_key)
         await update.message.reply_text(
-            "✅ Session Tactical masih aktif dan sudah siap dipakai bot."
+            "✅ Session Tactical masih aktif dan sudah siap dipakai."
         )
         return ConversationHandler.END
-
-    if is_ollama_captcha_enabled() and result.status == "captcha_required":
-        await update.message.reply_text("🤖 Membaca captcha dan menunggu OTP secara otomatis...")
-        try:
-            result = await complete_login_automatically(
-                session,
-                result,
-                read_tactical_captcha,
-                "TACTICALPRO",
-                TACTICAL_USERNAME,
-                step_timeout_seconds=TACTICAL_STEP_TIMEOUT_SECONDS,
-            )
-        except Exception as exc:
-            await cleanup_tactical_session(session_key)
-            context.user_data.pop("tactical_session_id", None)
-            logger.warning("Login Tactical otomatis gagal: %s", type(exc).__name__)
-            await update.message.reply_text("❌ Login Tactical otomatis gagal dan browser sudah ditutup. Ulangi /tacticallogin.")
-            return ConversationHandler.END
-        if result.status == "success":
-            await cleanup_tactical_session(session_key)
-            context.user_data.pop("tactical_session_id", None)
-            await update.message.reply_text("✅ Login Tactical otomatis berhasil. Session sudah disimpan.")
-            await log_bot_usage(update, "/tacticallogin", status="SUCCESS", detail="Login otomatis Ollama + relay OTP", bot=context.bot)
-            return ConversationHandler.END
-        if result.status == "otp_required":
-            await update.message.reply_text("⚠️ OTP belum diterima otomatis. Kirim OTP 6 digit dari HCM BOT.")
-            return STATE_TACTICAL_OTP
-        await update.message.reply_text("⚠️ Captcha belum terbaca otomatis. Lanjut manual.")
 
     if result.captcha_path and result.captcha_path.exists():
         delivered = await send_tactical_captcha_photo(
@@ -13275,7 +13244,7 @@ async def tactical_captcha_input(update: Update, context: ContextTypes.DEFAULT_T
         context.user_data.pop("tactical_session_id", None)
         await update.message.reply_text(
             "❌ Proses captcha Tactical timeout dan browser sudah ditutup. "
-            "Bot tetap aktif; ulangi /tacticallogin."
+            "Silakan ulangi /tacticallogin."
         )
         return ConversationHandler.END
     except Exception as exc:
@@ -13302,7 +13271,7 @@ async def tactical_captcha_input(update: Update, context: ContextTypes.DEFAULT_T
             delivered = await send_tactical_captcha_photo(
                 update.message,
                 result.captcha_path,
-                "⚠️ Captcha belum berhasil. Balas dengan captcha baru.",
+                f"⚠️ Captcha belum berhasil. Balas dengan captcha baru.\n{result.message[:300]}",
             )
             if not delivered:
                 return await abort_tactical_session_after_delivery_failure(
@@ -13312,8 +13281,14 @@ async def tactical_captcha_input(update: Update, context: ContextTypes.DEFAULT_T
             await update.message.reply_text("⚠️ Captcha belum berhasil. Kirim captcha baru.")
         return STATE_TACTICAL_CAPTCHA
 
-    await update.message.reply_text(f"❌ Login Tactical belum berhasil.\n{result.message[:700]}")
-    return STATE_TACTICAL_CAPTCHA
+    await cleanup_tactical_session(str(session_key))
+    context.user_data.pop("tactical_session_id", None)
+    logger.warning("Login Tactical dihentikan status=%s", result.status)
+    await update.message.reply_text(
+        f"❌ Login Tactical dihentikan.\n{result.message[:700]}\n"
+        "Jangan ulangi /tacticallogin sebelum akun dan passwordnya dipastikan benar."
+    )
+    return ConversationHandler.END
 
 
 async def tactical_otp_input(update: Update, context: ContextTypes.DEFAULT_TYPE) -> int:
@@ -13340,7 +13315,7 @@ async def tactical_otp_input(update: Update, context: ContextTypes.DEFAULT_TYPE)
         context.user_data.pop("tactical_session_id", None)
         await update.message.reply_text(
             "❌ Proses OTP Tactical timeout dan browser sudah ditutup. "
-            "Bot tetap aktif; ulangi /tacticallogin."
+            "Silakan ulangi /tacticallogin."
         )
         return ConversationHandler.END
     except Exception as exc:
@@ -13353,7 +13328,7 @@ async def tactical_otp_input(update: Update, context: ContextTypes.DEFAULT_TYPE)
         context.user_data.pop("tactical_session_id", None)
         await update.message.reply_text(
             "✅ Login Tactical berhasil.\n"
-            "Session sudah disimpan, jadi nanti bot bisa akses data Tactical tanpa laptop selama session belum expired."
+            "Session tersimpan. Data Tactical bisa dibuka sampai session habis."
         )
         await log_bot_usage(update, "/tacticallogin", status="SUCCESS", detail="Session Tactical tersimpan", bot=context.bot)
         return ConversationHandler.END
@@ -14116,6 +14091,10 @@ def _sync_tactical_attendance_gsheet(
     )
 
 
+def tactical_from_laptop() -> bool:
+    return parse_env_bool("TACTICAL_FROM_LAPTOP", False)
+
+
 async def sync_tactical_attendance_rows(target_date: date | None = None) -> tuple[int, str]:
     requested_date = target_date or datetime.now(LOCAL_TIMEZONE).date()
     client = TacticalSummaryClient(
@@ -14146,6 +14125,14 @@ async def sync_tactical_attendance_rows(target_date: date | None = None) -> tupl
                 result.download_path,
                 exc_info=exc,
             )
+    return await asyncio.to_thread(store_tactical_attendance_values, values, requested_date, source)
+
+
+def store_tactical_attendance_values(
+    values: list[list[Any]] | None,
+    requested_date: date,
+    source: str,
+) -> tuple[int, str]:
     rows = parse_tactical_technician_table(values)
     if not rows:
         return 0, "Header/detail teknisi Tactical tidak ditemukan"
@@ -14157,7 +14144,7 @@ async def sync_tactical_attendance_rows(target_date: date | None = None) -> tupl
         if postgres_store.tactical_row_is_submitted(row, requested_date):
             valid_rows.append(row)
     skipped = len(rows) - len(valid_rows)
-    imported = await asyncio.to_thread(postgres_store.upsert_tactical_daily_status_rows, valid_rows)
+    imported = postgres_store.upsert_tactical_daily_status_rows(valid_rows)
     message = (
         f"{imported} status teknisi Tactical valid tanggal {requested_date:%d/%m/%Y} "
         f"tersimpan dari {source}"
@@ -14179,8 +14166,7 @@ async def sync_tactical_attendance_rows(target_date: date | None = None) -> tupl
                 ),
                 default=datetime.now(LOCAL_TIMEZONE),
             )
-            sheet_result = await asyncio.to_thread(
-                _sync_tactical_attendance_gsheet,
+            sheet_result = _sync_tactical_attendance_gsheet(
                 target_date=requested_date,
                 synced_at=synced_at,
             )
@@ -14224,18 +14210,31 @@ async def sync_tactical_monthly_presence(
     if result.status != "success" or not result.download_path:
         return 0, result.message or "File rekap bulanan Tactical tidak tersedia"
 
-    values = await asyncio.to_thread(load_wfm_xlsx_values, result.download_path)
-    parsed = parse_tactical_monthly_presence(values, period)
-    source_sha256 = await asyncio.to_thread(
-        lambda: hashlib.sha256(result.download_path.read_bytes()).hexdigest()
+    return await asyncio.to_thread(
+        store_tactical_monthly_file,
+        result.download_path,
+        period,
+        imported_by=imported_by,
+        detail=result.message,
     )
+
+
+def store_tactical_monthly_file(
+    file_path: Path,
+    period: date,
+    *,
+    imported_by: str,
+    detail: str,
+) -> tuple[int, str]:
+    values = load_wfm_xlsx_values(file_path)
+    parsed = parse_tactical_monthly_presence(values, period)
+    source_sha256 = hashlib.sha256(file_path.read_bytes()).hexdigest()
     import_status = "VALID_WITH_UNKNOWN_CODES" if parsed.unknown_codes else "VALID"
-    store_result = await asyncio.to_thread(
-        postgres_store.upsert_tactical_monthly_presence_rows,
+    store_result = postgres_store.upsert_tactical_monthly_presence_rows(
         parsed.rows,
         batch={
             "period_start": period,
-            "source_file": result.download_path.name,
+            "source_file": file_path.name,
             "source_sha256": source_sha256,
             "source_url": TACTICAL_MONTHLY_URL,
             "filters": {
@@ -14251,7 +14250,7 @@ async def sync_tactical_monthly_presence(
             "unknown_status_count": parsed.unknown_status_count,
             "unknown_codes": parsed.unknown_codes,
             "import_status": import_status,
-            "message": result.message,
+            "message": detail,
             "imported_by": imported_by,
         },
     )
@@ -14270,6 +14269,30 @@ async def sync_tactical_monthly_presence(
     return imported, message
 
 
+def stored_tactical_summary_text(title: str, unit: str, craft: str) -> str | None:
+    from tactical_file_import import read_summary, summary_text
+    return summary_text(read_summary(), title, unit, craft, datetime.now(LOCAL_TIMEZONE).date())
+
+
+async def tactical_laptop_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    if update.effective_message is None:
+        return
+    if update.callback_query is not None:
+        await update.callback_query.answer()
+    if not is_owner_user(update):
+        await update.effective_message.reply_text("⛔ Menu ini khusus owner.")
+        raise ApplicationHandlerStop
+    from tactical_file_import import read_summary
+    summary = await asyncio.to_thread(read_summary)
+    last = datetime.fromisoformat(summary["diperbarui"]).strftime("%d/%m/%Y %H:%M WIB") if summary else "belum ada"
+    await update.effective_message.reply_text(
+        "Tactical sekarang dibuka dari laptop dengan satu akun, bukan dari server.\n"
+        f"Data absen terakhir diterima: {last}\n"
+        "Untuk data terbaru, login Tactical di laptop."
+    )
+    raise ApplicationHandlerStop
+
+
 async def send_tactical_summary_capture(
     update: Update,
     context: ContextTypes.DEFAULT_TYPE,
@@ -14285,6 +14308,11 @@ async def send_tactical_summary_capture(
     if not is_owner_user(update):
         await update.message.reply_text("⛔ Menu ini khusus owner.")
         return False
+
+    if tactical_from_laptop():
+        text = await asyncio.to_thread(stored_tactical_summary_text, title, unit, craft)
+        await update.message.reply_text(text or "Data absen Tactical hari ini belum dikirim dari laptop.")
+        return bool(text)
 
     craft_label = format_tactical_filter_value(craft)
     await log_bot_usage(update, command_name, detail=f"{unit} | {craft_label}", bot=context.bot)
@@ -14324,7 +14352,7 @@ async def send_tactical_summary_capture(
         logger.error(detail)
         await update.message.reply_text(
             "❌ Capture Tactical melewati batas waktu dan browser sudah dihentikan.\n"
-            "Bot tetap aktif; silakan ulangi perintah setelah memastikan Tactical dapat diakses."
+            "Silakan ulangi perintah setelah memastikan Tactical dapat diakses."
         )
         await log_bot_usage(
             update,
@@ -14444,6 +14472,13 @@ async def send_tactical_summary_to_chat(
     craft: str,
 ) -> bool:
     craft_label = format_tactical_filter_value(craft)
+    if tactical_from_laptop():
+        text = await asyncio.to_thread(stored_tactical_summary_text, title, unit, craft)
+        if not text:
+            logger.warning("Ringkasan Tactical %s dilewati: data hari ini belum dikirim dari laptop", title)
+            return False
+        await bot.send_message(chat_id=chat_id, text=text)
+        return True
     client = TacticalSummaryClient(
         login_url=TACTICAL_LOGIN_URL,
         otp_url=TACTICAL_OTP_URL,
@@ -17243,7 +17278,10 @@ async def check_kpro_session_state() -> dict[str, str]:
 
 async def run_session_watchdog_checks() -> list[dict[str, str]]:
     checks: list[dict[str, str]] = []
-    for checker in (check_tactical_session_state, check_bima_session_state, check_kpro_session_state):
+    checkers = (check_bima_session_state, check_kpro_session_state)
+    if not tactical_from_laptop():
+        checkers = (check_tactical_session_state, *checkers)
+    for checker in checkers:
         try:
             checks.append(await checker())
         except Exception as exc:
@@ -18238,6 +18276,11 @@ async def send_tactical_auto_summary_all(context: ContextTypes.DEFAULT_TYPE) -> 
         )
 
 
+TACTICAL_LAPTOP_COMMANDS = [
+    "tacticallogin", "tactical_login", "tacticalstatus", "tacticalabsensync", "synctacticalabsen",
+    "tacticalmonthsync", "tacticalmastersync", "tacticalsyncall", "ontactical", "offtactical",
+    "ontlogin", "ontupdate",
+]
 TACTICAL_AUTO_LOGIN_OFF_DETAIL = 'Login otomatis Tactical dimatikan owner. Nyalakan dengan /ontactical.'
 
 
@@ -19994,14 +20037,14 @@ def register_reminder_jobs(app: Application) -> None:
                 name=f"tactical_auto_summary_all_{hour:02d}00",
             )
 
-    if TACTICAL_MASTER_SYNC_ENABLED:
+    if TACTICAL_MASTER_SYNC_ENABLED and not tactical_from_laptop():
         app.job_queue.run_daily(
             tactical_master_sync_job,
             time=dt_time(hour=4, minute=5, second=0, tzinfo=LOCAL_TIMEZONE),
             name="tactical_master_sync_0405",
         )
 
-    if TACTICAL_ATTENDANCE_SYNC_ENABLED and TACTICAL_TECHNICIAN_URL:
+    if TACTICAL_ATTENDANCE_SYNC_ENABLED and TACTICAL_TECHNICIAN_URL and not tactical_from_laptop():
         for hour, minute in [(h, m) for h in range(4, 14) for m in (0, 15, 30, 45)] + [(14, 0)]:
             app.job_queue.run_daily(
                 tactical_attendance_sync_job,
@@ -20009,7 +20052,7 @@ def register_reminder_jobs(app: Application) -> None:
                 name=f"tactical_attendance_sync_{hour:02d}{minute:02d}",
             )
 
-    if TACTICAL_MONTHLY_SYNC_ENABLED and TACTICAL_MONTHLY_URL:
+    if TACTICAL_MONTHLY_SYNC_ENABLED and TACTICAL_MONTHLY_URL and not tactical_from_laptop():
         app.job_queue.run_daily(
             tactical_monthly_sync_job,
             time=dt_time(hour=23, minute=30, second=0, tzinfo=LOCAL_TIMEZONE),
@@ -20408,6 +20451,9 @@ def main() -> None:
     app.add_handler(CommandHandler("kirimfile", kirim_file_command))
     from monthly_ps_export import command as monthly_ps_command
     app.add_handler(CommandHandler("ps_bulan", monthly_ps_command))
+    if tactical_from_laptop():
+        app.add_handler(CommandHandler(TACTICAL_LAPTOP_COMMANDS, tactical_laptop_command), group=-14)
+        app.add_handler(CallbackQueryHandler(tactical_laptop_command, pattern=r"^ont-tactical:(login|update)$"), group=-14)
     app.add_handler(CommandHandler("tacticalstatus", tactical_status_command))
     app.add_handler(CommandHandler("tacticalabsensync", tactical_absen_sync_command))
     app.add_handler(CommandHandler("synctacticalabsen", tactical_absen_sync_command))

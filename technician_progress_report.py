@@ -2,9 +2,25 @@ import asyncio
 from datetime import datetime, timezone, timedelta
 from html import escape
 from telegram import InlineKeyboardButton, InlineKeyboardMarkup
+from telegram.error import RetryAfter
 from work_order_reporting import unique_orders, classify_order
 
 NOTE = "Mohon setiap teknisi memperbarui progres WO yang menjadi tanggung jawabnya melalui chat pribadi dengan bot atau tombol Update Progres pada masing-masing order."
+
+SEND_INTERVAL_SECONDS = 3.1
+FLOOD_WAIT_LIMIT = 5
+
+
+async def send_after_flood_wait(client, **message):
+    for attempt in range(FLOOD_WAIT_LIMIT + 1):
+        try:
+            return await client.send_message(**message)
+        except RetryAfter as exc:
+            if attempt == FLOOD_WAIT_LIMIT:
+                raise
+            wait = exc.retry_after
+            await asyncio.sleep((wait.total_seconds() if isinstance(wait, timedelta) else wait) + 1)
+
 
 def idle_duration(value, now):
     if not value:
@@ -132,8 +148,8 @@ async def send_grouped_report(client, chat_id, rows, *, report_time, store, mess
         nik = next((line.split(':',1)[1].strip() for line in text.splitlines() if line.startswith('NIK     :')), '')
         technician = next((r for r in enriched if str(r.get('main_technician_nik') or '') == nik and nik), None)
         mention = '\n\n👷 Teknisi: ' + technician_mention(technician) if technician else ''
-        await client.send_message(chat_id=chat_id, text='<pre>' + escape(text.removesuffix('\n\n' + NOTE)) + '</pre>' + mention + ('\n\n' + escape(NOTE) if buttons else ''), parse_mode='HTML',
+        await send_after_flood_wait(client, chat_id=chat_id, text='<pre>' + escape(text.removesuffix('\n\n' + NOTE)) + '</pre>' + mention + ('\n\n' + escape(NOTE) if buttons else ''), parse_mode='HTML',
                                   reply_markup=InlineKeyboardMarkup(buttons) if buttons else None,
                                   **message_kwargs)
-        await asyncio.sleep(1.1)
+        await asyncio.sleep(SEND_INTERVAL_SECONDS)
     return len(messages)
