@@ -1,4 +1,5 @@
 import asyncio
+import logging
 from html import escape
 from urllib.parse import urlencode
 import time
@@ -12,6 +13,7 @@ from .tsel import SA_BY_STO, number
 
 WORKBOOK = '1Pl_vPfurdev38I6gOey251DQrbkuGHoJSrNSIKIjBw8'
 PAGE_SIZE = 3
+logger = logging.getLogger(__name__)
 LOCATION_KEY = 'ont_location_request'
 NEARBY_RADIUS_METERS = 3000
 PREMIUM_MIN_MBPS = 200
@@ -250,3 +252,8 @@ def register_technician_ont(app, credentials, is_authorized):
     app.add_handler(CommandHandler('ontcari', search, filters=private), group=-12)
     app.add_handler(MessageHandler(private & filters.LOCATION, location), group=-12)
     app.add_handler(CallbackQueryHandler(next_page, pattern=r"^replace-page:[1-9][0-9]{0,3}(?::(?:[A-Z]{3}|all|prio(?:plk|mtw)?))?$"), group=-12)
+    try:
+        from gita.technician_progress.bot_menu import register_from_settings
+        register_from_settings(app, credentials, read_open_orders)
+    except Exception as error:
+        logger.warning('ONT order menu registration failed: %s', type(error).__name__)

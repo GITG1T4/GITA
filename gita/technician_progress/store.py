@@ -3,7 +3,7 @@ from __future__ import annotations
 import json
 import os
 import threading
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
@@ -23,6 +23,7 @@ class Snapshot:
     requests_time: str
     tickets: dict[str, Ticket]
     tickets_time: str
+    devices: dict[str, str] = field(default_factory=dict)
 
 
 def write_private(path: Path, payload: dict[str, Any]) -> None:
@@ -53,6 +54,16 @@ def load_tickets(folder: Path | None = None) -> tuple[dict[str, Ticket], str]:
     except FileNotFoundError:
         return {}, ""
     return read_tickets(payload), payload["waktu"]
+
+
+def load_devices(folder: Path | None = None) -> dict[str, str]:
+    try:
+        devices = json.loads(((folder or FOLDER) / TICKETS_FILE).read_text(encoding="utf-8")).get("tipe_ont")
+    except FileNotFoundError:
+        return {}
+    if not isinstance(devices, dict):
+        return {}
+    return {internet: name for internet, name in devices.items() if internet.isdigit() and isinstance(name, str) and 0 < len(name) <= 60}
 
 
 def load_requests(folder: Path | None = None) -> tuple[list[Request], str]:
@@ -88,5 +99,5 @@ def load_snapshot(folder: Path | None = None) -> Snapshot:
         if _cached is None or _cached[0] != version:
             payload = json.loads((folder / ORDERS_FILE).read_text(encoding="utf-8"))
             requests, requests_time = load_requests(folder)
-            _cached = (version, Snapshot(read_orders(payload), payload["waktu"], requests, requests_time, *load_tickets(folder)))
+            _cached = (version, Snapshot(read_orders(payload), payload["waktu"], requests, requests_time, *load_tickets(folder), load_devices(folder)))
         return _cached[1]
