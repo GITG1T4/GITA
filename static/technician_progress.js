@@ -9,7 +9,7 @@
     const LIST_NAME = 'List Replace AI BOT';
     const CATEGORIES = { req_mati: 'Ada tiket & sudah Request Mati', belum: 'Ada tiket, belum Request Mati', total: 'Total ada tiket' };
     const SVG_NS = 'http://www.w3.org/2000/svg';
-    const state = { data: null, cabinet: 0, person: '', category: 'req_mati' };
+    const state = { data: null, cabinet: '', person: '', category: 'req_mati' };
     let pendingSummary = null;
     let pendingCarried = null;
 
@@ -153,9 +153,9 @@
 
     function renderOrders()
     {
-        const cabinet = view().odc[state.cabinet];
         const rows = [];
-        (cabinet?.odp || []).forEach((group) =>
+        const chosen = view().odc.filter((cabinet) => !state.cabinet || cabinet.odc === state.cabinet);
+        chosen.flatMap((cabinet) => cabinet.odp.map((group) => [cabinet, group])).forEach(([cabinet, group]) =>
         {
             const heading = element('th', '', element('div', 'tp-group-label', element('span', '', group.odp), element('small', '', adviceText(group))));
             heading.colSpan = 7;
@@ -178,7 +178,9 @@
             });
         });
         byId('tpOrders').replaceChildren(...rows);
-        byId('tpCabinets').querySelectorAll('button').forEach((button, index) => button.setAttribute('aria-pressed', String(index === state.cabinet)));
+        byId('tpCabinets').querySelectorAll('button').forEach((button) => button.setAttribute('aria-pressed', String(button.value === state.cabinet)));
+        byId('tpOrders').closest('.tp-scroll').classList.toggle('tp-tall', !state.cabinet);
+        byId('tpOrders').closest('.tp-scroll').scrollTop = 0;
     }
 
     function renderRecommendations()
@@ -186,7 +188,11 @@
         const chosen = view();
         const cabinets = chosen.odc;
         const shared = chosen.odp_sama;
-        state.cabinet = Math.min(state.cabinet, Math.max(0, cabinets.length - 1));
+        if (!cabinets.some((cabinet) => cabinet.odc === state.cabinet))
+        {
+            state.cabinet = '';
+        }
+        const choices = cabinets.length ? [['', 'Semua ODC', chosen.jumlah], ...cabinets.map((cabinet) => [cabinet.odc, cabinet.odc, cabinet.jumlah])] : [];
         byId('tpCopy').disabled = !cabinets.length;
         byId('tpRecommendNote').textContent = cabinets.length ? number(chosen.jumlah) + ' order di ' + cabinets.length + ' ODC. ' + number(shared.order) + ' order berbagi ODP di ' + number(shared.titik) + ' titik. ' + number(chosen.berteknisi) + ' sudah punya teknisi di ' + LIST_NAME + '.' : 'Tidak ada order di kategori ini. Daftar tiket hanya memuat Service Area yang ada di file unduhan.';
         byId('tpCategories').replaceChildren(...Object.keys(CATEGORIES).map((name) =>
@@ -197,19 +203,20 @@
             button.addEventListener('click', () =>
             {
                 state.category = name;
-                state.cabinet = 0;
+                state.cabinet = '';
                 renderRecommendations();
                 byId('tpCategories').querySelector('[aria-pressed="true"]').focus();
             });
             return button;
         }));
-        byId('tpCabinets').replaceChildren(...cabinets.map((cabinet, index) =>
+        byId('tpCabinets').replaceChildren(...choices.map(([value, label, count]) =>
         {
-            const button = element('button', '', element('span', '', cabinet.odc), element('b', '', number(cabinet.jumlah)));
+            const button = element('button', '', element('span', '', label), element('b', '', number(count)));
             button.type = 'button';
+            button.value = value;
             button.addEventListener('click', () =>
             {
-                state.cabinet = index;
+                state.cabinet = value;
                 renderOrders();
             });
             return button;
@@ -364,7 +371,7 @@
     byId('tpArea').addEventListener('change', () =>
     {
         byId('tpSto').value = '';
-        state.cabinet = 0;
+        state.cabinet = '';
         load();
     });
     byId('tpSto').addEventListener('change', load);
