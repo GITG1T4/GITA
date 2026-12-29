@@ -36,18 +36,18 @@ def technician_progress_summary():
         logger.exception("Data progres teknisi tidak bisa dibaca")
         return jsonify(ok=False, error="Data progres teknisi rusak. Jalankan SINKRON untuk mengirim ulang."), 503
     today = datetime.now(LOCAL_TIMEZONE).date()
-    return jsonify(ok=True, waktu=snapshot.orders_time, waktu_sheet=snapshot.requests_time,
-                   **model.build(snapshot.orders, snapshot.requests, today, days, sto, area))
+    return jsonify(ok=True, waktu=snapshot.orders_time, waktu_sheet=snapshot.requests_time, waktu_tiket=snapshot.tickets_time,
+                   **model.build(snapshot.orders, snapshot.requests, today, days, sto, area, snapshot.tickets))
 
 
 @ajax.route("/progres-teknisi/dibawa", methods=["POST"])
 def technician_progress_carried():
-    nik = read_filter("nik")
-    if not nik.isdigit():
+    nik, name = read_filter("nik"), model.name_key(read_filter("nama"))
+    if (nik and not nik.isdigit()) or not (nik or name):
         raise InvalidTableRequest("nik")
     try:
         snapshot = store.load_snapshot()
     except (FileNotFoundError, ValueError, KeyError, TypeError):
         return jsonify(ok=False, error=NOT_READY), 503
-    rows = model.carried_orders(snapshot.orders, snapshot.requests, nik, read_filter("sto"), read_filter("sa", AREAS))
+    rows = model.carried_orders(snapshot.orders, snapshot.requests, (nik, name), read_filter("sto"), read_filter("sa", AREAS), snapshot.tickets)
     return jsonify(ok=True, total=len(rows), baris=rows[:MAX_CARRIED])

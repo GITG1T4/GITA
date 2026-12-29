@@ -28,16 +28,28 @@ def refresh_requests(client: Any, orders: dict[str, model.Order], now: datetime,
     return {"request_mati": sum(model.is_request(item.status) for item in requests), "selesai": len(targets), "status_diubah": changed}, targets if changed else []
 
 
+def publish_board(client: Any, orders: dict[str, model.Order], updated: str, now: datetime, done: list[model.Request]) -> bool:
+    requests, _ = store.load_requests()
+    tickets, tickets_time = store.load_tickets()
+    areas = {dashboard_sheet.ALL_AREAS: "", **{name: name for name in model.SERVICE_AREAS}}
+    summaries = {name: model.build(orders, requests, now.date(), dashboard_sheet.DAYS, area=area, tickets=tickets) for name, area in areas.items()}
+    changed = {name: sum(model.in_scope(orders[item.internet].sto, area=area) for item in done) for name, area in areas.items()}
+    return dashboard_sheet.publish(client, summaries, model.carried_orders(orders, requests, tickets=tickets), updated, changed, tickets_time)
+
+
 def process(raw: bytes, digest: str, write: bool, change_status: bool, connect: Any, now: datetime | None = None) -> dict[str, Any]:
     now = now or datetime.now(LOCAL_TIMEZONE)
     if not raw or len(raw) > MAX_BYTES or hashlib.sha256(raw).hexdigest() != digest:
         raise ValueError("FILE_BERUBAH_DI_JALAN")
     payload = json.loads(raw)
     orders = model.read_orders(payload)
-    result: dict[str, Any] = {"jenis": "progres", "baris": len(orders), "tersimpan": 0, "gagal": []}
+    tickets = payload.get("tiket")
+    result: dict[str, Any] = {"jenis": "progres", "baris": len(orders), "tiket": len(model.read_tickets(tickets)) if tickets else 0, "tersimpan": 0, "gagal": []}
     if not write:
         return result
-    store.save_orders(payload)
+    if tickets:
+        store.save_tickets(tickets)
+    store.save_orders({name: value for name, value in payload.items() if name != "tiket"})
     result["tersimpan"] = len(orders)
     done: list[model.Request] = []
     try:
@@ -49,11 +61,7 @@ def process(raw: bytes, digest: str, write: bool, change_status: bool, connect: 
         result["gagal"].append(["request_mati", str(error) if isinstance(error, request_sheet.SheetRejected) else type(error).__name__])
         client = None
     try:
-        requests, _ = store.load_requests()
-        areas = {dashboard_sheet.ALL_AREAS: "", **{name: name for name in model.SERVICE_AREAS}}
-        summaries = {name: model.build(orders, requests, now.date(), dashboard_sheet.DAYS, area=area) for name, area in areas.items()}
-        changed = {name: sum(model.in_scope(orders[item.internet].sto, area=area) for item in done) for name, area in areas.items()}
-        result["tab_baru"] = dashboard_sheet.publish(client or connect(), summaries, model.carried_orders(orders, requests), payload["waktu"], changed)
+        result["tab_baru"] = publish_board(client or connect(), orders, payload["waktu"], now, done)
     except Exception as error:
         logger.exception("Tab progres teknisi belum bisa diperbarui")
         result["gagal"].append(["tab_dashboard", type(error).__name__])

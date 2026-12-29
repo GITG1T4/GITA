@@ -7,11 +7,12 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
-from gita.technician_progress.model import Order, Request, read_orders
+from gita.technician_progress.model import Order, Request, Ticket, read_orders, read_tickets
 
 FOLDER = Path(__file__).resolve().parents[2] / "run"
 ORDERS_FILE = "progres_teknisi_order.json"
 REQUESTS_FILE = "progres_teknisi_request_mati.json"
+TICKETS_FILE = "progres_teknisi_tiket.json"
 
 
 @dataclass(frozen=True)
@@ -20,6 +21,8 @@ class Snapshot:
     orders_time: str
     requests: list[Request]
     requests_time: str
+    tickets: dict[str, Ticket]
+    tickets_time: str
 
 
 def write_private(path: Path, payload: dict[str, Any]) -> None:
@@ -36,7 +39,20 @@ def save_orders(payload: dict[str, Any], folder: Path | None = None) -> None:
 
 
 def save_requests(requests: list[Request], time: str, folder: Path | None = None) -> None:
-    write_private((folder or FOLDER) / REQUESTS_FILE, {"waktu": time, "permintaan": [list(item) for item in requests]})
+    write_private((folder or FOLDER) / REQUESTS_FILE, {"waktu": time, "permintaan": [list(item)[:-1] for item in requests],
+                                                      "teknisi": [item.technician for item in requests]})
+
+
+def save_tickets(payload: dict[str, Any], folder: Path | None = None) -> None:
+    write_private((folder or FOLDER) / TICKETS_FILE, payload)
+
+
+def load_tickets(folder: Path | None = None) -> tuple[dict[str, Ticket], str]:
+    try:
+        payload = json.loads(((folder or FOLDER) / TICKETS_FILE).read_text(encoding="utf-8"))
+    except FileNotFoundError:
+        return {}, ""
+    return read_tickets(payload), payload["waktu"]
 
 
 def load_requests(folder: Path | None = None) -> tuple[list[Request], str]:
@@ -44,7 +60,9 @@ def load_requests(folder: Path | None = None) -> tuple[list[Request], str]:
         payload = json.loads(((folder or FOLDER) / REQUESTS_FILE).read_text(encoding="utf-8"))
     except FileNotFoundError:
         return [], ""
-    return [Request(*item) for item in payload["permintaan"]], payload["waktu"]
+    rows = payload["permintaan"]
+    names = payload.get("teknisi") or [""] * len(rows)
+    return [Request(*item, name) for item, name in zip(rows, names, strict=True)], payload["waktu"]
 
 
 _lock = threading.Lock()
@@ -53,7 +71,7 @@ _cached: tuple[Any, Snapshot] | None = None
 
 def _version(folder: Path) -> tuple[Any, ...]:
     versions = []
-    for name in (ORDERS_FILE, REQUESTS_FILE):
+    for name in (ORDERS_FILE, REQUESTS_FILE, TICKETS_FILE):
         try:
             state = (folder / name).stat()
             versions.append((state.st_mtime_ns, state.st_size))
@@ -70,5 +88,5 @@ def load_snapshot(folder: Path | None = None) -> Snapshot:
         if _cached is None or _cached[0] != version:
             payload = json.loads((folder / ORDERS_FILE).read_text(encoding="utf-8"))
             requests, requests_time = load_requests(folder)
-            _cached = (version, Snapshot(read_orders(payload), payload["waktu"], requests, requests_time))
+            _cached = (version, Snapshot(read_orders(payload), payload["waktu"], requests, requests_time, *load_tickets(folder)))
         return _cached[1]

@@ -8,7 +8,7 @@ from gita.technician_progress.model import DONE_LABEL, Request, is_request
 WORKBOOK_SETTING = "ONT_REQUEST_SPREADSHEET_ID"
 WORKSHEET_GID = 0
 HEADER_ROW = 2
-COLUMNS = {"sto": "STO", "tier": "Flag HVC", "internet": "Nomor Internet", "odp": "ODP", "status": "Status ONT"}
+COLUMNS = {"sto": "STO", "tier": "Flag HVC", "internet": "Nomor Internet", "odp": "ODP", "status": "Status ONT", "technician": "TEKNISI"}
 MAX_STATUS_CHANGES = 50
 
 
@@ -56,7 +56,7 @@ def read_requests(sheet: Any, letters: dict[str, str]) -> list[Request]:
         if not internet.isdigit() or internet in seen:
             raise SheetRejected("NOMOR_INTERNET_SHEET_TIDAK_VALID")
         seen.add(internet)
-        requests.append(Request(HEADER_ROW + 1 + index, internet, at("sto", index), at("odp", index), at("status", index), at("tier", index)))
+        requests.append(Request(HEADER_ROW + 1 + index, internet, at("sto", index), at("odp", index), at("status", index), at("tier", index), at("technician", index)))
     return requests
 
 

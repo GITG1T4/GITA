@@ -6,8 +6,10 @@
     const root = byId('technicianProgress');
     const DAY_NAMES = ['Min', 'Sen', 'Sel', 'Rab', 'Kam', 'Jum', 'Sab'];
     const HEAT_LIMIT = 8;
+    const LIST_NAME = 'List Replace AI BOT';
+    const CATEGORIES = { req_mati: 'Ada tiket & sudah Request Mati', belum: 'Ada tiket, belum Request Mati', total: 'Total ada tiket' };
     const SVG_NS = 'http://www.w3.org/2000/svg';
-    const state = { data: null, cabinet: 0, nik: '' };
+    const state = { data: null, cabinet: 0, person: '', category: 'req_mati' };
     let pendingSummary = null;
     let pendingCarried = null;
 
@@ -51,14 +53,21 @@
         const totals = state.data.ringkas;
         const requests = state.data.request_mati;
         const average = (totals.closed_periode / state.data.hari.length).toLocaleString('id-ID', { maximumFractionDigits: 1 });
+        const tickets = state.data.tiket;
+        const notes = {
+            req_mati: 'Tiket masih open dan kolom L sudah Request Mati',
+            belum: 'Tiket masih open, kolom L belum Request Mati',
+            total: number(tickets.external) + ' punya External Ticket ID, ' + number(tickets.incident) + ' punya Incident'
+        };
         const cards = [
-            ['Request Mati siap dikerjakan', requests.siap, 'Sudah ada tiket, belum dibawa teknisi'],
             ['Request Mati sudah dibawa', requests.dibawa, 'Oleh ' + number(requests.teknisi) + ' teknisi'],
             ['Closed hari ini', totals.closed_hari_ini, 'Kemarin ' + number(totals.closed_kemarin)],
-            ['Order dibawa teknisi', totals.dibawa, 'Oleh ' + number(totals.teknisi_membawa) + ' teknisi, ' + number(totals.dibawa_bertiket) + ' bertiket'],
+            ['Order dibawa (Tactical)', totals.dibawa, 'Oleh ' + number(totals.teknisi_membawa) + ' teknisi, ' + number(totals.dibawa_bertiket) + ' bertiket'],
             ['Closed ' + state.data.hari.length + ' hari', totals.closed_periode, 'Rata-rata ' + average + ' per hari']
         ];
-        byId('tpKpis').replaceChildren(...cards.map(([label, value, note]) => element('div', '', element('span', '', label), element('strong', '', number(value)), element('small', '', note))));
+        const draw = ([label, value, note]) => element('div', '', element('span', '', label), element('strong', '', number(value)), element('small', '', note));
+        byId('tpTickets').replaceChildren(...Object.keys(CATEGORIES).map((name) => draw([CATEGORIES[name], tickets[name], notes[name]])));
+        byId('tpKpis').replaceChildren(...cards.map(draw));
     }
 
     function renderTrend()
@@ -110,9 +119,9 @@
     {
         const requests = state.data.request_mati;
         const parts = [
-            ['Siap dikerjakan', requests.siap, 'tp-ready'],
+            ['Ada tiket open, belum dibawa', requests.siap, 'tp-ready'],
             ['Dibawa teknisi', requests.dibawa, 'tp-carried'],
-            ['Belum ada tiket', requests.tanpa_tiket, 'tp-waiting'],
+            ['Tidak ada tiket open', requests.tanpa_tiket, 'tp-waiting'],
             ['Kendala', requests.kendala, 'tp-issue'],
             ['Selesai, menunggu Sheet diubah', requests.selesai, 'tp-done'],
             ['Tidak ada di Tactical', requests.tidak_ditemukan, 'tp-missing']
@@ -130,19 +139,26 @@
         byId('tpRequest').replaceChildren(bar, list, element('p', 'tp-hint', 'Saat Tactical close atau complete, kolom L diubah dari Request Mati menjadi Done Replace.'));
     }
 
-    function adviceText(advice)
+    function adviceText(group)
     {
+        const advice = group.saran;
+        if (group.order.every((order) => order.teknisi || order.dibawa))
+        {
+            return 'Semua order di sini sudah ada teknisinya';
+        }
         return advice ? 'Saran: ' + advice.nama + ', membawa ' + advice.jumlah + ' order di ' + advice.lokasi + ' ini (total ' + advice.dibawa + ')' : 'Belum ada teknisi yang membawa order di lokasi ini';
     }
 
+    const view = () => state.data.rekomendasi[state.category];
+
     function renderOrders()
     {
-        const cabinet = state.data.rekomendasi[state.cabinet];
+        const cabinet = view().odc[state.cabinet];
         const rows = [];
         (cabinet?.odp || []).forEach((group) =>
         {
-            const heading = element('th', '', element('div', 'tp-group-label', element('span', '', group.odp), element('small', '', adviceText(group.saran))));
-            heading.colSpan = 5;
+            const heading = element('th', '', element('div', 'tp-group-label', element('span', '', group.odp), element('small', '', adviceText(group))));
+            heading.colSpan = 7;
             heading.scope = 'colgroup';
             rows.push(element('tr', group.jumlah > 1 ? 'tp-group tp-shared' : 'tp-group', heading));
             group.order.forEach((order) =>
@@ -156,7 +172,9 @@
                 {
                     flags.append(element('span', 'tp-tag tp-tag-odc', 'ODC sama ' + cabinet.jumlah + ' order'));
                 }
-                rows.push(element('tr', '', element('td', 'tp-number', order.internet), element('td', 'tp-number', order.tiket), flags, element('td', '', order.sto), element('td', '', order.hvc)));
+                rows.push(element('tr', '', element('td', 'tp-number', order.internet, state.category === 'total' && order.req_mati ? element('span', 'tp-tag tp-tag-request tp-tag-row', 'Request Mati') : null),
+                    element('td', 'tp-number', order.external || '-'), element('td', 'tp-number', order.incident || '-'),
+                    element('td', '', order.teknisi || 'Belum ditentukan', element('small', '', 'Tactical: ' + order.tactical)), flags, element('td', '', order.sto), element('td', '', order.hvc || '-')));
             });
         });
         byId('tpOrders').replaceChildren(...rows);
@@ -165,11 +183,26 @@
 
     function renderRecommendations()
     {
-        const cabinets = state.data.rekomendasi;
-        const shared = state.data.odp_sama;
+        const chosen = view();
+        const cabinets = chosen.odc;
+        const shared = chosen.odp_sama;
         state.cabinet = Math.min(state.cabinet, Math.max(0, cabinets.length - 1));
         byId('tpCopy').disabled = !cabinets.length;
-        byId('tpRecommendNote').textContent = cabinets.length ? number(state.data.request_mati.siap) + ' order di ' + cabinets.length + ' ODC. ' + number(shared.order) + ' order berbagi ODP di ' + number(shared.titik) + ' titik.' : 'Tidak ada Request Mati bertiket yang belum dibawa.';
+        byId('tpRecommendNote').textContent = cabinets.length ? number(chosen.jumlah) + ' order di ' + cabinets.length + ' ODC. ' + number(shared.order) + ' order berbagi ODP di ' + number(shared.titik) + ' titik. ' + number(chosen.berteknisi) + ' sudah punya teknisi di ' + LIST_NAME + '.' : 'Tidak ada order di kategori ini. Daftar tiket hanya memuat Service Area yang ada di file unduhan.';
+        byId('tpCategories').replaceChildren(...Object.keys(CATEGORIES).map((name) =>
+        {
+            const button = element('button', '', element('span', '', CATEGORIES[name]), element('b', '', number(state.data.tiket[name])));
+            button.type = 'button';
+            button.setAttribute('aria-pressed', String(name === state.category));
+            button.addEventListener('click', () =>
+            {
+                state.category = name;
+                state.cabinet = 0;
+                renderRecommendations();
+                byId('tpCategories').querySelector('[aria-pressed="true"]').focus();
+            });
+            return button;
+        }));
         byId('tpCabinets').replaceChildren(...cabinets.map((cabinet, index) =>
         {
             const button = element('button', '', element('span', '', cabinet.odc), element('b', '', number(cabinet.jumlah)));
@@ -184,58 +217,70 @@
         renderOrders();
     }
 
+    const personKey = (person) => person.nik || person.nama;
+
+    function loadCell(value, heaviest, style)
+    {
+        const load = element('span', 'tp-load ' + style);
+        load.style.width = value / heaviest * 26 + 'px';
+        return element('td', 'tp-loadcell', load, number(value));
+    }
+
     function renderTechnicians()
     {
         const words = byId('tpSearch').value.trim().toLowerCase();
         const people = state.data.teknisi.filter((person) => person.nama.toLowerCase().includes(words));
         const active = state.data.teknisi.filter((person) => person.total).length;
-        const heaviest = Math.max(1, ...state.data.teknisi.map((person) => person.dibawa));
+        const heaviest = Math.max(1, ...state.data.teknisi.map((person) => Math.max(person.dibawa, person.daftar || 0)));
+        const listed = state.data.daftar;
         byId('tpTechnicianNote').textContent = number(active) + ' teknisi punya closed, ' + number(state.data.ringkas.teknisi_membawa) + ' sedang membawa order. Dihitung dari NIK pada order, termasuk yang ditutup ACS.';
-        byId('tpHeatHead').replaceChildren(element('tr', '', element('th', '', 'Teknisi'), ...state.data.hari.map((day) => element('th', '', dayOf(day).getDate())), element('th', '', 'Total'), element('th', '', 'Dibawa')));
+        byId('tpListNote').textContent = listed ? LIST_NAME + ': ' + number(listed.total) + ' order belum tutup. Di Tactical ' + number(listed.belum) + ' belum dibawa, ' + number(listed.beda) + ' dibawa teknisi lain, ' + number(listed.sama) + ' dibawa teknisi yang sama.' : '';
+        byId('tpHeatHead').replaceChildren(element('tr', '', element('th', '', 'Teknisi'), ...state.data.hari.map((day) => element('th', '', dayOf(day).getDate())), element('th', '', 'Total'), element('th', '', 'Tactical'), element('th', 'tp-listhead', LIST_NAME)));
         byId('tpHeat').replaceChildren(...people.map((person) =>
         {
             const button = element('button', 'tp-name', person.nama);
             button.type = 'button';
-            button.setAttribute('aria-pressed', String(person.nik === state.nik));
+            button.setAttribute('aria-pressed', String(personKey(person) === state.person));
             button.addEventListener('click', () => selectTechnician(person));
-            const load = element('span', 'tp-load');
-            load.style.width = person.dibawa / heaviest * 56 + 'px';
-            const row = element('tr', person.nik === state.nik ? 'tp-selected' : '', element('th', '', button), ...person.harian.map((value) =>
+            const row = element('tr', personKey(person) === state.person ? 'tp-selected' : '', element('th', '', button), ...person.harian.map((value) =>
             {
                 const box = element('span', 'tp-cell', value);
                 box.style.setProperty('--level', Math.min(value, HEAT_LIMIT) / HEAT_LIMIT * 62 + '%');
                 box.classList.toggle('tp-zero', !value);
                 return element('td', '', box);
-            }), element('td', 'tp-total', number(person.total)), element('td', 'tp-loadcell', load, number(person.dibawa)));
+            }), element('td', 'tp-total', number(person.total)), loadCell(person.dibawa, heaviest, ''), loadCell(person.daftar || 0, heaviest, 'tp-load-list'));
             row.querySelector('th').scope = 'row';
             return row;
         }));
         if (!people.length)
         {
             const empty = element('td', '', 'Tidak ada teknisi yang cocok.');
-            empty.colSpan = state.data.hari.length + 3;
+            empty.colSpan = state.data.hari.length + 4;
             byId('tpHeat').replaceChildren(element('tr', '', empty));
         }
     }
 
     function selectTechnician(person)
     {
-        state.nik = person.nik;
+        state.person = personKey(person);
         renderTechnicians();
         byId('tpHeat').querySelector('[aria-pressed="true"]')?.focus({ preventScroll: true });
-        byId('tpCarriedTitle').textContent = 'Order dibawa: ' + person.nama;
+        byId('tpCarriedTitle').textContent = 'Order: ' + person.nama;
         byId('tpCarriedNote').textContent = 'Memuat order…';
         byId('tpCarried').replaceChildren();
         pendingCarried?.abort();
-        pendingCarried = jQuery.ajax({ url: '/ajax/progres-teknisi/dibawa', method: 'POST', dataType: 'json', data: { nik: person.nik, ...scope() } });
+        pendingCarried = jQuery.ajax({ url: '/ajax/progres-teknisi/dibawa', method: 'POST', dataType: 'json', data: { nik: person.nik, nama: person.nama, ...scope() } });
         pendingCarried.done((payload) =>
         {
             const requests = payload.baris.filter((row) => row.request_mati).length;
-            byId('tpCarriedNote').textContent = payload.total ? number(payload.total) + ' order, ' + number(requests) + ' di antaranya Request Mati' : 'Tidak sedang membawa order.';
+            const shown = payload.baris.length < payload.total ? '. Ditampilkan ' + number(payload.baris.length) + ' pertama' : '';
+            byId('tpCarriedNote').textContent = payload.total ? number(payload.total) + ' order (Tactical ' + number(person.dibawa) + ', ' + LIST_NAME + ' ' + number(person.daftar) + '), ' + number(requests) + ' Request Mati' + shown : 'Tidak ada order di Tactical maupun ' + LIST_NAME + '.';
             byId('tpCarried').replaceChildren(...payload.baris.map((row) => element('tr', '',
-                element('td', '', element('span', 'tp-number', row.internet), element('small', '', row.tiket || 'Tanpa tiket')),
+                element('td', '', element('span', 'tp-number', row.internet), element('small', '', [row.external, row.incident].filter(Boolean).join(' · ') || 'Tanpa tiket')),
                 element('td', '', row.sto, element('small', '', row.odp || 'ODP tidak ada di Sheet')),
                 element('td', '', row.aktivitas ? dayOf(row.aktivitas.slice(0, 10)).toLocaleDateString('id-ID', { day: 'numeric', month: 'short' }) : 'Belum ada',
+                    row.sumber ? element('small', '', row.sumber === 'Tactical' || row.sumber === 'Keduanya' ? row.tactical : 'Tactical: ' + row.tactical) : null,
+                    row.sumber && row.sumber !== 'Tactical' ? element('span', 'tp-tag tp-tag-list', row.sumber === 'Keduanya' ? 'Sama di list' : LIST_NAME) : null,
                     row.request_mati ? element('span', 'tp-tag tp-tag-request', 'Request Mati') : null,
                     row.odp_sama > 1 ? element('span', 'tp-tag tp-tag-odp', 'ODP sama ' + row.odp_sama) : null))));
         }).fail((failure) =>
@@ -252,17 +297,17 @@
     function clearTechnician()
     {
         pendingCarried?.abort();
-        state.nik = '';
-        byId('tpCarriedTitle').textContent = 'Order dibawa';
+        state.person = '';
+        byId('tpCarriedTitle').textContent = 'Order per teknisi';
         byId('tpCarriedNote').textContent = 'Pilih nama teknisi untuk melihat ordernya';
         byId('tpCarried').replaceChildren();
     }
 
     function copyText()
     {
-        return state.data.rekomendasi.map((cabinet) => [cabinet.odc + ' (' + cabinet.jumlah + ' order)', ...cabinet.odp.flatMap((group) => [
+        return view().odc.map((cabinet) => [cabinet.odc + ' (' + cabinet.jumlah + ' order)', ...cabinet.odp.flatMap((group) => [
             group.odp + (group.jumlah > 1 ? ' [ODP sama ' + group.jumlah + ']' : '') + (group.saran ? ' | saran ' + group.saran.nama : ''),
-            ...group.order.map((order) => '- ' + order.internet + ' | ' + order.tiket)])].join('\n')).join('\n\n');
+            ...group.order.map((order) => '- ' + [order.internet, order.external, order.incident, order.teknisi || order.dibawa].filter(Boolean).join(' | '))])].join('\n')).join('\n\n');
     }
 
     function load()
@@ -274,10 +319,15 @@
         pendingSummary = request;
         request.done((payload) =>
         {
+            if (!payload.tiket)
+            {
+                byId('tpStatus').textContent = 'Versi baru sudah terpasang, tinggal menunggu restart sa-web.';
+                return;
+            }
             state.data = payload;
             const chosen = byId('tpSto').value;
             byId('tpSto').replaceChildren(new Option('Semua STO', ''), ...payload.sto.map((sto) => new Option(sto, sto, false, sto === chosen)));
-            byId('tpStatus').textContent = 'Data Tactical ' + clock(payload.waktu) + ' WIB';
+            byId('tpStatus').textContent = 'Data Tactical ' + clock(payload.waktu) + ' WIB. Tiket open ' + (payload.waktu_tiket ? clock(payload.waktu_tiket) + ' WIB' : 'belum dikirim') + (payload.tiket.di_luar ? '. ' + number(payload.tiket.di_luar) + ' tiket tidak ada di Tactical' : '');
             byId('tpBody').hidden = false;
             renderKpis();
             renderTrend();

@@ -25,14 +25,16 @@ ORDERS = [
     ["105", "MTW", "complete", "IN6", "12", "Teknisi Dua", "2026-12-28 09:00:00", "ACS"],
     ["106", "MTW", "complete", "IN7", "", "", "2026-11-01 09:00:00", "ACS"],
 ]
+TICKETS = {"waktu": NOW.isoformat(), "jumlah": 4, "baris": [["100", "1-A", "INC1", "", "BACKEND"], ["101", "", "INC2", "", "BACKEND"], ["102", "1-C", "INC3", "", "ANALYSIS"], ["106", "", "INC4", ODP_B, "BACKEND"]]}
+OPEN_TICKETS = model.read_tickets(TICKETS)
 HEADER = ["STO", "Incident", "External Ticket ID", "Flag HVC", "Nomor Internet", "HP", "nama pelanggan", "ODP", "DATEK", "SN LAMA", "SN BARU", "Status ONT", "TEKNISI"]
 
 
-def sheet_row(internet, status, odp=ODP_A):
-    return ["PLK", "", "", "HVC_GOLD", internet, "rahasia", "rahasia", odp + " catatan", "", "", "", status, ""]
+def sheet_row(internet, status, odp=ODP_A, technician=""):
+    return ["PLK", "", "", "HVC_GOLD", internet, "rahasia", "rahasia", odp + " catatan", "", "", "", status, technician]
 
 
-ROWS = [sheet_row("100", "Request Mati"), sheet_row("101", "REQ mati"), sheet_row("102", "Request Mati"), sheet_row("103", "request  mati", ODP_B),
+ROWS = [sheet_row("100", "Request Mati", technician="Teknisi Dua"), sheet_row("101", "REQ mati", technician="teknisi  satu"), sheet_row("102", "Request Mati"), sheet_row("103", "request  mati", ODP_B, "Panggilan"),
         sheet_row("104", "Request Mati"), sheet_row("105", "LOS"), sheet_row("999", "Request Mati")]
 
 
@@ -108,16 +110,34 @@ def requests():
 class ModelTests(unittest.TestCase):
     def setUp(self):
         self.orders = model.read_orders(payload())
-        self.result = model.build(self.orders, requests(), TODAY)
+        self.result = model.build(self.orders, requests(), TODAY, tickets=OPEN_TICKETS)
 
     def test_every_request_lands_in_one_group(self):
         groups = self.result["request_mati"]
         self.assertEqual((groups["total"], groups["dibawa"], groups["siap"], groups["tanpa_tiket"], groups["selesai"], groups["tidak_ditemukan"]), (6, 1, 2, 1, 1, 1))
 
     def test_same_odp_is_flagged_with_the_holder_there(self):
-        group = self.result["rekomendasi"][0]["odp"][0]
-        self.assertEqual((group["odp"], group["jumlah"], group["saran"]["nama"], group["saran"]["lokasi"]), (ODP_A, 2, "Teknisi Satu", "ODP"))
-        self.assertEqual(self.result["odp_sama"], {"order": 2, "titik": 1})
+        group = self.result["rekomendasi"]["req_mati"]["odc"][0]["odp"][0]
+        self.assertEqual((group["odp"], group["jumlah"], group["saran"]["nama"], group["saran"]["lokasi"]), (ODP_A, 3, "Teknisi Satu", "ODP"))
+        self.assertEqual(self.result["rekomendasi"]["req_mati"]["odp_sama"], {"order": 3, "titik": 1})
+
+    def test_list_is_counted_apart_from_tactical(self):
+        people = {person["nama"]: (person["dibawa"], person["daftar"]) for person in self.result["teknisi"]}
+        self.assertEqual(people, {"Teknisi Satu": (1, 1), "Teknisi Dua": (0, 1), "PANGGILAN": (0, 1)})
+        self.assertEqual(self.result["daftar"], {"total": 3, "sama": 0, "beda": 1, "belum": 2})
+        self.assertEqual([order["teknisi"] for order in self.result["rekomendasi"]["req_mati"]["odc"][0]["odp"][0]["order"]], ["Teknisi Dua", "Teknisi Satu", ""])
+
+    def test_person_orders_name_their_source(self):
+        pick = lambda *person: [(row["internet"], row["sumber"], row["tactical"]) for row in model.carried_orders(self.orders, requests(), person)]
+        self.assertEqual(pick("12", ""), [("100", model.LIST_NAME, "Dibawa Teknisi Satu")])
+        self.assertEqual(pick("", "PANGGILAN"), [("103", model.LIST_NAME, "Masih open")])
+        self.assertEqual(pick("11", ""), [("100", "Tactical", f"Dibawa, di {model.LIST_NAME}: Teknisi Dua"), ("101", model.LIST_NAME, "Masih open")])
+        same = [item._replace(technician="Teknisi Satu") if item.internet == "100" else item for item in requests()]
+        self.assertEqual([row["sumber"] for row in model.carried_orders(self.orders, same, ("11", ""))], ["Keduanya", model.LIST_NAME])
+
+    def test_shared_name_is_not_guessed(self):
+        twin = model.read_orders(payload(ORDERS + [["107", "PLK", "assign", "", "13", "Teknisi Dua", "2026-12-29 08:00:00", ""]]))
+        self.assertEqual(model.listed_technicians(twin, requests())["100"], ("", "TEKNISI DUA"))
 
     def test_trend_ignores_days_outside_the_window(self):
         self.assertEqual(self.result["ringkas"]["closed_periode"], 2)
@@ -129,10 +149,24 @@ class ModelTests(unittest.TestCase):
         self.assertEqual((result["request_mati"]["total"], result["ringkas"]["dibawa"], result["ringkas"]["closed_periode"]), (0, 0, 1))
 
     def test_area_filter_splits_the_total(self):
-        parts = [model.build(self.orders, requests(), TODAY, area=area) for area in model.SERVICE_AREAS]
-        for group, key in (("ringkas", "dibawa"), ("ringkas", "closed_periode"), ("request_mati", "siap")):
+        parts = [model.build(self.orders, requests(), TODAY, area=area, tickets=OPEN_TICKETS) for area in model.SERVICE_AREAS]
+        for group, key in (("ringkas", "dibawa"), ("ringkas", "closed_periode"), ("request_mati", "siap"), ("tiket", "total")):
             self.assertEqual(sum(part[group][key] for part in parts), self.result[group][key])
         self.assertEqual(parts[1]["sto"], ["MTW"])
+
+    def test_open_tickets_split_into_two_categories(self):
+        changed = [item._replace(status="LOS") if item.internet == "102" else item for item in requests()]
+        result = model.build(self.orders, changed, TODAY, tickets=OPEN_TICKETS)
+        self.assertEqual(result["tiket"], {"req_mati": 2, "belum": 1, "total": 3, "external": 2, "incident": 3, "di_luar": 0})
+        rows = {row["internet"]: row for cabinet in result["rekomendasi"]["total"]["odc"] for group in cabinet["odp"] for row in group["order"]}
+        self.assertEqual((rows["101"]["external"], rows["101"]["incident"], rows["100"]["dibawa"], rows["102"]["req_mati"]), ("", "INC2", "Teknisi Satu", False))
+        self.assertNotIn("106", rows)
+
+    def test_ticket_list_is_validated(self):
+        row = TICKETS["baris"][0]
+        for rows in ([], [row, row], [["1", "", "", "", ""]], [["x", "1-A", "", "", ""]], [row[:4]]):
+            with self.assertRaises(ValueError):
+                model.read_tickets({**TICKETS, "jumlah": len(rows), "baris": rows})
 
     def test_payload_is_validated(self):
         broken = [{**payload(), "jumlah": 1}, {**payload(), "skema": "lain"}, payload(ORDERS + [ORDERS[0]]), payload([["1", "PLK", "rusak", "", "", "", "", ""]]), []]
@@ -192,7 +226,7 @@ class ImporterTests(StoredCase):
             self.assertEqual(self.send(Client())["gagal"], [["request_mati", "ID_SHEET_REQUEST_BELUM_DIISI"]])
 
     def send(self, client, write=True, change=True):
-        raw = json.dumps(payload()).encode()
+        raw = json.dumps({**payload(), "tiket": TICKETS}).encode()
         return importer.process(raw, hashlib.sha256(raw).hexdigest(), write, change, lambda: client, NOW)
 
     def test_trial_touches_nothing(self):
@@ -211,6 +245,7 @@ class ImporterTests(StoredCase):
         self.assertEqual((first["status_diubah"], first["tab_baru"], first["gagal"]), (1, True, []))
         self.assertEqual((second["status_diubah"], second["tab_baru"], second["gagal"]), (0, False, []))
         self.assertEqual([list(item) for item in client.sent[1]], [["updateCells"], ["updateCells"]])
+        self.assertEqual((first["tiket"], len(store.load_tickets()[0])), (4, 4))
         self.assertNotIn(990001, [item["addSheet"]["properties"]["sheetId"] for item in client.sent[0] if "addSheet" in item])
 
     def test_sheet_failure_keeps_the_web_data(self):
@@ -221,6 +256,16 @@ class ImporterTests(StoredCase):
             result = importer.process(raw, hashlib.sha256(raw).hexdigest(), True, True, refuse, NOW)
         self.assertEqual([name for name, _ in result["gagal"]], ["request_mati", "tab_dashboard"])
         self.assertEqual(len(store.load_snapshot().orders), len(ORDERS))
+
+    def test_missing_ticket_list_keeps_the_last_one(self):
+        self.send(Client())
+        raw = json.dumps(payload()).encode()
+        importer.process(raw, hashlib.sha256(raw).hexdigest(), True, False, Client, NOW)
+        self.assertEqual(len(store.load_snapshot().tickets), 4)
+
+    def test_older_saved_requests_still_load(self):
+        store.write_private(store.FOLDER / store.REQUESTS_FILE, {"waktu": "x", "permintaan": [[3, "100", "PLK", ODP_A, "Request Mati", ""]]})
+        self.assertEqual(store.load_requests()[0][0].technician, "")
 
     def test_damaged_file_is_refused(self):
         with self.assertRaises(ValueError):
@@ -244,10 +289,12 @@ class WebTests(StoredCase):
         self.assertEqual(self.client.post("/ajax/ringkas", data={"hari": "14"}).status_code, 503)
         store.save_orders(payload())
         store.save_requests(requests(), NOW.isoformat())
+        store.save_tickets(TICKETS)
         answer = self.client.post("/ajax/ringkas", data={"hari": "14"}).get_json()
         self.assertEqual(answer["request_mati"]["siap"], 2)
         carried = self.client.post("/ajax/dibawa", data={"nik": "11"}).get_json()
-        self.assertEqual((carried["total"], carried["baris"][0]["request_mati"], carried["baris"][0]["odp"]), (1, True, ODP_A))
+        self.assertEqual((carried["total"], carried["baris"][0]["request_mati"], carried["baris"][0]["odp"]), (2, True, ODP_A))
+        self.assertEqual(self.client.post("/ajax/dibawa", data={"nama": "PANGGILAN"}).get_json()["total"], 1)
         self.assertNotIn("rahasia", json.dumps([answer, carried]))
 
     def test_bad_filters_are_refused(self):
