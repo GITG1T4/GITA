@@ -122,12 +122,38 @@ class ReaderTests(unittest.TestCase):
         def context(query):
             with app.test_request_context(query):yield
         fake=SimpleNamespace(app=SimpleNamespace(test_request_context=context,logger=Mock()),
+                             _BIMA_KPRO_REPORT_CACHE={},
                              _build_bima_kpro_report_from_args=Mock(return_value=({'cards':{'PS':99}}, {}, [], 100, 50)))
         with tempfile.TemporaryDirectory() as root,patch.object(model,'directory',return_value=Path(root)),patch.dict('sys.modules',web_app=fake),patch.object(model,'revision_stamp',side_effect=[('new',{}),('moved',{})]):
             cache=SnapshotStore(root);view=['view'];old=cache.publish(view,'old',[{'cards':{'PS':17}},[],100,50])
             cache.request(view,'date=2026-11-03');model.run_worker()
             self.assertEqual(cache.latest(view)['token'],old['token'])
             self.assertEqual(cache.read(next(Path(root).glob('*.job')))['state'],'WAITING')
+
+    def test_worker_releases_previous_report_before_building_next_filter(self):
+        import weakref
+        import report_read_model as model
+        class Report(dict):
+            pass
+        app=Flask(__name__)
+        fake=SimpleNamespace(app=app,_BIMA_KPRO_REPORT_CACHE={})
+        created=[];alive_at_start=[]
+        def build():
+            alive_at_start.append(sum(reference() is not None for reference in created))
+            number=len(created)+1
+            report=Report(cards={'PS':number})
+            created.append(weakref.ref(report))
+            fake._BIMA_KPRO_REPORT_CACHE[number]=(time.monotonic(),report,[],100,50)
+            return report,{},[],100,50
+        fake._build_bima_kpro_report_from_args=build
+        with tempfile.TemporaryDirectory() as root,patch.object(model,'directory',return_value=Path(root)),patch.dict('sys.modules',web_app=fake),patch.object(model,'revision_stamp',return_value=('new',{})):
+            cache=SnapshotStore(root);views=[['one'],['two'],['three']]
+            for view in views:cache.request(view,'date=2026-11-03')
+            model.run_worker()
+            self.assertEqual(alive_at_start,[0,0,0])
+            published=sorted(cache.latest(view)['payload'][0]['cards']['PS'] for view in views)
+            self.assertEqual(published,[1,2,3])
+            self.assertEqual({cache.read(path)['state'] for path in Path(root).glob('*.job')},{'READY'})
 
     def test_http_reader_never_aggregates_sources_on_hit_or_miss(self):
         import web_app as web

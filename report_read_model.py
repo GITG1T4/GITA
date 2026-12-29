@@ -1,5 +1,5 @@
 from __future__ import annotations
-import hashlib,json,os,subprocess,sys,time,tempfile,gzip
+import gc,hashlib,json,os,subprocess,sys,time,tempfile,gzip
 from pathlib import Path
 from report_snapshot_cache import _encode,_decode,_locked
 
@@ -175,12 +175,29 @@ def active_requests(cache, now=None):
                   key=lambda p:p.stat().st_mtime, reverse=True)[:128]
 
 
+def release_previous_report(web):
+    web._BIMA_KPRO_REPORT_CACHE.clear()
+    gc.collect()
+
+
+def build_and_publish(web,cache,view,query,revision,timing):
+    from flask import g
+    build_started=time.monotonic()
+    with web.app.test_request_context('/bima-kpro-report?'+query):
+        g.report_snapshot_worker=True
+        report,_,warnings,bima,kpro=web._build_bima_kpro_report_from_args()
+    timing['build_seconds']=round(time.monotonic()-build_started,3)
+    after,_=revision_stamp(web)
+    if after!=revision:raise SnapshotUnavailable('Sources changed during build')
+    item=cache.publish(view,revision,[report,warnings,bima,kpro])
+    return item['published_at'],bima,kpro
+
+
 def run_worker():
     cache=SnapshotStore(directory())
     try:
         with _locked(cache.root/'worker.lock',blocking=False):
             import web_app as web
-            from flask import g
             deadline=time.monotonic()+90
             for path in active_requests(cache):
                 if time.monotonic()>deadline:break
@@ -198,17 +215,10 @@ def run_worker():
                         cache.write(path.with_suffix('.job'),dict(timing,state='READY',
                             reused=True,finished_at=time.time(),duration_seconds=round(time.monotonic()-started,3)))
                         continue
-                    build_started=time.monotonic()
-                    with web.app.test_request_context('/bima-kpro-report?'+task['query']):
-                        g.report_snapshot_worker=True
-                        payload=web._build_bima_kpro_report_from_args()
-                        report,page,warnings,bima,kpro=payload
-                    timing['build_seconds']=round(time.monotonic()-build_started,3)
-                    after,_=revision_stamp(web)
-                    if after!=revision:raise SnapshotUnavailable('Sources changed during build')
-                    item=cache.publish(view,revision,[report,warnings,bima,kpro])
+                    release_previous_report(web)
+                    published_at,bima,kpro=build_and_publish(web,cache,view,task['query'],revision,timing)
                     cache.write(path.with_suffix('.job'),dict(timing,state='READY',
-                        published_at=item['published_at'],finished_at=time.time(),
+                        published_at=published_at,finished_at=time.time(),
                         duration_seconds=round(time.monotonic()-started,3)))
                     web.app.logger.info('REPORT_SNAPSHOT_BUILD seconds=%.3f bima=%s kpro=%s',time.monotonic()-started,bima,kpro)
                 except Exception as exc:
