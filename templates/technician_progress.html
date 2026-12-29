@@ -1,0 +1,48 @@
+{% extends "layouts/app.html" %}
+{% block title %}Progres Teknisi ONT · GITA{% endblock %}
+{% block page_title %}Progres Teknisi ONT{% endblock %}
+{% block head %}
+    <link rel="stylesheet" href="{{ url_for('static', filename='technician_progress.css', v='20261229-5') }}">
+{% endblock %}
+{% block content %}
+<div class="tp" id="technicianProgress" aria-busy="true">
+    <div class="tp-tools">
+        <label><span>Service Area</span><select id="tpArea" data-native="1"><option value="">Semua SA</option>{% for area in areas %}<option value="{{ area }}">{{ area | title | replace('Sa ', 'SA ') }}</option>{% endfor %}</select></label>
+        <label><span>STO</span><select id="tpSto" data-native="1"><option value="">Semua STO</option></select></label>
+        <label><span>Periode</span><select id="tpDays" data-native="1">{% for days in periods %}<option value="{{ days }}"{% if days == 14 %} selected{% endif %}>{{ days }} hari</option>{% endfor %}</select></label>
+        <p id="tpStatus" role="status">Memuat data…</p>
+    </div>
+    <div id="tpBody" hidden>
+        <section class="tp-kpis" aria-label="Ringkasan" id="tpKpis"></section>
+        <div class="tp-grid">
+            <section class="tp-card tp-wide">
+                <div class="tp-head"><div><h3>Tren closed harian</h3><p>Order close dan complete per hari</p></div>
+                    <ul class="tp-legend"><li><i class="tp-manual"></i>Ditutup teknisi</li><li><i class="tp-auto"></i>ACS atau tanpa keterangan</li></ul></div>
+                <div class="tp-scroll" id="tpTrend" tabindex="0" role="img"></div>
+            </section>
+            <section class="tp-card tp-narrow">
+                <div class="tp-head"><div><h3>Request Mati di Google Sheet</h3><p id="tpRequestNote"></p></div></div>
+                <div id="tpRequest"></div>
+            </section>
+            <section class="tp-card tp-full">
+                <div class="tp-head"><div><h3>Rekomendasi order: Request Mati yang sudah ada tiket</h3><p id="tpRecommendNote"></p></div>
+                    <button type="button" class="primary-btn" id="tpCopy">Salin daftar order</button></div>
+                <div class="tp-recommend"><div class="tp-rail" id="tpCabinets" role="group" aria-label="Pilih ODC"></div>
+                    <div class="tp-scroll" tabindex="0"><table class="tp-table"><thead><tr><th scope="col">Nomor internet</th><th scope="col">Tiket</th><th scope="col">Flag lokasi</th><th scope="col">STO</th><th scope="col">HVC</th></tr></thead><tbody id="tpOrders"></tbody></table></div></div>
+            </section>
+            <section class="tp-card tp-wide">
+                <div class="tp-head"><div><h3>Closed per teknisi</h3><p id="tpTechnicianNote"></p></div>
+                    <label class="tp-search"><span class="visually-hidden">Cari teknisi</span><input type="search" id="tpSearch" maxlength="60" placeholder="Cari nama teknisi" autocomplete="off"></label></div>
+                <div class="tp-scroll tp-tall" tabindex="0"><table class="tp-heat"><thead id="tpHeatHead"></thead><tbody id="tpHeat"></tbody></table></div>
+            </section>
+            <section class="tp-card tp-narrow" aria-live="polite">
+                <div class="tp-head"><div><h3 id="tpCarriedTitle">Order dibawa</h3><p id="tpCarriedNote">Pilih nama teknisi untuk melihat ordernya</p></div></div>
+                <div class="tp-scroll tp-tall" tabindex="0"><table class="tp-table"><thead><tr><th scope="col">Nomor internet</th><th scope="col">STO / ODP</th><th scope="col">Aktivitas</th></tr></thead><tbody id="tpCarried"></tbody></table></div>
+            </section>
+        </div>
+    </div>
+</div>
+{% endblock %}
+{% block scripts %}
+<script src="{{ url_for('static', filename='technician_progress.js', v='20261229-5') }}" defer></script>
+{% endblock %}

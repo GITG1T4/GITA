@@ -34,6 +34,7 @@ from report_snapshot_cache import ReportSnapshotCache
 import web_security
 from gita.web import ai_gateway, export_guard, layout
 from gita.web.data_guard import ajax
+from gita.technician_progress.web import pages as technician_progress_pages
 from gita.web.upload_context import UploadContextStore
 from gita.work_orders.listing import LIST_KINDS, PAGE_LENGTH, STATUS_LABELS, count_kinds, describe_promise, least_loaded, number_technicians, select_rows
 from gita.work_orders.web import contexts as work_order_contexts, filter_key
@@ -3898,6 +3899,7 @@ def integration_detail_page(run_id: int) -> str:
 
 
 app.register_blueprint(ajax)
+app.register_blueprint(technician_progress_pages)
 
 
 _BIMA_KPRO_REPORT_CACHE: dict[tuple[Any, ...], tuple[float, dict[str, Any], list[str], int, int]] = {}
