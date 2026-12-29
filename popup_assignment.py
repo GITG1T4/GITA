@@ -1,8 +1,25 @@
 import json
+import re
 from psycopg import sql
 
 UNASSIGNED = 'Belum di-assign'
 TECHNICIAN_TYPE_UNKNOWN = 'Belum terdata'
+ALIGNED = 'Lurus'
+REASSIGN_CANDIDATE = 'Potensi reassign'
+
+
+def normalized_identity(value):
+    return ' '.join(re.sub(r'[^A-Z0-9]+',' ',str(value or '').upper()).split())
+
+
+def technician_alignment(row):
+    source_nik=normalized_identity(row.get('source_technician_nik'))
+    source_name=normalized_identity(row.get('source_technician'))
+    assigned_niks={normalized_identity(nik) for nik in row.get('assigned_technician_niks') or []}-{''}
+    assigned=row.get('technician') or UNASSIGNED
+    assigned_names=set() if assigned==UNASSIGNED else {normalized_identity(name) for name in assigned.split(' / ')}-{''}
+    if not (source_nik or source_name) or not (assigned_niks or assigned_names):return ''
+    return ALIGNED if source_nik in assigned_niks or source_name in assigned_names else REASSIGN_CANDIDATE
 
 
 def technician_type_label(schema, name_column, nik_column):
@@ -100,6 +117,8 @@ def attach_assignments(rows):
     import postgres_store as store
     if not rows:return rows
     for row in rows:
+        row.setdefault('source_technician',row.get('technician') or '')
+        row.setdefault('source_technician_nik',row.get('technician_nik') or '')
         row.update(technician=UNASSIGNED,technician_nik='',technician_type='',assigned_technician_niks=[],field_status='UNASSIGNED',field_status_at=None)
     targets=[dict(idx=i,canonical=str(r.get('order_no') or r.get('canonical_order_id') or ''),
                   wonum=str(r.get('work_order_no') or r.get('wonum') or '')) for i,r in enumerate(rows)]
@@ -115,4 +134,5 @@ def attach_assignments(rows):
                              assigned_technician_niks=niks or [],assignment_id=assignment_id,
                              field_status=field_status or 'UNASSIGNED',field_status_at=str(field_status_at) if field_status_at else None)
             if work_id:rows[idx]['work_order_id']=work_id
+    for row in rows:row['technician_alignment']=technician_alignment(row)
     return rows

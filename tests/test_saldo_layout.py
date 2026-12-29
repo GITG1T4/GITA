@@ -51,6 +51,19 @@ class AssignLinkTests(unittest.TestCase):
   self.assertEqual(rows[0]['technician'],'Belum di-assign')
   self.assertEqual(rows[0]['technician_nik'],'')
   self.assertEqual(rows[0]['technician_type'],'')
+  self.assertEqual(rows[0]['source_technician'],'SOURCE ENGINEER')
+  self.assertEqual(rows[0]['source_technician_nik'],'999')
+
+ def test_source_technician_survives_second_attach(self):
+  from unittest.mock import MagicMock,patch
+  import postgres_store
+  from popup_assignment import attach_assignments
+  connection=MagicMock();cursor=connection.__enter__.return_value.cursor.return_value.__enter__.return_value
+  cursor.fetchall.return_value=[(0,1,2,'WEB TEAM','1',['1'],'ASSIGNED',None,'Telkom Akses')]
+  rows=[dict(order_no='AO1',technician='WEB TEAM',technician_nik='1',source_technician='',source_technician_nik='')]
+  with patch.object(postgres_store,'_connect',return_value=connection):attach_assignments(rows)
+  self.assertEqual(rows[0]['technician'],'WEB TEAM')
+  self.assertEqual(rows[0]['source_technician'],'')
 
  def test_technician_type_follows_assignment(self):
   from unittest.mock import MagicMock,patch
@@ -61,5 +74,25 @@ class AssignLinkTests(unittest.TestCase):
   rows=[dict(order_no='AO1')]
   with patch.object(postgres_store,'_connect',return_value=connection):attach_assignments(rows)
   self.assertEqual(rows[0]['technician_type'],'Telkom Akses / Freelance')
+
+class TechnicianAlignmentTests(unittest.TestCase):
+ def check(self,**row):
+  from popup_assignment import technician_alignment
+  return technician_alignment(row)
+
+ def test_same_nik_or_same_name_is_aligned(self):
+  self.assertEqual(self.check(technician='BUDI',assigned_technician_niks=['111'],source_technician='B. SANTOSO',source_technician_nik='111'),'Lurus')
+  self.assertEqual(self.check(technician='Budi  Santoso',assigned_technician_niks=['111'],source_technician='BUDI SANTOSO',source_technician_nik=''),'Lurus')
+
+ def test_partner_counts_as_aligned(self):
+  self.assertEqual(self.check(technician='BUDI / ANDI',assigned_technician_niks=['111','222'],source_technician='ANDI',source_technician_nik='222'),'Lurus')
+
+ def test_different_technician_is_reassign_candidate(self):
+  self.assertEqual(self.check(technician='BUDI',assigned_technician_niks=['111'],source_technician='ANDI',source_technician_nik='222'),'Potensi reassign')
+  self.assertEqual(self.check(technician='BUDI',assigned_technician_niks=['111'],source_technician='BUDIMAN',source_technician_nik=''),'Potensi reassign')
+
+ def test_missing_side_has_no_label(self):
+  self.assertEqual(self.check(technician='Belum di-assign',assigned_technician_niks=[],source_technician='ANDI',source_technician_nik='222'),'')
+  self.assertEqual(self.check(technician='BUDI',assigned_technician_niks=['111'],source_technician='',source_technician_nik=''),'')
 
 if __name__=='__main__':unittest.main()

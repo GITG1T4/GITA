@@ -8631,7 +8631,7 @@ def fetch_bima_kpro_reporting_details(
                 """
                 concat_ws(' ', canonical_order_id, work_order_no, sc_order, track_order,
                           service_area, sto, area, final_status, assigned_technician_nik,
-                          assigned_technician, assigned_field_status, customer, kendala, suberrorcode, activity)
+                          assigned_technician, technician_name, technician_nik, assigned_field_status, customer, kendala, suberrorcode, activity)
                 ilike %s
                 """
             )
@@ -8649,6 +8649,7 @@ def fetch_bima_kpro_reporting_details(
         "crm_order_type": "crm_order_type",
         "technician": "assigned_technician",
         "technician_type": "assigned_technician_type",
+        "source_technician": "technician_name",
         "field_status": "assigned_field_status",
         "customer": "customer",
         "kendala": "kendala",
@@ -8711,6 +8712,7 @@ def fetch_bima_kpro_reporting_details(
         "schedule_date": "schedule_at",
         "technician": "assigned_technician",
         "technician_type": "assigned_technician_type",
+        "source_technician": "technician_name",
         "field_status": "assigned_field_status",
         "customer": "customer",
     }
@@ -8742,7 +8744,9 @@ def fetch_bima_kpro_reporting_details(
                                 else 'H+++ DAN SETERUSNYA' end as manja,
                            greatest(0, %s - schedule_at::date) as overdue_days,
                            assigned_technician as technician, assigned_technician_nik as technician_nik,
-                           assigned_technician_type as technician_type, customer,
+                           assigned_technician_type as technician_type,
+                           coalesce(technician_name, '') as source_technician,
+                           coalesce(technician_nik, '') as source_technician_nik, customer,
                            web_work_order_id as work_order_id, web_assignment_id as assignment_id, assigned_technician_niks,
                            assigned_field_status as field_status, to_char(assigned_field_status_at, 'DD/MM/YYYY HH24:MI:SS') as field_status_at,
                            kendala, suberrorcode, technician_note as catatan_teknisi,
