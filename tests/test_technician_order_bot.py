@@ -133,9 +133,9 @@ def test_leader_sees_only_own_area(build):
     assert "10007" in menu.show(LEADER, "oo:d:2:a:10007")[0]
 
 
-def test_unlinked_account_gets_its_id_and_no_data(build):
+def test_unlinked_account_is_pointed_to_start(build):
     reply = build().start(STRANGER, False)
-    assert isinstance(reply, str) and STRANGER in reply
+    assert isinstance(reply, str) and "/start" in reply
 
 
 def test_report_cancel_and_obstacle(build):

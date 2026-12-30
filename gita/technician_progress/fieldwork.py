@@ -14,6 +14,7 @@ from gita.shared.timezone import LOCAL_TIMEZONE
 from gita.technician_progress import model
 from gita.technician_progress.store import Snapshot
 
+ACCOUNT_BASE = 1_000_000
 DONE = "selesai"
 NOT_MINE = "bukan"
 CANCEL = "batal"
@@ -29,6 +30,14 @@ class Technician:
     name: str
     nik: str
     chat: str
+
+
+@dataclass(frozen=True)
+class Account:
+    id: int
+    chat: str
+    nik: str
+    name: str
 
 
 @dataclass(frozen=True)
@@ -115,6 +124,22 @@ def chat_of(record: dict[str, Any]) -> str:
     return next((value for value in values if re.fullmatch(r"[1-9]\d{4,}", value)), "")
 
 
+def with_accounts(records: list[dict[str, Any]], accounts: list[Account]) -> list[dict[str, Any]]:
+    records = [dict(row) for row in records]
+    known = Directory(records)
+    by_id, used = {int(row["id"]): row for row in records}, {chat_of(row) for row in records}
+    for account in accounts:
+        technician = known.match(account.nik, account.name)
+        if account.chat in used or (technician and technician.chat):
+            continue
+        used.add(account.chat)
+        if technician:
+            by_id[technician.id]["telegram_chat_id"] = account.chat
+        else:
+            records.append({"id": ACCOUNT_BASE + account.id, "full_name": account.name, "nik": account.nik, "telegram_chat_id": account.chat})
+    return records
+
+
 class Directory:
     def __init__(self, records: list[dict[str, Any]]):
         self.people = [Technician(int(row["id"]), str(row.get("full_name") or "").strip(), re.sub(r"\D", "", str(row.get("nik") or "")), chat_of(row)) for row in records]
@@ -130,7 +155,10 @@ class Directory:
         return {value: found[0] for value, found in groups.items() if value and len(found) == 1}
 
     def match(self, nik: str, name: str) -> Technician | None:
-        return (self.by_nik.get(nik) if nik else None) or self.by_name.get(model.name_key(name))
+        if nik in self.by_nik:
+            return self.by_nik[nik]
+        found = self.by_name.get(model.name_key(name))
+        return None if found and nik and found.nik and found.nik != nik else found
 
 
 def arrange(tasks: list[Task]) -> list[Task]:

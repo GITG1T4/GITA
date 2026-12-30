@@ -17,6 +17,7 @@ from telegram.error import BadRequest, Forbidden, RetryAfter, TelegramError
 from telegram.ext import ApplicationHandlerStop, CallbackQueryHandler, CommandHandler, filters
 
 from gita.shared.timezone import LOCAL_TIMEZONE
+from gita.technician_progress import bot_link
 from gita.technician_progress import bot_text as text
 from gita.technician_progress import fieldwork as work
 from gita.technician_progress import model, request_sheet, store
@@ -51,6 +52,10 @@ class Cached:
             if time.monotonic() >= self.until:
                 self.value, self.until = self.load(), time.monotonic() + self.seconds
             return self.value
+
+    def forget(self) -> None:
+        with self.lock:
+            self.until = 0.0
 
 
 def leader_areas(value: str) -> dict[str, str]:
@@ -97,16 +102,24 @@ def read_places(credentials: Any) -> dict[str, dict[str, Any]]:
 
 class OrderMenu:
     def __init__(self, *, mode: str, owner: str, leaders: dict[str, str], ledger: work.Ledger, technicians: Callable[[], list[dict[str, Any]]],
-                 customers: Callable[[], dict[str, dict[str, str]]], master: Callable[[], dict[str, Any]], places: Callable[[], dict[str, dict[str, Any]]] = dict, snapshot: Callable[[], Any] = store.load_snapshot,
+                 customers: Callable[[], dict[str, dict[str, str]]], master: Callable[[], dict[str, Any]], places: Callable[[], dict[str, dict[str, Any]]] = dict, snapshot: Callable[[], Any] = store.load_snapshot, accounts: bot_link.Accounts | None = None,
                  now: Callable[[], datetime] = lambda: datetime.now(LOCAL_TIMEZONE)):
         self.mode, self.owner, self.leaders, self.ledger = mode, owner, leaders, ledger
         self.technicians, self.customers, self.master = Cached(technicians, 60), Cached(customers), Cached(master)
         self.places = Cached(places)
-        self.snapshot, self.now = snapshot, now
+        self.snapshot, self.now, self.accounts = snapshot, now, accounts
         self.opened: dict[str, deque] = defaultdict(deque)
 
+    @property
+    def is_open(self) -> bool:
+        return self.mode == LIVE
+
+    def recap(self, board: work.Board, chat: str, area: str) -> text.View:
+        return text.recap(board, area, len(self.accounts.waiting()) if self.accounts and chat == self.owner else 0)
+
     def board(self) -> work.Board:
-        return work.Board(self.snapshot(), work.Directory(self.technicians.get()), self.ledger.reports(), self.now())
+        records = work.with_accounts(self.technicians.get(), self.accounts.linked() if self.accounts else [])
+        return work.Board(self.snapshot(), work.Directory(records), self.ledger.reports(), self.now())
 
     def viewer(self, board: work.Board, chat: str) -> Viewer | None:
         technician = board.directory.by_chat.get(chat)
@@ -163,9 +176,9 @@ class OrderMenu:
         if viewer is None:
             if self.mode != LIVE:
                 return "Menu order replacement belum dibuka."
-            return f"Akun Telegram ini belum terhubung ke Data Teknisi GITA. Kirim ID ini ke TL Anda: {chat}"
+            return "Akun Telegram ini belum terhubung. Kirim /start untuk meminta dihubungkan."
         if recap:
-            return text.recap(board, viewer.area) if viewer.leader else DENIED
+            return self.recap(board, chat, viewer.area) if viewer.leader else DENIED
         if viewer.technician and (board.of(viewer.technician).tasks or not viewer.leader):
             return text.summary(board, viewer.technician, 0)
         return text.people_list(board, viewer.area, 1)
@@ -180,7 +193,7 @@ class OrderMenu:
             if not viewer.leader:
                 return DENIED
             if verb == "t":
-                return text.recap(board, viewer.area)
+                return self.recap(board, chat, viewer.area)
             return {"x": text.action_list, "u": text.offline_list, "w": text.people_list}[verb](board, viewer.area, int(parts[0]))
         target = int(parts[0])
         technician = self.subject(board, viewer, target)
@@ -263,7 +276,7 @@ async def send_evening(menu: OrderMenu, bot: Any) -> Counter:
     targets = {menu.owner: "", **(menu.leaders if menu.mode == LIVE else {})}
     result: Counter = Counter()
     for chat, area in targets.items():
-        result[await deliver_once(menu, bot, "sore", chat, text.recap(board, "" if chat == menu.owner else area))] += 1
+        result[await deliver_once(menu, bot, "sore", chat, menu.recap(board, chat, "" if chat == menu.owner else area))] += 1
     return result
 
 
@@ -330,7 +343,8 @@ def register_from_settings(app: Any, credentials: Any, read_orders: Callable[...
                      ledger=work.Ledger(Path(store.FOLDER) / ("order_ont.sqlite3" if mode == LIVE else "order_ont_uji.sqlite3")),
                      technicians=postgres_store.fetch_technicians, customers=lambda: read_customers(credentials),
                      master=lambda: {order.no_internet: order for order in read_orders(credentials, include_closed=True)},
-                     places=lambda: read_places(credentials))
+                     places=lambda: read_places(credentials), accounts=bot_link.Accounts(Path(store.FOLDER) / "order_ont_akun.sqlite3"))
     register(app, menu)
+    bot_link.register(app, bot_link.Linker(menu, menu.accounts, bot_link.Master(postgres_store)))
     logger.info("Menu order ONT terdaftar mode=%s", mode)
     return True

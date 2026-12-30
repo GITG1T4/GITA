@@ -183,7 +183,7 @@ def table(rows: list[dict[str, Any]]) -> str:
     return "<pre>" + escape("\n".join(lines)) + "</pre>"
 
 
-def recap(board: work.Board, area: str) -> View:
+def recap(board: work.Board, area: str, requests: int = 0) -> View:
     team, actions = work.team_progress(board, area), work.follow_ups(board, area)
     tasks = [task for person in board.in_area(area) for task in person.tasks]
     orders, urgent = {task.internet for task in tasks}, {task.internet for task in tasks if task.category == work.URGENT}
@@ -212,6 +212,8 @@ def recap(board: work.Board, area: str) -> View:
         lines += ["", "⚠️ <b>Perlu ditindak</b>", *problems]
     lines += ["", f"<i>Sisa = order di Tactical dan {model.LIST_NAME} yang belum close", "Prio = sisa yang ada tiket dan sudah Request Mati", freshness(board) + "</i>"]
     rows = [[button(f"Lihat yang perlu ditindak ({len(actions)})", "x", 1)]] if actions else []
+    if requests:
+        rows.append([InlineKeyboardButton(f"Permintaan terhubung ({requests})", callback_data="oh:n")])
     rows += [[button("Belum terhubung", "u", 1), button("Lihat per teknisi", "w", 1)], [button("Muat ulang", "t")]]
     return "\n".join(lines), InlineKeyboardMarkup(rows)
 
@@ -238,7 +240,7 @@ def offline_list(board: work.Board, area: str, page: int) -> View:
     part, page, pages = cut(people, page, ACTION_PAGE)
     lines = [f"<b>Belum terhubung ke bot</b> · {len(people)} teknisi · {page}/{pages}", ""]
     lines += [f"{escape(person.name)} · {len(person.tasks)} order · " + ("belum punya chat" if person.technician else "nama tidak ditemukan di GITA") for person in part]
-    lines += ["", "Minta teknisi membuka bot lalu mengirim /orderont. Bot akan menampilkan ID yang perlu diisi di Data Teknisi."]
+    lines += ["", "Minta teknisi membuka bot lalu menekan Start. Permintaannya masuk ke pemilik bot untuk dipilihkan namanya."]
     return "\n".join(lines), InlineKeyboardMarkup(pager("u", page, pages))
 
 
