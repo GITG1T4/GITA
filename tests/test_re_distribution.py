@@ -26,17 +26,33 @@ class RangeTests(unittest.TestCase):
     def test_aggregate_query_and_cache(self):
         r._cache.clear();store=MagicMock();store._schema_name.return_value='bot_sa'
         cur=store.get_connection.return_value.__enter__.return_value.cursor.return_value.__enter__.return_value
-        cur.fetchall.return_value=[('2026-11-12','SA PALANGKARAYA','PLK','INDIHOME',1,2,3,4,1,8,3)]
+        cur.fetchall.side_effect=[[('2026-11-12','SA PALANGKARAYA','PLK','INDIHOME',False,1,2,3,4,1,8,3,9,8)],[('SA PALANGKARAYA','PLK','INDIHOME',False,12,2)]]
         first,last=r.validate_range('2026-11-01','2026-11-13',date(2026,11,13))
         a=r.fetch_distribution(store,first,last);b=r.fetch_distribution(store,first,last)
         self.assertIs(a,b);self.assertEqual(store.get_connection.call_count,1)
         row=dict(zip(a['columns'],a['rows'][0]));self.assertEqual(sum(row[k] for k in ['morning','noon','afternoon','night']),10)
         self.assertEqual(row['kendala'],3);self.assertEqual(row['night_same'],1);self.assertEqual(row['ps'],8)
-        query,params=cur.execute.call_args.args
-        self.assertEqual(params,(first,date(2026,11,14),first,date(2026,11,14)))
+        self.assertEqual(dict(zip(a['balance_columns'],a['balances'][0]))['saldo'],12)
+        (query,params),(_,balance_params)=[call.args for call in cur.execute.call_args_list[-2:]]
+        self.assertEqual(params,(first,date(2026,11,14))*3)
+        self.assertEqual(balance_params,(date(2026,11,14),)*2)
         text=str(query)
         self.assertNotIn("AND order_prefix IN",text)
         self.assertNotIn('customer',text);self.assertNotIn('assigned_technician',text)
+
+    def test_balance_details_use_the_closing_position(self):
+        first,last=date(2026,12,1),date(2026,12,17)
+        where,params,column=r.detail_conditions(first,last,'SALDO')
+        self.assertEqual((params,column),([date(2026,12,18)]*2,'re_at'))
+        self.assertIn('STARTWORK',where.as_string(None));self.assertNotIn('re_at >=',where.as_string(None))
+        self.assertIn('NOT IN',r.detail_conditions(first,last,'OPEN')[0].as_string(None))
+
+    def test_visit_choice_reads_marks_and_korlap_notes(self):
+        first,last=date(2026,12,1),date(2026,12,29)
+        where,params,_=r.detail_conditions(first,last,'OPEN',flags=('PDA','MO VISIT'),schema='contoh')
+        text=where.as_string(None)
+        self.assertIn(['PDA'],params);self.assertIn('VISIT_REQUIRED',text);self.assertIn('"contoh".work_order_events',text)
+        self.assertNotIn('VISIT_REQUIRED',r.detail_conditions(first,last,'OPEN',flags=('MO',))[0].as_string(None))
 
     def test_every_order_without_prefix_has_a_type(self):
         text=r.ORDER_TYPE_SQL.as_string(None)

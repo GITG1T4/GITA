@@ -28,11 +28,13 @@
         ['INDIBIZ', 'Indibiz'],
         ['ORBIT', 'Orbit'],
         ['MO', 'MO'],
+        ['MO VISIT', 'MO Visit'],
         ['PDA', 'PDA'],
         ['DISCONNECT', 'Disconnect'],
         ['LAINNYA', 'Enterprise dan lainnya'],
         ['PERLU VALIDASI', 'Perlu validasi']
     ];
+    const VISIT_TYPE = 'MO VISIT';
     const TYPE_LABELS = Object.fromEntries(ORDER_TYPES);
     const HOURS = [
         ['morning', 'Pagi', '00.00–10.00', 'var(--re-hour-1)'],
@@ -45,7 +47,7 @@
     const PLOT = { top: 16, height: 232, axisWidth: 48, minStep: 34, stripRow: 20 };
 
     const today = new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Jakarta', year: 'numeric', month: '2-digit', day: '2-digit' }).format(new Date());
-    const state = { preset: 'month', types: new Set(), sto: '', view: 'volume', granularity: '', rows: [], observedAt: '', loadedRange: '' };
+    const state = { preset: 'month', types: new Set(), sto: '', view: 'volume', granularity: '', rows: [], balances: [], observedAt: '', loadedRange: '' };
     let pendingSummary = null;
     let pendingDetails = null;
     let detailQuery = null;
@@ -127,9 +129,25 @@
         }
     }
 
-    function rowsInRegion()
+    function rowsInRegion(rows)
     {
-        return state.rows.filter((row) => (!areaSelect.value || row.sa === areaSelect.value) && (!stoSelect.value || row.sto === stoSelect.value));
+        return rows.filter((row) => (!areaSelect.value || row.sa === areaSelect.value) && (!stoSelect.value || row.sto === stoSelect.value));
+    }
+
+    function belongsTo(row, type)
+    {
+        return type === VISIT_TYPE ? row.visit : row.flag === type;
+    }
+
+    function rowsOfChosenTypes(rows)
+    {
+        return state.types.size ? rows.filter((row) => [...state.types].some((type) => belongsTo(row, type))) : rows;
+    }
+
+    function chartedTypes()
+    {
+        const chosen = ORDER_TYPES.filter(([type]) => (state.types.size ? state.types.has(type) : type !== VISIT_TYPE));
+        return state.types.has('MO') ? chosen.filter(([type]) => type !== VISIT_TYPE) : chosen;
     }
 
     function typeSelectionLabel()
@@ -144,7 +162,7 @@
 
     function refreshStoOptions(wanted)
     {
-        const codes = [...new Set(state.rows.filter((row) => !areaSelect.value || row.sa === areaSelect.value).map((row) => row.sto))].sort();
+        const codes = [...new Set(state.rows.concat(state.balances).filter((row) => !areaSelect.value || row.sa === areaSelect.value).map((row) => row.sto))].sort();
         stoSelect.replaceChildren(new Option('Semua STO', ''), ...codes.map((code) => new Option(code, code)));
         stoSelect.value = codes.includes(wanted) ? wanted : '';
     }
@@ -157,19 +175,21 @@
         });
     }
 
-    function renderTypeFilter(regionRows)
+    function renderTypeFilter(regionRows, regionBalances)
     {
         const host = byId('reTrendTypes');
         const focusedType = document.activeElement && host.contains(document.activeElement) ? document.activeElement.dataset.type : null;
-        const totalsByType = new Map(ORDER_TYPES.map(([type]) => [type, stats.sum(regionRows.filter((row) => row.flag === type))]));
-        const visibleTypes = ORDER_TYPES.filter(([type]) => totalsByType.get(type).re || totalsByType.get(type).ps || state.types.has(type));
+        const totalsByType = new Map(ORDER_TYPES.map(([type]) => [type, stats.sum(regionRows.filter((row) => belongsTo(row, type)))]));
+        const visits = stats.sumBalances(regionBalances.filter((row) => row.visit));
+        const openVisits = visits.saldo + visits.other;
+        const visibleTypes = ORDER_TYPES.filter(([type]) => totalsByType.get(type).re || totalsByType.get(type).ps || state.types.has(type) || (type === VISIT_TYPE && openVisits));
         const chips = [['', 'Semua', stats.sum(regionRows)]].concat(visibleTypes.map(([type, label]) => [type, label, totalsByType.get(type)]));
         host.replaceChildren(...chips.map(([type, label, totals]) =>
         {
             const chip = linkButton('', 're-chip', () => toggleType(type));
             chip.dataset.type = type;
             chip.setAttribute('aria-pressed', String(type ? state.types.has(type) : !state.types.size));
-            chip.append(element('span', '', label), element('small', '', formatNumber(totals.re) + ' RE'));
+            chip.append(element('span', '', label), element('small', '', type === VISIT_TYPE ? formatNumber(openVisits) + ' belum PS' : formatNumber(totals.re) + ' RE'));
             return chip;
         }));
         if (focusedType !== null)
@@ -198,7 +218,16 @@
         return tile;
     }
 
-    function renderKpis(totals, days)
+    function balanceNote(balance)
+    {
+        if (endInput.value !== today)
+        {
+            return 'Posisi akhir ' + stats.shortDate(endInput.value);
+        }
+        return balance.other ? '+' + formatNumber(balance.other) + ' berstatus lain' : 'Semua berstatus STARTWORK';
+    }
+
+    function renderKpis(totals, days, balance)
     {
         const needed = stats.psNeeded(totals.ps, totals.re);
         const targetNote = !totals.re ? 'Belum ada RE pada filter ini' : needed ? 'Butuh ' + formatNumber(needed) + ' PS lagi menuju ' + stats.TARGET_PERCENT + '%' : 'Target ' + stats.TARGET_PERCENT + '% tercapai';
@@ -215,6 +244,7 @@
             ratio,
             kpi('RE', formatNumber(totals.re), formatNumber(totals.re / days, 1) + ' per hari', 'RE', 're-kpi-re'),
             kpi('PS', formatNumber(totals.ps), formatNumber(totals.ps / days, 1) + ' per hari', 'PS', 're-kpi-ps'),
+            kpi('Sisa saldo', formatNumber(balance.saldo), balanceNote(balance), 'SALDO', 're-kpi-balance'),
             kpi('RE malam', formatNumber(totals.night), formatPercent(totals.night, totals.re) + ' dari RE', 'NIGHT'),
             kpi('Kendala WFM', formatNumber(totals.kendala), formatPercent(totals.kendala, totals.re) + ' dari RE', 'KENDALA')
         );
@@ -275,19 +305,20 @@
         tooltip.append(
             tooltipLine(formatNumber(totals.re), 'RE', 'var(--re-in)'),
             tooltipLine(formatNumber(totals.ps), 'PS', 'var(--re-done)'),
-            tooltipLine(formatPercent(totals.ps, totals.re), 'PS/RE')
+            tooltipLine(formatPercent(totals.ps, totals.re), 'PS/RE'),
+            tooltipLine(formatNumber(totals.saldo), 'Sisa saldo')
         );
         const activeTypes = (typeBuckets || []).filter((entry) => entry.bucket.totals.re || entry.bucket.totals.ps);
         if (activeTypes.length > 1)
         {
             const table = element('table');
             const head = element('tr');
-            ['Jenis', 'RE', 'PS'].forEach((text) => head.append(element('th', '', text)));
+            ['Jenis', 'RE', 'PS', 'Sisa'].forEach((text) => head.append(element('th', '', text)));
             table.append(head);
             activeTypes.forEach(({ label, bucket: typeBucket }) =>
             {
                 const row = element('tr');
-                [label, formatNumber(typeBucket.totals.re), formatNumber(typeBucket.totals.ps)].forEach((text) => row.append(element('td', '', text)));
+                [label, formatNumber(typeBucket.totals.re), formatNumber(typeBucket.totals.ps), formatNumber(typeBucket.totals.saldo)].forEach((text) => row.append(element('td', '', text)));
                 table.append(row);
             });
             tooltip.append(table);
@@ -356,7 +387,8 @@
         return [
             ['RE', ({ totals }) => formatNumber(totals.re)],
             ['PS', ({ totals }) => formatNumber(totals.ps)],
-            ['PS/RE', ({ totals }) => (totals.re ? formatNumber(totals.ps / totals.re * 100) + '%' : '—')]
+            ['PS/RE', ({ totals }) => (totals.re ? formatNumber(totals.ps / totals.re * 100) + '%' : '—')],
+            ['Sisa', ({ totals }) => formatNumber(totals.saldo)]
         ];
     }
 
@@ -505,7 +537,7 @@
                 scroller.scrollLeft = x(target) - scroller.clientWidth / 2;
                 activate(target);
                 const { totals, title } = buckets[activeIndex];
-                readout.textContent = title + ': RE ' + formatNumber(totals.re) + ', PS ' + formatNumber(totals.ps) + ', PS/RE ' + formatPercent(totals.ps, totals.re);
+                readout.textContent = title + ': RE ' + formatNumber(totals.re) + ', PS ' + formatNumber(totals.ps) + ', PS/RE ' + formatPercent(totals.ps, totals.re) + ', sisa saldo ' + formatNumber(totals.saldo);
             }
             else if (event.key === 'Enter')
             {
@@ -542,7 +574,7 @@
     {
         const table = element('table', 're-table');
         const head = element('tr');
-        ['Periode', 'RE', 'PS', 'PS/RE'].concat(HOURS.map(([, label]) => label), 'Kendala WFM').forEach((label) =>
+        ['Periode', 'RE', 'PS', 'PS/RE', 'Sisa saldo'].concat(HOURS.map(([, label]) => label), 'Kendala WFM').forEach((label) =>
         {
             const cell = element('th', '', label);
             cell.scope = 'col';
@@ -558,7 +590,7 @@
             const title = element('th', '', bucket.title);
             title.scope = 'row';
             row.append(title);
-            const cells = [['RE', totals.re], ['PS', totals.ps], ['', formatPercent(totals.ps, totals.re)], ['MORNING', totals.morning], ['NOON', totals.noon], ['AFTERNOON', totals.afternoon], ['NIGHT', totals.night], ['KENDALA', totals.kendala]];
+            const cells = [['RE', totals.re], ['PS', totals.ps], ['', formatPercent(totals.ps, totals.re)], ['SALDO', totals.saldo], ['MORNING', totals.morning], ['NOON', totals.noon], ['AFTERNOON', totals.afternoon], ['NIGHT', totals.night], ['KENDALA', totals.kendala]];
             cells.forEach(([metric, value]) => row.append(metricCell(metric, value, { title: bucket.title, start: bucket.start, end: bucket.end }, totals)));
             body.append(row);
         });
@@ -649,6 +681,7 @@
             facts.append(
                 linkButton(formatNumber(entry.totals.re) + ' RE', 're-metric-link', () => openDetail(Object.assign({ metric: 'RE' }, scope))),
                 linkButton(formatNumber(entry.totals.ps) + ' PS', 're-metric-link', () => openDetail(Object.assign({ metric: 'PS' }, scope))),
+                linkButton(formatNumber(entry.balance.saldo) + ' sisa', 're-metric-link', () => openDetail(Object.assign({ metric: 'SALDO' }, scope))),
                 element('span', '', formatPercent(entry.totals.re, totalRe) + ' dari RE')
             );
             const chart = element('div', 're-type-chart');
@@ -696,7 +729,7 @@
         }));
     }
 
-    function regionRow(label, rows, className, area, sto)
+    function regionRow(label, rows, balances, className, area, sto)
     {
         const totals = stats.sum(rows);
         const row = element('tr', className);
@@ -705,7 +738,7 @@
         row.append(heading);
         const scope = { title: label, area, sto };
         [
-            ['RE', totals.re], ['PS', totals.ps], ['', formatPercent(totals.ps, totals.re), totals],
+            ['RE', totals.re], ['PS', totals.ps], ['', formatPercent(totals.ps, totals.re), totals], ['SALDO', stats.sumBalances(balances).saldo],
             ['MORNING', totals.morning], ['NOON', totals.noon], ['AFTERNOON', totals.afternoon], ['NIGHT', totals.night],
             ['', formatPercent(totals.night, totals.re)], ['NIGHT_NOT_SAME', totals.night - totals.night_same],
             ['KENDALA', totals.kendala], ['', formatPercent(totals.kendala, totals.re)]
@@ -713,22 +746,23 @@
         return row;
     }
 
-    function renderRegions(rows)
+    function renderRegions(rows, balances)
     {
         const area = areaSelect.value;
         const sto = stoSelect.value;
-        const tableRows = area ? [] : [regionRow('Branch Palangkaraya', rows, 'is-branch', '', sto)];
+        const tableRows = area ? [] : [regionRow('Branch Palangkaraya', rows, balances, 'is-branch', '', sto)];
         SERVICE_AREAS.filter((name) => !area || name === area).forEach((name) =>
         {
             const areaRows = rows.filter((row) => row.sa === name);
-            if (!areaRows.length && !area)
+            const areaBalances = balances.filter((row) => row.sa === name);
+            if (!areaRows.length && !areaBalances.length && !area)
             {
                 return;
             }
-            tableRows.push(regionRow(name, areaRows, 'is-area', name, sto));
-            [...new Set(areaRows.map((row) => row.sto))].sort().forEach((code) =>
+            tableRows.push(regionRow(name, areaRows, areaBalances, 'is-area', name, sto));
+            [...new Set(areaRows.concat(areaBalances).map((row) => row.sto))].sort().forEach((code) =>
             {
-                tableRows.push(regionRow(code, areaRows.filter((row) => row.sto === code), 'is-sto', name, code));
+                tableRows.push(regionRow(code, areaRows.filter((row) => row.sto === code), areaBalances.filter((row) => row.sto === code), 'is-sto', name, code));
             });
         });
         byId('reTrendTable').replaceChildren(...tableRows);
@@ -784,14 +818,15 @@
         markPressed(host, 'data-re-granularity', state.granularity);
     }
 
-    function renderCharts(rows, totals)
+    function renderCharts(rows, balances, totals)
     {
         const start = startInput.value;
         const end = endInput.value;
-        const buckets = stats.rollup(rows, start, end, state.granularity);
-        const typeSeries = ORDER_TYPES.map(([type, label]) => ({ type, label, rows: rows.filter((row) => row.flag === type) }))
-            .filter((entry) => entry.rows.length)
-            .map((entry) => Object.assign(entry, { totals: stats.sum(entry.rows), buckets: stats.rollup(entry.rows, start, end, state.granularity) }));
+        const rollup = (source, balance) => stats.withBalances(stats.rollup(source, start, end, state.granularity), balance.saldo);
+        const buckets = rollup(rows, stats.sumBalances(balances));
+        const typeSeries = chartedTypes().map(([type, label]) => ({ type, label, rows: rows.filter((row) => belongsTo(row, type)), balance: stats.sumBalances(balances.filter((row) => belongsTo(row, type))) }))
+            .filter((entry) => entry.rows.length || entry.balance.saldo)
+            .map((entry) => Object.assign(entry, { totals: stats.sum(entry.rows), buckets: rollup(entry.rows, entry.balance) }));
         byId('reTrendChartTitle').textContent = VIEW_TITLES[state.view] + ' ' + GRANULARITY_TITLES[state.granularity];
         markPressed(byId('reTrendViews'), 'data-re-view', state.view);
         renderLegend();
@@ -812,18 +847,20 @@
 
     function render()
     {
-        const regionRows = rowsInRegion();
-        const rows = state.types.size ? regionRows.filter((row) => state.types.has(row.flag)) : regionRows;
+        const regionRows = rowsInRegion(state.rows);
+        const regionBalances = rowsInRegion(state.balances);
+        const rows = rowsOfChosenTypes(regionRows);
+        const balances = rowsOfChosenTypes(regionBalances);
         const totals = stats.sum(rows);
         const days = stats.dayCount(startInput.value, endInput.value);
         results.hidden = false;
-        renderTypeFilter(regionRows);
-        renderKpis(totals, days);
+        renderTypeFilter(regionRows, regionBalances);
+        renderKpis(totals, days, stats.sumBalances(balances));
         syncGranularity(days);
-        const typeSeries = renderCharts(rows, totals);
+        const typeSeries = renderCharts(rows, balances, totals);
         renderStatistics(stats.rollup(rows, startInput.value, endInput.value, 'day').map((bucket) => bucket.totals));
         renderNight(totals);
-        renderRegions(rows);
+        renderRegions(rows, balances);
         byId('reTrendInsights').replaceChildren(...insightTexts(rows, totals, typeSeries).map((text) => element('li', '', text)));
         const observedAt = new Date(state.observedAt).toLocaleTimeString('id-ID', { timeZone: 'Asia/Jakarta', hour: '2-digit', minute: '2-digit' });
         statusText.textContent = stats.rangeLabel(startInput.value, endInput.value) + ' ' + endInput.value.slice(0, 4) + ', ' + regionLabel(areaSelect.value, stoSelect.value) + '. ' + typeSelectionLabel() + '. Data pukul ' + observedAt + ' WIB' + (endInput.value === today ? ', hari ini belum penuh.' : '.');
@@ -863,7 +900,9 @@
         pendingSummary = request;
         request.done((payload) =>
         {
-            state.rows = payload.rows.map((values) => Object.fromEntries(payload.columns.map((column, index) => [column, values[index]])));
+            const toObjects = (rows, columns) => rows.map((values) => Object.fromEntries(columns.map((column, index) => [column, values[index]])));
+            state.rows = toObjects(payload.rows, payload.columns);
+            state.balances = toObjects(payload.balances, payload.balance_columns);
             state.observedAt = payload.observed_at;
             state.loadedRange = start + '|' + end;
             refreshStoOptions(stoSelect.value || state.sto);
@@ -886,6 +925,14 @@
         });
     }
 
+    function describeDetailScope()
+    {
+        const isBalance = detailQuery.metric === 'SALDO' || detailQuery.metric === 'OPEN';
+        const typeNames = detailQuery.types.length ? detailQuery.types.map((type) => TYPE_LABELS[type]).join(', ') : 'Semua jenis order';
+        const period = isBalance ? 'Posisi ' + stats.shortDate(detailQuery.end) : stats.rangeLabel(detailQuery.start, detailQuery.end);
+        byId('reTrendDetailScope').textContent = period + ' ' + detailQuery.end.slice(0, 4) + ', ' + regionLabel(detailQuery.sa, detailQuery.sto) + '. ' + typeNames + '.';
+    }
+
     function openDetail(scope)
     {
         detailQuery = {
@@ -898,9 +945,8 @@
             q: '',
             page: 1
         };
-        const typeNames = detailQuery.types.length ? detailQuery.types.map((type) => TYPE_LABELS[type]).join(', ') : 'Semua jenis order';
         byId('reTrendDetailTitle').textContent = 'Rincian WO: ' + scope.title;
-        byId('reTrendDetailScope').textContent = stats.rangeLabel(detailQuery.start, detailQuery.end) + ' ' + detailQuery.end.slice(0, 4) + ', ' + regionLabel(detailQuery.sa, detailQuery.sto) + '. ' + typeNames + '.';
+        describeDetailScope();
         byId('reTrendDetailMetric').value = scope.metric;
         byId('reTrendDetailSearch').value = '';
         if (!detailDialog.open)
@@ -1016,6 +1062,7 @@
         byId('reTrendDetailMetric').addEventListener('change', (event) =>
         {
             Object.assign(detailQuery, { metric: event.target.value, page: 1 });
+            describeDetailScope();
             loadDetails();
         });
         byId('reTrendDetailPrevious').addEventListener('click', () => changeDetailPage(-1));

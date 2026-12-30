@@ -1,6 +1,11 @@
 from html import escape
 
 CATEGORIES = ("INDIHOME", "INDIBIZ", "ORBIT", "MO", "PDA", "PERLU VALIDASI")
+VISIT_GROUP = "MO VISIT"
+VISIT_MARK_SQL = (
+    "(a.note ilike '%%visit%%' or exists (select 1 from {schema}.work_order_events visit "
+    "where visit.work_order_id = wo.id and visit.event_type = 'VISIT_REQUIRED'))"
+)
 
 METRICS = ("saldo", "unassigned", "assigned", "accepted", "otw", "on_site", "in_progress", "kendala", "done_ahr", "ps")
 

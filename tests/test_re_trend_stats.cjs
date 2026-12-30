@@ -29,5 +29,10 @@ assert.deepEqual(stats.presetRange('days30','2026-03-01'),['2026-01-31','2026-03
 assert.equal(stats.presetRange('salah','2026-12-28'),null);
 assert.deepEqual(stats.availableGranularities(28),['day','week']);assert.equal(stats.defaultGranularity(366),'month');
 for(const value of [0,1,3,7,56,91,157,973,3497]){const scale=stats.niceScale(value);assert.ok(scale.maximum>=value&&scale.ticks.every(Number.isInteger)&&scale.ticks.length<=6,String(value));}
+const flow=(day,entered,left)=>({day,morning:entered,noon:0,afternoon:0,night:0,night_same:0,ps:left,kendala:0,entered,left});
+const flows=[flow('2026-12-01',5,1),flow('2026-12-02',0,3),flow('2026-12-04',7,2)];
+assert.deepEqual(stats.withBalances(stats.rollup(flows,'2026-12-01','2026-12-04','day'),16).map(b=>b.totals.saldo),[14,11,11,16]);
+assert.deepEqual(stats.withBalances(stats.rollup(flows,'2026-12-01','2026-12-04','week'),16).map(b=>b.totals.saldo),[16]);
+assert.deepEqual(stats.sumBalances([{saldo:58,other:5},{saldo:23,other:0}]),{saldo:81,other:5});
 assert.equal(stats.psNeeded(359,405),0);assert.equal(stats.psNeeded(2211,2844),207);
 console.log('Daily mean/mode: zeros, multimode, no mode, ratios and rounding passed');

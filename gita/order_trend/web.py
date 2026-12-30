@@ -6,7 +6,7 @@ from flask import jsonify, request
 
 import postgres_store as store
 from gita.web.data_guard import MAX_SEARCH_LENGTH, ajax, bounded_int, read_date, read_filter, read_filter_list
-from re_distribution import ORDER_TYPES, detail_conditions, fetch_details, fetch_distribution, validate_range
+from re_distribution import SELECTABLE_TYPES, detail_conditions, fetch_details, fetch_distribution, validate_range
 
 logger = logging.getLogger(__name__)
 
@@ -35,7 +35,7 @@ def order_trend_details():
         metric=read_filter("metric"),
         area=read_filter("sa"),
         sto=read_filter("sto"),
-        flags=tuple(read_filter_list("types", len(ORDER_TYPES))),
+        flags=tuple(read_filter_list("types", len(SELECTABLE_TYPES))),
         search=request.form.get("q", "").strip()[:MAX_SEARCH_LENGTH],
     )
     try:

@@ -18,6 +18,8 @@ from urllib.parse import urlparse
 import psycopg
 from psycopg import sql
 
+from work_order_reporting import VISIT_MARK_SQL
+
 
 ROOT = Path(__file__).resolve().parent
 logger = logging.getLogger(__name__)
@@ -6930,6 +6932,7 @@ def fetch_work_orders(
     ps_date: Any = None,
     date_basis: str = "RE",
     technician_id: int | None = None,
+    open_visits_only: bool = False,
     limit: int | None = 100,
     offset: int = 0,
 ) -> dict[str, Any]:
@@ -7009,6 +7012,15 @@ def fetch_work_orders(
     if technician_id:
         where_parts.append(sql.SQL("(a.main_technician_id = %s or a.partner_technician_id = %s)"))
         params.extend([int(technician_id), int(technician_id)])
+    if open_visits_only:
+        where_parts.extend(
+            [
+                sql.SQL("co.order_prefix = 'MO'"),
+                sql.SQL("upper(coalesce(co.final_status, '')) <> all(%s)"),
+                sql.SQL(VISIT_MARK_SQL).format(schema=sql.Identifier(schema)),
+            ]
+        )
+        params.append(["COMPWORK", "CANCLWORK", "WORKFAIL"])
 
     where_clause = sql.SQL("")
     if where_parts:

@@ -27,7 +27,7 @@
       <label class="gp-grow"><span>Cari order</span><input type="search" name="q" value="{{ filters.q }}" placeholder="Nomor order, WONUM, pelanggan, atau teknisi"></label>
       {{ choices('Wilayah', 'service_area', filter_options.service_areas, filters.service_area) }}
       {{ choices('STO', 'sto2', filter_options.sto2, filters.sto2) }}
-      <label><span>Jenis order</span><select name="dispatch_group"><option value="">Semua ({{ dispatch_cards|sum(attribute='saldo') }} aktif)</option>{% for card in dispatch_cards %}<option value="{{ card.category }}"{% if dispatch_group == card.category %} selected{% endif %}>{{ card.category|replace('PERLU VALIDASI', 'PERLU DICEK') }} ({{ card.saldo }} aktif)</option>{% endfor %}</select></label>
+      <label><span>Jenis order</span><select name="dispatch_group"><option value="">Semua ({{ dispatch_cards|sum(attribute='saldo') }} aktif)</option>{% for card in dispatch_cards %}<option value="{{ card.category }}"{% if dispatch_group == card.category %} selected{% endif %}>{{ card.category|replace('PERLU VALIDASI', 'PERLU DICEK') }} ({{ card.saldo }} aktif)</option>{% if card.category == 'MO' %}<option value="{{ visit_group }}"{% if dispatch_group == visit_group %} selected{% endif %}>MO Visit ({{ open_visit_count }} belum PS)</option>{% endif %}{% endfor %}</select></label>
       <button type="submit" class="ghost-btn">Cari</button>
     </div>
     <details class="gp-more"><summary>Saringan lain{% if active_filter_count %} · {{ active_filter_count }} saringan dipakai{% endif %}</summary>

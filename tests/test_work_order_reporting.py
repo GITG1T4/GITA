@@ -23,7 +23,7 @@ class ReportingTests(unittest.TestCase):
         completed = [dict(id=3, product='INDIBIZ', order_prefix='MO', service_area='SA PALANGKARAYA', sto2='PLK', kpro_status='COMPWORK')]
         with web.app.test_request_context('/work-orders?dispatch_group=INDIBIZ'), \
              patch.object(web, 'build_page_context', return_value={'selected_date_value': '2026-10-03'}), \
-             patch.object(web.postgres_store, 'fetch_work_orders', side_effect=[dict(rows=active), dict(rows=completed)]) as fetch, \
+             patch.object(web.postgres_store, 'fetch_work_orders', side_effect=[dict(rows=active), dict(rows=completed), dict(rows=[])]) as fetch, \
              patch.object(web.postgres_store, 'fetch_work_order_filter_options', return_value={}), \
              patch.object(web.postgres_store, 'fetch_active_technicians', return_value=[]), \
              patch.object(web, 'render_template', side_effect=lambda name, **context: context):
@@ -35,6 +35,44 @@ class ReportingTests(unittest.TestCase):
         self.assertIsNone(fetch.call_args_list[0].kwargs['limit'])
         self.assertEqual(fetch.call_args_list[1].kwargs['ps_date'], '2026-10-03')
         self.assertEqual(fetch.call_args_list[1].kwargs['date_basis'], 'PS')
+
+    def open_orders_page(self, address):
+        import web_app as web
+        active = [dict(id=1, product='INDIHOME', order_prefix='MO', service_area='SA PALANGKARAYA', sto2='PLK', kpro_status='STARTWORK'),
+                  dict(id=2, product='INDIHOME', order_prefix='AO', service_area='SA PALANGKARAYA', sto2='PLK', kpro_status='STARTWORK')]
+        completed = [dict(id=3, product='INDIHOME', order_prefix='MO', service_area='SA PALANGKARAYA', sto2='PLK', kpro_status='COMPWORK')]
+        visits = [dict(active[0]), dict(id=4, product='INDIHOME', order_prefix='MO', service_area='SA PALANGKARAYA', sto2='KKN', kpro_status='CONTWORK')]
+
+        def fetch(**filters):
+            if filters.get('open_visits_only'):
+                return dict(rows=visits)
+            return dict(rows=completed if filters.get('final_status') == 'COMPWORK' else active)
+
+        with web.app.test_request_context(address), \
+             patch.object(web, 'build_page_context', return_value={'selected_date_value': '2026-12-29'}), \
+             patch.object(web.postgres_store, 'fetch_work_orders', side_effect=fetch), \
+             patch.object(web.postgres_store, 'fetch_work_order_filter_options', return_value={}), \
+             patch.object(web.postgres_store, 'fetch_active_technicians', return_value=[]), \
+             patch.object(web.postgres_store, 'fetch_jadwal_kehadiran_for_month', return_value=[]), \
+             patch.object(web, 'render_template', side_effect=lambda name, **context: context):
+            self.addCleanup(web.work_order_contexts.entries.clear)
+            return web.work_orders_page()
+
+    def test_visit_filter_lists_only_open_visits(self):
+        result = self.open_orders_page('/work-orders?dispatch_group=MO+VISIT')
+        self.assertEqual(result['dispatch_group'], 'MO VISIT')
+        self.assertEqual(sorted(row['id'] for row in result['order_rows']), [1, 4])
+        self.assertEqual((result['list_counts']['unassigned'], result['list_counts']['done']), (2, 0))
+
+    def test_visit_filter_leaves_other_counts_alone(self):
+        result = self.open_orders_page('/work-orders')
+        self.assertEqual(result['open_visit_count'], 2)
+        self.assertEqual(sorted(row['id'] for row in result['order_rows']), [1, 2, 3])
+        self.assertEqual(sum(card['saldo'] for card in result['dispatch_cards']), 2)
+
+    def test_visit_search_stays_inside_visits(self):
+        result = self.open_orders_page('/work-orders?dispatch_group=MO+VISIT&q=WO')
+        self.assertEqual(sorted(row['id'] for row in result['search_rows']), [1, 4])
 
     def test_ps_range_does_not_add_today_constraint(self):
         import web_app as web

@@ -16,7 +16,7 @@ from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
 from urllib.parse import urlsplit
-from work_order_reporting import classify_order, summarize_dispatch, CATEGORIES
+from work_order_reporting import classify_order, summarize_dispatch, CATEGORIES, VISIT_GROUP
 
 if __name__ == "__main__":
     sys.modules.setdefault("web_app", sys.modules[__name__])
@@ -5379,7 +5379,7 @@ def work_orders_page(_context_only=False) -> str:
     crm_order_type = [value.strip() for value in request.args.getlist("crm_order_type") if value.strip()]
     technician_id = request.args.get("technician_id", "").strip()
     dispatch_group = request.args.get("dispatch_group", "").strip().upper()
-    if dispatch_group not in CATEGORIES:
+    if dispatch_group not in {*CATEGORIES, VISIT_GROUP}:
         dispatch_group = ""
     warnings: list[str] = []
     try:
@@ -5422,6 +5422,25 @@ def work_orders_page(_context_only=False) -> str:
             limit=None,
             offset=0,
         )
+        visit_orders = postgres_store.fetch_work_orders(
+            search=search,
+            start_date=start_date,
+            end_date=end_date,
+            branch=branch,
+            service_area=service_area,
+            sto2=sto2,
+            assignment_status=assignment_status,
+            final_status=final_status,
+            order_prefix=order_prefix,
+            product=product,
+            order_category=order_category,
+            crm_order_type=crm_order_type,
+            technician_id=int(technician_id) if technician_id.isdigit() else None,
+            active_queue_only=False,
+            open_visits_only=True,
+            limit=None,
+            offset=0,
+        ).get("rows") or []
         technicians = postgres_store.fetch_active_technicians()
     except Exception:
         app.logger.warning("Work order queue belum tersedia", exc_info=True)
@@ -5432,9 +5451,12 @@ def work_orders_page(_context_only=False) -> str:
         progress_by_sa_sto_category = []
         ps_by_technician = []
         ps_work_orders = {"rows": []}
+        visit_orders = []
         technicians = []
     search_results = list(work_orders.get("rows") or []) if search else []
-    if dispatch_group:
+    if dispatch_group == VISIT_GROUP:
+        search_results = list(visit_orders) if search else []
+    elif dispatch_group:
         search_results = [r for r in search_results if classify_order(r) == dispatch_group]
     all_active = [r for r in work_orders.get("rows") or []
                   if not search or str(r.get("kpro_status") or "").upper() == "STARTWORK"]
@@ -5443,10 +5465,13 @@ def work_orders_page(_context_only=False) -> str:
     if final_status and "COMPWORK" not in final_status:
         all_completed = []
     card_snapshot = summarize_dispatch(all_active, all_completed)
-    snapshot = summarize_dispatch(
-        [r for r in all_active if not dispatch_group or classify_order(r) == dispatch_group],
-        [r for r in all_completed if not dispatch_group or classify_order(r) == dispatch_group],
-    )
+    if dispatch_group == VISIT_GROUP:
+        snapshot = summarize_dispatch(visit_orders, [])
+    else:
+        snapshot = summarize_dispatch(
+            [r for r in all_active if not dispatch_group or classify_order(r) == dispatch_group],
+            [r for r in all_completed if not dispatch_group or classify_order(r) == dispatch_group],
+        )
     work_orders.update(rows=snapshot["active"], total=len(snapshot["active"]), summary=snapshot["summary"])
     ps_work_orders.update(rows=snapshot["completed"], total=len(snapshot["completed"]))
     progress_by_sa_sto = snapshot["sto"]
@@ -5663,6 +5688,8 @@ def work_orders_page(_context_only=False) -> str:
         "search_rows": search_results,
         "today": now_local.date(),
         "dispatch_cards": card_snapshot["cards"],
+        "visit_group": VISIT_GROUP,
+        "open_visit_count": len(visit_orders),
         "technician_kpis": technician_kpis,
         "sa_progress_sections": sa_progress_sections,
         "branch_progress_total": branch_total,

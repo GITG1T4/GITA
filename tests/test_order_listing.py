@@ -104,7 +104,7 @@ class OrderPageTests(unittest.TestCase):
         rows = [{"id": number, "product": "INDIHOME", "order_prefix": "AO", "service_area": "SA PALANGKARAYA", "sto2": "PLK", "assignment_status": "PROGRESS",
                  "kpro_status": "STARTWORK", "status_updated_at": now - timedelta(hours=hours)} for number, hours in ((1, 1), (2, 3))]
         with web_app.app.test_request_context("/dispatch"), \
-             patch.object(web_app.postgres_store, "fetch_work_orders", side_effect=[{"rows": rows}, {"rows": []}]), \
+             patch.object(web_app.postgres_store, "fetch_work_orders", side_effect=[{"rows": rows}, {"rows": []}, {"rows": []}]), \
              patch.object(web_app.postgres_store, "fetch_work_order_filter_options", return_value={}), \
              patch.object(web_app.postgres_store, "fetch_active_technicians", return_value=[]), \
              patch.object(web_app.postgres_store, "fetch_jadwal_kehadiran_for_month", return_value=[]):

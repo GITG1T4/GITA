@@ -2,7 +2,7 @@
 {
     const TARGET_PERCENT = 85;
     const DAY_MS = 86400000;
-    const MEASURES = ['morning', 'noon', 'afternoon', 'night', 'night_same', 'ps', 'kendala'];
+    const MEASURES = ['morning', 'noon', 'afternoon', 'night', 'night_same', 'ps', 'kendala', 'entered', 'left'];
     const MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'Mei', 'Jun', 'Jul', 'Agu', 'Sep', 'Okt', 'Nov', 'Des'];
     const WEEKDAYS = ['Min', 'Sen', 'Sel', 'Rab', 'Kam', 'Jum', 'Sab'];
     const GRANULARITY_RANGES = { day: [1, 92], week: [14, 366], month: [45, 366] };
@@ -151,6 +151,23 @@
         return buckets.map((bucket) => Object.assign(bucket, describeBucket(bucket, granularity)));
     }
 
+    function sumBalances(rows)
+    {
+        return rows.reduce((total, row) => ({ saldo: total.saldo + row.saldo, other: total.other + row.other }), { saldo: 0, other: 0 });
+    }
+
+    function withBalances(buckets, closingBalance)
+    {
+        let balance = closingBalance;
+        for (let index = buckets.length - 1; index >= 0; index -= 1)
+        {
+            const { totals } = buckets[index];
+            totals.saldo = balance;
+            balance += totals.left - totals.entered;
+        }
+        return buckets;
+    }
+
     function availableGranularities(days)
     {
         return Object.keys(GRANULARITY_RANGES).filter((name) => days >= GRANULARITY_RANGES[name][0] && days <= GRANULARITY_RANGES[name][1]);
@@ -190,7 +207,7 @@
     }
 
     const api = {
-        TARGET_PERCENT, describe, daily, ratioClass, psNeeded, sum, dayCount, rollup, shortDate,
+        TARGET_PERCENT, describe, daily, ratioClass, psNeeded, sum, dayCount, rollup, sumBalances, withBalances, shortDate,
         rangeLabel, availableGranularities, defaultGranularity, niceScale, presetRange
     };
     if (typeof module === 'object' && module.exports)

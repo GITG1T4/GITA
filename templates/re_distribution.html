@@ -73,7 +73,7 @@
       <h4 id="reTrendRegionTitle">Rincian wilayah</h4>
       <p class="re-note">Klik angka untuk melihat daftar WO.</p>
       <div class="re-table-wrap" tabindex="0" role="region" aria-labelledby="reTrendRegionTitle">
-        <table class="re-table"><thead><tr><th scope="col">Wilayah</th><th scope="col">RE</th><th scope="col">PS</th><th scope="col">PS/RE</th><th scope="col">Pagi<small>00.00–10.00</small></th><th scope="col">Siang<small>10.00–15.00</small></th><th scope="col">Sore<small>15.00–17.00</small></th><th scope="col">Malam<small>17.00–24.00</small></th><th scope="col">Porsi malam</th><th scope="col">Malam, tidak PS hari itu</th><th scope="col">Kendala WFM</th><th scope="col">Kendala / RE</th></tr></thead><tbody id="reTrendTable"></tbody></table>
+        <table class="re-table"><thead><tr><th scope="col">Wilayah</th><th scope="col">RE</th><th scope="col">PS</th><th scope="col">PS/RE</th><th scope="col">Sisa saldo</th><th scope="col">Pagi<small>00.00–10.00</small></th><th scope="col">Siang<small>10.00–15.00</small></th><th scope="col">Sore<small>15.00–17.00</small></th><th scope="col">Malam<small>17.00–24.00</small></th><th scope="col">Porsi malam</th><th scope="col">Malam, tidak PS hari itu</th><th scope="col">Kendala WFM</th><th scope="col">Kendala / RE</th></tr></thead><tbody id="reTrendTable"></tbody></table>
       </div>
     </section>
 
@@ -87,6 +87,9 @@
       <ul>
         <li>RE dihitung dari tanggal dan jam order masuk. PS dihitung dari tanggal PS dengan status akhir COMPWORK, jadi PS bisa berasal dari order yang masuk sebelum periode ini.</li>
         <li>Jenis order: AO IndiHome, Indibiz, Orbit, MO, dan PDA mengikuti prefix atau produknya. Disconnect adalah order pemutusan IndiHome tanpa prefix. Enterprise dan lainnya adalah order tanpa prefix AO, MO, PDA, atau SC, misalnya Astinet dan SD-WAN.</li>
+        <li>Sisa saldo adalah order berstatus STARTWORK, sama dengan Total Saldo di atas. Bedanya, pilihan Semua di sini juga memuat Disconnect dan Enterprise. Order yang belum PS dengan status lain, misalnya CONTWORK atau WAPPR, disebut terpisah.</li>
+        <li>Sisa saldo tiap hari dihitung mundur dari posisi akhir periode: order masuk dikurangi order yang selesai, batal, atau gagal. Perubahan status di antaranya tidak tercatat, jadi angka hari lalu bisa sedikit berbeda dari laporan hari itu.</li>
+        <li>MO Visit adalah order MO yang ditandai perlu visit atau catatan korlapnya memuat kata Visit. Order ini juga sudah terhitung di MO. PS/RE-nya rendah karena daftar itu hanya memuat order yang belum selesai saat ditandai.</li>
         <li>Kendala WFM adalah order masuk pada periode ini yang status akhirnya sekarang WORKFAIL atau CANCLWORK.</li>
         <li>Rata-rata RE dan PS mencakup semua hari kalender, termasuk hari dengan nilai nol dan hari berjalan. Rata-rata PS/RE dihitung dari rasio harian pada hari yang punya RE, jadi bisa berbeda dari PS/RE total.</li>
         <li>Simulasi tanpa malam = (PS − PS dari RE malam pada hari yang sama) ÷ (RE − RE malam).</li>
@@ -99,13 +102,13 @@
 <dialog id="reTrendDetailDialog" class="re-detail" aria-labelledby="reTrendDetailTitle">
   <header><div><h3 id="reTrendDetailTitle">Rincian WO</h3><p id="reTrendDetailScope"></p></div><button type="button" class="ghost-btn" id="reTrendDetailClose">Tutup</button></header>
   <div class="re-detail-body">
-    <form id="reTrendDetailForm" class="re-detail-tools"><select id="reTrendDetailMetric" aria-label="Jenis rincian"><option value="RE">Seluruh RE</option><option value="PS">Seluruh PS</option><option value="MORNING">Pagi 00.00–10.00</option><option value="NOON">Siang 10.00–15.00</option><option value="AFTERNOON">Sore 15.00–17.00</option><option value="NIGHT">Malam 17.00–24.00</option><option value="KENDALA">Kendala WFM dari RE</option><option value="NIGHT_NOT_SAME">RE malam, tidak PS hari itu</option></select><input id="reTrendDetailSearch" maxlength="100" placeholder="Cari nomor order atau WO" aria-label="Cari nomor order atau WO"><button class="primary-btn" type="submit">Cari</button></form>
+    <form id="reTrendDetailForm" class="re-detail-tools"><select id="reTrendDetailMetric" aria-label="Jenis rincian"><option value="RE">Seluruh RE</option><option value="PS">Seluruh PS</option><option value="SALDO">Sisa saldo (STARTWORK)</option><option value="OPEN">Belum PS, semua status</option><option value="MORNING">Pagi 00.00–10.00</option><option value="NOON">Siang 10.00–15.00</option><option value="AFTERNOON">Sore 15.00–17.00</option><option value="NIGHT">Malam 17.00–24.00</option><option value="KENDALA">Kendala WFM dari RE</option><option value="NIGHT_NOT_SAME">RE malam, tidak PS hari itu</option></select><input id="reTrendDetailSearch" maxlength="100" placeholder="Cari nomor order atau WO" aria-label="Cari nomor order atau WO"><button class="primary-btn" type="submit">Cari</button></form>
     <p id="reTrendDetailStatus" role="status"></p>
     <div class="re-table-wrap" tabindex="0" role="region" aria-labelledby="reTrendDetailTitle"><table class="re-table re-detail-table"><thead><tr><th scope="col">Order / WO</th><th scope="col">SA / STO</th><th scope="col">Jenis</th><th scope="col">Tanggal RE</th><th scope="col">Tanggal PS</th><th scope="col">Status akhir</th><th scope="col">Teknisi SA</th><th scope="col">Status lapangan</th><th scope="col">Aksi</th></tr></thead><tbody id="reTrendDetailRows"></tbody></table></div>
     <div class="re-detail-pages"><button type="button" class="ghost-btn" id="reTrendDetailPrevious">Sebelumnya</button><span id="reTrendDetailPage"></span><button type="button" class="ghost-btn" id="reTrendDetailNext">Berikutnya</button></div>
     <p class="re-note">Status dan teknisi adalah kondisi saat daftar dibuka. Jumlah bisa berubah setelah data diperbarui.</p>
   </div>
 </dialog>
-<link rel="stylesheet" href="{{ url_for('static',filename='re_distribution.css',v='20261228-tren1') }}">
-<script src="{{ url_for('static',filename='re_trend_stats.js',v='20261228-tren1') }}" defer></script>
-<script src="{{ url_for('static',filename='re_distribution.js',v='20261228-tren1') }}" defer></script>
+<link rel="stylesheet" href="{{ url_for('static',filename='re_distribution.css',v='20261229-saldo1') }}">
+<script src="{{ url_for('static',filename='re_trend_stats.js',v='20261229-saldo1') }}" defer></script>
+<script src="{{ url_for('static',filename='re_distribution.js',v='20261229-saldo1') }}" defer></script>
