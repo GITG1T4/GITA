@@ -35,6 +35,12 @@ class OrderListingTests(unittest.TestCase):
         counts = listing.count_kinds(rows)
         self.assertEqual(sum(counts[kind] for kind in ("unassigned", "working", "blocked", "done")), len(rows))
 
+    def test_urgent_list_holds_only_open_urgent_orders(self):
+        rows = [order(1, "ACCEPTED", priority="URGENT"), order(2, "BLOCKED", priority="URGENT"), order(3, "PS", priority="URGENT"),
+                order(4, "ACCEPTED", priority="HIGH"), order(5, "ACCEPTED", priority="NORMAL"), order(6)]
+        self.assertEqual([row["id"] for row in listing.select_rows(rows, "urgent")], [1, 2])
+        self.assertEqual(listing.count_kinds(rows)["urgent"], 2)
+
     def test_promise_text_is_plain(self):
         self.assertEqual(listing.describe_promise(order(1, promised=TODAY - timedelta(days=2)), TODAY), ("Lewat 2 hari", "late"))
         self.assertEqual(listing.describe_promise({"booking_date": datetime(2026, 12, 28, 15), "manja_display": "28/12/2026 15:00"}, TODAY), ("Hari ini 15.00", "today"))
@@ -69,6 +75,12 @@ class OrderEndpointTests(unittest.TestCase):
         self.assertEqual(response.status_code, 200)
         self.assertEqual(response.json["total"], 60)
         self.assertEqual(response.json["html"].count("assign-trigger"), 10)
+
+    def test_urgent_button_loads_the_urgent_rows(self):
+        rows = [order(1, "ACCEPTED", priority="URGENT"), order(2, "ACCEPTED", priority="NORMAL")]
+        response = self.post("rows", {"kind": "urgent", "start": 0}, context(rows))
+        self.assertEqual((response.status_code, response.json["total"]), (200, 1))
+        self.assertIn("Prioritas mendesak", response.json["html"])
 
     def test_technician_filter_and_customer_text_are_safe(self):
         rows = [order(1, customer_name="<script>x</script>"), order(2), order(3)]

@@ -33,6 +33,7 @@ LIST_KINDS = {
     "working": lambda row: _status(row) not in {"UNASSIGNED", "PS"} and not row.get("is_kendala"),
     "blocked": lambda row: _status(row) != "PS" and bool(row.get("is_kendala")),
     "done": lambda row: _status(row) == "PS",
+    "urgent": lambda row: _status(row) != "PS" and str(row.get("priority") or "").upper() == "URGENT",
     "due": lambda row: _status(row) == "UNASSIGNED" and row.get("manja_label") in {"H-", "HI"},
     "stale": lambda row: _status(row) != "PS" and bool(row.get("dispatch_stale")),
     "waiting_ps": lambda row: _status(row) == "AHR_DONE",

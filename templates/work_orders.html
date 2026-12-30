@@ -12,7 +12,7 @@
 
 {% block content %}
 {% set main_lists = [('unassigned', 'Belum dibagi'), ('working', 'Dikerjakan'), ('blocked', 'Terkendala'), ('done', 'Selesai (PS)')] %}
-{% set attention_lists = [('due', 'Janji hari ini atau lewat'), ('stale', 'Tanpa kabar 2 jam'), ('waiting_ps', 'Selesai, menunggu PS')] %}
+{% set attention_lists = [('urgent', 'Mendesak'), ('due', 'Janji hari ini atau lewat'), ('stale', 'Tanpa kabar 2 jam'), ('waiting_ps', 'Selesai, menunggu PS')] %}
 <div class="gp-page" id="orderPage" data-loaded-at="{{ loaded_at }}" data-kind="{{ list_kind }}" data-total="{{ list_total }}" data-length="{{ page_length }}">
   <div class="gp-tabs" role="group" aria-label="Pilih daftar order">
     {% if filters.q %}<button type="button" data-list="found" aria-pressed="{{ 'true' if list_kind == 'found' else 'false' }}">Hasil pencarian <b>{{ list_counts.found }}</b></button>{% endif %}
