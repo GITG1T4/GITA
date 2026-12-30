@@ -88,6 +88,16 @@ class OrderEndpointTests(unittest.TestCase):
         self.assertEqual(response.json["total"], 2)
         self.assertNotIn("<script>", response.json["html"])
 
+    def test_work_description_is_shown_safely_in_the_technician_list(self):
+        rows = [order(1, description="Cabut ONT"), order(2, description="<b>Pasang ONT</b>")]
+        html = self.post("rows", {"technician": "0-11", "start": 0}, context(rows)).json["html"]
+        self.assertIn("Deskripsi: <strong>Cabut ONT</strong>", html)
+        self.assertIn("&lt;b&gt;Pasang ONT&lt;/b&gt;", html)
+
+    def test_missing_work_description_is_shown_as_a_dash(self):
+        html = self.post("rows", {"technician": "0-11", "start": 0}, context([order(1)])).json["html"]
+        self.assertIn("Deskripsi: <strong>-</strong>", html)
+
     def test_unknown_list_is_rejected_and_missing_data_is_not_zero(self):
         self.assertEqual(self.post("rows", {"kind": "drop", "start": 0}, context([])).status_code, 400)
         response = self.post("summary", {}, context([], warnings=["gagal"]))
