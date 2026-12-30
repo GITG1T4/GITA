@@ -1,0 +1,66 @@
+<!DOCTYPE html>
+<html lang="id">
+<head>
+<meta charset="utf-8">
+<title>Pencapaian Produktivitas</title>
+<style>
+@font-face { font-family: Report; src: url(data:font/ttf;base64,{{ font }}); }
+* { box-sizing: border-box; margin: 0; }
+body { width: 1080px; padding: 40px; background: #fff; color: #1f1a17; font: 24px/1.35 Report; }
+header { display: flex; justify-content: space-between; align-items: flex-end; gap: 32px; }
+h1 { font-size: 40px; line-height: 1.2; }
+header p, .score small, .facts, footer, td small, th { color: #5e554b; }
+.score { text-align: right; font-size: 52px; font-weight: 700; line-height: 1.1; }
+.score small { display: block; font-size: 24px; font-weight: 400; }
+.progress { height: 16px; margin: 24px 0; overflow: hidden; border-radius: 8px; background: #eae4da; }
+.progress i { display: block; height: 100%; background: #c8202a; }
+.facts { display: flex; gap: 40px; margin-bottom: 24px; }
+.facts b { color: #1f1a17; font-size: 28px; }
+.missing { margin-bottom: 24px; padding: 12px 16px; border-radius: 8px; background: #fbebc2; color: #6e4a00; }
+table { width: 100%; border-collapse: collapse; }
+th { padding: 8px; border-bottom: 2px solid #1f1a17; font-size: 20px; text-align: right; }
+td { padding: 12px 8px; border-bottom: 1px solid #e3dcd0; text-align: right; }
+th:nth-child(-n+2), td:nth-child(-n+2), th:last-child, td:last-child { text-align: left; }
+td:last-child { white-space: nowrap; }
+td small { margin-left: 8px; font-size: 20px; }
+.zero { color: #6b6258; }
+.total { font-size: 30px; font-weight: 700; }
+.blocked { color: #9c1a20; font-weight: 700; }
+.tag { display: inline-block; min-width: 200px; padding: 6px 12px; border-radius: 8px; font-size: 22px; font-weight: 700; }
+.good { background: #ddf0e5; color: #1f5b3f; }
+.warn { background: #fbebc2; color: #6e4a00; }
+.alert { background: #fbdcc4; color: #7a3300; }
+.danger { background: #f9d9da; color: #9c1a20; }
+.great { background: #d8e9f7; color: #0b4a7c; }
+.neutral { background: #ece7df; color: #4a433b; }
+footer { margin-top: 24px; font-size: 22px; }
+</style>
+</head>
+<body>
+{% macro number(value, tone='') %}<td class="{{ tone if value else 'zero' }}">{{ '–' if value is none else value|int }}</td>{% endmacro %}
+<header>
+  <div><h1>Pencapaian Produktivitas</h1><p>{{ report.time }} · {{ report.stage }}</p></div>
+  {% if report.members %}<div class="score">{{ report.total }} dari {{ report.target }}<small>{{ report.percent }}% dari target 3 per teknisi</small></div>{% endif %}
+</header>
+{% if report.members %}
+<div class="progress"><i style="width:{{ [report.percent, 100]|min }}%"></i></div>
+<div class="facts">
+  <span><b>{{ report.started }}</b> sudah PS</span>
+  <span><b>{{ report.members|length - report.started }}</b> belum PS</span>
+  {% if report.open is not none %}<span><b>{{ report.open }}</b> sisa order</span><span><b>{{ report.blocked }}</b> kendala</span>{% endif %}
+</div>
+{% if report.missing %}<p class="missing">{{ report.missing }}</p>{% endif %}
+<table>
+  <thead><tr><th>No</th><th>Teknisi</th><th>AO</th><th>MO</th><th>PDA</th><th>SC</th><th>Manual</th><th>Total</th><th>Sisa</th><th>Kendala</th><th>{{ 'Kategori' if report.assessed else 'Keterangan' }}</th></tr></thead>
+  <tbody>
+  {% for row in report.members %}
+  <tr><td>{{ row.rank }}</td><td>{{ row.technician_name }}<small>{{ row.sto }}</small></td>{{ number(row.ao_count or 0) }}{{ number(row.mo_count or 0) }}{{ number(row.pda_count or 0) }}{{ number(row.sc_count or 0) }}{{ number(row.manual) }}<td class="total">{{ row.total }}</td>{{ number(row.open) }}{{ number(row.blocked, 'blocked') }}<td><span class="tag {{ row.tone }}">{{ row.label }}</span></td></tr>
+  {% endfor %}
+  </tbody>
+</table>
+{% else %}
+<p>Belum ada teknisi terjadwal MASUK.</p>
+{% endif %}
+{% if report.off %}<footer>Libur, tidak dinilai: {{ report.off|join(', ') }}.</footer>{% endif %}
+</body>
+</html>

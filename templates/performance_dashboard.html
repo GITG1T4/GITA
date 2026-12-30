@@ -242,7 +242,7 @@
         <thead><tr><th>Rank</th><th>Teknisi</th><th>STO</th><th>AO</th><th>MO</th><th>PDA</th><th>SC</th><th>Total PS</th><th>Manual</th><th>Total produktivitas</th><th>Kategori rentang<br><small>Target {{ "%g"|format(range_target_ps) }} poin / {{ "%.2f"|format(range_days) }} hari kerja</small></th><th>Hari aktif PS</th><th>Produktivitas / hari</th></tr></thead>
         <tbody>
           {% for tech in dashboard.technician_rows %}
-          <tr data-productivity-row data-nik="{{ tech.technician_nik }}" data-name="{{ tech.technician_name or tech.technician_nik }}" data-sto-report="{{ tech.sto or '-' }}" data-ps-report="{{ tech.ps_count }}" data-category-report="{{ tech.range_category }}" data-search="{{ (tech.technician_name or '')|lower }} {{ tech.technician_nik|lower }}" data-sa="{{ tech.service_area or '' }}" data-sto="{{ tech.sto or '' }}" data-ao="{{ tech.ao_count or 0 }}" data-mo="{{ tech.mo_count or 0 }}" data-pda="{{ tech.pda_count or 0 }}" data-sc="{{ tech.sc_count or 0 }}" data-manual="{{ tech.manual_count or 0 }}">
+          <tr data-productivity-row data-nik="{{ tech.technician_nik }}" data-name="{{ tech.technician_name or tech.technician_nik }}" data-search="{{ (tech.technician_name or '')|lower }} {{ tech.technician_nik|lower }}" data-sa="{{ tech.service_area or '' }}" data-sto="{{ tech.sto or '' }}" data-ao="{{ tech.ao_count or 0 }}" data-mo="{{ tech.mo_count or 0 }}" data-pda="{{ tech.pda_count or 0 }}" data-sc="{{ tech.sc_count or 0 }}" data-manual="{{ tech.manual_count or 0 }}">
             <td>{{ loop.index }}</td>
             <td><strong>{{ tech.technician_name or tech.technician_nik }}</strong><span class="technician-subtitle">NIK {{ tech.technician_nik }} · {{ tech.service_area or 'Belum mapping' }}{% if tech.scheduled_on_h %} · Terjadwal MASUK{% endif %}</span></td>
             <td>{{ tech.sto or '-' }}</td>
@@ -459,12 +459,12 @@
 
 <style>
 .ps-category-badge { display:inline-block; padding:6px 10px; border-radius:8px; font-weight:700; }
-.ps-category-badge[data-category="Perlu konseling"] { background:var(--surface-strong); color:var(--danger-ink); }
-.ps-category-badge[data-category="Peringatan keras"] { background:#713b12; color:var(--warn-ink); }
-.ps-category-badge[data-category="Kurang produktif"] { background:#65560c; color:var(--warn-ink); }
-.ps-category-badge[data-category="Sesuai target"] { background:#125d48; color:var(--ok-ink); }
-.ps-category-badge[data-category="Mantap jiwa"] { background:#154e79; color:var(--accent-ink); }
-.ps-total-button { background:transparent; border:1px solid #365465; color:#40e4a0; cursor:pointer; font-weight:700; padding:7px 12px; border-radius:8px; }
+.ps-category-badge[data-category="Perlu konseling"] { background:#f9d9da; color:#9c1a20; }
+.ps-category-badge[data-category="Peringatan keras"] { background:#fbdcc4; color:#7a3300; }
+.ps-category-badge[data-category="Kurang produktif"] { background:#fbebc2; color:#6e4a00; }
+.ps-category-badge[data-category="Sesuai target"] { background:#ddf0e5; color:#1f5b3f; }
+.ps-category-badge[data-category="Mantap jiwa"] { background:#d8e9f7; color:#0b4a7c; }
+.ps-total-button { background:transparent; border:1px solid var(--line); color:var(--ok-ink); cursor:pointer; font-weight:700; padding:7px 12px; border-radius:8px; }
 </style>
 <dialog id="rangePsDialog" class="app-dialog app-dialog-wide" aria-labelledby="rangePsTitle"><button type="button" class="ghost-btn" id="closeRangePs">Tutup</button><h3 id="rangePsTitle"></h3><p id="rangePsInfo"></p><div class="table-wrap"><table><thead><tr><th>Order</th><th>WO</th><th>Kategori</th><th>Waktu PS</th><th>STO</th><th>Produk</th></tr></thead><tbody id="rangePsBody"></tbody></table></div></dialog>
 <script nonce="{{ csp_nonce() }}">
