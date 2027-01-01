@@ -86,7 +86,7 @@ class EveningTests(ReminderCase):
         self.assertIn("4 teknisi terjadwal masuk", message)
         for name in ("ANDI", "BUDI", "CITRA", "EKO"):
             self.assertIn(name, message)
-        self.assertNotIn("DEDI", message)
+        self.assertNotIn("DEDI", message[:message.index("LIBUR BESOK")])
         self.assertLess(message.index("PLK: 3 orang"), message.index("KKN: 1 orang"))
         self.assertIn("07.00 WIB", message)
         self.assertIn("Zoom LMB", message)
@@ -103,7 +103,7 @@ class EveningTests(ReminderCase):
         self.technicians[0]["telegram_username"] = "@akun1"
         for hour, slot in reminders.REMINDER_HOURS.items():
             self.connection.written.clear()
-            group, _ = self.queue(slot, at(date(2027, 1, 1) if hour == 23 else SATURDAY, hour))
+            group, _ = self.queue(slot, at(date(2027, 1, 1) if hour >= 22 else SATURDAY, hour))
             listed = [line.split(". ", 1)[1] for line in group[0][3].split("\n") if line[:1].isdigit()]
             self.assertEqual(listed, ["ANDI @akun1", "BUDI @akun2", "EKO", "CITRA @akun3"], hour)
 
@@ -134,7 +134,8 @@ class EveningTests(ReminderCase):
     def test_latest_entry_wins(self):
         self.entries = [entry(1, "L"), entry(1, "M"), entry(2, "M")]
         group, _ = self.queue(reminders.TOMORROW, at(date(2027, 1, 1), 23))
-        self.assertNotIn("ANDI", group[0][3])
+        self.assertIn("1 teknisi terjadwal masuk", group[0][3])
+        self.assertIn("• ANDI (PLK)", group[0][3])
 
 
 class MorningTests(ReminderCase):
@@ -161,13 +162,13 @@ class MorningTests(ReminderCase):
     def test_every_hour_has_its_own_keys_for_group_and_personal(self):
         for hour, slot in reminders.REMINDER_HOURS.items():
             self.connection.written.clear()
-            group, personal = self.queue(slot, at(date(2027, 1, 1) if hour == 23 else SATURDAY, hour))
+            group, personal = self.queue(slot, at(date(2027, 1, 1) if hour >= 22 else SATURDAY, hour))
             self.assertEqual((len(group), set(personal)), (1, {"771", "772", "773"}), hour)
         self.connection.written.clear()
         for hour, slot in reminders.REMINDER_HOURS.items():
-            reminders.queue_reminders(slot, at(date(2027, 1, 1) if hour == 23 else SATURDAY, hour))
+            reminders.queue_reminders(slot, at(date(2027, 1, 1) if hour >= 22 else SATURDAY, hour))
         keys = [row[0] for row in self.connection.written]
-        self.assertEqual((len(keys), len(set(keys))), (20, 20))
+        self.assertEqual((len(keys), len(set(keys))), (4 * len(reminders.REMINDER_HOURS),) * 2)
 
     def test_seven_oclock_does_not_ask_to_be_on_time_anymore(self):
         for hour, late in ((5, False), (6, False), (7, True)):
@@ -229,6 +230,86 @@ class EvidenceTests(ReminderCase):
         self.assertEqual(self.queue(reminders.EVIDENCE, at(SATURDAY, 8)), ([], {}))
 
 
+class DayOffTests(ReminderCase):
+    def test_day_off_is_listed_without_tag_and_without_personal_message(self):
+        for hour, slot in reminders.REMINDER_HOURS.items():
+            self.connection.written.clear()
+            group, personal = self.queue(slot, at(date(2027, 1, 1) if hour >= 22 else SATURDAY, hour))
+            title = "LIBUR BESOK" if hour >= 22 else "LIBUR HARI INI"
+            self.assertIn(f"🏖 {title}: 1 orang\n• DEDI (PLK)\n", group[0][3], hour)
+            self.assertNotIn("akun4", group[0][3], hour)
+            self.assertNotIn("774", personal, hour)
+            self.assertFalse([row for row in self.connection.written if row[0].endswith(":4")], hour)
+
+    def test_day_off_is_not_counted_as_on_duty(self):
+        group, _ = self.queue(reminders.TODAY, at(SATURDAY, 5))
+        self.assertIn("4 teknisi terjadwal masuk", group[0][3])
+
+    def test_no_day_off_hides_the_section(self):
+        self.entries = [entry(1, "M")]
+        group, _ = self.queue(reminders.TODAY, at(SATURDAY, 5))
+        self.assertNotIn("LIBUR", group[0][3])
+
+    def test_everyone_off_still_shows_the_list(self):
+        self.entries = [entry(4, "L")]
+        group, personal = self.queue(reminders.TODAY, at(SATURDAY, 5))
+        self.assertIn("Belum ada teknisi yang terjadwal masuk", group[0][3])
+        self.assertIn("• DEDI (PLK)", group[0][3])
+        self.assertEqual(personal, {})
+
+    def test_schedule_changed_after_ten_is_followed_at_eleven(self):
+        evening = date(2027, 1, 1)
+        _, first = self.queue(reminders.TOMORROW, at(evening, 22))
+        self.entries = [entry(4, "M"), entry(1, "L"), entry(2, "M")]
+        self.connection.written.clear()
+        group, second = self.queue(reminders.TOMORROW, at(evening, 23))
+        self.assertEqual((set(first), set(second)), ({"771", "772", "773"}, {"772", "774"}))
+        self.assertIn("• ANDI (PLK)", group[0][3])
+
+
+class SaturdayTests(ReminderCase):
+    LINK = "https://zoom.us/j/123?pwd=contoh"
+
+    def setUp(self):
+        super().setUp()
+        self.technicians[1]["sto"] = "PYM"
+        patcher = patch.object(reminders, "LMB_ZOOM_URL", self.LINK)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+
+    def test_group_gets_both_instructions_before_and_on_saturday(self):
+        for hour, slot in ((22, reminders.TOMORROW), (23, reminders.TOMORROW), (5, reminders.TODAY), (6, reminders.TODAY), (7, reminders.TODAY)):
+            self.connection.written.clear()
+            group, _ = self.queue(slot, at(date(2027, 1, 1) if hour >= 22 else SATURDAY, hour))
+            message = group[0][3]
+            self.assertIn("• PLK dan PYM: ditunggu di Cempaka jam 07.20 WIB", message, hour)
+            self.assertIn(f"• STO lain: baris rapi di STO masing-masing dengan APD lengkap, lalu join Zoom:\n{self.LINK}", message, hour)
+
+    def test_personal_message_only_holds_the_instruction_of_its_own_sto(self):
+        _, personal = self.queue(reminders.TODAY, at(SATURDAY, 5))
+        for chat in ("771", "772"):
+            self.assertIn("Anda ditunggu di Cempaka jam 07.20 WIB", personal[chat])
+            self.assertNotIn("zoom.us", personal[chat])
+        self.assertIn(f"baris rapi di STO KKN dengan APD lengkap, lalu join Zoom:\n{self.LINK}", personal["773"])
+        self.assertNotIn("Cempaka", personal["773"])
+
+    def test_other_days_have_no_saturday_instruction(self):
+        monday = date(2027, 1, 4)
+        self.entries = [entry(1, "M", monday), entry(3, "M", monday), entry(1, "M", SUNDAY), entry(3, "M", SUNDAY)]
+        for slot, now in ((reminders.TODAY, at(monday, 6)), (reminders.TODAY, at(SUNDAY, 6)), (reminders.TOMORROW, at(SATURDAY, 23))):
+            self.connection.written.clear()
+            group, personal = self.queue(slot, now)
+            for message in (group[0][3], *personal.values()):
+                self.assertNotIn("Cempaka", message)
+                self.assertNotIn("zoom.us", message)
+
+    def test_missing_link_keeps_the_instruction_readable(self):
+        with patch.object(reminders, "LMB_ZOOM_URL", ""):
+            group, personal = self.queue(reminders.TODAY, at(SATURDAY, 5))
+        self.assertIn("APD lengkap, lalu join Zoom\n", group[0][3])
+        self.assertIn("APD lengkap, lalu join Zoom\n", personal["773"])
+
+
 class GeneralReminderTests(ReminderCase):
     def test_old_reminder_skips_everyone_who_already_has_a_schedule(self):
         self.entries.extend([entry(6, "A"), entry(7, "")])
@@ -272,11 +353,11 @@ class RegistrationTests(unittest.TestCase):
         jobs = self.jobs("-100123")
         planned = {name: (call.kwargs["time"].replace(tzinfo=None), call.kwargs["data"]) for name, call in jobs.items() if name.startswith("schedule_reminder_")}
         self.assertEqual(planned, {
+            "schedule_reminder_2200": (time(22), reminders.TOMORROW),
             "schedule_reminder_2300": (time(23), reminders.TOMORROW),
             "schedule_reminder_0500": (time(5), reminders.TODAY),
             "schedule_reminder_0600": (time(6), reminders.TODAY),
             "schedule_reminder_0700": (time(7), reminders.TODAY),
-            "schedule_reminder_0800": (time(8), reminders.EVIDENCE),
         })
         self.assertEqual(str(jobs["schedule_reminder_2300"].kwargs["time"].tzinfo), "Asia/Jakarta")
         self.assertEqual([name for name in jobs if name.startswith("attendance_control_")], ["attendance_control_1400"])

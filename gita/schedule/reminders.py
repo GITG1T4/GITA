@@ -8,13 +8,16 @@ from psycopg import sql
 import attendance_control as attendance
 import postgres_store as store
 from briefing_rules import presence_time
-from gita.config import LATE_CUTOFF_HOUR
+from gita.config import LATE_CUTOFF_HOUR, LMB_ZOOM_URL
 from gita.schedule.publishing import MAX_MESSAGE_LENGTH, MONTH_NAMES, WEEKDAY_NAMES
 
 TOMORROW, TODAY, EVIDENCE = "besok", "pagi", "evidence"
-REMINDER_HOURS = {23: TOMORROW, 5: TODAY, 6: TODAY, 7: TODAY, 8: EVIDENCE}
+REMINDER_HOURS = {22: TOMORROW, 23: TOMORROW, 5: TODAY, 6: TODAY, 7: TODAY}
 DAYS_AHEAD = 14
-SUNDAY = 6
+SATURDAY, SUNDAY = 5, 6
+LMB_MEETING_STOS = ("PLK", "PYM")
+LMB_MEETING_POINT = "Cempaka"
+LMB_MEETING_TIME = time(7, 20)
 ENTRIES_QUERY = "select nik,schedule_date,status,note from {s}.jadwal_kehadiran_entries where schedule_date between %s and %s order by updated_at desc,id desc"
 TRIPS_QUERY = "select * from {s}.surat_tugas_requests where status not in ('REJECTED','CANCELLED')"
 
@@ -43,7 +46,7 @@ def next_days_off(entries: list[dict[str, Any]], target: date) -> dict[str, date
     return upcoming
 
 
-def load_duty(target: date, now: datetime) -> list[dict[str, Any]]:
+def load_schedule(target: date, now: datetime) -> list[dict[str, Any]]:
     technicians = store.fetch_active_technicians()
     if not technicians:
         raise RuntimeError("Master teknisi tidak terbaca; pengingat jadwal tidak dikirim.")
@@ -60,7 +63,7 @@ def load_duty(target: date, now: datetime) -> list[dict[str, Any]]:
     )
     places = {int(technician["id"]): attendance.master_label(technician.get("sto")) for technician in technicians}
     days_off = next_days_off(entries, target)
-    return [{**row, "sto": places[row["id"]], "next_off": days_off.get(row["nik"])} for row in rows if row["schedule"] == "M"]
+    return [{**row, "sto": places[row["id"]], "next_off": days_off.get(row["nik"])} for row in rows if row["schedule"] in {"M", "L"}]
 
 
 def evidence_deadline(target: date) -> str:
@@ -84,9 +87,35 @@ def personal_message(row: dict[str, Any], target: date, slot: str, now: datetime
     lines = ["🌙 JADWAL ANDA BESOK: MASUK" if tomorrow else "☀️ ANDA MASUK HARI INI", str(row["name"]), "", f"📅 {date_label(target)}", f"📍 STO {row['sto']}"]
     if tomorrow and row["next_off"]:
         lines.append(f"🏖 Libur berikutnya: {date_label(row['next_off'])}")
-    lines.extend(["", *duty_lines(target, now, bool(row["evidence_time"]))])
+    lines.extend(["", *lmb_personal_lines(row, target), *duty_lines(target, now, bool(row["evidence_time"]))])
     lines.append("Jika jadwal ini keliru, hubungi korlap malam ini." if tomorrow else "Abaikan pesan ini jika Anda sudah absen dan unggah evidence.")
     return "\n".join(lines)
+
+
+def lmb_meeting() -> str:
+    return f"ditunggu di {LMB_MEETING_POINT} jam {clock_label(LMB_MEETING_TIME)}"
+
+
+def lmb_zoom(place: str) -> list[str]:
+    instruction = f"baris rapi di {place} dengan APD lengkap, lalu join Zoom"
+    return [f"{instruction}:", LMB_ZOOM_URL] if LMB_ZOOM_URL else [instruction]
+
+
+def lmb_group_lines(target: date) -> list[str]:
+    if target.weekday() != SATURDAY:
+        return []
+    first, *link = lmb_zoom("STO masing-masing")
+    return ["", f"📣 {attendance.activity_name(target).upper()}", f"• {' dan '.join(LMB_MEETING_STOS)}: {lmb_meeting()}", f"• STO lain: {first}", *link]
+
+
+def lmb_personal_lines(row: dict[str, Any], target: date) -> list[str]:
+    if target.weekday() != SATURDAY:
+        return []
+    activity = attendance.activity_name(target)
+    if set(attendance.sto_labels(row["sto"])) & set(LMB_MEETING_STOS):
+        return [f"📣 {activity}: Anda {lmb_meeting()}"]
+    first, *link = lmb_zoom(f"STO {row['sto']}")
+    return [f"📣 {activity}: {first}", *link]
 
 
 def duty_lines(target: date, now: datetime, evidence_done: bool = False) -> list[str]:
@@ -127,12 +156,19 @@ def place_lines(rows: list[dict[str, Any]]) -> list[str]:
     return lines
 
 
-def group_lines(rows: list[dict[str, Any]], target: date, slot: str, now: datetime) -> list[str]:
+def day_off_lines(rows: list[dict[str, Any]], tomorrow: bool) -> list[str]:
+    if not rows:
+        return []
+    names = [f"• {row['name']} ({row['sto']})" for row in sorted(rows, key=lambda row: str(row["name"]))]
+    return ["", f"🏖 LIBUR {'BESOK' if tomorrow else 'HARI INI'}: {len(rows)} orang", *names]
+
+
+def group_lines(rows: list[dict[str, Any]], resting: list[dict[str, Any]], target: date, slot: str, now: datetime) -> list[str]:
     tomorrow = slot == TOMORROW
     lines = ["🌙 TEKNISI MASUK BESOK" if tomorrow else "☀️ TEKNISI MASUK HARI INI", f"📅 {date_label(target)}"]
     if not rows:
-        return [*lines, "", "⚠ Belum ada teknisi yang terjadwal masuk. Lengkapi jadwal di web."]
-    lines.extend([f"👷 {len(rows)} teknisi terjadwal masuk", *place_lines(rows), "", *duty_lines(target, now), "Teknisi SPPD tetap wajib absen."])
+        return [*lines, "", "⚠ Belum ada teknisi yang terjadwal masuk. Lengkapi jadwal di web.", *day_off_lines(resting, tomorrow)]
+    lines.extend([f"👷 {len(rows)} teknisi terjadwal masuk", *place_lines(rows), *day_off_lines(resting, tomorrow), *lmb_group_lines(target), "", *duty_lines(target, now), "Teknisi SPPD tetap wajib absen."])
     if tomorrow:
         lines.append("Jadwal keliru? Hubungi korlap malam ini.")
     return lines
@@ -160,17 +196,19 @@ def split_lines(lines: list[str]) -> list[str]:
 
 
 def compose_reminders(rows: list[dict[str, Any]], target: date, slot: str, now: datetime) -> tuple[list[str], list[dict[str, Any]]]:
+    resting = [row for row in rows if row["schedule"] == "L"]
+    rows = [row for row in rows if row["schedule"] == "M"]
     if slot == EVIDENCE:
         if not rows or target.weekday() == SUNDAY:
             return [], []
         return evidence_lines(rows, target), [row for row in rows if evidence_is_missing(row)]
-    return group_lines(rows, target, slot, now), [row for row in rows if not row["actual_code"]]
+    return group_lines(rows, resting, target, slot, now), [row for row in rows if not row["actual_code"]]
 
 
 def queue_reminders(slot: str, now: datetime | None = None) -> int:
     now = now or datetime.now(attendance.TZ)
     target = now.date() + timedelta(days=int(slot == TOMORROW))
-    lines, recipients = compose_reminders(load_duty(target, now), target, slot, now)
+    lines, recipients = compose_reminders(load_schedule(target, now), target, slot, now)
     if not lines:
         return 0
     prefix = f"{attendance.REMINDER_PREFIX}{target}:{slot}:{now:%H}"
