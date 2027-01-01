@@ -5,11 +5,12 @@ import logging
 import re
 from datetime import date, datetime
 
-from flask import current_app, jsonify, request, session
+from flask import Response, current_app, g, jsonify, request, session
 
 import attendance_control as attendance
 from gita.schedule import board
 from gita.schedule.publishing import STATUS_NAMES, ScheduleChange, ScheduleConflict, publish_schedule
+from gita.schedule.workbook import build_workbook
 from gita.web.data_guard import InvalidTableRequest, ajax, bounded_int, read_date, read_filter
 
 logger = logging.getLogger(__name__)
@@ -19,6 +20,8 @@ STATUS_FILTERS = frozenset({"ALL", "EMPTY", "M", "L", "I", "S", "C", "A"})
 COMPARISON_FILTERS = frozenset({"ALL", "MATCH", "MISMATCH", "UNVERIFIED", "UNSCHEDULED", "FUTURE"})
 ACTIVITY_FILTERS = frozenset({"ALL", "PRESENT", "ABSENT", "PENDING", "NOT_REQUIRED"})
 READ_FAILED = "Data jadwal belum dapat dibaca. Angka tidak ditampilkan sebagai nol. Coba lagi sebentar."
+EXCEL = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
+EXPORT_FAILED = "Excel belum dapat dibuat. Coba lagi sebentar."
 SAVE_FAILED = "Jadwal gagal disimpan. Tidak ada perubahan sebagian yang tersimpan; draf masih ada di halaman ini."
 
 
@@ -83,6 +86,26 @@ def schedule_month():
         logger.exception("Jadwal bulanan gagal dibaca")
         return jsonify(ok=False, error=READ_FAILED), 503
     return jsonify(ok=True, riwayat=changes, **board.compact_board(loaded, page, datetime.now(attendance.TZ).date()))
+
+
+def describe_selection(selection: dict, scope: str) -> str:
+    places = [value for value in (selection["sa"], selection["sto"], selection["job"]) if value != "ALL"]
+    filtered = selection["search"] or any(selection[name] != "ALL" for name in ("schedule_status", "comparison", "activity"))
+    return ", ".join(["yang dijadwalkan" if scope == "TERJADWAL" else "aktif", *(places or ["semua SA dan STO"]), *(["sesuai saringan"] if filtered else [])])
+
+
+@ajax.route("/jadwal/unduh", methods=["POST"])
+def schedule_workbook():
+    month, selection = read_month(), read_selection()
+    scope = read_filter("cakupan", board.SCOPES) or "TERJADWAL"
+    description = describe_selection(selection, scope)
+    g.export_filter = f"bulan={month:%Y-%m} {description}"
+    try:
+        content = build_workbook(board.load_board(month, selection, scope), month, datetime.now(attendance.TZ), description)
+    except Exception:
+        logger.exception("Excel jadwal gagal dibuat")
+        return jsonify(ok=False, error=EXPORT_FAILED), 503
+    return Response(content, mimetype=EXCEL, headers={"Content-Disposition": f'attachment; filename="Jadwal-Teknisi-{month:%Y-%m}.xlsx"'})
 
 
 @ajax.route("/jadwal/hari", methods=["POST"])

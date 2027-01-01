@@ -2,14 +2,14 @@ from __future__ import annotations
 
 import logging
 
-from flask import Flask, Response, request
+from flask import Flask, Response, g, request
 
 from gita.web.data_guard import AccountRateLimiter, requesting_account
 from gita.web.local_store import default_store_path
 
 audit_logger = logging.getLogger("audit")
 
-EXPORT_ENDPOINTS = frozenset({"bima_kpro_report_details_excel", "ffg_warranty_details_excel", "bima_hybrid_raw_export"})
+EXPORT_ENDPOINTS = frozenset({"bima_kpro_report_details_excel", "ffg_warranty_details_excel", "bima_hybrid_raw_export", "ajax.schedule_workbook"})
 EXPORTS_PER_HOUR = 30
 
 
@@ -26,5 +26,6 @@ def install(app: Flask) -> None:
     @app.after_request
     def record_export(response):
         if request.endpoint in EXPORT_ENDPOINTS and response.status_code == 200:
-            audit_logger.info("Unduhan laporan: akun=%s laporan=%s filter=%r", requesting_account(), request.endpoint, request.query_string.decode("utf-8", "replace")[:400])
+            filters = g.get("export_filter") or request.query_string.decode("utf-8", "replace")
+            audit_logger.info("Unduhan laporan: akun=%s laporan=%s filter=%r", requesting_account(), request.endpoint, filters[:400])
         return response

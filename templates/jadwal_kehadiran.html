@@ -2,7 +2,7 @@
 {% block title %}Jadwal teknisi · GITA{% endblock %}
 {% block page_title %}Jadwal teknisi{% endblock %}
 {% block head %}
-    <link rel="stylesheet" href="{{ url_for('static', filename='schedule_board.css', v='20270101-1') }}">
+    <link rel="stylesheet" href="{{ url_for('static', filename='schedule_board.css', v='20270101-3') }}">
 {% endblock %}
 {% block content %}
 <div class="sb" id="scheduleBoard" data-native="1" data-month="{{ selected_month }}" aria-busy="true">
@@ -20,15 +20,18 @@
             <label><span>Cari</span><input type="search" id="sbSearch" maxlength="60" placeholder="Nama atau NIK" autocomplete="off"></label>
         </div>
     </div>
-    <details class="sb-more" id="sbMore">
-        <summary>Saringan menurut tanggal</summary>
-        <div class="sb-filters">
-            <label><span>Tanggal</span><select id="sbCompareDay"></select></label>
-            <label><span>Status jadwal</span><select id="sbStatus"><option value="ALL">Semua status</option><option value="EMPTY">Belum diisi</option>{% for code in ['M', 'L', 'C', 'A', 'I', 'S'] %}<option value="{{ code }}">{{ statuses[code] }}</option>{% endfor %}</select></label>
-            <label><span>Jadwal dan Tactical</span><select id="sbComparison"><option value="ALL">Semua</option><option value="MATCH">Lurus</option><option value="MISMATCH">Tidak lurus</option><option value="UNVERIFIED">Belum ada absen</option><option value="UNSCHEDULED">Jadwal belum diisi</option></select></label>
-            <label><span>Kegiatan</span><select id="sbActivity"><option value="ALL">Semua</option><option value="PRESENT">Hadir</option><option value="ABSENT">Tidak hadir</option><option value="PENDING">Belum tercatat</option><option value="NOT_REQUIRED">Tidak wajib</option></select></label>
-        </div>
-    </details>
+    <div class="sb-options">
+        <details class="sb-more" id="sbMore">
+            <summary>Saringan menurut tanggal</summary>
+            <div class="sb-filters">
+                <label><span>Tanggal</span><select id="sbCompareDay"></select></label>
+                <label><span>Status jadwal</span><select id="sbStatus"><option value="ALL">Semua status</option><option value="EMPTY">Belum diisi</option>{% for code in ['M', 'L', 'C', 'A', 'I', 'S'] %}<option value="{{ code }}">{{ statuses[code] }}</option>{% endfor %}</select></label>
+                <label><span>Jadwal dan Tactical</span><select id="sbComparison"><option value="ALL">Semua</option><option value="MATCH">Lurus</option><option value="MISMATCH">Tidak lurus</option><option value="UNVERIFIED">Belum ada absen</option><option value="UNSCHEDULED">Jadwal belum diisi</option></select></label>
+                <label><span>Kegiatan</span><select id="sbActivity"><option value="ALL">Semua</option><option value="PRESENT">Hadir</option><option value="ABSENT">Tidak hadir</option><option value="PENDING">Belum tercatat</option><option value="NOT_REQUIRED">Tidak wajib</option></select></label>
+            </div>
+        </details>
+        <button type="button" class="sb-button" id="sbDownload" title="Unduh jadwal bulan ini beserta persentasenya, sesuai saringan">Unduh Excel</button>
+    </div>
     <p class="sb-status" id="sbMessage" role="status">Memuat jadwal…</p>
     <div class="sb-body" id="sbBody" hidden>
         <details class="sb-panel sb-pattern" id="sbPattern">
@@ -93,6 +96,6 @@
 </div>
 {% endblock %}
 {% block scripts %}
-<script src="{{ url_for('static', filename='schedule_board.js', v='20270101-2') }}" defer></script>
+<script src="{{ url_for('static', filename='schedule_board.js', v='20270101-3') }}" defer></script>
 <script src="{{ url_for('static', filename='schedule_technician_orders.js', v='20270101-1') }}" defer></script>
 {% endblock %}

@@ -86,7 +86,9 @@
 .sb-month h3 { min-width: 9.5em; text-align: center; font: 700 1.45rem/1.3 var(--gx-font-display); color: var(--ink); }
 .sb-filters { display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: 12px; flex: 1 1 560px; min-width: 0; max-width: 980px; }
 .sb-filters label, .sb-pattern label { display: grid; gap: 4px; color: var(--muted); font-size: .84rem; font-weight: 600; }
-.sb-more summary { min-height: 32px; cursor: pointer; color: var(--muted); font-weight: 600; }
+.sb-options { display: flex; gap: 12px; align-items: start; }
+.sb-more { flex: 1 1 0; min-width: 0; }
+.sb-more summary { min-height: 44px; padding-block: 10px; cursor: pointer; color: var(--muted); font-weight: 600; }
 .sb-more .sb-filters { padding-top: 8px; }
 .sb-status { color: var(--muted); }
 .sb-status:empty { display: none; }
@@ -228,6 +230,8 @@
 {
     .sb-top { align-items: stretch; }
     .sb-month { flex: 1 1 100%; justify-content: space-between; }
+    .sb-options { flex-wrap: wrap; }
+    .sb-more[open] { flex-basis: 100%; }
     .sb-filters { grid-template-columns: 1fr 1fr; flex-basis: 100%; }
     .sb-filters label:last-child:nth-child(odd) { grid-column: 1 / -1; }
     .sb-wide { grid-column: 1 / -1; }

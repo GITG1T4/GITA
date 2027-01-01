@@ -604,6 +604,40 @@
         return request;
     }
 
+    function saveFile(content, name)
+    {
+        const address = URL.createObjectURL(content);
+        const link = element('a');
+        link.href = address;
+        link.download = name;
+        link.click();
+        window.setTimeout(() => URL.revokeObjectURL(address), 60000);
+    }
+
+    function downloadFailure(status)
+    {
+        return status === 429 ? 'Batas 30 unduhan per jam tercapai. Coba lagi nanti.'
+            : status === 400 || status === 401 ? 'Halaman ini sudah terlalu lama terbuka. Muat ulang, lalu unduh lagi.'
+                : 'Excel belum dapat dibuat. Periksa koneksi lalu coba lagi.';
+    }
+
+    function downloadWorkbook()
+    {
+        const button = byId('sbDownload');
+        const month = state.month;
+        const unpublished = state.draft.size;
+        button.disabled = true;
+        showMessage('Menyiapkan Excel…');
+        jQuery.ajax({ url: '/ajax/jadwal/unduh', method: 'POST', data: { bulan: month, ...filterValues() }, xhrFields: { responseType: 'blob' } })
+            .done((content) =>
+            {
+                saveFile(content, 'Jadwal-Teknisi-' + month + '.xlsx');
+                showMessage('Excel sudah diunduh.' + (unpublished ? ' ' + unpublished + ' perubahan di draf belum ikut karena belum diterbitkan.' : ''));
+            })
+            .fail((failure) => showMessage(downloadFailure(failure.status), true))
+            .always(() => { button.disabled = false; });
+    }
+
     function reloadFromFirstPage()
     {
         state.page = 1;
@@ -1038,6 +1072,7 @@
             window.localStorage.setItem(minimumKey(), byId('sbMinimum').value);
             refresh();
         });
+        byId('sbDownload').addEventListener('click', downloadWorkbook);
         byId('sbRecap').addEventListener('click', () =>
         {
             const shown = byId('sbGrid').classList.toggle('has-recap');
