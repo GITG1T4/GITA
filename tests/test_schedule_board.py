@@ -113,10 +113,19 @@ class TacticalAbsenceTests(unittest.TestCase):
         self.assertEqual(self.verdict("M", day, at(day, 13, 50), at(day, 15))["comparison"], "MISMATCH")
         self.assertEqual(self.verdict("M", day, at(january(9), 8), at(january(9), 9))["comparison"], "MISMATCH")
 
-    def test_absence_schedule_is_straight_and_day_off_is_not(self):
+    def test_absence_schedule_is_straight(self):
         day = january(5)
         self.assertEqual(self.verdict("A", day, at(day, 14), at(day, 15))["comparison"], "MATCH")
-        self.assertEqual(self.verdict("L", day, at(day, 14), at(day, 15))["comparison"], "MISMATCH")
+
+    def test_day_off_does_not_require_attendance(self):
+        day = january(5)
+        resting = self.verdict("L", day, at(day, 14), at(day, 15))
+        self.assertEqual((resting["comparison"], resting["actual_code"], resting["attendance"]), ("MATCH", "A", "Libur, tidak wajib absen"))
+        self.assertEqual(self.verdict("L", day, at(day, 13, 44), at(day, 15))["comparison"], "UNVERIFIED")
+        working = attendance.assemble(day, [technician(1)], [entry(1, day, "L")], [{"nik": "001", "status_date": day, "is_present": True}], [], [], [], at(day, 15))[0]
+        self.assertEqual(working["comparison"], "MISMATCH")
+        for schedule in ("M", "I", "S", "C"):
+            self.assertEqual(self.verdict(schedule, day, at(day, 14), at(day, 15))["comparison"], "MISMATCH")
 
     def test_future_absence_codes_and_unknown_codes_are_ignored(self):
         self.assertEqual(attendance.merge_tactical([], self.monthly(january(20), at(january(5), 14))), [])

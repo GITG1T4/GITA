@@ -151,13 +151,14 @@ def day_details(board: dict[str, Any], target: date, page: int, technician_id: i
         if technician_id and row["id"] != technician_id:
             continue
         cell = row["cells"][target.day - 1]
+        rests_without_attendance = cell["code"] == "L" and cell["actual_code"] == "A"
         evidence_time = cell["evidence_time"]
         details.append({
             "id": row["id"],
             "nama": row["name"],
             "sto": row["sto"],
             "jadwal": cell["code"],
-            "aktual": cell["actual_code"],
+            "aktual": "" if rests_without_attendance else cell["actual_code"],
             "banding": cell["comparison"],
             "absen": cell["attendance"],
             "jam": cell["presence_time"],

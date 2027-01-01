@@ -128,7 +128,8 @@
         {
             return 'kuning';
         }
-        return status === actual ? 'hijau' : 'merah';
+        const restingWithoutAttendance = status === 'L' && actual === 'A';
+        return status === actual || restingWithoutAttendance ? 'hijau' : 'merah';
     }
 
     function storageKey()

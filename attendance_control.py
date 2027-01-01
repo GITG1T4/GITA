@@ -42,6 +42,10 @@ def is_duty_day(status):
     return code(status) in DUTY_CODES
 
 
+def is_straight(scheduled, actual):
+    return scheduled == actual or (scheduled == "L" and actual == "A")
+
+
 def absence_is_confirmed(target, synced_at):
     if not isinstance(synced_at, datetime):
         return False
@@ -134,7 +138,9 @@ def assemble(target, technicians, schedules, tactical, briefings, checkins, trip
         if (scheduled == "M" or code(status.get("attendance_code")) == "A") and not present and confirmed_afternoon and code(status.get("attendance_code")) not in {"L", "I", "S", "C"}:
             attendance = "A — tanpa keterangan"
         actual_code = "M" if present else code(status.get("attendance_code")) if code(status.get("attendance_code")) in {"L", "I", "S", "C"} else "A" if attendance.startswith("A —") else ""
-        comparison = "FUTURE" if target > now.date() else "UNSCHEDULED" if scheduled not in CODES else "UNVERIFIED" if not actual_code else "MATCH" if scheduled == actual_code else "MISMATCH"
+        comparison = "FUTURE" if target > now.date() else "UNSCHEDULED" if scheduled not in CODES else "UNVERIFIED" if not actual_code else "MATCH" if is_straight(scheduled, actual_code) else "MISMATCH"
+        if scheduled == "L" and actual_code == "A":
+            attendance = "Libur, tidak wajib absen"
         check = activities.get(ident, {})
         activity_status = "PRESENT" if check.get("checked_in_at") else "NOT_REQUIRED" if scheduled != "M" or target.weekday() == 6 else "ABSENT" if check.get("absence_reason") else "PENDING" if now < datetime.combine(target,presence_time(target),TZ) else "ABSENT"
         proof = evidence.get(ident, {})
