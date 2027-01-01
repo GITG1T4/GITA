@@ -76,7 +76,7 @@ class ReminderCase(unittest.TestCase):
 
 class EveningTests(ReminderCase):
     def test_group_lists_every_technician_on_duty_tomorrow(self):
-        group, _ = self.queue(reminders.TOMORROW, at(date(2027, 1, 1), 22))
+        group, _ = self.queue(reminders.TOMORROW, at(date(2027, 1, 1), 23))
         self.assertEqual(len(group), 1)
         key, chat, thread, message = group[0]
         self.assertEqual((chat, thread), (attendance.BEST_CHAT, attendance.BEST_THREAD))
@@ -92,7 +92,7 @@ class EveningTests(ReminderCase):
         self.assertIn("Zoom LMB", message)
 
     def test_personal_message_only_reaches_duty_with_an_account(self):
-        _, personal = self.queue(reminders.TOMORROW, at(date(2027, 1, 1), 22))
+        _, personal = self.queue(reminders.TOMORROW, at(date(2027, 1, 1), 23))
         self.assertEqual(set(personal), {"771", "772", "773"})
         self.assertIn("JADWAL ANDA BESOK: MASUK", personal["771"])
         self.assertIn("Libur berikutnya: Minggu, 3 Januari 2027", personal["771"])
@@ -100,31 +100,31 @@ class EveningTests(ReminderCase):
 
     def test_last_day_of_month_reads_the_next_month(self):
         self.entries = [entry(1, "M", date(2027, 2, 1))]
-        group, personal = self.queue(reminders.TOMORROW, at(date(2027, 1, 31), 22))
+        group, personal = self.queue(reminders.TOMORROW, at(date(2027, 1, 31), 23))
         self.assertIn("Senin, 1 Februari 2027", group[0][3])
         self.assertEqual(set(personal), {"771"})
 
     def test_sunday_has_no_activity(self):
         self.entries = [entry(1, "M", SUNDAY)]
-        group, personal = self.queue(reminders.TOMORROW, at(SATURDAY, 22))
+        group, personal = self.queue(reminders.TOMORROW, at(SATURDAY, 23))
         for message in (group[0][3], personal["771"]):
             self.assertNotIn("kegiatan", message.lower())
 
     def test_empty_schedule_warns_the_group(self):
         self.entries = []
-        group, personal = self.queue(reminders.TOMORROW, at(date(2027, 1, 1), 22))
+        group, personal = self.queue(reminders.TOMORROW, at(date(2027, 1, 1), 23))
         self.assertIn("Belum ada teknisi yang terjadwal masuk", group[0][3])
         self.assertEqual(personal, {})
 
     def test_unreadable_master_sends_nothing(self):
         self.technicians = []
         with self.assertRaises(RuntimeError):
-            reminders.queue_reminders(reminders.TOMORROW, at(date(2027, 1, 1), 22))
+            reminders.queue_reminders(reminders.TOMORROW, at(date(2027, 1, 1), 23))
         self.assertEqual(self.connection.written, [])
 
     def test_latest_entry_wins(self):
         self.entries = [entry(1, "L"), entry(1, "M"), entry(2, "M")]
-        group, _ = self.queue(reminders.TOMORROW, at(date(2027, 1, 1), 22))
+        group, _ = self.queue(reminders.TOMORROW, at(date(2027, 1, 1), 23))
         self.assertNotIn("ANDI", group[0][3])
 
 
@@ -152,11 +152,11 @@ class MorningTests(ReminderCase):
     def test_every_hour_has_its_own_keys_for_group_and_personal(self):
         for hour, slot in reminders.REMINDER_HOURS.items():
             self.connection.written.clear()
-            group, personal = self.queue(slot, at(date(2027, 1, 1) if hour == 22 else SATURDAY, hour))
+            group, personal = self.queue(slot, at(date(2027, 1, 1) if hour == 23 else SATURDAY, hour))
             self.assertEqual((len(group), set(personal)), (1, {"771", "772", "773"}), hour)
         self.connection.written.clear()
         for hour, slot in reminders.REMINDER_HOURS.items():
-            reminders.queue_reminders(slot, at(date(2027, 1, 1) if hour == 22 else SATURDAY, hour))
+            reminders.queue_reminders(slot, at(date(2027, 1, 1) if hour == 23 else SATURDAY, hour))
         keys = [row[0] for row in self.connection.written]
         self.assertEqual((len(keys), len(set(keys))), (20, 20))
 
@@ -263,19 +263,19 @@ class RegistrationTests(unittest.TestCase):
         jobs = self.jobs("-100123")
         planned = {name: (call.kwargs["time"].replace(tzinfo=None), call.kwargs["data"]) for name, call in jobs.items() if name.startswith("schedule_reminder_")}
         self.assertEqual(planned, {
-            "schedule_reminder_2200": (time(22), reminders.TOMORROW),
+            "schedule_reminder_2300": (time(23), reminders.TOMORROW),
             "schedule_reminder_0500": (time(5), reminders.TODAY),
             "schedule_reminder_0600": (time(6), reminders.TODAY),
             "schedule_reminder_0700": (time(7), reminders.TODAY),
             "schedule_reminder_0800": (time(8), reminders.EVIDENCE),
         })
-        self.assertEqual(str(jobs["schedule_reminder_2200"].kwargs["time"].tzinfo), "Asia/Jakarta")
+        self.assertEqual(str(jobs["schedule_reminder_2300"].kwargs["time"].tzinfo), "Asia/Jakarta")
         self.assertEqual([name for name in jobs if name.startswith("attendance_control_")], ["attendance_control_1400"])
         self.assertIn("personal_reminder_0600", jobs)
         self.assertIn("personal_reminder_0645", jobs)
 
     def test_schedule_reminder_does_not_need_the_main_group(self):
-        self.assertIn("schedule_reminder_2200", self.jobs(""))
+        self.assertIn("schedule_reminder_2300", self.jobs(""))
 
     def test_bot_does_not_load_excel_library_for_reminders(self):
         script = "import sys; import gita.schedule.reminders; sys.exit('openpyxl' in sys.modules)"

@@ -13,7 +13,7 @@ from gita.config import LATE_CUTOFF_HOUR
 from gita.schedule.publishing import MAX_MESSAGE_LENGTH, MONTH_NAMES, WEEKDAY_NAMES
 
 TOMORROW, TODAY, EVIDENCE = "besok", "pagi", "evidence"
-REMINDER_HOURS = {22: TOMORROW, 5: TODAY, 6: TODAY, 7: TODAY, 8: EVIDENCE}
+REMINDER_HOURS = {23: TOMORROW, 5: TODAY, 6: TODAY, 7: TODAY, 8: EVIDENCE}
 DAYS_AHEAD = 14
 SUNDAY = 6
 ENTRIES_QUERY = "select nik,schedule_date,status,note from {s}.jadwal_kehadiran_entries where schedule_date between %s and %s order by updated_at desc,id desc"
