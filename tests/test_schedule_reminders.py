@@ -98,6 +98,15 @@ class EveningTests(ReminderCase):
         self.assertIn("Libur berikutnya: Minggu, 3 Januari 2027", personal["771"])
         self.assertNotIn("Libur berikutnya", personal["772"])
 
+    def test_every_group_message_shows_name_and_account(self):
+        self.technicians[4]["telegram_username"] = ""
+        self.technicians[0]["telegram_username"] = "@akun1"
+        for hour, slot in reminders.REMINDER_HOURS.items():
+            self.connection.written.clear()
+            group, _ = self.queue(slot, at(date(2027, 1, 1) if hour == 23 else SATURDAY, hour))
+            listed = [line.split(". ", 1)[1] for line in group[0][3].split("\n") if line[:1].isdigit()]
+            self.assertEqual(listed, ["ANDI @akun1", "BUDI @akun2", "EKO", "CITRA @akun3"], hour)
+
     def test_last_day_of_month_reads_the_next_month(self):
         self.entries = [entry(1, "M", date(2027, 2, 1))]
         group, personal = self.queue(reminders.TOMORROW, at(date(2027, 1, 31), 23))
@@ -144,9 +153,9 @@ class MorningTests(ReminderCase):
         self.evidence = [{"technician_id": 2, "submitted_at": at(SATURDAY, 5, 50)}]
         self.trips = [{"nik": "10003", "tanggal_mulai": "01/01/2027", "tanggal_selesai": "05/01/2027", "lokasi": "KKN", "status": "APPROVED"}]
         group, personal = self.queue(reminders.TODAY, at(SATURDAY, 6))
-        self.assertIn("ANDI (sudah absen)", group[0][3])
-        self.assertIn("BUDI (evidence sudah masuk)", group[0][3])
-        self.assertIn("CITRA (SPPD)", group[0][3])
+        self.assertIn("ANDI @akun1 (sudah absen)", group[0][3])
+        self.assertIn("BUDI @akun2 (evidence sudah masuk)", group[0][3])
+        self.assertIn("CITRA @akun3 (SPPD)", group[0][3])
         self.assertEqual(set(personal), {"772", "773"})
 
     def test_every_hour_has_its_own_keys_for_group_and_personal(self):
@@ -196,7 +205,7 @@ class EvidenceTests(ReminderCase):
         self.assertIn("CITRA @akun3", message)
         self.assertIn("EKO @akun5", message)
         self.assertNotIn("ANDI", message)
-        self.assertIn("BUDI: Anak sakit", message)
+        self.assertIn("BUDI @akun2: Anak sakit", message)
         self.assertEqual(set(personal), {"773"})
         self.assertIn("EVIDENCE ANDA BELUM MASUK", personal["773"])
         self.assertIn("Ditutup 10.00 WIB", personal["773"])
@@ -204,7 +213,7 @@ class EvidenceTests(ReminderCase):
     def test_tactical_leave_is_not_asked_for_evidence(self):
         self.tactical = [{"nik": "10001", "status_date": SATURDAY, "is_present": False, "attendance_code": "IZIN"}]
         group, personal = self.queue(reminders.EVIDENCE, at(SATURDAY, 8))
-        self.assertIn("ANDI: izin", group[0][3])
+        self.assertIn("ANDI @akun1: izin", group[0][3])
         self.assertNotIn("771", personal)
 
     def test_everyone_done_sends_a_short_group_message_only(self):

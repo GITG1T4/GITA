@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-from collections.abc import Callable
 from datetime import date, datetime, time, timedelta
 from typing import Any
 
@@ -110,12 +109,12 @@ def describe_progress(row: dict[str, Any]) -> str:
     return f" ({', '.join(notes)})" if notes else ""
 
 
-def describe_account(row: dict[str, Any]) -> str:
+def name_with_account(row: dict[str, Any]) -> str:
     username = str(row["username"] or "").strip().lstrip("@")
-    return f" @{username}" if username else ""
+    return f"{row['name']} @{username}" if username else str(row["name"])
 
 
-def place_lines(rows: list[dict[str, Any]], describe: Callable[[dict[str, Any]], str]) -> list[str]:
+def place_lines(rows: list[dict[str, Any]]) -> list[str]:
     places: dict[str, list[dict[str, Any]]] = {}
     for row in rows:
         places.setdefault(row["sto"], []).append(row)
@@ -124,7 +123,7 @@ def place_lines(rows: list[dict[str, Any]], describe: Callable[[dict[str, Any]],
         lines.extend(["", f"📍 {place}: {len(members)} orang"])
         for row in sorted(members, key=lambda member: str(member["name"])):
             number += 1
-            lines.append(f"{number}. {row['name']}{describe(row)}")
+            lines.append(f"{number}. {name_with_account(row)}{describe_progress(row)}")
     return lines
 
 
@@ -133,7 +132,7 @@ def group_lines(rows: list[dict[str, Any]], target: date, slot: str, now: dateti
     lines = ["🌙 TEKNISI MASUK BESOK" if tomorrow else "☀️ TEKNISI MASUK HARI INI", f"📅 {date_label(target)}"]
     if not rows:
         return [*lines, "", "⚠ Belum ada teknisi yang terjadwal masuk. Lengkapi jadwal di web."]
-    lines.extend([f"👷 {len(rows)} teknisi terjadwal masuk", *place_lines(rows, describe_progress), "", *duty_lines(target, now), "Teknisi SPPD tetap wajib absen."])
+    lines.extend([f"👷 {len(rows)} teknisi terjadwal masuk", *place_lines(rows), "", *duty_lines(target, now), "Teknisi SPPD tetap wajib absen."])
     if tomorrow:
         lines.append("Jadwal keliru? Hubungi korlap malam ini.")
     return lines
@@ -144,10 +143,10 @@ def evidence_lines(rows: list[dict[str, Any]], target: date) -> list[str]:
     uploaded = sum(bool(row["evidence_time"]) for row in rows)
     lines = [f"📸 EVIDENCE {attendance.activity_name(target).upper()}", f"📅 {date_label(target)}", f"✅ Sudah unggah: {uploaded} dari {len(rows)} teknisi"]
     if missing:
-        lines.extend([f"❌ Belum unggah: {len(missing)} teknisi", *place_lines(missing, describe_account), "", f"⏰ Ditutup {evidence_deadline(target)}", "Buka /kegiatan di chat pribadi bot, ambil foto dari kamera, lalu kirim."])
+        lines.extend([f"❌ Belum unggah: {len(missing)} teknisi", *place_lines(missing), "", f"⏰ Ditutup {evidence_deadline(target)}", "Buka /kegiatan di chat pribadi bot, ambil foto dari kamera, lalu kirim."])
     excused = [row for row in rows if not row["evidence_time"] and not evidence_is_missing(row)]
     if excused:
-        lines.extend(["", "Tidak hadir:", *(f"• {row['name']}: {row['reason'] or row['attendance'].lower()}" for row in excused)])
+        lines.extend(["", "Tidak hadir:", *(f"• {name_with_account(row)}: {row['reason'] or row['attendance'].lower()}" for row in excused)])
     return lines
 
 
