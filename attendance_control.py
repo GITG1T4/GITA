@@ -13,6 +13,8 @@ from psycopg import sql
 
 TZ = ZoneInfo("Asia/Jakarta")
 CODES = {"M", "L", "I", "S", "C", "A"}
+DUTY_CODES = {"M", "A"}
+ABSENCE_CONFIRMED_AT = time(13, 45)
 CODE_ALIASES = {"HADIR": "M", "MASUK": "M", "LIBUR": "L", "IZIN": "I", "SAKIT": "S", "CUTI": "C", "TIDAK ABSEN/MANGKIR": "A"}
 BEST_CHAT = "-1003936924358"
 BEST_THREAD = 193
@@ -34,6 +36,17 @@ def day(value):
 def code(value):
     value = str(value or "").strip().upper()
     return CODE_ALIASES.get(value, value)
+
+
+def is_duty_day(status):
+    return code(status) in DUTY_CODES
+
+
+def absence_is_confirmed(target, synced_at):
+    if not isinstance(synced_at, datetime):
+        return False
+    local = synced_at if synced_at.tzinfo else synced_at.replace(tzinfo=TZ)
+    return local >= datetime.combine(target, ABSENCE_CONFIRMED_AT, TZ)
 
 
 def activity_name(target):
@@ -117,10 +130,7 @@ def assemble(target, technicians, schedules, tactical, briefings, checkins, trip
         attendance = "Hadir" if present else "Belum absen" if status else "Belum terverifikasi"
         if not present and code(status.get("attendance_code")) in {"L", "I", "S", "C"}:
             attendance = {"L": "Libur", "I": "Izin", "S": "Sakit", "C": "Cuti"}[code(status.get("attendance_code"))]
-        synced = status.get("last_sync_at")
-        if synced and synced.tzinfo:
-            synced = synced.astimezone(TZ)
-        confirmed_afternoon = bool(synced and day(synced) == target and synced.time().replace(tzinfo=None) >= time(13, 45) and now >= datetime.combine(target, time(13, 45), TZ))
+        confirmed_afternoon = absence_is_confirmed(target, status.get("last_sync_at")) and absence_is_confirmed(target, now)
         if (scheduled == "M" or code(status.get("attendance_code")) == "A") and not present and confirmed_afternoon and code(status.get("attendance_code")) not in {"L", "I", "S", "C"}:
             attendance = "A — tanpa keterangan"
         actual_code = "M" if present else code(status.get("attendance_code")) if code(status.get("attendance_code")) in {"L", "I", "S", "C"} else "A" if attendance.startswith("A —") else ""
@@ -163,9 +173,12 @@ def merge_tactical(daily, monthly):
     result = {}
     for row in monthly:
         status = str(row.get("normalized_status") or "").upper()
+        current = day(row.get("status_date"))
+        if not status and code(row.get("raw_code")) == "A" and absence_is_confirmed(current, row.get("source_synced_at")):
+            status = "A"
         if not status:
             continue
-        result[(day(row.get("status_date")), store.normalize_nik(row.get("nik")))] = {
+        result[(current, store.normalize_nik(row.get("nik")))] = {
             **row, "is_present": status == "MASUK", "attendance_code": status,
             "last_sync_at": row.get("source_synced_at"), "presence_at": None}
     for row in daily:
@@ -202,47 +215,6 @@ def overview(target, job="ALL"):
         "daily": daily,
         "activity": activity_name(target), "changes": _rows("select c.*,t.full_name from {s}.schedule_changes c join {s}.technicians t on t.id=c.technician_id order by c.id desc limit 30"),
         "unmapped": [r for r in schedules if not store.normalize_nik(r.get("nik"))]}
-
-
-def update_schedule(technician_id, target, new_code, reason, actor, replacement=None, expected=None, owner=""):
-    target, replacement = day(target), day(replacement) if replacement else None
-    new_code = code(new_code)
-    if not target or new_code not in CODES | {""} or not reason.strip():
-        raise ValueError("Tanggal, status M/L/I/S/C/A dan alasan perubahan wajib diisi.")
-    if new_code in {"I", "S"} and (not replacement or replacement <= target):
-        raise ValueError("Izin/sakit memerlukan tanggal masuk pengganti setelah tanggal izin/sakit.")
-    with store._connect() as conn, conn.cursor() as cur:
-        schema = sql.Identifier(store._schema_name())
-        cur.execute(sql.SQL("select * from {}.technicians where id=%s and active is true for update").format(schema), (technician_id,))
-        row = cur.fetchone()
-        if not row:
-            raise ValueError("Teknisi aktif tidak ditemukan.")
-        tech = dict(zip([d.name for d in cur.description], row))
-        nik = store.normalize_nik(tech.get("nik"))
-        if not nik:
-            raise ValueError("NIK master teknisi wajib diisi.")
-        dates = [(target, new_code)] + ([(replacement, "M")] if new_code in {"I", "S"} else [])
-        changes = []
-        for current, status in dates:
-            cur.execute(sql.SQL("select status from {}.jadwal_kehadiran_entries where schedule_date=%s and nik=%s order by updated_at desc,id desc limit 1 for update").format(schema), (current, nik))
-            old_row = cur.fetchone()
-            old = code(old_row[0]) if old_row else "—"
-            if current == target and expected is not None and old != expected:
-                raise ValueError("Jadwal telah diubah pengguna lain. Muat ulang sebelum menyimpan.")
-            if current == replacement and old != "L":
-                raise ValueError("Tanggal pengganti harus memiliki jadwal L/libur.")
-            cur.execute(sql.SQL("delete from {}.jadwal_kehadiran_entries where schedule_date=%s and nik=%s").format(schema), (current, nik))
-            if status:
-                cur.execute(sql.SQL("""insert into {}.jadwal_kehadiran_entries(entry_key,schedule_date,group_name,full_name,nik,status,note,input_by,input_timestamp)
-                    values(%s,%s,%s,%s,%s,%s,%s,%s,now())""").format(schema), (f"{current}|{real_job(tech)}|{nik}", current, real_job(tech), tech["full_name"], nik, status, reason, actor))
-            cur.execute(sql.SQL("insert into {}.schedule_changes(technician_id,schedule_date,old_status,new_status,replacement_date,reason,actor) values(%s,%s,%s,%s,%s,%s,%s) returning id").format(schema), (technician_id,current,old,status or '—',replacement,reason,actor))
-            change_id = cur.fetchone()[0]
-            changes.append(f"{current:%d/%m/%Y}: {old} → {status or '—'}")
-        message = f"📝 PERUBAHAN JADWAL\nTeknisi: {tech['full_name']}\nNIK: {nik}\n" + "\n".join(changes) + f"\nAlasan: {reason}\nDiubah oleh: {actor}\nWaktu: {datetime.now(TZ):%d/%m/%Y %H:%M} WIB"
-        destinations = {str(v) for v in (owner, tech.get("telegram_user_id") or tech.get("telegram_chat_id") or tech.get("chat_id")) if v}
-        for dest in destinations:
-            cur.execute(sql.SQL("insert into {}.attendance_notifications(event_key,chat_id,message) values(%s,%s,%s)").format(schema), (f"schedule:{change_id}:{dest}", dest, message))
-    return message
 
 
 def queue_report(now=None):
@@ -312,14 +284,15 @@ def sto_labels(value):
 
 
 def build_month_matrix(target, technicians, schedules, tactical, briefings, checkins, trips, sa="ALL", job="ALL", sto="ALL", now=None,
-        search="", schedule_status="ALL", comparison="ALL", activity="ALL", compare_day=None):
+        search="", schedule_status="ALL", comparison="ALL", activity="ALL", compare_day=None, niks=None):
     target = day(target).replace(day=1)
     now = now or datetime.now(TZ)
     query = str(search or "").strip().casefold()
     reference_day = min(max(int(compare_day or (now.day if (target.year,target.month)==(now.year,now.month) else 1)),1),calendar.monthrange(target.year,target.month)[1])
     people = [t for t in technicians if (sa == "ALL" or master_label(t.get("service_area")) == sa)
         and (job == "ALL" or real_job(t) == job) and (sto == "ALL" or sto in sto_labels(t.get("sto")))
-        and (not query or query in str(t.get("full_name") or "").casefold() or query in store.normalize_nik(t.get("nik")))]
+        and (not query or query in str(t.get("full_name") or "").casefold() or query in store.normalize_nik(t.get("nik")))
+        and (niks is None or store.normalize_nik(t.get("nik")) in niks)]
     reference = target.replace(day=reference_day)
     reference_rows = assemble(reference,people,schedules,tactical,[r for r in briefings if day(r.get('briefing_date'))==reference],
         [r for r in checkins if day(r.get('activity_date'))==reference],trips,now)
@@ -363,16 +336,3 @@ def build_month_matrix(target, technicians, schedules, tactical, briefings, chec
         "sa_options":sorted({master_label(t.get("service_area")) for t in technicians}),
         "job_options":sorted({real_job(t) for t in technicians}),
         "sto_options":sorted({v for t in technicians for v in sto_labels(t.get("sto"))})}
-
-
-def month_matrix(target, sa="ALL", job="ALL", sto="ALL", **filters):
-    target = day(target).replace(day=1)
-    end = target.replace(day=calendar.monthrange(target.year,target.month)[1])
-    result = build_month_matrix(target,store.fetch_active_technicians(),store.fetch_jadwal_kehadiran_for_month(target.year,target.month),
-        merge_tactical(store.fetch_tactical_status_between_dates(target,end),store.fetch_tactical_monthly_presence(target)),
-        _rows("select * from {s}.briefing_attendance where briefing_date between %s and %s",(target,end)),
-        _rows("select * from {s}.activity_checkins where activity_date between %s and %s",(target,end)),
-        _rows("select * from {s}.surat_tugas_requests where status not in ('REJECTED','CANCELLED')"),sa,job,sto,**filters)
-    result["changes"] = _rows("select c.*,t.full_name from {s}.schedule_changes c join {s}.technicians t on t.id=c.technician_id where c.schedule_date between %s and %s order by c.id desc limit 30",(target,end))
-    return result
-

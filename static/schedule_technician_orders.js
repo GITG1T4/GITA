@@ -28,7 +28,7 @@ for(const row of data.rows){
 const pages=Math.max(1,Math.ceil(data.filtered/data.page_size));get('[data-page]').textContent='Halaman '+page+' / '+pages;get('[data-prev]').disabled=page<=1;get('[data-next]').disabled=page>=pages;
 }catch(error){if(error.name!=='AbortError'&&sequence===serial)get('[data-state]').textContent=error.message||'Order belum dapat dibaca';}
 }
-document.querySelectorAll('.schedule-technician-orders').forEach(button=>button.addEventListener('click',()=>{id=button.dataset.id;reference=button.dataset.reference;schedule=button.dataset.schedule;page=1;get('[data-view]').value='workload';get('h3').textContent='Detail Progress Individual · '+button.dataset.name;get('[data-summary]').textContent='';get('[data-status]').value='ALL';get('[data-search]').value='';get('[data-page]').textContent='';modal.showModal();load();}));
+document.addEventListener('click',event=>{const button=event.target.closest('.schedule-technician-orders');if(!button)return;id=button.dataset.id;reference=button.dataset.reference;schedule=button.dataset.schedule;page=1;get('[data-view]').value='workload';get('h3').textContent='Detail Progress Individual · '+button.dataset.name;get('[data-summary]').textContent='';get('[data-status]').value='ALL';get('[data-search]').value='';get('[data-page]').textContent='';modal.showModal();load();});
 get('[data-view]').onchange=()=>{page=1;load();};
 get('[data-find]').onclick=()=>{page=1;load();};get('[data-status]').onchange=()=>{page=1;load();};get('[data-search]').addEventListener('keydown',event=>{if(event.key==='Enter'){event.preventDefault();page=1;load();}});get('[data-prev]').onclick=()=>{page--;load();};get('[data-next]').onclick=()=>{page++;load();};
 })();

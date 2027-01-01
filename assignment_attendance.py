@@ -88,7 +88,7 @@ def read_lensa(store,target):
                               store.fetch_tactical_monthly_presence(target.replace(day=1)))
     result=[]
     for row in tactical:
-        if day(row.get('status_date'))!=target:continue
+        if day(row.get('status_date'))!=target or row.get('attendance_code')=='A':continue
         present=row.get('is_present') is True
         stamp=row.get('presence_at')
         local_stamp=stamp.astimezone(TZ) if isinstance(stamp,datetime) and stamp.tzinfo else stamp

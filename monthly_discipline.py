@@ -46,7 +46,7 @@ def project(now,technicians,schedules,tactical,lensa,checkins,proofs):
   counts=Counter({key:0 for key in KEYS});current=start
   while current<=end:
    key=(ident,current);current+=timedelta(days=1);date_=key[1]
-   if code(planned.get(key,{}).get('status'))!='M':continue
+   if code(planned.get(key,{}).get('status')) not in {'M','A'}:continue
    source=actual.get(key,{});local=attendance.get(key,{});actual_code=code(source.get('attendance_code') or source.get('normalized_status'));local_code=code(local.get('keterangan'))
    if actual_code in {'L','I','S','C'} or local_code in {'L','I','S','C'}:continue
    synced=stamp(source.get('last_sync_at') or source.get('source_synced_at'),date_)

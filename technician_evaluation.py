@@ -32,7 +32,7 @@ def calculate(tech, start, end, ps, schedules, actual, lens, activities, evidenc
     planned = verified = present = timed = ontime = required_activity = attended = proof_due = 0
     proof_value = 0.0
     for current, schedule in schedules.items():
-        if not start <= current <= end or attendance.code(schedule.get('status')) != 'M':
+        if not start <= current <= end or not attendance.is_duty_day(schedule.get('status')):
             continue
         source = actual.get(current)
         code = attendance.code(source.get('attendance_code')) if source else ''

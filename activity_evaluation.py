@@ -18,7 +18,7 @@ def fingerprint(tech_id,day,check,proof):
 def summarize(tech_id,start,end,schedules,actual,checks,proofs,reviews,now):
  out=dict(required=0,present=0,briefing=0,dow=0,lmb=0,absent=0,urgent=0,pending=0,waiting=0,evidence_valid=0,evidence_late=0,evidence_missing=0,score_required=0,score_present=0,proof_due=0,proof_value=0.,days=[])
  for day,schedule in sorted(schedules.items()):
-  if not start<=day<=end or day<START or day.weekday()==6 or attendance.code(schedule.get('status'))!='M':continue
+  if not start<=day<=end or day<START or day.weekday()==6 or not attendance.is_duty_day(schedule.get('status')):continue
   if attendance.code(actual.get(day,{}).get('attendance_code')) in {'I','S','C'}:continue
   check=checks.get(day,{}) or {};proof=proofs.get(day,{}) or {};review=reviews.get(day,{}) or {};checked=check.get('checked_in_at');note=reason_of(check,proof);closed=now>=datetime.combine(day,presence_time(day),TZ);proof_closed=now>=datetime.combine(day,evidence_time(day),TZ)
   current_hash=fingerprint(tech_id,day,check,proof);fresh=bool(review and review.get('source_hash')==current_hash);decision=review.get('decision') if fresh else 'PENDING';submitted=proof.get('submitted_at');valid=bool(checked and submitted and proof.get('validation_status')=='VALID');late=bool(valid and local(submitted)>=datetime.combine(day,evidence_time(day),TZ))
@@ -57,7 +57,7 @@ def save_review(payload,actor,role):
   t=c.execute(sql.SQL("SELECT nik FROM {}.technicians WHERE id=%s AND active AND archived_at IS NULL AND upper(trim(job_id_real))='TEKNISI_PROVISIONING' FOR SHARE").format(s),(tech,)).fetchone()
   if not t:raise ValueError('Teknisi provisioning aktif tidak ditemukan.')
   schedule=c.execute(sql.SQL('SELECT status FROM {}.jadwal_kehadiran_entries WHERE nik=%s AND schedule_date=%s').format(s),(t[0],day)).fetchone()
-  if not schedule or attendance.code(schedule[0])!='M':raise ValueError('Teknisi tidak dijadwalkan masuk pada tanggal tersebut.')
+  if not schedule or not attendance.is_duty_day(schedule[0]):raise ValueError('Teknisi tidak dijadwalkan masuk pada tanggal tersebut.')
   check=c.execute(sql.SQL('SELECT checked_in_at,absence_reason FROM {}.activity_checkins WHERE technician_id=%s AND activity_date=%s FOR UPDATE').format(s),(tech,day)).fetchone()
   proof=c.execute(sql.SQL('SELECT absence_note,metadata FROM {}.briefing_attendance WHERE technician_id=%s AND briefing_date=%s FOR UPDATE').format(s),(tech,day)).fetchone()
   check=dict(zip(('checked_in_at','absence_reason'),check or (None,None)));proof=dict(zip(('absence_note','metadata'),proof or (None,None)));current=fingerprint(tech,day,check,proof)

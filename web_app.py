@@ -36,6 +36,8 @@ from report_snapshot_cache import ReportSnapshotCache
 import web_security
 from gita.web import ai_gateway, export_guard, layout
 from gita.web.data_guard import ajax
+import gita.schedule.web
+from gita.schedule.publishing import EMPTY_LABEL as SCHEDULE_EMPTY_LABEL, STATUS_NAMES as SCHEDULE_STATUS_NAMES, ScheduleChange, publish_schedule
 from gita.technician_progress.web import pages as technician_progress_pages
 from gita.web.upload_context import UploadContextStore
 from gita.work_orders.listing import LIST_KINDS, PAGE_LENGTH, STATUS_LABELS, count_kinds, describe_promise, least_loaded, number_technicians, select_rows
@@ -3727,39 +3729,27 @@ register_wo_map(app, postgres_store, build_page_context, parse_selected_date, WE
 def jadwal_kehadiran_page() -> str:
     target = parse_selected_month(request.args.get("month")) if request.args.get("month") else (attendance_control.day(request.args.get("date")) or datetime.now(bot.LOCAL_TIMEZONE).date())
     target = attendance_control.day(target).replace(day=1)
-    selected_job = request.args.get("real_job", "ALL")
-    selected_sa = request.args.get("sa", "ALL")
-    selected_sto = request.args.get("sto", "ALL")
-    matrix_filters = {"search":request.args.get("search", "").strip()[:100],"schedule_status":request.args.get("schedule_status","ALL"),
-        "comparison":request.args.get("comparison","ALL"),"activity":request.args.get("activity","ALL"),
-        "compare_day":request.args.get("compare_day", type=int)}
-    warnings = []
-    try:
-        overview = attendance_control.month_matrix(target, selected_sa, selected_job, selected_sto, **matrix_filters)
-    except Exception:
-        app.logger.exception("Gagal membaca jadwal terpadu")
-        warnings.append("Data jadwal belum dapat dibaca. Angka tidak ditampilkan sebagai nol.")
-        overview = None
-    return render_template("jadwal_kehadiran.html", **build_page_context(datetime.combine(target, datetime.min.time(), bot.LOCAL_TIMEZONE)), attendance=overview,
-        selected_month=target.strftime("%Y-%m"), selected_job=selected_job, selected_sa=selected_sa, selected_sto=selected_sto,
-        schedule_csrf=csrf_token(), data_warnings=warnings, matrix_filters=matrix_filters)
+    return render_template("jadwal_kehadiran.html", **build_page_context(datetime.combine(target, datetime.min.time(), bot.LOCAL_TIMEZONE)),
+        selected_month=target.strftime("%Y-%m"), statuses=SCHEDULE_STATUS_NAMES)
 
 
 @app.route("/jadwal-kehadiran/edit", methods=["POST"])
 def schedule_edit():
     try:
-        attendance_control.update_schedule(int(request.form["technician_id"]), request.form["date"], request.form["status"],
-            request.form.get("reason", ""), str(session.get("web_username") or "WEB"), request.form.get("replacement_date"),
-            expected=request.form.get("old_status"), owner=bot.get_primary_owner_chat_id())
-        flash("Jadwal tersimpan. Notifikasi personal teknisi dan owner masuk antrean pengiriman.", "success")
+        target, replacement = attendance_control.day(request.form["date"]), request.form.get("replacement_date")
+        if target is None:
+            raise ValueError("Tanggal jadwal tidak valid.")
+        change = ScheduleChange(int(request.form["technician_id"]), target, request.form["status"],
+            request.form.get("old_status", "").replace(SCHEDULE_EMPTY_LABEL, ""), attendance_control.day(replacement) if replacement else None)
+        publish_schedule([change], request.form.get("reason", ""), str(session.get("web_username") or "WEB"), bot.get_primary_owner_chat_id())
+        flash("Jadwal tersimpan. Pesan untuk teknisi dan owner masuk antrean pengiriman.", "success")
     except (ValueError, KeyError) as exc:
         flash(str(exc), "error")
     except Exception:
         app.logger.exception("Gagal menyimpan jadwal")
         flash("Gagal menyimpan jadwal. Tidak ada perubahan sebagian yang disimpan.", "error")
     return redirect(url_for("jadwal_kehadiran_page", month=request.form.get("month"), sa=request.form.get("sa", "ALL"),
-        sto=request.form.get("sto", "ALL"), real_job=request.form.get("real_job", "ALL"),
-        **{key:request.form.get(key,"") for key in ("search","schedule_status","comparison","activity","compare_day")}))
+        sto=request.form.get("sto", "ALL"), real_job=request.form.get("real_job", "ALL"), search=request.form.get("search", "")))
 
 
 @app.route("/kehadiran/bulanan")
@@ -3901,6 +3891,7 @@ def integration_detail_page(run_id: int) -> str:
     )
 
 
+app.extensions["schedule_owner_chat"] = bot.get_primary_owner_chat_id
 app.register_blueprint(ajax)
 app.register_blueprint(technician_progress_pages)
 

@@ -120,10 +120,6 @@ class AttendanceControlTests(unittest.TestCase):
         row=self.project(schedules=[{'nik':'001','schedule_date':date(2026,10,3),'status':'L'}],checkins=[{'technician_id':1,'checked_in_at':datetime(2026,10,3,7,tzinfo=ac.TZ)}])
         self.assertEqual(row['activity_status'],'PRESENT')
 
-    def test_replacement_mandatory_before_database_write(self):
-        with self.assertRaises(ValueError):
-            ac.update_schedule(1,'2026-10-03','I','alasan','operator')
-
     def test_monthly_unknown_status_never_becomes_false_absence(self):
         result=ac.merge_tactical([], [{'status_date':date(2026,10,3),'nik':'001','normalized_status':''}])
         self.assertEqual(result,[])
