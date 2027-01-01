@@ -48,11 +48,11 @@
     background: rgba(var(--accent-rgb), 0.14);
 }
 
-.gita-ai-face svg
+.gita-ai-face img
 {
-    width: 46px;
-    height: 46px;
-    transform: translateY(6px);
+    width: 40px;
+    height: 40px;
+    object-fit: cover;
 }
 
 .gita-ai.is-thinking .gita-ai-face

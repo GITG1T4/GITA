@@ -38,7 +38,7 @@
     const launcherFace = element("span", "gita-ai-face");
     if (window.SAMascotAssets)
     {
-        launcherFace.innerHTML = window.SAMascotAssets.pet();
+        launcherFace.innerHTML = window.SAMascotAssets.face();
     }
     launcher.append(launcherFace, element("span", "gita-ai-launcher-label", "Tanya GITA"));
 
