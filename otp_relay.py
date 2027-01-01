@@ -12,6 +12,7 @@ import requests
 from dotenv import load_dotenv
 from telethon import TelegramClient, events
 from telethon.errors import PasswordHashInvalidError
+from gita.owner_topics import routes as owner_topics
 from hcm_otp import parse_hcm_otp
 from tactical_otp_inbox import SUPPORTED_APPS as AUTO_LOGIN_OTP_APPS
 from tactical_otp_inbox import deliver as deliver_auto_login_otp
@@ -215,11 +216,40 @@ def _relay_text(nik: str, app: str, otp: str) -> str:
     )
 
 
+def _owner_group_is_private(config: RelayConfig, group: int) -> bool:
+    try:
+        response = requests.post(
+            f"https://api.telegram.org/bot{config.bot_token}/getChatMemberCount",
+            data={"chat_id": group},
+            timeout=5,
+        )
+        return bool(response.ok and response.json()["result"] <= 2)
+    except (requests.RequestException, ValueError, KeyError, TypeError):
+        return False
+
+
+def _post_to_topic(config: RelayConfig, place: owner_topics.Place, text: str) -> bool:
+    try:
+        response = requests.post(
+            f"https://api.telegram.org/bot{config.bot_token}/sendMessage",
+            data={"chat_id": place.group, "message_thread_id": place.thread, "text": text},
+            timeout=10,
+        )
+        return bool(response.ok)
+    except requests.RequestException:
+        return False
+
+
 def _send_with_bot(
     config: RelayConfig,
     target_chat_id: str,
     text: str,
 ) -> None:
+    with owner_topics.use(owner_topics.LOGIN):
+        place = None if config.target_thread_id is not None else owner_topics.place_for(target_chat_id)
+    if place and _owner_group_is_private(config, place.group) and _post_to_topic(config, place, text):
+        return
+
     payload: dict[str, str | int] = {
         "chat_id": target_chat_id,
         "text": text,

@@ -15,8 +15,10 @@ from typing import Any
 
 from telegram import InlineKeyboardButton, InlineKeyboardMarkup
 from telegram.error import BadRequest, TelegramError
-from telegram.ext import ApplicationHandlerStop, CallbackQueryHandler, CommandHandler, filters
+from telegram.ext import ApplicationHandlerStop, CallbackQueryHandler, CommandHandler
 
+from gita.owner_topics.routes import is_personal
+from gita.owner_topics.telegram_bot import PERSONAL
 from gita.technician_progress import fieldwork as work
 from gita.technician_progress import model
 
@@ -274,7 +276,7 @@ def register(app: Any, linker: Linker) -> None:
 
     async def pressed(update: Any, context: Any) -> None:
         query = update.callback_query
-        if query.message is None or query.message.chat.type != "private":
+        if query.message is None or not is_personal(query.message.chat):
             await query.answer(DENIED, show_alert=True)
             raise ApplicationHandlerStop
         try:
@@ -298,5 +300,5 @@ def register(app: Any, linker: Linker) -> None:
                 logger.warning("Kabar terhubung tidak terkirim: %s", type(error).__name__)
         raise ApplicationHandlerStop
 
-    app.add_handler(CommandHandler("start", started, filters=filters.ChatType.PRIVATE), group=-12)
+    app.add_handler(CommandHandler("start", started, filters=PERSONAL), group=-12)
     app.add_handler(CallbackQueryHandler(pressed, pattern=CALLBACK), group=-12)

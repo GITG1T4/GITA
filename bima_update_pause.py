@@ -31,6 +31,7 @@ def set_download_paused(paused):
 
 def register_download_switch(app, api):
     from telegram.ext import ApplicationHandlerStop, CommandHandler, filters
+    from gita.owner_topics.telegram_bot import PERSONAL
 
     owner_id = str(api.get_primary_owner_chat_id() or '')
     if not owner_id.isascii() or not owner_id.isdigit() or int(owner_id) <= 0:
@@ -61,4 +62,4 @@ def register_download_switch(app, api):
         raise ApplicationHandlerStop
 
     app.add_handler(CommandHandler('bimadownload', switch,
-                                    filters=filters.ChatType.PRIVATE & filters.User(user_id=int(owner_id))), group=-11)
+                                    filters=PERSONAL & filters.User(user_id=int(owner_id))), group=-11)

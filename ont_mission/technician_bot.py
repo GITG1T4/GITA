@@ -8,6 +8,8 @@ import gspread
 from telegram import InlineKeyboardButton, InlineKeyboardMarkup, KeyboardButton, ReplyKeyboardMarkup, ReplyKeyboardRemove
 from telegram.ext import ApplicationHandlerStop, CallbackQueryHandler, CommandHandler, MessageHandler, filters
 
+from gita.owner_topics.routes import is_personal
+from gita.owner_topics.telegram_bot import PERSONAL
 from .technician_orders import Order, coordinates, distance_meters, open_orders
 from .tsel import SA_BY_STO, number
 
@@ -144,7 +146,7 @@ def render(orders, page, origin, sto=None):
 
 
 def register_technician_ont(app, credentials, is_authorized):
-    private = filters.ChatType.PRIVATE
+    private = PERSONAL
 
     async def reply_list(message, page, origin, sto=None, remove_keyboard=False):
         try:
@@ -174,6 +176,10 @@ def register_technician_ont(app, credentials, is_authorized):
         origin = saved[0] if saved and saved[1] >= time.monotonic() else None
         if sto or origin is not None:
             await reply_list(message, 1, origin, sto)
+        if message.chat.type != 'private':
+            if not sto and origin is None:
+                await message.reply_text('Di grup, pilih STO, misalnya /replaceplk. Daftar berdasarkan lokasi tersedia di chat pribadi bot.')
+            raise ApplicationHandlerStop
         context.user_data[LOCATION_KEY] = (time.monotonic() + 300, sto)
         keyboard = ReplyKeyboardMarkup([[KeyboardButton('Pakai lokasi saya', request_location=True)]],
                                        resize_keyboard=True, one_time_keyboard=True)
@@ -226,7 +232,7 @@ def register_technician_ont(app, credentials, is_authorized):
 
     async def next_page(update, context):
         query = update.callback_query
-        if query.message is None or query.message.chat.type != 'private' or not await asyncio.to_thread(is_authorized, query.from_user.id):
+        if query.message is None or not is_personal(query.message.chat) or not await asyncio.to_thread(is_authorized, query.from_user.id):
             await query.answer('Akses daftar ONT tidak tersedia.', show_alert=True)
             raise ApplicationHandlerStop
         _, page_text, *scope = query.data.split(':')

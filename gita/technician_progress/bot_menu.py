@@ -14,8 +14,10 @@ from typing import Any, Callable
 
 import gspread
 from telegram.error import BadRequest, Forbidden, RetryAfter, TelegramError
-from telegram.ext import ApplicationHandlerStop, CallbackQueryHandler, CommandHandler, filters
+from telegram.ext import ApplicationHandlerStop, CallbackQueryHandler, CommandHandler
 
+from gita.owner_topics.routes import is_personal
+from gita.owner_topics.telegram_bot import PERSONAL
 from gita.shared.timezone import LOCAL_TIMEZONE
 from gita.technician_progress import bot_link
 from gita.technician_progress import bot_text as text
@@ -296,7 +298,7 @@ def register(app: Any, menu: OrderMenu) -> None:
 
     async def pressed(update: Any, context: Any) -> None:
         query = update.callback_query
-        if query.message is None or query.message.chat.type != "private":
+        if query.message is None or not is_personal(query.message.chat):
             await query.answer(DENIED, show_alert=True)
             raise ApplicationHandlerStop
         try:
@@ -323,7 +325,7 @@ def register(app: Any, menu: OrderMenu) -> None:
                 logger.error("%s gagal: %s", action.__name__, type(error).__name__)
         return job
 
-    app.add_handler(CommandHandler(["orderont", "rekapont"], command, filters=filters.ChatType.PRIVATE), group=-12)
+    app.add_handler(CommandHandler(["orderont", "rekapont"], command, filters=PERSONAL), group=-12)
     app.add_handler(CallbackQueryHandler(pressed, pattern=CALLBACK), group=-12)
     if app.job_queue:
         app.job_queue.run_daily(scheduled(send_morning), time=MORNING, name="order_ont_pagi")

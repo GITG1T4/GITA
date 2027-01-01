@@ -171,15 +171,18 @@ async def notify_primary_owner(update,context,api):
         f'Telegram: {identity}\nNama: {name or "Tidak tersedia"}\nID: {user.id}\n'
         f'Bulan/tahun diminta: {requested}\n'
         f'Waktu: {datetime.now(TZ).strftime("%d/%m/%Y %H:%M:%S")} WIB')
-  await context.bot.send_message(chat_id=owner,text=text,parse_mode=None)
+  from gita.owner_topics import routes
+  with routes.use(routes.SYSTEM):
+   await context.bot.send_message(chat_id=owner,text=text,parse_mode=None)
  except Exception:
   logging.getLogger(__name__).exception('Monthly PS primary owner notice failed')
 
 async def command(update,context):
  from bot_menu import api_module
+ from gita.owner_topics.routes import is_personal
  api=api_module()
  await notify_primary_owner(update,context,api)
- if not update.effective_chat or update.effective_chat.type!='private':
+ if not is_personal(update.effective_chat):
   await update.effective_message.reply_text('Buka /ps_bulan di chat pribadi bot. Contoh: /ps_bulan 10 2026');return
  if not update.effective_user:return
  if not context.user_data.get('monthly_ps_started'):

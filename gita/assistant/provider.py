@@ -129,9 +129,11 @@ def sanitize_ai_question(question: str) -> str:
     return cleaned
 
 
-def format_live_ai_message(text: str) -> str:
+def format_live_ai_message(text: str, titled: bool = True) -> str:
     bulleted = re.sub(r"(?m)^[ \t]*[\*\-][ \t]+", "• ", text)
     safe = re.sub(r"\*\*(.+?)\*\*", r"<b>\1</b>", escape(bulleted))
+    if not titled:
+        return safe
     provider_label = get_live_ai_provider_label()
     return f"{report_title(f'🤖 AI LIVE - {provider_label.upper()}')}\n\n{safe}"
 
@@ -173,7 +175,7 @@ def get_ai_system_instructions() -> str:
     return (
         "Anda adalah AI operasional untuk sistem Absen Lensa. "
         "Gunakan Bahasa Indonesia yang natural, singkat, jelas, dan terasa seperti asisten yang benar-benar bisa diajak ngobrol. "
-        "Gunakan hanya fakta dari bagian KONTEKS LOKAL untuk menjawab pertanyaan yang terkait absensi, teknisi, Google Drive, rekap, username, atau data internal. "
+        "Gunakan hanya fakta dari bagian KONTEKS LOKAL untuk menjawab pertanyaan yang terkait absensi, teknisi, order, Google Drive, rekap, username, atau data internal. "
         "Jika konteks lokal tidak cukup untuk menjawab dengan pasti, katakan keterbatasannya secara jujur dan beri saran pertanyaan lanjutan yang lebih spesifik. "
         "Jangan mengarang jumlah, nama, tanggal, username, status, link Drive, atau data teknisi. "
         "Untuk sapaan ringan atau pertanyaan umum, tetap jawab hangat dan to the point."
@@ -245,7 +247,7 @@ def call_ollama_live_ai(question: str, context_text: str, conversation_key: str 
 def get_ai_agent_instructions() -> str:
     return (
         f"{get_ai_system_instructions()} "
-        "Untuk data internal (absensi, keterlambatan, teknisi, NIK, grup, STO, evident, dokumen Drive) selalu panggil tool yang sesuai "
+        "Untuk data internal (order, saldo, PS, absensi, keterlambatan, teknisi, NIK, grup, STO, evident, dokumen Drive) selalu panggil tool yang sesuai "
         "dan jawab hanya dari hasil tool. Boleh memanggil beberapa tool bila pertanyaan membutuhkan. "
         "Jika hasil tool kosong atau tidak cocok, katakan apa adanya. "
         f"Waktu lokal sekarang: {datetime.now(LOCAL_TIMEZONE).strftime('%d/%m/%Y %H:%M')} WIB."
@@ -327,6 +329,8 @@ def build_ai_help_message() -> str:
             "- /ai evident NUGROHO ATMOJO",
             "- /ai anggota B2C",
             "- /ai sto PLK, PYM",
+            "- /ai berapa saldo order hari ini",
+            "- /ai order mendesak di PLK",
             "- /ai drive SOP LENSA",
             "- /ai ringkas dokumen drive SOP LENSA",
             "- /aireset untuk reset sesi obrolan AI",

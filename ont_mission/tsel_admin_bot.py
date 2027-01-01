@@ -10,6 +10,7 @@ import time
 import gspread
 from telegram.ext import ApplicationHandlerStop, CommandHandler, MessageHandler, filters
 
+from gita.owner_topics.telegram_bot import PERSONAL
 from .tsel import InvalidWorkbook, XLSX_MIME, number
 from .tsel_admin_cc import plan_admin_cc
 
@@ -79,7 +80,7 @@ def register_admin_cc(app, owner_id, private_root, credentials, after_import=Non
         raise ValueError('TSEL_UPLOAD_PRIVATE_ROOT_REQUIRED')
     lock = asyncio.Lock()
     key = 'ont_admin_cc_upload_until'
-    owner = filters.ChatType.PRIVATE & filters.User(user_id=owner_id)
+    owner = PERSONAL & filters.User(user_id=owner_id)
 
     async def start(update, context):
         context.user_data[key] = time.monotonic() + 900

@@ -46,7 +46,8 @@ def post_once(url, payload, token, read_timeout=180):
 
 def create_handler(is_owner):
     def permitted(update):
-        return bool(update.effective_chat and update.effective_chat.type == 'private'
+        from gita.owner_topics.routes import is_personal
+        return bool(is_personal(update.effective_chat)
                     and is_owner(update))
 
     async def finish_error(update, context):

@@ -9,6 +9,8 @@ import time
 from telegram import InlineKeyboardButton, InlineKeyboardMarkup
 from telegram.ext import ApplicationHandlerStop, CallbackQueryHandler, CommandHandler, MessageHandler, filters
 
+from gita.owner_topics.routes import is_personal
+from gita.owner_topics.telegram_bot import PERSONAL
 from .tsel import XLSX_MIME
 
 MAX_FILE_BYTES = 20 * 1024 * 1024
@@ -93,7 +95,7 @@ def register_export_upload(app, owner_id, pipeline_dir):
     uploads = pipeline_dir / 'ont_mission' / 'uploads'
     if not isinstance(owner_id, int) or owner_id <= 0 or not uploads.is_dir() or uploads.is_symlink():
         raise ValueError('ONT_EXPORT_UPLOAD_CONFIG_INVALID')
-    owner = filters.ChatType.PRIVATE & filters.User(user_id=owner_id)
+    owner = PERSONAL & filters.User(user_id=owner_id)
     waiting_key = 'ont_export_upload_until'
     pending = {}
     lock = asyncio.Lock()
@@ -160,7 +162,7 @@ def register_export_upload(app, owner_id, pipeline_dir):
 
     async def decide(update, context):
         query = update.callback_query
-        if query.message is None or query.message.chat.type != 'private' or query.from_user.id != owner_id:
+        if query.message is None or not is_personal(query.message.chat) or query.from_user.id != owner_id:
             await query.answer('Khusus owner utama.', show_alert=True)
             raise ApplicationHandlerStop
         _, action, token = query.data.split(':')

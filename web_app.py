@@ -25,6 +25,8 @@ from dotenv import load_dotenv
 from flask import Flask, Response, abort, flash, g, jsonify, redirect, render_template, request, session, url_for
 from markupsafe import Markup
 from telegram import Bot as TelegramBot, InlineKeyboardButton, InlineKeyboardMarkup
+from gita.owner_topics import routes as owner_topics
+from gita.owner_topics.telegram_bot import OwnerTopicBot, delivered_chat
 from werkzeug.security import check_password_hash
 
 import bot
@@ -1215,7 +1217,7 @@ def run_telegram_task(task_factory: Any) -> None:
         return
 
     async def runner() -> None:
-        telegram_bot = TelegramBot(token=bot.TOKEN)
+        telegram_bot = OwnerTopicBot(token=bot.TOKEN)
         try:
             await telegram_bot.initialize()
             await task_factory(telegram_bot)
@@ -1312,7 +1314,8 @@ def send_work_order_assignment_notification(assignment_id: int) -> dict[str, Any
                 skipped += 1
                 continue
             try:
-                sent_message = await telegram_bot.send_message(chat_id=chat_id, text=message, parse_mode="HTML", reply_markup=keyboard)
+                with owner_topics.use(bot.owner_work_order_topic(assignment)):
+                    sent_message = await telegram_bot.send_message(chat_id=chat_id, text=message, parse_mode="HTML", reply_markup=keyboard)
             except Exception:
                 failed += 1
                 app.logger.exception("Pesan assignment %s gagal terkirim", assignment_id)
@@ -1320,7 +1323,7 @@ def send_work_order_assignment_notification(assignment_id: int) -> dict[str, Any
             sent += 1
             try:
                 from wo_live_messages import track_assignment_message
-                await asyncio.to_thread(track_assignment_message, assignment, chat_id, sent_message.message_id)
+                await asyncio.to_thread(track_assignment_message, assignment, delivered_chat(sent_message, chat_id), sent_message.message_id)
                 from technician_location import send_prompt as send_location_prompt
                 await send_location_prompt(telegram_bot, postgres_store, assignment, chat_id)
             except Exception:
@@ -5877,7 +5880,8 @@ def send_work_order_release_notification(assignment: dict[str, Any]) -> dict[str
     async def notify(telegram_bot: TelegramBot) -> None:
         for chat_id in recipients:
             try:
-                await telegram_bot.send_message(chat_id=chat_id, text=message, parse_mode="HTML")
+                with owner_topics.use(bot.owner_work_order_topic(assignment)):
+                    await telegram_bot.send_message(chat_id=chat_id, text=message, parse_mode="HTML")
                 result["sent"] += 1
             except Exception:
                 result["failed"] += 1
@@ -5992,6 +5996,7 @@ def ai_page() -> str:
                 query,
                 conversation_key=conversation_key,
                 extra_context=get_web_upload_context(conversation_key),
+                include_orders=True,
             )
             append_ai_chat_message("assistant", bot.strip_html_report(ai_result))
             result_html = Markup(ai_result)

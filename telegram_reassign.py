@@ -141,8 +141,9 @@ def create_handler(api):
             if not uid or uid in sent:continue
             try:
                 sent_message = await context.bot.send_message(chat_id=uid,text=api.build_bot_assignment_message(assignment),parse_mode='HTML',reply_markup=api.build_bot_assignment_keyboard(int(assignment['id'])))
+                from gita.owner_topics.telegram_bot import delivered_chat
                 from wo_live_messages import track_assignment_message
-                await asyncio.to_thread(track_assignment_message, assignment, uid, sent_message.message_id)
+                await asyncio.to_thread(track_assignment_message, assignment, delivered_chat(sent_message, uid), sent_message.message_id)
                 from technician_location import send_prompt as send_location_prompt
                 await send_location_prompt(context.bot, store, assignment, uid)
                 sent.add(uid)

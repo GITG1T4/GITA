@@ -135,10 +135,11 @@ def validate_export(path, username=None):
 
 
 async def account_command(update, context, config):
+    from gita.owner_topics.routes import is_personal
     if not config['is_primary_owner_user'](update):
         await update.effective_message.reply_text('Menu ini khusus owner utama.')
         return
-    if not update.effective_chat or update.effective_chat.type != 'private':
+    if not is_personal(update.effective_chat):
         await update.effective_message.reply_text('Gunakan /bimaakun di chat pribadi bot.')
         return
     args = context.args or []

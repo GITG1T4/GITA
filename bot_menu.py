@@ -14,7 +14,7 @@ add('operasional','all',[
  ('ops','Ajukan uang operasional'),('opsselesai','Selesaikan OPS dengan ODO dan nota'),('opssaya','Lihat riwayat OPS saya'),('surattugas','Ajukan surat tugas')])
 add('monitoring','all',[
  ('cari','Cari teknisi berdasarkan nama atau NIK','nama/NIK'),('belumabsen','Lihat teknisi yang belum absen'),('rekapabsen','Lihat rekap absensi harian'),('rekaptelat','Lihat rekap keterlambatan'),('leaderboard','Lihat peringkat disiplin teknisi'),
- ('ai','Tanya data operasional atau dokumen','pertanyaan'),('aireset','Reset percakapan AI'),('aidiag','Lihat status layanan AI'),('idgroup','Lihat ID chat dan grup')])
+ ('idgroup','Lihat ID chat dan grup')])
 add('kpro','operator',[
  ('kpron8nlogin','Login KPRO melalui bot dengan CAPTCHA dan OTP'),('kpron8nstatus','Cek sesi KPRO n8n'),('kpron8nendstate','Ambil data Endstate melalui KPRO n8n')])
 add('integrasi','owner',[
@@ -27,6 +27,8 @@ add('admin','owner',[
 add('monitoring','all',[('penilaian','Ranking teknisi dan penilaian Korlap / HSA')])
 add('monitoring','all',[('pekerjaanmanual','Pekerjaan manual produktivitas · HSA/Korlap')])
 add('monitoring','all',[('validasimapping','Validasi mapping STO / Real Job HSA dan Korlap')])
+add('monitoring','primary',[('ai','Tanya data operasional atau dokumen','pertanyaan'),('aireset','Reset percakapan AI'),('aidiag','Lihat status layanan AI')])
+add('admin','primary',[('aturtopik','Bagi pesan pribadi bot ke topik grup','[mati]')])
 add('integrasi','primary',[('bimaakun','Pilih akun BIMA 1 atau 2','[1/2]')])
 add('integrasi','primary',[('bimadownload','Atur download BIMA per jam','on/off/status')])
 add('integrasi','owner',[('ontactical','Nyalakan login otomatis Tactical'),('offtactical','Matikan login otomatis Tactical')])
@@ -84,7 +86,8 @@ def page(role,category='home'):
 async def menu_callback(update,context):
     query=update.callback_query
     if not query:return
-    if update.effective_chat and update.effective_chat.type!='private':
+    from gita.owner_topics.routes import is_personal
+    if update.effective_chat and not is_personal(update.effective_chat):
         await query.answer('Buka /menu di chat pribadi bot untuk menu sesuai akses Anda.',show_alert=True)
         return
     await query.answer()
@@ -101,12 +104,15 @@ async def publish_commands(telegram_bot):
     await telegram_bot.set_my_commands(commands('all'),scope=BotCommandScopeDefault())
     owners=set(api.build_owner_chat_ids());primary=str(api.get_primary_owner_chat_id())
     operators=set(api.build_kpro_operator_chat_ids())
+    from gita.owner_topics.routes import active_routes
+    routes=active_routes()
+    owner_group=str(routes.group) if routes else ''
     groups={str(api.GROUP_CHAT_ID or ''),str(api.WORK_ORDER_NEW_GROUP_CHAT_ID or '')}- {''}
     for uid in sorted(owners|operators):
         if not str(uid).isdigit():continue
         role='primary' if str(uid)==primary else 'owner' if uid in owners else 'operator'
         await telegram_bot.set_my_commands(commands(role),scope=BotCommandScopeChat(int(uid)))
-        for gid in groups:
+        for gid in groups|({owner_group} if owner_group and str(uid)==primary else set()):
             try:await telegram_bot.set_my_commands(commands(role),scope=BotCommandScopeChatMember(int(gid),int(uid)))
             except Exception:api.logger.warning('Gagal memperbarui command scope grup %s untuk %s',gid,uid)
     return {'public':len(commands('all')),'operator':len(commands('operator')),'owner':len(commands('primary'))}

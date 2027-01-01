@@ -69,7 +69,7 @@ class UpdateAccessTests(unittest.TestCase):
 
     def test_menu_sends_to_user_not_group(self):
         query = SimpleNamespace(data='wo:menu:2', answer=AsyncMock())
-        update = SimpleNamespace(callback_query=query, effective_user=SimpleNamespace(id=222))
+        update = SimpleNamespace(callback_query=query, effective_user=SimpleNamespace(id=222), effective_chat=SimpleNamespace(type='supergroup'))
         context = SimpleNamespace(bot=SimpleNamespace(send_message=AsyncMock()))
         with patch.object(store, 'authorize_work_order_update', return_value=dict(id=2, wonum='WO1')):
             asyncio.run(bot.work_order_update_menu(update, context))

@@ -15,6 +15,8 @@ from telegram import ForceReply, InlineKeyboardButton, InlineKeyboardMarkup
 from telegram.error import NetworkError
 from telegram.ext import ApplicationHandlerStop, CallbackQueryHandler, CommandHandler, MessageHandler, filters
 from gita.clients.tactical import TacticalAuthResult, TacticalLoginSession, TacticalOtpPageError
+from gita.owner_topics.routes import is_personal
+from gita.owner_topics.telegram_bot import PERSONAL
 from tactical_auto_login import is_ollama_captcha_enabled, read_captcha_with_refresh
 from tactical_switch import is_auto_login_on
 from ont_mission.daily_brief import format_brief, read_brief_values
@@ -124,7 +126,7 @@ def update_result(output, code):
 
 def register_tactical_menu(app, owner_id, scheduled_script):
     script = Path(scheduled_script)
-    owner_filter = filters.ChatType.PRIVATE & filters.User(user_id=owner_id)
+    owner_filter = PERSONAL & filters.User(user_id=owner_id)
 
     root = (script.parent / 'ont_mission').resolve()
     active = None
@@ -343,7 +345,7 @@ def register_tactical_menu(app, owner_id, scheduled_script):
 
     async def callback(update, context):
         query = update.callback_query
-        if query.message is None or query.message.chat.type != 'private' or query.from_user.id != owner_id:
+        if query.message is None or not is_personal(query.message.chat) or query.from_user.id != owner_id:
             await query.answer('Khusus owner utama.', show_alert=True)
             raise ApplicationHandlerStop
         await query.answer()

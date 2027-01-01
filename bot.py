@@ -439,6 +439,17 @@ from gita.shared.text import (
     strip_html_report,
 )
 from gita.assistant.agent import AssistantTool
+from gita.work_orders.assistant_tools import build_order_tools
+from gita.assistant.free_chat import register_owner_chat
+from gita.owner_topics import routes as owner_topics
+from gita.owner_topics.telegram_bot import (
+    PERSONAL,
+    OwnerTopicApplication,
+    OwnerTopicJobQueue,
+    build_bot,
+    delivered_chat,
+    register_setup,
+)
 from gita.assistant.ollama_client import is_transcription_enabled, transcribe_audio
 from gita.assistant.provider import (
     AI_MESSAGE_HISTORY,
@@ -11640,8 +11651,8 @@ def ai_tool_drive_documents(kata_kunci: str) -> str:
     return build_drive_document_context(kata_kunci) or plain_report(build_ai_drive_search_message(kata_kunci))
 
 
-def build_ai_tools() -> list[AssistantTool]:
-    return [
+def build_ai_tools(include_orders: bool = False) -> list[AssistantTool]:
+    tools = [
         AssistantTool("daftar_belum_absen", "Daftar teknisi yang belum absen pada tanggal operasional hari ini.", {}, lambda: plain_report(build_pretty_belum_absen_message())),
         AssistantTool("rekap_absen_hari_ini", "Rekap jumlah status kehadiran teknisi hari ini (masuk, libur, cuti, izin, sakit, belum absen).", {}, lambda: plain_report(build_pretty_rekap_absen_message())),
         AssistantTool("status_semua_teknisi_hari_ini", "Status absen setiap teknisi hari ini, sudah dan belum absen.", {}, lambda: plain_report(build_semua_teknisi_today_report())),
@@ -11652,12 +11663,15 @@ def build_ai_tools() -> list[AssistantTool]:
         AssistantTool("anggota_sto", "Daftar teknisi pada satu atau beberapa STO.", {"sto": "Kode STO, pisahkan dengan koma, misal PLK, PYM"}, lambda sto: plain_report(build_ai_sto_members_message(sto))),
         AssistantTool("cari_dokumen_drive", "Cari dan baca isi dokumen Google Drive (SOP, panduan, file kerja).", {"kata_kunci": "Kata kunci nama dokumen"}, ai_tool_drive_documents),
     ]
+    return tools + build_order_tools() if include_orders else tools
 
 
 def build_ai_response(
     question: str,
     conversation_key: str | None = None,
     extra_context: str = "",
+    include_orders: bool = False,
+    titled: bool = True,
 ) -> str:
     cleaned_question = sanitize_ai_question(question)
     if not cleaned_question:
@@ -11677,7 +11691,7 @@ def build_ai_response(
     if provider == "ollama" and AI_TOOL_CALLING_ENABLED:
         agent_question = f"{cleaned_question}\n\nKONTEKS TAMBAHAN USER:\n{extra_context.strip()}" if extra_context.strip() else cleaned_question
         try:
-            return format_live_ai_message(call_ollama_agent(agent_question, build_ai_tools(), conversation_key=conversation_key))
+            return format_live_ai_message(call_ollama_agent(agent_question, build_ai_tools(include_orders), conversation_key=conversation_key), titled)
         except Exception as exc:
             logger.warning("AI tool-calling gagal, pakai konteks rule-based", exc_info=exc)
 
@@ -11706,7 +11720,7 @@ def build_ai_response(
                 local_context,
                 conversation_key=conversation_key,
             )
-        return format_live_ai_message(live_text)
+        return format_live_ai_message(live_text, titled)
     except Exception as exc:
         logger.exception("AI live gagal, fallback ke AI lokal", exc_info=exc)
         reason = get_last_ai_error()
@@ -12646,7 +12660,7 @@ async def menu_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> No
     if update.message is not None:
         from bot_menu import page, role_for
         await log_bot_usage(update, "/menu", bot=context.bot)
-        role = role_for(update) if update.effective_chat and update.effective_chat.type == 'private' else 'all'
+        role = role_for(update) if owner_topics.is_personal(update.effective_chat) else 'all'
         text, keyboard = page(role)
         await update.message.reply_text(text, parse_mode="HTML", reply_markup=keyboard)
 
@@ -12966,7 +12980,7 @@ async def kpro_otp_relay_command(update: Update, context: ContextTypes.DEFAULT_T
     message = update.effective_message
     if message is None:
         return
-    if not is_primary_owner_user(update) or not update.effective_chat or update.effective_chat.type != "private":
+    if not is_primary_owner_user(update) or not owner_topics.is_personal(update.effective_chat):
         await message.reply_text("⛔ Relay OTP KPRO hanya tersedia di chat pribadi owner utama.")
         return
 
@@ -13023,7 +13037,7 @@ async def kpro_otp_relay_forwarded_message(update: Update, context: ContextTypes
     message = update.effective_message
     if message is None or not is_primary_owner_user(update):
         return
-    if not update.effective_chat or update.effective_chat.type != "private":
+    if not owner_topics.is_personal(update.effective_chat):
         return
 
     config = load_kpro_otp_relay_config()
@@ -13145,7 +13159,7 @@ async def tactical_login_command(update: Update, context: ContextTypes.DEFAULT_T
         await update.message.reply_text("⛔ Menu ini khusus owner.")
         return ConversationHandler.END
 
-    if update.effective_chat is None or update.effective_chat.type != "private":
+    if not owner_topics.is_personal(update.effective_chat):
         await update.message.reply_text(
             "🔒 Login Tactical hanya boleh dijalankan lewat chat private owner, bukan grup."
         )
@@ -16915,8 +16929,14 @@ async def broadcast_job(update: Update, context: ContextTypes.DEFAULT_TYPE) -> N
         )
 
 
+AI_OWNER_ONLY_NOTICE = "🔒 Fitur AI hanya untuk owner."
+
+
 async def ai_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     if update.message is None:
+        return
+    if not is_primary_owner_user(update):
+        await update.message.reply_text(AI_OWNER_ONLY_NOTICE)
         return
 
     try:
@@ -16933,7 +16953,7 @@ async def ai_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None
             bot=context.bot,
         )
         await update.message.reply_text(
-            await asyncio.to_thread(build_ai_response, question, conversation_key=conversation_key),
+            await asyncio.to_thread(build_ai_response, question, conversation_key=conversation_key, include_orders=True),
             parse_mode="HTML",
         )
     except Exception as exc:
@@ -16945,6 +16965,9 @@ async def ai_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None
 
 async def ai_reset_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     if update.message is None:
+        return
+    if not is_primary_owner_user(update):
+        await update.message.reply_text(AI_OWNER_ONLY_NOTICE)
         return
 
     conversation_key = build_ai_conversation_key(
@@ -16968,6 +16991,9 @@ async def ai_reset_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -
 async def ai_diag_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     if update.message is None:
         return
+    if not is_primary_owner_user(update):
+        await update.message.reply_text(AI_OWNER_ONLY_NOTICE)
+        return
 
     await log_bot_usage(update, "/aidiag", bot=context.bot)
     await update.message.reply_text(
@@ -16976,13 +17002,18 @@ async def ai_diag_command(update: Update, context: ContextTypes.DEFAULT_TYPE) ->
     )
 
 
+def answer_owner_chat(update: Update, question: str) -> str:
+    conversation_key = build_ai_conversation_key(update.effective_chat.id, update.effective_user.id, update.effective_message.message_thread_id)
+    return build_ai_response(question, conversation_key=conversation_key, include_orders=True, titled=False)
+
+
 AI_VOICE_MAX_SECONDS = 90
 AI_VOICE_MAX_BYTES = 3 * 1024 * 1024
 
 
 async def ai_voice_message(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     message = update.message
-    if message is None or message.voice is None or not is_transcription_enabled() or not is_real_ai_enabled():
+    if message is None or message.voice is None or not is_primary_owner_user(update) or not is_transcription_enabled() or not is_real_ai_enabled():
         return
     voice = message.voice
     if voice.duration > AI_VOICE_MAX_SECONDS or (voice.file_size or 0) > AI_VOICE_MAX_BYTES:
@@ -17000,9 +17031,10 @@ async def ai_voice_message(update: Update, context: ContextTypes.DEFAULT_TYPE) -
         conversation_key = build_ai_conversation_key(
             update.effective_chat.id if update.effective_chat else None,
             update.effective_user.id if update.effective_user else None,
+            message.message_thread_id,
         )
         await log_bot_usage(update, "/ai-suara", detail=question[:250], bot=context.bot)
-        answer = await asyncio.to_thread(build_ai_response, question, conversation_key=conversation_key)
+        answer = await asyncio.to_thread(build_ai_response, question, conversation_key=conversation_key, include_orders=True)
         await message.reply_text(f"🎙️ <i>{escape(question)}</i>\n\n{answer}", parse_mode="HTML")
     except Exception as exc:
         logger.exception("Gagal memproses pesan suara AI", exc_info=exc)
@@ -18592,6 +18624,10 @@ def is_muara_teweh_order(order: dict[str, Any]) -> bool:
     )
 
 
+def owner_work_order_topic(order: dict[str, Any]) -> str:
+    return owner_topics.WO_MUARA_TEWEH if is_muara_teweh_order(order) else owner_topics.WO_PALANGKARAYA
+
+
 def build_work_order_personal_destinations(order: dict[str, Any]) -> tuple[tuple[str, str], ...]:
     destinations = build_work_order_admin_destinations()
     if is_muara_teweh_order(order):
@@ -18893,7 +18929,7 @@ async def promote_owner_warning_to_complete_order(
         (
             item for item in deliveries
             if item.get("destination_type") == "PERSONAL"
-            and str(item.get("chat_id")) == owner_chat_id
+            and owner_topics.owner_chat(item.get("chat_id")) == owner_chat_id
             and item.get("delivery_status") == "SENT"
             and item.get("telegram_message_id")
             and "menunggu data" in str(item.get("destination_label") or "").casefold()
@@ -18907,7 +18943,7 @@ async def promote_owner_warning_to_complete_order(
         if notification.get("assignment_id") else build_new_order_admin_keyboard(notification_id, int(notification["work_order_id"])))
     try:
         await context.bot.edit_message_text(
-            chat_id=owner_chat_id,
+            chat_id=existing["chat_id"],
             message_id=int(existing["telegram_message_id"]),
             text=message,
             parse_mode="HTML",
@@ -18915,22 +18951,28 @@ async def promote_owner_warning_to_complete_order(
             disable_web_page_preview=True,
         )
     except TelegramError:
-        sent = await context.bot.send_message(
-            chat_id=owner_chat_id,
-            text=message,
-            parse_mode="HTML",
-            reply_markup=keyboard,
-            disable_web_page_preview=True,
-        )
+        with owner_topics.use(owner_work_order_topic(order)):
+            sent = await context.bot.send_message(
+                chat_id=owner_chat_id,
+                text=message,
+                parse_mode="HTML",
+                reply_markup=keyboard,
+                disable_web_page_preview=True,
+            )
         message_id = int(sent.message_id)
+        delivery_chat_id = delivered_chat(sent, owner_chat_id)
+        delivery_thread_id = getattr(sent, "message_thread_id", None) if delivery_chat_id != owner_chat_id else None
     else:
         message_id = int(existing["telegram_message_id"])
+        delivery_chat_id = str(existing["chat_id"])
+        delivery_thread_id = existing.get("message_thread_id")
     await asyncio.to_thread(
         postgres_store.record_work_order_notification_delivery,
         notification_id,
         destination_type="PERSONAL",
         destination_label="Owner",
-        chat_id=owner_chat_id,
+        chat_id=delivery_chat_id,
+        message_thread_id=delivery_thread_id,
         telegram_message_id=message_id,
         delivery_status="SENT",
     )
@@ -19089,7 +19131,8 @@ async def _deliver_new_work_order_notifications(
         if notification.get("assignment_id") else build_new_order_admin_keyboard(notification_id, int(notification["work_order_id"])))
         deliveries = await asyncio.to_thread(postgres_store.fetch_work_order_notification_deliveries, notification_id)
         sent_keys = {
-            (str(item.get("destination_type")), str(item.get("chat_id")), int(item.get("message_thread_id") or 0))
+            (str(item.get("destination_type")), owner_topics.owner_chat(item.get("chat_id")),
+             0 if item.get("destination_type") == "PERSONAL" else int(item.get("message_thread_id") or 0))
             for item in deliveries if item.get("delivery_status") == "SENT"
         }
         destinations: list[tuple[str, str, str, int | None]] = []
@@ -19117,11 +19160,14 @@ async def _deliver_new_work_order_notifications(
                 }
                 if thread_id is not None:
                     kwargs["message_thread_id"] = int(thread_id)
-                sent = await context.bot.send_message(**kwargs)
+                with owner_topics.use(owner_work_order_topic(order)):
+                    sent = await context.bot.send_message(**kwargs)
+                delivery_chat_id = delivered_chat(sent, chat_id)
+                delivery_thread_id = thread_id if delivery_chat_id == str(chat_id) else getattr(sent, "message_thread_id", None)
                 await asyncio.to_thread(
                     postgres_store.record_work_order_notification_delivery,
                     notification_id, destination_type=destination_type, destination_label=label,
-                    chat_id=str(chat_id), message_thread_id=thread_id,
+                    chat_id=delivery_chat_id, message_thread_id=delivery_thread_id,
                     telegram_message_id=int(sent.message_id), delivery_status="SENT",
                 )
                 sent_keys.add(key)
@@ -19567,13 +19613,14 @@ async def work_order_admin_assign_partner_select(
                     continue
                 seen_chat_ids.add(tech_chat_id)
                 try:
-                    sent_message = await context.bot.send_message(
-                        chat_id=tech_chat_id, text=build_bot_assignment_message(assignment),
-                        parse_mode="HTML", reply_markup=build_bot_assignment_keyboard(int(assignment["id"])),
-                        disable_web_page_preview=True,
-                    )
+                    with owner_topics.use(owner_work_order_topic(assignment)):
+                        sent_message = await context.bot.send_message(
+                            chat_id=tech_chat_id, text=build_bot_assignment_message(assignment),
+                            parse_mode="HTML", reply_markup=build_bot_assignment_keyboard(int(assignment["id"])),
+                            disable_web_page_preview=True,
+                        )
                     from wo_live_messages import track_assignment_message
-                    await asyncio.to_thread(track_assignment_message, assignment, tech_chat_id, sent_message.message_id)
+                    await asyncio.to_thread(track_assignment_message, assignment, delivered_chat(sent_message, tech_chat_id), sent_message.message_id)
                     from technician_location import send_prompt as send_location_prompt
                     await send_location_prompt(context.bot, postgres_store, assignment, tech_chat_id)
                     sent_names.append(recipient_name)
@@ -19717,7 +19764,7 @@ async def send_scheduled_work_order_progress_report(context: ContextTypes.DEFAUL
 
 async def work_order_progress_report_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
     if (not update.effective_user or not update.effective_chat
-            or update.effective_chat.type != 'private'
+            or not owner_topics.is_personal(update.effective_chat)
             or str(update.effective_user.id) != str(get_primary_owner_chat_id())):
         if update.effective_message:
             await update.effective_message.reply_text('Laporan ini hanya dapat diminta melalui chat pribadi owner.')
@@ -19741,11 +19788,15 @@ async def work_order_update_menu(update: Update, context: ContextTypes.DEFAULT_T
         await query.answer(str(exc), show_alert=True)
         return ConversationHandler.END
     try:
-        await context.bot.send_message(
-            chat_id=update.effective_user.id,
-            text=f"📝 Update WO {assignment.get('wonum') or '-'}\n{WORK_ORDER_UPDATE_NOTE}",
-            reply_markup=build_bot_assignment_keyboard(int(assignment['id'])))
-        await query.answer("Menu update dikirim ke chat pribadi bot.", show_alert=True)
+        with owner_topics.use(owner_work_order_topic(assignment)):
+            await context.bot.send_message(
+                chat_id=update.effective_user.id,
+                text=f"📝 Update WO {assignment.get('wonum') or '-'}\n{WORK_ORDER_UPDATE_NOTE}",
+                reply_markup=build_bot_assignment_keyboard(int(assignment['id'])))
+        if owner_topics.is_personal(update.effective_chat):
+            await query.answer()
+        else:
+            await query.answer("Menu update dikirim ke chat pribadi bot.", show_alert=True)
     except TelegramError:
         await query.answer("Buka chat pribadi bot dan tekan Start, lalu klik Update Progres kembali.", show_alert=True)
     return ConversationHandler.END
@@ -19782,7 +19833,7 @@ async def work_order_update_callback(update: Update, context: ContextTypes.DEFAU
         return ConversationHandler.END
     if status_code not in {"PROGRESS", "AHR_DONE", "BLOCKED"}:
         return ConversationHandler.END
-    if not update.effective_chat or update.effective_chat.type != "private":
+    if not owner_topics.is_personal(update.effective_chat):
         try:
             await context.bot.send_message(
                 chat_id=update.effective_user.id,
@@ -19880,7 +19931,9 @@ def build_application() -> Application:
     from bot_menu import post_init as menu_post_init
     return (
         ApplicationBuilder()
-        .token(TOKEN)
+        .application_class(OwnerTopicApplication)
+        .bot(build_bot(TOKEN))
+        .job_queue(OwnerTopicJobQueue())
         .concurrent_updates(False)
         .post_init(menu_post_init)
         .build()
@@ -20485,7 +20538,7 @@ def main() -> None:
     app.add_handler(CommandHandler("ai", ai_command))
     app.add_handler(CommandHandler("aireset", ai_reset_command))
     app.add_handler(CommandHandler("aidiag", ai_diag_command))
-    app.add_handler(MessageHandler(filters.VOICE & filters.ChatType.PRIVATE, ai_voice_message))
+    app.add_handler(MessageHandler(filters.VOICE & PERSONAL, ai_voice_message))
     app.add_handler(CommandHandler("idgroup", idgroup))
     app.add_handler(CommandHandler("testreminder", test_reminder))
     app.add_handler(CommandHandler("testlaporanakhir", test_laporan_akhir))
@@ -20571,6 +20624,8 @@ def main() -> None:
     from bima_update_pause import register_download_switch
     register_download_switch(app, __import__('sys').modules[__name__])
     logger.info('BIMA download switch registered')
+    register_setup(app)
+    register_owner_chat(app, get_primary_owner_chat_id(), answer_owner_chat)
     app.add_error_handler(handle_error)
     register_reminder_jobs(app)
 
