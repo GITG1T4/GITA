@@ -13,6 +13,7 @@ EMPTY_LABEL = "—"
 LEAVE_CODES = frozenset({"I", "S"})
 STATUS_NAMES = {"": "Belum diisi", "M": "Masuk", "L": "Libur", "I": "Izin", "S": "Sakit", "C": "Cuti", "A": "Mangkir"}
 MONTH_NAMES = ("Januari", "Februari", "Maret", "April", "Mei", "Juni", "Juli", "Agustus", "September", "Oktober", "November", "Desember")
+WEEKDAY_NAMES = ("Senin", "Selasa", "Rabu", "Kamis", "Jumat", "Sabtu", "Minggu")
 MAX_REASON_LENGTH = 1000
 MAX_MESSAGE_LENGTH = 3500
 

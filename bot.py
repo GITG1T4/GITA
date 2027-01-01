@@ -11756,12 +11756,23 @@ def build_personal_belum_absen_message(
     )
 
 
+async def fetch_niks_with_schedule(target: datetime) -> set[str]:
+    from gita.schedule.reminders import niks_with_schedule
+    try:
+        return await asyncio.to_thread(niks_with_schedule, target.date())
+    except Exception:
+        logger.exception("Jadwal tidak terbaca; pengingat personal dikirim tanpa menyaring jadwal")
+        return set()
+
+
 async def send_personal_belum_absen_reminders(
     bot: Any,
     target_date: datetime | None = None,
 ) -> None:
     target = target_date or get_target_absen_date()
     eligible = await asyncio.to_thread(fetch_valid_db_tacc_technicians, target)
+    scheduled = await fetch_niks_with_schedule(target)
+    eligible = [row for row in eligible if postgres_store.normalize_nik(row.get("nik")) not in scheduled]
     if not eligible:
         logger.warning("Reminder personal dilewati: master DB aktif SA Palangkaraya kosong/tidak tersedia")
         return
@@ -12115,6 +12126,16 @@ async def scheduled_attendance_control(context: ContextTypes.DEFAULT_TYPE) -> No
         await deliver_attendance_notifications(context)
     except Exception:
         logger.exception("Gagal menyusun reminder jadwal terpadu")
+
+
+async def send_schedule_reminders(context: ContextTypes.DEFAULT_TYPE) -> None:
+    from gita.schedule.reminders import queue_reminders
+    try:
+        queued = await asyncio.to_thread(queue_reminders, context.job.data)
+        logger.info("Pengingat jadwal %s masuk antrean: %s pesan", context.job.data, queued)
+        await deliver_attendance_notifications(context)
+    except Exception:
+        logger.exception("Gagal menyusun pengingat jadwal")
 
 
 async def briefing_start(update: Update, context: ContextTypes.DEFAULT_TYPE) -> int:
@@ -20153,12 +20174,20 @@ def register_reminder_jobs(app: Application) -> None:
                 name=f"daily_ps_best_{hour:02d}00",
             )
 
-    for hour, minute in ((5, 0), (6, 0), (7, 0), (8, 0), (14, 0)):
+    from gita.schedule.reminders import REMINDER_HOURS
+    for hour, slot in REMINDER_HOURS.items():
         app.job_queue.run_daily(
-            scheduled_attendance_control,
-            time=dt_time(hour=hour, minute=minute, tzinfo=LOCAL_TIMEZONE),
-            name=f"attendance_control_{hour:02d}{minute:02d}",
+            send_schedule_reminders,
+            time=dt_time(hour=hour, minute=0, tzinfo=LOCAL_TIMEZONE),
+            data=slot,
+            name=f"schedule_reminder_{hour:02d}00",
         )
+
+    app.job_queue.run_daily(
+        scheduled_attendance_control,
+        time=dt_time(hour=14, minute=0, tzinfo=LOCAL_TIMEZONE),
+        name="attendance_control_1400",
+    )
     app.job_queue.run_repeating(deliver_attendance_notifications, interval=30, first=15, name="schedule_notification_delivery")
 
     if not GROUP_CHAT_ID:

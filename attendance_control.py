@@ -18,6 +18,7 @@ ABSENCE_CONFIRMED_AT = time(13, 45)
 CODE_ALIASES = {"HADIR": "M", "MASUK": "M", "LIBUR": "L", "IZIN": "I", "SAKIT": "S", "CUTI": "C", "TIDAK ABSEN/MANGKIR": "A"}
 BEST_CHAT = "-1003936924358"
 BEST_THREAD = 193
+REMINDER_PREFIX = "pengingat:"
 
 
 def day(value):
@@ -274,7 +275,9 @@ def queue_report(now=None):
 
 
 def pending_notifications():
-    return _rows("select * from {s}.attendance_notifications where sent_at is null and created_at > now() - interval '3 days' order by id limit 50")
+    return _rows("""select * from {s}.attendance_notifications where sent_at is null
+        and created_at > now() - case when starts_with(event_key,%s) then interval '45 minutes' else interval '3 days' end
+        order by id limit 50""", (REMINDER_PREFIX,))
 
 
 def mark_sent(ident):

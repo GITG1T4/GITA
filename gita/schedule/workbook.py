@@ -19,9 +19,8 @@ from openpyxl.styles import Alignment, Border, Font, PatternFill, Side
 from openpyxl.utils import get_column_letter
 from openpyxl.worksheet.datavalidation import DataValidation
 
-from gita.schedule.publishing import MONTH_NAMES, STATUS_NAMES
+from gita.schedule.publishing import MONTH_NAMES, STATUS_NAMES, WEEKDAY_NAMES
 
-WEEKDAY_NAMES = ("Senin", "Selasa", "Rabu", "Kamis", "Jumat", "Sabtu", "Minggu")
 STATUS_COLORS = {
     "M": ("F3F5F8", "5B6675"),
     "L": ("3F4E66", "FFFFFF"),
