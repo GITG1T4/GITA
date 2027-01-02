@@ -1,0 +1,62 @@
+<!doctype html>
+<html lang="id" data-theme="light">
+<head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <meta name="robots" content="noindex, nofollow">
+    <title>Kebijakan Privasi ONT Automation</title>
+    <link rel="stylesheet" href="{{ url_for('static', filename='vendor/fonts/plus-jakarta-sans/plus-jakarta-sans.css') }}">
+    <link rel="stylesheet" href="{{ url_for('static', filename='gita.css', v='20261228-1') }}">
+    <link rel="stylesheet" href="{{ url_for('static', filename='privasi.css', v='20270102-1') }}">
+    <link rel="icon" type="image/svg+xml" href="{{ url_for('static', filename='img/gita/favicon.svg', v='20261206-1') }}">
+</head>
+<body class="privacy-page">
+    <main class="privacy-sheet">
+        <header>
+            <p class="privacy-owner">GITA · Operasional SA Palangkaraya dan Muara Teweh</p>
+            <h1>Kebijakan Privasi ONT Automation</h1>
+            <p class="privacy-date">Berlaku sejak 2 Januari 2027</p>
+        </header>
+        <p class="privacy-lead">ONT Automation adalah aplikasi internal untuk memperbarui lembar kerja Google Sheets penggantian perangkat ONT. Aplikasi ini hanya dipakai oleh petugas operasional yang berwenang, bukan layanan untuk umum.</p>
+
+        <section aria-labelledby="akses">
+            <h2 id="akses">Data Google yang diakses</h2>
+            <p>Setelah pemilik akun memberi izin, aplikasi membaca dan memperbarui lembar kerja operasional ONT di Google Sheets. Izin lain yang mungkin tampil di layar persetujuan Google berasal dari paket izin Google Sheets yang dipakai. Aplikasi tidak memakainya untuk membuka berkas lain.</p>
+        </section>
+
+        <section aria-labelledby="pemakaian">
+            <h2 id="pemakaian">Pemakaian data</h2>
+            <ul>
+                <li>Mencocokkan status order, tiket, dan petugas dengan sistem kerja internal.</li>
+                <li>Menampilkan hasilnya kepada petugas yang berwenang di Google Sheets, situs GITA, dan bot Telegram GITA.</li>
+                <li>Data tidak dijual dan tidak dipakai untuk iklan.</li>
+            </ul>
+        </section>
+
+        <section aria-labelledby="penyimpanan">
+            <h2 id="penyimpanan">Penyimpanan dan keamanan</h2>
+            <p>Token izin Google disimpan terenkripsi di server otomasi internal. Salinan data kerja dan cadangannya disimpan di perangkat dan server operasional selama dibutuhkan untuk pekerjaan. Pertukaran data dengan Google memakai koneksi terenkripsi.</p>
+        </section>
+
+        <section aria-labelledby="pihak-lain">
+            <h2 id="pihak-lain">Pembagian kepada pihak lain</h2>
+            <p>Data hanya dibagikan kepada petugas dan mitra yang mengerjakan order terkait, atau bila diwajibkan oleh hukum.</p>
+        </section>
+
+        <section aria-labelledby="cabut">
+            <h2 id="cabut">Mencabut izin</h2>
+            <p>Pemilik akun dapat mencabut izin kapan saja di <a href="https://myaccount.google.com/permissions" rel="noopener noreferrer">halaman izin akun Google</a>. Setelah dicabut, aplikasi tidak bisa lagi membuka data Google akun tersebut.</p>
+        </section>
+
+        <section aria-labelledby="kontak">
+            <h2 id="kontak">Kontak</h2>
+            <p>Pertanyaan atau permintaan penghapusan data dapat dikirim ke email dukungan yang tercantum di layar persetujuan Google aplikasi ini.</p>
+        </section>
+
+        <section lang="en" class="privacy-english" aria-labelledby="english">
+            <h2 id="english">English summary</h2>
+            <p>ONT Automation is an internal tool that reads and updates our operational Google Sheets after the account owner grants access. Data is shown only to authorised staff and partners, is never sold, and is never used for advertising. Access can be revoked at any time in the Google Account permissions page.</p>
+        </section>
+    </main>
+</body>
+</html>

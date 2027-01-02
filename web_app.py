@@ -84,7 +84,7 @@ WEB_LOGIN_USERNAME = os.getenv("WEB_LOGIN_USERNAME", "").strip()
 WEB_LOGIN_PASSWORD = os.getenv("WEB_LOGIN_PASSWORD", "")
 WEB_LOGIN_PASSWORD_HASH = os.getenv("WEB_LOGIN_PASSWORD_HASH", "").strip()
 WEB_LOGIN_TITLE = os.getenv("WEB_LOGIN_TITLE", "SA Palangkaraya Control Center").strip()
-WEB_PUBLIC_ENDPOINTS = {"login", "health", "static"}
+WEB_PUBLIC_ENDPOINTS = {"login", "health", "static", "privacy_policy"}
 layout.install(app, WEB_AUTH_ENABLED)
 ai_gateway.install(app)
 
@@ -221,6 +221,11 @@ def private_page_cache_policy(response):
         response.headers["Cache-Control"] = "private, no-store"
         response.vary.add("Cookie")
     return response
+
+
+@app.get("/privasi")
+def privacy_policy():
+    return render_template("privasi.html")
 
 
 @app.route("/login", methods=["GET", "POST"])

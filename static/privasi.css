@@ -1,0 +1,107 @@
+:root[data-theme] body.privacy-page
+{
+    min-height: 100vh;
+    margin: 0;
+    padding: 48px 16px;
+    box-sizing: border-box;
+    background: var(--bg);
+    color: var(--ink);
+    font: 400 16px/1.65 var(--gx-font-display);
+}
+
+:root[data-theme] .privacy-sheet
+{
+    display: block;
+    width: 100%;
+    max-width: 720px;
+    margin: 0 auto;
+    padding: 40px;
+    box-sizing: border-box;
+    border: 1px solid var(--line);
+    border-radius: var(--gx-radius);
+    background: var(--surface-strong);
+}
+
+:root[data-theme] .privacy-sheet h1
+{
+    margin: 8px 0;
+    color: var(--ink);
+    font: 700 32px/1.2 var(--gx-font-display);
+    letter-spacing: -0.01em;
+}
+
+:root[data-theme] .privacy-sheet h2
+{
+    margin: 32px 0 8px;
+    color: var(--ink);
+    font: 700 20px/1.35 var(--gx-font-display);
+}
+
+:root[data-theme] .privacy-sheet p,
+:root[data-theme] .privacy-sheet ul
+{
+    margin: 0;
+    color: var(--ink);
+}
+
+:root[data-theme] .privacy-sheet ul
+{
+    padding-left: 24px;
+}
+
+:root[data-theme] .privacy-sheet li + li
+{
+    margin-top: 8px;
+}
+
+:root[data-theme] .privacy-sheet .privacy-owner,
+:root[data-theme] .privacy-sheet .privacy-date
+{
+    color: var(--muted);
+    font-size: 14px;
+}
+
+:root[data-theme] .privacy-sheet .privacy-lead
+{
+    margin-top: 24px;
+    padding-top: 24px;
+    border-top: 1px solid var(--line);
+    font-size: 18px;
+}
+
+:root[data-theme] .privacy-sheet a
+{
+    color: var(--accent-ink);
+    text-decoration: underline;
+    text-underline-offset: 3px;
+}
+
+:root[data-theme] .privacy-sheet a:focus-visible
+{
+    outline: 2px solid var(--focus-ring);
+    outline-offset: 3px;
+}
+
+:root[data-theme] .privacy-english
+{
+    margin-top: 32px;
+    border-top: 1px solid var(--line);
+}
+
+@media (max-width: 600px)
+{
+    :root[data-theme] body.privacy-page
+    {
+        padding: 16px;
+    }
+
+    :root[data-theme] .privacy-sheet
+    {
+        padding: 24px 20px;
+    }
+
+    :root[data-theme] .privacy-sheet h1
+    {
+        font-size: 26px;
+    }
+}
