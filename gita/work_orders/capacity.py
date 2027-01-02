@@ -75,7 +75,7 @@ def describe_attendance(technicians: list[Technician], wilayah: str, grup: str) 
     places: dict[str, Counter[str]] = {code: Counter() for code in sorted(scope.codes)}
     for item in present:
         places.setdefault(" + ".join(sorted(item.codes)) or "STO belum jelas", Counter())[item.group] += 1
-    for place, groups in places.items():
+    for place, groups in sorted(places.items()):
         detail = ", ".join(f"{name} {total}" for name, total in groups.most_common())
         shared = ", memegang lebih dari satu STO" if "+" in place else ""
         lines.append(f"- {place}: {groups.total()} masuk" + (f" ({detail}{shared})" if detail else ""))

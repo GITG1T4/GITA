@@ -95,9 +95,10 @@ def test_attendance_per_sto_matches_the_total(ask):
 def test_summary_separates_areas_and_explains_finished_orders(ask):
     text = ask("ringkasan_order")
     assert "PS hari ini: 11 order sudah selesai, semua jenis (INDIHOME 10, MO 1)" in text
-    assert "SA PALANGKARAYA: saldo 36, belum dibagi 22, PS hari ini 3. Saldo per jenis: INDIHOME 27, MO 9" in text
-    assert "- PLK: INDIHOME 12, MO 9" in text
-    assert "SA MUARA TEWEH: saldo 5" in text
+    assert "SA PALANGKARAYA: saldo 36 (INDIHOME 27, MO 9), belum dibagi 22, PS hari ini 3 (INDIHOME 2, MO 1)" in text
+    assert "- PLK: saldo 21 (INDIHOME 12, MO 9), PS hari ini 2 (INDIHOME 2)" in text
+    assert "- KSO: saldo 2 (INDIHOME 2), PS hari ini 0 (tidak ada)" in text
+    assert "SA MUARA TEWEH: saldo 5 (INDIHOME 5), belum dibagi 0, PS hari ini 8 (INDIHOME 8)" in text
 
 
 def test_no_person_is_named_in_capacity_and_attendance(ask):

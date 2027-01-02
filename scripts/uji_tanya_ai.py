@@ -39,7 +39,7 @@ QUESTIONS = (
     ),
     Question(
         "coba hitung untuk sa palangkaraya saja total team yang masuk di setiap sto, semua grup",
-        (r"\b16\b", r"KRI\W+(\w+\W+){0,3}?6\b", r"KKN\W+(\w+\W+){0,3}?(0\b|tidak ada|belum ada|nihil)"),
+        (r"\b16\b", r"PLK\W+PYM|PLK dan PYM|(dua|2|lebih dari satu) STO", r"KRI\W+(\w+\W+){0,3}?6\b", r"KKN\W+(\w+\W+){0,3}?(0\b|tidak ada|belum ada|nihil)"),
         (r"tidak memisahkan", r"asumsi"),
     ),
     Question("sa palangkaraya sto nya apa saja", ("PLK", "PYM", "KRI", "KSO", "KKN"), ("MTW", r"pangkalan bun")),
@@ -53,6 +53,11 @@ QUESTIONS = (
         "hari ini ada berapa ps di branch palangkaraya",
         (r"\b11\b", r"selesai|sudah"),
         (r"harus dikerjakan", r"dijadwalkan", r"target penyelesaian"),
+    ),
+    Question(
+        "kalau sa palangkaraya saja berapa ps hari ini, rinci per jenis",
+        (r"\b3\b", r"INDIHOME\W+(\w+\W+){0,3}?2\b|\b2\W+(\w+\W+){0,3}?INDIHOME", r"MO\W+(\w+\W+){0,3}?1\b|\b1\W+(\w+\W+){0,3}?MO"),
+        (r"INDIBIZ\W+(\w+\W+){0,3}?[1-9]",),
     ),
     Question("berapa order yang belum dibagi di plk", (r"\b15\b",)),
     Question("kalau muara teweh berapa teknisi yang masuk", (r"\b5\b",), (r"\b16\b",)),

@@ -118,12 +118,14 @@ def summarize_places(rows: list[dict[str, Any]]) -> list[str]:
     for area, codes in SERVICE_AREAS.items():
         inside = [row for row in rows if str(row["sto2"] or "").upper() in codes]
         active = [row for row in inside if is_active(row)]
+        finished = [row for row in inside if not is_active(row)]
         waiting = len(select_rows(active, "unassigned"))
-        lines.append(f"{area}: saldo {len(active)}, belum dibagi {waiting}, PS hari ini {len(inside) - len(active)}. Saldo per jenis: {count_text(active)}")
+        lines.append(f"{area}: saldo {len(active)} ({count_text(active)}), belum dibagi {waiting}, PS hari ini {len(finished)} ({count_text(finished)})")
         for code in codes:
-            here = [row for row in active if str(row["sto2"]).upper() == code]
+            here = [row for row in inside if str(row["sto2"]).upper() == code]
             if here:
-                lines.append(f"- {code}: {count_text(here)}")
+                balance, done = ([row for row in here if is_active(row) is state] for state in (True, False))
+                lines.append(f"- {code}: saldo {len(balance)} ({count_text(balance)}), PS hari ini {len(done)} ({count_text(done)})")
     return lines
 
 
