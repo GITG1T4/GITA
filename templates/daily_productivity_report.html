@@ -40,7 +40,7 @@ footer { margin-top: 24px; font-size: 22px; }
 {% macro number(value, tone='') %}<td class="{{ tone if value else 'zero' }}">{{ '–' if value is none else value|int }}</td>{% endmacro %}
 <header>
   <div><h1>Pencapaian Produktivitas</h1><p>{{ report.time }} · {{ report.stage }}</p></div>
-  {% if report.members %}<div class="score">{{ report.total }} dari {{ report.target }}<small>{{ report.percent }}% dari target 3 per teknisi</small></div>{% endif %}
+  {% if report.members %}<div class="score">{{ report.total }} dari {{ report.target }}<small>{{ report.percent }}% dari minimal 3 per teknisi</small></div>{% endif %}
 </header>
 {% if report.members %}
 <div class="progress"><i style="width:{{ [report.percent, 100]|min }}%"></i></div>

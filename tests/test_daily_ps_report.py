@@ -41,9 +41,11 @@ class DailyReportTests(unittest.TestCase):
         self.assertEqual(report.HOURS, (12, 15, 18, 21))
 
     def test_afternoon_shows_progress_without_harsh_labels(self):
-        people = [technician("1", "A", 3), technician("2", "B", 1), technician("3", "C")]
+        people = [technician("1", "A", 3), technician("2", "B", 1), technician("3", "C"), technician("4", "D", 6), technician("5", "E", 2)]
         built = self.build(people, 15)
-        self.assertEqual(self.labels(built), {"A": "Target tercapai", "B": "Kurang 2 lagi", "C": "Belum PS"})
+        self.assertEqual(self.labels(built), {"A": "Mantap, lanjutkan", "D": "Mantap, lanjutkan", "B": "Ayo tambah lagi", "E": "Ayo tambah lagi", "C": "Belum PS"})
+        for wording in ("Kurang", "tercapai"):
+            self.assertNotIn(wording, report.build_message(built) + report.build_document(built))
         self.assertFalse(any(label in report.build_message(built) + report.build_document(built) for label in report.LABELS))
 
     def test_evening_separates_missing_orders_from_missing_results(self):

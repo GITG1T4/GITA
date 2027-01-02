@@ -110,9 +110,9 @@ def describe_result(row, assessed):
         label = WITHOUT_ORDER if not total and not row["open"] and not row["partner"] else category(total)
         return (label, *TONES[label])
     if total >= TARGET:
-        return "Target tercapai", "🟢", "good"
+        return "Mantap, lanjutkan", "🟢", "good"
     if total:
-        return f"Kurang {TARGET - total} lagi", "🟡", "warn"
+        return "Ayo tambah lagi", "🟡", "warn"
     return "Belum PS", "⚪", "neutral"
 
 
@@ -198,7 +198,7 @@ def build_message(report):
             groups.setdefault(title, []).append(f"• {mention(row)}" + ("" if row["label"] == WITHOUT_ORDER else workload))
     for title, entries in groups.items():
         lines += ["", f"<b>{title}</b>", *entries]
-    lines += ["", "🔵 lebih dari 3 · 🟢 3 · 🟡 2 · 🟠 1 · 🔴 0" if report["assessed"] else "🟢 target 3 tercapai · 🟡 belum sampai 3"]
+    lines += ["", "🔵 lebih dari 3 · 🟢 3 · 🟡 2 · 🟠 1 · 🔴 0" if report["assessed"] else "🟢 3 atau lebih, lanjutkan · 🟡 sudah jalan, ayo tambah lagi"]
     if report["off"]:
         lines.append(f"Libur: {len(report['off'])} teknisi")
     return re.sub(r"\n{3,}", "\n\n", "\n".join(lines))
