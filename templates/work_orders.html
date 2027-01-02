@@ -13,7 +13,7 @@
 {% block content %}
 {% set main_lists = [('unassigned', 'Belum dibagi'), ('working', 'Dikerjakan'), ('blocked', 'Terkendala'), ('done', 'Selesai (PS)')] %}
 {% set attention_lists = [('urgent', 'Mendesak'), ('due', 'Janji hari ini atau lewat'), ('stale', 'Tanpa kabar 2 jam'), ('waiting_ps', 'Selesai, menunggu PS')] %}
-<div class="gp-page" id="orderPage" data-loaded-at="{{ loaded_at }}" data-kind="{{ list_kind }}" data-total="{{ list_total }}" data-length="{{ page_length }}">
+<div class="gp-page" id="orderPage" data-loaded-at="{{ loaded_at }}" data-version="{{ live_version }}" data-kind="{{ list_kind }}" data-total="{{ list_total }}" data-length="{{ page_length }}">
   <div class="gp-tabs" role="group" aria-label="Pilih daftar order">
     {% if filters.q %}<button type="button" data-list="found" aria-pressed="{{ 'true' if list_kind == 'found' else 'false' }}">Hasil pencarian <b>{{ list_counts.found }}</b></button>{% endif %}
     {% for kind, label in main_lists %}<button type="button" data-list="{{ kind }}" aria-pressed="{{ 'true' if list_kind == kind else 'false' }}">{{ label }} <b>{{ list_counts[kind] }}</b></button>{% endfor %}
@@ -27,7 +27,7 @@
       <label class="gp-grow"><span>Cari order</span><input type="search" name="q" value="{{ filters.q }}" placeholder="Nomor order, WONUM, pelanggan, atau teknisi"></label>
       {{ choices('Wilayah', 'service_area', filter_options.service_areas, filters.service_area) }}
       {{ choices('STO', 'sto2', filter_options.sto2, filters.sto2) }}
-      <label><span>Jenis order</span><select name="dispatch_group"><option value="">Semua ({{ dispatch_cards|sum(attribute='saldo') }} aktif)</option>{% for card in dispatch_cards %}<option value="{{ card.category }}"{% if dispatch_group == card.category %} selected{% endif %}>{{ card.category|replace('PERLU VALIDASI', 'PERLU DICEK') }} ({{ card.saldo }} aktif)</option>{% if card.category == 'MO' %}<option value="{{ visit_group }}"{% if dispatch_group == visit_group %} selected{% endif %}>MO Visit ({{ open_visit_count }} belum PS)</option>{% endif %}{% endfor %}</select></label>
+      <label><span>Jenis order</span><select name="dispatch_group">{% include 'work_orders/group_options.html' %}</select></label>
       <button type="submit" class="ghost-btn">Cari</button>
     </div>
     <details class="gp-more"><summary>Saringan lain{% if active_filter_count %} · {{ active_filter_count }} saringan dipakai{% endif %}</summary>
@@ -54,7 +54,7 @@
 
   <div class="gp-split" id="orderLayout">
     <section class="surface-card gp-list" aria-labelledby="listTitle">
-      <div class="gp-list-head"><h3 id="listTitle" tabindex="-1">Daftar order</h3><span class="gp-note">Data pukul {{ monitoring_last_update }}</span></div>
+      <div class="gp-list-head"><h3 id="listTitle" tabindex="-1">Daftar order</h3><span class="gp-note">Data pukul <span id="orderUpdated">{{ monitoring_last_update }}</span> · <span id="orderFreshness" role="status">Diperbarui otomatis</span></span></div>
       <p class="gp-message" id="listMessage" role="status" hidden></p>
       <div id="orderList">
         <div class="table-wrap"><table class="gp-table" data-native><thead><tr><th>Order</th><th>Jenis dan STO</th><th>Janji ke pelanggan</th><th>Keadaan</th><th><span class="visually-hidden">Tindakan</span></th></tr></thead><tbody id="orderRows">{% include 'work_orders/rows.html' %}</tbody></table></div>
@@ -64,8 +64,7 @@
     </section>
     <aside class="surface-card gp-load" id="freeTechnicians" aria-labelledby="freeTitle">
       <h3 id="freeTitle">Beban teknisi</h3><p class="gp-note">Yang masuk dan paling longgar di atas</p>
-      {% set heaviest = free_technicians|map(attribute='active_count')|max if free_technicians else 0 %}
-      <ul>{% for tech in free_technicians %}<li><button type="button" class="gp-link" data-technician="{{ tech.key }}" data-kind="active" data-name="{{ tech.name }}">{{ tech.name }}</button><b>{{ tech.active_count }} order</b><small>STO {{ tech.sto }}</small><meter min="0" max="{{ [heaviest, 1]|max }}" value="{{ tech.active_count }}" aria-label="Beban {{ tech.name }}"></meter></li>{% else %}<li>Jadwal teknisi belum tersedia.</li>{% endfor %}</ul>
+      <ul id="freeList">{% include 'work_orders/free_technicians.html' %}</ul>
       <button type="button" class="ghost-btn" data-panel="technicians">Lihat semua teknisi</button>
     </aside>
   </div>
@@ -106,5 +105,5 @@
   </div>
 </dialog>
 <script type="application/json" id="technicianChoices">{{ technician_choices|tojson }}</script>
-<script src="{{ url_for('static', filename='work_orders.js', v='20261228-1') }}" defer></script>
+<script src="{{ url_for('static', filename='work_orders.js', v='20270102-1') }}" defer></script>
 {% endblock %}

@@ -7734,6 +7734,24 @@ def release_work_order_assignment(
                     "wonum": order.get("wonum"), "sc_order": order.get("sc_order"), "released_by": actor}
 
 
+def fetch_assignment_activity_marks() -> tuple[str, int]:
+    if not is_read_enabled():
+        return "", 0
+    with _connect() as conn:
+        with conn.cursor() as cur:
+            cur.execute(
+                sql.SQL(
+                    """
+                    select
+                        (select coalesce(max(updated_at)::text, '') from {schema}.work_order_assignments),
+                        (select coalesce(max(id), 0) from {schema}.work_order_updates)
+                    """
+                ).format(schema=sql.Identifier(_schema_name()))
+            )
+            last_assignment, last_update = cur.fetchone()
+    return last_assignment, int(last_update)
+
+
 def mark_work_order_assignment_sent(assignment_id: int) -> bool:
     if not is_write_enabled():
         return False

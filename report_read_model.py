@@ -1,7 +1,14 @@
 from __future__ import annotations
 import gc,hashlib,json,os,subprocess,sys,time,tempfile,gzip
 from pathlib import Path
-from report_snapshot_cache import _encode,_decode,_locked
+from types import SimpleNamespace
+from report_snapshot_cache import ReportSnapshotCache,_encode,_decode,_locked
+
+SHARED_SCOPE='shared'
+DEFAULT_FILTERS=(['NEW SALES'],['INDIHOME'],['ALL'],['ALL'])
+DEFAULT_TARGET_RATE=.85
+BUILD_TIMEOUT_SECONDS=150
+FAILED_BUILD_PAUSE_SECONDS=600
 
 class SnapshotUnavailable(Exception):
     pass
@@ -56,11 +63,27 @@ class SnapshotStore:
         item={'complete':True,'view_key':key,'token':token,'revision':revision,
               'published_at':time.time(),'payload':payload}
         self.write(self.root/(token+'.snapshot'),item)
-        if sum(p.stat().st_size for p in self.root.glob('*.snapshot'))>int(os.getenv('REPORT_SNAPSHOT_MAX_BYTES','268435456')):
+        current=(self.metadata(view) or {}).get('token')
+        if not self.make_room(keep={token,current}):
             (self.root/(token+'.snapshot')).unlink(missing_ok=True)
             raise SnapshotUnavailable('Snapshot storage budget exceeded')
         self.write(self.root/(key+'.active'),{k:item[k] for k in ('token','revision','published_at')})
         return item
+
+    def make_room(self,keep):
+        budget=int(os.getenv('REPORT_SNAPSHOT_MAX_BYTES','268435456'))
+        sizes={p:p.stat() for p in self.root.glob('*.snapshot')}
+        excess=sum(info.st_size for info in sizes.values())-budget
+        removable=sorted((p for p in sizes if p.stem not in keep),key=lambda p:sizes[p].st_mtime)
+        if excess>sum(sizes[p].st_size for p in removable):return False
+        removed=set()
+        for p in removable:
+            if excess<=0:break
+            excess-=sizes[p].st_size;removed.add(p.stem);p.unlink(missing_ok=True)
+        if removed:
+            for p in self.root.glob('*.active'):
+                if (self.read(p) or {}).get('token') in removed:p.unlink(missing_ok=True)
+        return True
 
     def request(self,view,query):
         path=self.root/(self.digest(view)+'.request')
@@ -102,9 +125,16 @@ def query_for_view(view):
         pairs.extend((name,x) for x in values)
     return urlencode(pairs)
 
+def shared_view(key):
+    return [key,SHARED_SCOPE,ReportSnapshotCache('').code_version(Path(__file__).resolve().parent)]
+
+
+def default_view(day):
+    return shared_view([day.strftime('%Y-%m-%d'),*DEFAULT_FILTERS,DEFAULT_TARGET_RATE,None,normalize_kpi_scope(None)])
+
+
 def request_view(web):
-    from flask import request,session
-    from report_snapshot_cache import ReportSnapshotCache
+    from flask import request
     def values(name,default):
         items=[x.strip() for x in request.args.getlist(name) if x.strip()] or [default]
         return ['ALL'] if any(x.upper()=='ALL' for x in items) else list(dict.fromkeys(items))
@@ -113,8 +143,32 @@ def request_view(web):
     day=web.parse_selected_date(request.args.get('date')) or web.bot.get_target_absen_date()
     key=[day.strftime('%Y-%m-%d'),values('transaction','NEW SALES'),values('product','INDIHOME'),
          values('crm_order_type','ALL'),values('order_category','ALL'),rate,None,normalize_kpi_scope(request.args.get("kpi_scope"))]
-    scope=SnapshotStore.digest([session.get('web_username'),session.get('web_role'),session.get('web_authenticated')])
-    return [key,scope,ReportSnapshotCache('').code_version(Path(web.__file__).resolve().parent)]
+    return shared_view(key)
+
+def worker_process_options():
+    options={'cwd':Path(__file__).resolve().parent,'stdout':subprocess.DEVNULL,'stderr':subprocess.DEVNULL}
+    return dict(options,creationflags=subprocess.CREATE_NO_WINDOW) if os.name=='nt' else dict(options,start_new_session=True)
+
+
+def worker_command():return [sys.executable,str(Path(__file__).resolve())]
+
+
+def needs_build(cache,view,revision):
+    current=cache.metadata(view) or {}
+    if current.get('revision')==revision and (cache.root/(current['token']+'.snapshot')).exists():return False
+    job=cache.read(cache.root/(cache.digest(view)+'.job')) or {}
+    return not (job.get('state')=='ERROR' and time.time()-job.get('finished_at',0)<FAILED_BUILD_PAUSE_SECONDS)
+
+
+def prepare_default_reports(store,days):
+    cache=SnapshotStore(directory())
+    try:revision,_=revision_stamp(SimpleNamespace(postgres_store=store))
+    except SnapshotUnavailable:return 0
+    outdated=[view for view in map(default_view,days) if needs_build(cache,view,revision)]
+    for view in outdated:cache.request(view,query_for_view(view))
+    if outdated:subprocess.run(worker_command(),timeout=BUILD_TIMEOUT_SECONDS,check=False,**worker_process_options())
+    return len(outdated)
+
 
 def queue_worker():
     root=directory();root.mkdir(parents=True,exist_ok=True,mode=0o700)
@@ -126,10 +180,7 @@ def queue_worker():
                 if time.time()-lease.stat().st_mtime<30:return False
             except FileNotFoundError:pass
             lease.touch(mode=0o600)
-            with open(os.devnull,'w') as output:
-                subprocess.Popen([sys.executable,str(Path(__file__).resolve())],
-                    cwd=Path(__file__).resolve().parent,stdout=output,stderr=output,
-                    **({'creationflags':subprocess.CREATE_NO_WINDOW} if os.name=='nt' else {'start_new_session':True}))
+            subprocess.Popen(worker_command(),**worker_process_options())
             return True
     except (BlockingIOError,OSError):return False
 

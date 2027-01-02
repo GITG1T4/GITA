@@ -7,13 +7,28 @@ import bima_hybrid_web as web
 import bima_hybrid_store as store
 from tests.test_bima_hybrid import raw
 
+LIVE_PAGES=('/dispatch','/work-orders','/performance','/api/ranking-teknisi')
+
 class HybridWebTests(unittest.TestCase):
  def setUp(self):
-  self.app=Flask(__name__);web.register(self.app,Mock());self.client=self.app.test_client()
+  self.app=Flask(__name__);web.register(self.app,Mock())
+  for path in LIVE_PAGES:self.app.add_url_rule(path,path,lambda:'isi')
+  self.client=self.app.test_client()
   self.flag=patch.dict(os.environ,BIMA_HYBRID_ENABLED='true');self.flag.start();self.addCleanup(self.flag.stop)
  def test_pending_projection_blocked(self):
   with patch.object(web,'health',return_value=dict(status='PROCESSING')):
    r=self.client.get('/bima-hybrid/raw.xlsx');self.assertEqual(r.status_code,503);self.assertEqual(r.headers['Retry-After'],'5')
+ def open_live_page(self,path,states):
+  with patch.object(web,'health',side_effect=states):return self.client.get(path)
+ def test_live_pages_stay_open_while_data_is_recalculated(self):
+  for path in LIVE_PAGES:
+   with self.subTest(path):
+    r=self.open_live_page(path,[dict(status='PROCESSING',version='lama')])
+    self.assertEqual((r.status_code,r.text,r.headers['X-BIMA-Source-Version']),(200,'isi','lama'))
+    self.assertEqual(r.headers['Cache-Control'],'private, no-store')
+ def test_unreadable_source_page_retries_by_itself(self):
+  r=self.open_live_page('/dispatch',[dict(status='UNAVAILABLE')])
+  self.assertEqual((r.status_code,r.headers['Refresh']),(503,'15'))
  def test_stale_page_generation_denied(self):
   with patch.object(web,'health',return_value=dict(status='READY',version='new')):
    self.assertEqual(self.client.get('/bima-hybrid/raw.xlsx?source_generation=old').status_code,409)

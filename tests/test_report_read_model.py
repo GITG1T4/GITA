@@ -1,4 +1,5 @@
-import tempfile,time,unittest
+import asyncio,tempfile,time,unittest
+from datetime import date,datetime
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch,Mock
@@ -65,6 +66,16 @@ class SnapshotTests(unittest.TestCase):
             with self.assertRaises(SnapshotUnavailable):self.cache.publish(self.view,'two',self.payload)
         self.assertEqual(self.cache.latest(self.view)['token'],old['token'])
 
+    def test_full_storage_drops_the_oldest_view_instead_of_the_new_report(self):
+        import os
+        idle=[['lama'],*self.view[1:]]
+        old=self.cache.publish(idle,'one',self.payload)
+        path=self.cache.root/(old['token']+'.snapshot');os.utime(path,(1,1))
+        with patch.dict('os.environ',REPORT_SNAPSHOT_MAX_BYTES=str(int(path.stat().st_size*1.5))):
+            new=self.cache.publish(self.view,'one',self.payload)
+        self.assertEqual(self.cache.latest(self.view)['token'],new['token'])
+        self.assertIsNone(self.cache.metadata(idle))
+
     def test_status_metadata_does_not_load_payload(self):
         self.cache.publish(self.view,'one',self.payload)
         with patch.object(self.cache,'read',wraps=self.cache.read) as read:
@@ -95,6 +106,77 @@ class SnapshotTests(unittest.TestCase):
         next_day=[list(self.view[0]),*self.view[1:]]
         next_day[0][0]='2026-11-04'
         self.assertIsNone(self.cache.latest(next_day,old['token']))
+
+class DefaultReportTests(unittest.TestCase):
+    def setUp(self):
+        import report_read_model as model
+        self.model=model
+        self.temp=tempfile.TemporaryDirectory();self.addCleanup(self.temp.cleanup)
+        for target,value in (('directory',Path(self.temp.name)),('revision_stamp',('baru',{}))):
+            started=patch.object(model,target,return_value=value);started.start();self.addCleanup(started.stop)
+        started=patch.object(model.subprocess,'run');self.run_worker=started.start();self.addCleanup(started.stop)
+        self.cache=SnapshotStore(self.temp.name);self.day=date(2027,1,2);self.view=model.default_view(self.day)
+        self.payload=[{'cards':{'PS':1}},[],10,5]
+
+    def prepare(self):return self.model.prepare_default_reports(Mock(),[self.day])
+
+    def test_default_report_is_the_one_readers_open_without_filters(self):
+        import web_app as web
+        with web.app.test_request_context('/bima-kpro-report?date=2027-01-02'):
+            self.assertEqual(SnapshotStore.digest(request_view(web)),SnapshotStore.digest(self.view))
+            with patch('report_read_model.queue_worker'),self.assertRaises(SnapshotUnavailable):web._build_bima_kpro_report_from_args()
+        self.assertEqual([p.stem for p in self.cache.root.glob('*.request')],[SnapshotStore.digest(self.view)])
+
+    def test_every_account_reads_the_same_report(self):
+        import web_app as web
+        views=set()
+        for name in ('andi','budi'):
+            with web.app.test_request_context('/bima-kpro-report?date=2027-01-02'):
+                web.session.update(web_username=name,web_role=name,web_authenticated=True)
+                views.add(SnapshotStore.digest(request_view(web)))
+        self.assertEqual(len(views),1)
+
+    def test_report_is_built_once_for_each_new_data_revision(self):
+        self.assertEqual(self.prepare(),1)
+        self.cache.publish(self.view,'baru',self.payload)
+        self.assertEqual(self.prepare(),0)
+        self.model.revision_stamp.return_value=('lebih baru',{})
+        self.assertEqual(self.prepare(),1)
+        self.assertEqual(self.run_worker.call_count,2)
+        self.assertEqual(Path(self.run_worker.call_args.args[0][1]).name,'report_read_model.py')
+
+    def test_failed_build_waits_before_trying_again(self):
+        job=self.cache.root/(SnapshotStore.digest(self.view)+'.job')
+        self.cache.write(job,{'state':'ERROR','finished_at':time.time()})
+        self.assertEqual(self.prepare(),0)
+        self.cache.write(job,{'state':'ERROR','finished_at':time.time()-700})
+        self.assertEqual(self.prepare(),1)
+
+    def test_nothing_is_built_while_sources_are_moving(self):
+        self.model.revision_stamp.side_effect=SnapshotUnavailable('bergerak')
+        self.assertEqual(self.prepare(),0);self.run_worker.assert_not_called()
+
+class HeavyJobTests(unittest.IsolatedAsyncioTestCase):
+    async def test_report_never_runs_beside_another_heavy_job(self):
+        import bot
+        with patch('report_read_model.prepare_default_reports') as prepare,patch.object(bot,'postgres_store',Mock()):
+            busy=asyncio.Lock();await busy.acquire()
+            await bot.prepare_web_reports(busy);prepare.assert_not_called()
+            free=asyncio.Lock()
+            prepare.side_effect=lambda *_:self.assertTrue(free.locked())
+            await bot.prepare_web_reports(free);prepare.assert_called_once()
+            self.assertFalse(free.locked())
+
+    async def test_next_day_is_prepared_from_ten_at_night(self):
+        import bot
+        class Clock(datetime):
+            @classmethod
+            def now(cls,tz=None):return cls(2027,1,2,cls.hour_now,0,tzinfo=tz)
+        for hour,expected in ((21,['2027-01-02']),(22,['2027-01-02','2027-01-03'])):
+            Clock.hour_now=hour
+            with patch('report_read_model.prepare_default_reports') as prepare,patch.object(bot,'postgres_store',Mock()),patch.object(bot,'datetime',Clock):
+                await bot.prepare_web_reports(asyncio.Lock())
+            self.assertEqual([str(day) for day in prepare.call_args.args[1]],expected)
 
 class ReaderTests(unittest.TestCase):
     def test_version_observation_is_shared_without_caching_builder_checks(self):

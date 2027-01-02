@@ -7,7 +7,7 @@ from types import SimpleNamespace
 from unittest.mock import AsyncMock, Mock, patch
 
 from bima_kpro_analysis import _source_freshness
-from report_snapshot_cache import ReportSnapshotCache, queue_report_prewarm, _prewarm
+from report_snapshot_cache import ReportSnapshotCache, _prewarm
 
 
 class SnapshotCacheTests(unittest.TestCase):
@@ -105,13 +105,14 @@ class SnapshotCacheTests(unittest.TestCase):
             self.assertIn('crm_order_type=CREATE', query)
 
     def test_queue_starts_only_report_worker(self):
-        with tempfile.TemporaryDirectory() as root, patch('report_snapshot_cache.subprocess.Popen') as spawn, patch('report_snapshot_cache.__file__', str(Path(root) / 'report_snapshot_cache.py')), patch('report_read_model.directory', return_value=Path(root)):
-            queue_report_prewarm()
+        from report_read_model import queue_worker
+        with tempfile.TemporaryDirectory() as root, patch('report_read_model.subprocess.Popen') as spawn, patch('report_read_model.directory', return_value=Path(root)):
+            queue_worker()
             args = spawn.call_args.args[0]
             self.assertEqual(Path(args[1]).name, 'report_read_model.py')
             self.assertNotIn('bot.py', args)
 
-    def test_cycle_prewarm_runs_after_success_and_failure(self):
+    def test_cycle_prepares_reports_after_success_and_failure(self):
         import asyncio
         source = Path('bot.py').read_text(encoding='utf-8')
         function = next(n for n in ast.parse(source).body if isinstance(n, ast.AsyncFunctionDef) and n.name == 'process_kpro_n8n_jobs')
@@ -126,12 +127,13 @@ class SnapshotCacheTests(unittest.TestCase):
                        reporting_sync_date_range=lambda start: (start, '2027-01-01'),
                        load_wfm_xlsx_values=Mock(), persist_integration_values_to_db=Mock(),
                        logger=Mock(), get_primary_owner_chat_id=lambda: 1)
+            env.update(prepare_web_reports=AsyncMock(), BIMA_HYBRID_JOB_LOCK=asyncio.Lock())
             exec(code, env)
             sync = AsyncMock(side_effect=RuntimeError('test failure') if failed else None,
                              return_value={'run_id': 1, 'rows_written': 2})
-            with patch('kpro_queue_guard.expire_abandoned_jobs', return_value=0), patch('kpro_n8n_sync.enabled', return_value=True), patch('kpro_n8n_sync.sync_snapshot', sync), patch('report_snapshot_cache.queue_report_prewarm') as prepare:
+            with patch('kpro_queue_guard.expire_abandoned_jobs', return_value=0), patch('kpro_n8n_sync.enabled', return_value=True), patch('kpro_n8n_sync.sync_snapshot', sync):
                 await env['process_kpro_n8n_jobs'](SimpleNamespace(bot=Mock()))
-                prepare.assert_called_once()
+                env['prepare_web_reports'].assert_awaited_once_with(env['BIMA_HYBRID_JOB_LOCK'])
                 (db.fail_integration_job if failed else db.complete_integration_job).assert_called_once()
         asyncio.run(run_case(False))
         asyncio.run(run_case(True))

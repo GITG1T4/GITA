@@ -18040,14 +18040,29 @@ async def process_bima_hybrid_job(context):
     from bima_hybrid import enabled
     if not enabled() or BIMA_HYBRID_JOB_LOCK.locked() or postgres_store is None:
         return
-    # Keep the memory-intensive projection separate from scheduled Chromium sessions.
-    async with BIMA_HYBRID_JOB_LOCK, BROWSER_AUTOMATION_LOCK:
+    async with BIMA_HYBRID_JOB_LOCK:
+        # Keep the memory-intensive projection separate from scheduled Chromium sessions.
+        async with BROWSER_AUTOMATION_LOCK:
+            try:
+                from bima_hybrid_store import run_sync
+                result = await asyncio.wait_for(asyncio.to_thread(run_sync, postgres_store), timeout=480)
+                logger.info("BIMA hybrid sync enabled=%s changed=%s",result.get('enabled'),result.get('changed',0))
+            except Exception as exc:
+                logger.warning("BIMA hybrid sync failed (%s); snapshot terakhir dipertahankan",type(exc).__name__)
+        await prepare_web_reports(KPRO_N8N_JOB_LOCK)
+
+
+async def prepare_web_reports(heavy_job_lock: asyncio.Lock) -> None:
+    if heavy_job_lock.locked():
+        return
+    async with heavy_job_lock:
         try:
-            from bima_hybrid_store import run_sync
-            result = await asyncio.wait_for(asyncio.to_thread(run_sync, postgres_store), timeout=480)
-            logger.info("BIMA hybrid sync enabled=%s changed=%s",result.get('enabled'),result.get('changed',0))
+            from report_read_model import prepare_default_reports
+            now = datetime.now(LOCAL_TIMEZONE)
+            days = list(dict.fromkeys((now.date(), get_target_absen_date(now).date())))
+            await asyncio.to_thread(prepare_default_reports, postgres_store, days)
         except Exception as exc:
-            logger.warning("BIMA hybrid sync failed (%s); snapshot terakhir dipertahankan",type(exc).__name__)
+            logger.warning("Persiapan laporan web gagal (%s)", type(exc).__name__)
 
 
 async def check_source_freshness_job(context: ContextTypes.DEFAULT_TYPE) -> None:
@@ -18098,11 +18113,7 @@ async def process_kpro_n8n_jobs(context: ContextTypes.DEFAULT_TYPE) -> None:
                 filters={"sync_cycle_id": cycle_id, "upstream_bima_status": upstream},
                 detail=("KPRO n8n gagal; snapshot lama dipertahankan: " + str(exc)[:400]))
         finally:
-            try:
-                from report_snapshot_cache import queue_report_prewarm
-                await asyncio.to_thread(queue_report_prewarm)
-            except Exception:
-                logger.warning("Persiapan cache laporan setelah siklus gagal", exc_info=True)
+            await prepare_web_reports(BIMA_HYBRID_JOB_LOCK)
 
 
 async def send_kpro_auto_update(

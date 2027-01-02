@@ -4,6 +4,10 @@
 
     const LAST_FILTER_KEY = 'sa.dispatch.lastUrl';
     const SEARCH_DELAY = 350;
+    const FIRST_CHECK_DELAY = 5000;
+    const CHECK_DELAY = 30000;
+    const SETTLING_DELAY = 10000;
+    const FAILURE_DELAY = 60000;
     const STO_BY_AREA = {
         'SA PALANGKARAYA': ['PLK', 'PYM', 'KKN', 'KRI', 'KSO'],
         'SA MUARA TEWEH': ['AMP', 'BNT', 'PPS', 'MTW', 'KKP', 'PRC', 'TML']
@@ -48,14 +52,60 @@
         return false;
     }
 
-    function request(path, data)
+    function request(path, data, automatic)
     {
         return jQuery.ajax({
             url: '/ajax/work-orders/' + path + location.search,
             method: 'POST',
-            data: Object.assign({ loaded_at: page.dataset.loadedAt }, data),
+            data: Object.assign({ loaded_at: page.dataset.loadedAt, version: automatic ? '' : page.dataset.version }, data),
+            headers: automatic ? { 'X-Automatic-Refresh': '1' } : {},
             dataType: 'json'
         });
+    }
+
+    function setText(element, text)
+    {
+        if (element.textContent !== text)
+        {
+            element.textContent = text;
+        }
+    }
+
+    function showPageFigures(figures)
+    {
+        const groups = form.elements.dispatch_group;
+        const chosenGroup = groups.value;
+        page.dataset.version = figures.version;
+        setText(document.getElementById('orderUpdated'), figures.updated);
+        Object.entries(figures.counts).forEach(function ([kind, count])
+        {
+            document.querySelectorAll('[data-list="' + kind + '"] b').forEach((badge) => setText(badge, String(count)));
+        });
+        setText(document.querySelector('[data-panel="idle"] b'), figures.idle === null ? '?' : String(figures.idle));
+        document.getElementById('freeList').innerHTML = figures.free_html;
+        groups.innerHTML = figures.groups_html;
+        groups.value = chosenGroup;
+    }
+
+    function replaceKeepingFocus(container, html)
+    {
+        const active = container.contains(document.activeElement) ? document.activeElement : null;
+        const caret = active && active.type === 'search' ? active.selectionStart : null;
+        const key = ['id', 'data-id', 'data-technician', 'data-expand', 'href'].find((name) => active && active.hasAttribute(name));
+        const value = key ? active.getAttribute(key) : '';
+        container.innerHTML = html;
+        return function ()
+        {
+            const match = Array.from(container.querySelectorAll('[' + (key || 'id') + ']')).find((element) => key && element.getAttribute(key) === value);
+            if (match)
+            {
+                match.focus({ preventScroll: true });
+                if (caret !== null)
+                {
+                    match.setSelectionRange(caret, caret);
+                }
+            }
+        };
     }
 
     function failureText(response)
@@ -78,12 +128,12 @@
             steps[1].disabled = last >= state.total;
         }
 
-        function load(changes)
+        function load(changes, automatic)
         {
             const next = Object.assign({}, state, { start: 0 }, changes);
             const ticket = latest += 1;
             options.rows.setAttribute('aria-busy', 'true');
-            return request('rows', { kind: next.kind, technician: next.technician, search: next.search, start: next.start })
+            return request('rows', { kind: next.kind, technician: next.technician, search: next.search, start: next.start }, automatic)
                 .done(function (result)
                 {
                     if (ticket !== latest)
@@ -91,13 +141,17 @@
                         return;
                     }
                     Object.assign(state, next, { total: result.total });
-                    options.rows.innerHTML = result.html;
+                    replaceKeepingFocus(options.rows, result.html)();
                     options.message('');
                     showRange();
+                    if (options.loaded)
+                    {
+                        options.loaded(result.page);
+                    }
                 })
                 .fail(function (response)
                 {
-                    if (ticket === latest)
+                    if (ticket === latest && !automatic)
                     {
                         options.message(failureText(response));
                     }
@@ -115,7 +169,17 @@
         {
             load({ start: Math.max(0, state.start + Number(button.dataset.pageStep) * length) }).done(() => options.focus.focus());
         }));
-        return { load: load, begin: (values) => { Object.assign(state, values); showRange(); } };
+
+        function reload()
+        {
+            return load({ start: state.start }, true).then(function (result)
+            {
+                const lastPage = Math.max(0, Math.ceil(result.total / length) - 1) * length;
+                return result.start > lastPage ? load({ start: lastPage }, true) : result;
+            });
+        }
+
+        return { load: load, reload: reload, begin: (values) => { Object.assign(state, values); showRange(); } };
     }
 
     function setupOrderList()
@@ -126,6 +190,7 @@
         const message = document.getElementById('listMessage');
         const switches = document.querySelectorAll('[data-list], [data-panel]');
         let panelTicket = 0;
+        let openedPanel = '';
 
         function showMessage(text)
         {
@@ -140,7 +205,7 @@
         }
 
         const list = createList({
-            root: listArea, rows: document.getElementById('orderRows'), range: document.getElementById('orderRange'), focus: title, message: showMessage
+            root: listArea, rows: document.getElementById('orderRows'), range: document.getElementById('orderRange'), focus: title, message: showMessage, loaded: showPageFigures
         });
         list.begin({ kind: page.dataset.kind, total: Number(page.dataset.total) });
         mark(document.querySelector('[data-list="' + page.dataset.kind + '"]'));
@@ -148,6 +213,7 @@
         function openList(button)
         {
             panelTicket += 1;
+            openedPanel = '';
             mark(button);
             panelArea.hidden = true;
             listArea.hidden = false;
@@ -162,6 +228,7 @@
         {
             const name = button.dataset.panel;
             const ticket = panelTicket += 1;
+            openedPanel = name;
             mark(document.querySelector('.gp-tabs [data-panel="' + name + '"], .gp-chips [data-panel="' + name + '"]'));
             document.getElementById('orderLayout').classList.add('is-wide');
             listArea.hidden = true;
@@ -174,6 +241,7 @@
                     if (ticket === panelTicket)
                     {
                         panelArea.innerHTML = result.html;
+                        showPageFigures(result.page);
                         title.focus();
                     }
                 })
@@ -187,6 +255,38 @@
                 });
         }
 
+        function setExpanded(toggle, open)
+        {
+            toggle.setAttribute('aria-expanded', String(open));
+            panelArea.querySelectorAll('[data-group="' + toggle.dataset.expand + '"]').forEach((row) => { row.hidden = !open; });
+        }
+
+        function reloadPanel()
+        {
+            const ticket = panelTicket;
+            return request(openedPanel, {}, true).done(function (result)
+            {
+                if (ticket !== panelTicket)
+                {
+                    return;
+                }
+                const fields = Array.from(panelArea.querySelectorAll('input, select'), (field) => [field.id, field.value]);
+                const expanded = Array.from(panelArea.querySelectorAll('[aria-expanded="true"][data-expand]'), (toggle) => toggle.dataset.expand);
+                const restoreFocus = replaceKeepingFocus(panelArea, result.html);
+                fields.forEach(([id, value]) => { document.getElementById(id).value = value; });
+                panelArea.querySelectorAll('[data-expand]').forEach((toggle) => setExpanded(toggle, expanded.includes(toggle.dataset.expand)));
+                filterTechnicians();
+                restoreFocus();
+                showPageFigures(result.page);
+            });
+        }
+
+        function isBeingRead()
+        {
+            return Boolean(document.querySelector('dialog[open]') || panelArea.querySelector('details[open]'));
+        }
+
+        setupLiveUpdates({ reload: () => openedPanel ? reloadPanel() : list.reload(), isBeingRead: isBeingRead });
         switches.forEach((button) => button.addEventListener('click', () => button.dataset.list ? openList(button) : openPanel(button)));
         panelArea.addEventListener('input', filterTechnicians);
         panelArea.addEventListener('change', filterTechnicians);
@@ -197,10 +297,73 @@
             {
                 return;
             }
-            const open = toggle.getAttribute('aria-expanded') !== 'true';
-            toggle.setAttribute('aria-expanded', String(open));
-            panelArea.querySelectorAll('[data-group="' + toggle.dataset.expand + '"]').forEach((row) => { row.hidden = !open; });
+            setExpanded(toggle, toggle.getAttribute('aria-expanded') !== 'true');
         });
+    }
+
+    function setupLiveUpdates(view)
+    {
+        const freshness = document.getElementById('orderFreshness');
+        let timer = null;
+        let checking = false;
+
+        function plan(delay)
+        {
+            window.clearTimeout(timer);
+            if (!document.hidden)
+            {
+                timer = window.setTimeout(check, delay);
+            }
+        }
+
+        function report(text, delay)
+        {
+            checking = false;
+            setText(freshness, text);
+            plan(delay);
+        }
+
+        function reportFailure(response)
+        {
+            if (response.status === 401)
+            {
+                checking = true;
+                setText(freshness, failureText(response));
+                return;
+            }
+            report('Pembaruan tertunda, dicoba lagi otomatis', FAILURE_DELAY);
+        }
+
+        function check()
+        {
+            if (checking)
+            {
+                return;
+            }
+            checking = true;
+            request('version', {}, true).done(function (result)
+            {
+                if (result.refreshing)
+                {
+                    report('Data baru sedang dihitung', SETTLING_DELAY);
+                }
+                else if (result.version === page.dataset.version)
+                {
+                    report('Diperbarui otomatis', CHECK_DELAY);
+                }
+                else if (view.isBeingRead())
+                {
+                    report('Data baru tampil setelah jendela atau rincian ditutup', SETTLING_DELAY);
+                }
+                else
+                {
+                    view.reload().then(() => report('Diperbarui otomatis', CHECK_DELAY), reportFailure);
+                }
+            }).fail(reportFailure);
+        }
+
+        document.addEventListener('visibilitychange', () => document.hidden ? window.clearTimeout(timer) : check());
+        plan(FIRST_CHECK_DELAY);
     }
 
     function filterTechnicians()

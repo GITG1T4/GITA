@@ -107,11 +107,6 @@ class ReportSnapshotCache:
             return payload, False
 
 
-def queue_report_prewarm():
-    from report_read_model import queue_worker
-    queue_worker()
-
-
 def _prewarm():
     from urllib.parse import urlencode
     root = Path(__file__).resolve().parent

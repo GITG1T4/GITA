@@ -1,11 +1,13 @@
+import time
 import unittest
 from datetime import date, datetime, timedelta
 from unittest.mock import patch
 
 import attendance_control
 import web_app
-from gita.work_orders import listing
-from gita.work_orders.web import contexts
+from gita.work_orders import listing, live_version
+from gita.work_orders.live_version import LiveVersion
+from gita.work_orders.web import context_key, contexts
 
 TODAY = date(2026, 12, 28)
 
@@ -18,7 +20,9 @@ def order(number, status="UNASSIGNED", promised=None, **extra):
 
 
 def context(rows, warnings=()):
-    return {"individual_sections": [{"service_area": "SA A", "technicians": [{"key": "0-11", "nik": "11", "name": "Contoh", "orders": rows[:2]}]}],
+    return {"live_version": "v1", "dispatch_cards": [{"category": "MO", "saldo": 7}], "visit_group": "VISIT", "open_visit_count": 2,
+            "individual_sections": [{"service_area": "SA A", "technicians": [
+                {"key": "0-11", "nik": "11", "name": "Contoh", "orders": rows[:2], "schedule": "MASUK", "active_count": 2, "sto": "PLK"}]}],
             "order_rows": rows, "search_rows": rows[-1:], "today": TODAY, "data_warnings": list(warnings), "monitoring_last_update": "10.00",
             "technician_kpis": {"available": True, "scheduled": 3, "no_wo": [1], "no_ps": []}}
 
@@ -64,6 +68,9 @@ class OrderEndpointTests(unittest.TestCase):
         guard = patch.object(web_app, "web_session_is_valid", return_value=True)
         guard.start()
         self.addCleanup(guard.stop)
+        version = patch("gita.work_orders.web.read_live_version", return_value=LiveVersion("v1", False))
+        self.read_version = version.start()
+        self.addCleanup(version.stop)
 
     def post(self, path, data, prepared):
         with patch.dict(web_app.app.extensions, {"work_order_context": lambda: prepared}):
@@ -109,15 +116,71 @@ class OrderEndpointTests(unittest.TestCase):
         summary = self.post("summary", {}, context(rows)).json
         self.assertEqual((summary["counts"]["due"], summary["counts"]["blocked"], summary["overdue"]), (1, 1, {"days": 3, "sto": "PLK"}))
 
-    def test_half_written_source_is_never_read(self):
-        with patch("bima_hybrid_store.health", return_value={"status": "PROCESSING"}):
-            response = self.post("summary", {}, context([order(1)]))
-        self.assertEqual(response.status_code, 503)
-        self.assertIn("sedang diperbarui", response.json["error"])
+    def test_orders_stay_readable_while_data_is_recalculated(self):
+        self.read_version.return_value = LiveVersion("v2", True)
+        self.assertEqual(self.post("summary", {}, context([order(1)])).status_code, 200)
+        self.assertEqual(self.post("version", {}, None).json, {"ok": True, "version": "v2", "refreshing": True})
+
+    def test_unreadable_source_is_reported_not_shown_as_zero(self):
+        self.read_version.side_effect = live_version.VersionUnavailable("putus")
+        for path in ("summary", "version"):
+            response = self.post(path, {}, context([order(1)]))
+            self.assertEqual(response.status_code, 503)
+            self.assertNotIn("counts", response.json)
+
+    def test_rows_bring_every_figure_shown_on_the_page(self):
+        page = self.post("rows", {"kind": "all", "start": 0}, context([order(1), order(2, "BLOCKED")])).json["page"]
+        self.assertEqual((page["version"], page["updated"], page["idle"]), ("v1", "10.00", 1))
+        self.assertEqual((page["counts"]["unassigned"], page["counts"]["blocked"], page["counts"]["found"]), (1, 1, 1))
+        self.assertIn("MO (7 aktif)", page["groups_html"])
+        self.assertIn("2 order", page["free_html"])
+
+    def test_saved_rows_are_reused_only_for_the_same_data_version(self):
+        with web_app.app.test_request_context("/ajax/work-orders/rows"):
+            contexts.store(context_key("v1"), context([order(1)]))
+        fresh = context([order(1), order(2)])
+        self.assertEqual(self.post("rows", {"start": 0, "version": "v1"}, fresh).json["total"], 1)
+        self.read_version.return_value = LiveVersion("v2", False)
+        self.assertEqual(self.post("rows", {"start": 0}, fresh).json["total"], 2)
+
+    def test_visitors_cannot_read_the_data_version(self):
+        response = web_app.app.test_client().post("/ajax/work-orders/version", headers={"X-Requested-With": "XMLHttpRequest"})
+        self.assertNotEqual(response.status_code, 200)
 
     def test_visitors_cannot_read_orders(self):
         response = web_app.app.test_client().post("/ajax/work-orders/rows", data={"start": 0}, headers={"X-Requested-With": "XMLHttpRequest"})
         self.assertNotEqual(response.status_code, 200)
+
+
+class LiveVersionTests(unittest.TestCase):
+    def read(self, status="READY", source="a", marks=("2027-01-02", 5)):
+        with patch.object(live_version.bima_hybrid_store, "health", return_value={"status": status, "version": source}), \
+                patch.object(live_version.postgres_store, "fetch_assignment_activity_marks", return_value=marks):
+            return live_version.read_live_version()
+
+    def test_version_moves_with_source_assignment_and_technician_update(self):
+        labels = {self.read().label, self.read(source="b").label, self.read(marks=("2027-01-03", 5)).label, self.read(marks=("2027-01-02", 6)).label}
+        self.assertEqual(len(labels), 4)
+        self.assertEqual(self.read().label, self.read().label)
+
+    def test_recalculation_is_flagged_and_lost_connection_is_an_error(self):
+        self.assertTrue(self.read(status="PROCESSING").refreshing)
+        self.assertFalse(self.read().refreshing)
+        with self.assertRaises(live_version.VersionUnavailable):
+            self.read(status="UNAVAILABLE")
+
+
+class AutomaticRefreshSessionTests(unittest.TestCase):
+    def last_seen_after(self, headers):
+        quiet_since = int(time.time()) - 600
+        with web_app.app.test_request_context("/ajax/work-orders/version", headers=headers):
+            web_app.session.update(web_started_at=quiet_since, web_last_seen_at=quiet_since, web_client=web_app.client_fingerprint())
+            self.assertTrue(web_app.web_session_is_valid())
+            return web_app.session["web_last_seen_at"] - quiet_since
+
+    def test_automatic_refresh_does_not_extend_an_idle_session(self):
+        self.assertEqual(self.last_seen_after({"X-Automatic-Refresh": "1"}), 0)
+        self.assertGreaterEqual(self.last_seen_after({}), 600)
 
 
 class OrderPageTests(unittest.TestCase):

@@ -2,6 +2,7 @@
   'use strict';
   let banner=document.getElementById('reportSnapshotBanner');
   if(!banner||window.SAReportSnapshot)return;
+  const FIRST_REPORT_DELAY=3000,UPDATE_DELAY=20000,READY_DELAY=30000,SLOW_DELAY=120000,FAST_POLLS=60;
   let timer=null,flight=null,sequence=0,polls=0;
   const api=window.SAReportSnapshot={token:banner.dataset.token||'',refresh:()=>check(true)};
   function message(text){const node=banner.querySelector('[data-snapshot-state]');if(node)node.textContent=text;}
@@ -46,9 +47,9 @@
       if(!response.ok)throw new Error('Status unavailable');
       const status=await response.json();if(id!==sequence)return;
       if(status.token&&status.token!==api.token){if(!await apply(status.token,controller.signal,id)){plan(20000);return;}}
-      if(status.state==='READY'){message('Snapshot lengkap · pembaruan selesai.');polls=0;plan(120000);}
+      if(status.state==='READY'){message('Snapshot lengkap · pembaruan selesai.');polls=0;plan(READY_DELAY);}
       else if(status.state==='ERROR'){message('Pembaruan tertunda. Pemeriksaan otomatis dilanjutkan dalam 2 menit.');plan(120000,true);}
-      else{message(api.token?'Pembaruan berjalan · menampilkan snapshot lengkap terakhir.':'Menunggu snapshot lengkap pertama.');if(++polls<=30)plan(20000);else{message('Pembaruan masih berjalan. Pemeriksaan otomatis setiap 2 menit.');plan(120000);}}
+      else{message(api.token?'Pembaruan berjalan · menampilkan snapshot lengkap terakhir.':'Menunggu snapshot lengkap pertama.');if(++polls<=FAST_POLLS)plan(api.token?UPDATE_DELAY:FIRST_REPORT_DELAY);else{message('Pembaruan masih berjalan. Pemeriksaan otomatis setiap 2 menit.');plan(SLOW_DELAY);}}
     }catch(error){if(!document.hidden && id===sequence){message('Status belum dapat diperiksa. Pemeriksaan otomatis dilanjutkan dalam 2 menit.');plan(120000);}}
     finally{clearTimeout(timeout);if(flight===controller)flight=null;}
   }

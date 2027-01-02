@@ -1,0 +1,2 @@
+{% set heaviest = free_technicians|map(attribute='active_count')|max if free_technicians else 0 %}
+{% for tech in free_technicians %}<li><button type="button" class="gp-link" data-technician="{{ tech.key }}" data-kind="active" data-name="{{ tech.name }}">{{ tech.name }}</button><b>{{ tech.active_count }} order</b><small>STO {{ tech.sto }}</small><meter min="0" max="{{ [heaviest, 1]|max }}" value="{{ tech.active_count }}" aria-label="Beban {{ tech.name }}"></meter></li>{% else %}<li>Jadwal teknisi belum tersedia.</li>{% endfor %}

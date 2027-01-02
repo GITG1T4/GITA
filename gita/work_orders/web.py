@@ -2,8 +2,6 @@ from __future__ import annotations
 
 from flask import current_app, jsonify, render_template, request
 
-import bima_hybrid_store
-import postgres_store
 from gita.web.data_guard import InvalidTableRequest, ajax, bounded_int, read_filter
 from gita.work_orders.listing import (
     LIST_KINDS,
@@ -12,14 +10,15 @@ from gita.work_orders.listing import (
     ContextCache,
     count_kinds,
     describe_promise,
+    least_loaded,
     longest_overdue,
     select_rows,
     technician_orders,
 )
+from gita.work_orders.live_version import read_live_version
 
 FILTERS_OUTSIDE_DATA = {"tampil", "page", "limit", "reset"}
 UNAVAILABLE_MESSAGE = "Daftar order belum bisa dimuat. Coba lagi sebentar."
-REFRESHING_MESSAGE = "Data order sedang diperbarui. Coba lagi sebentar."
 
 contexts = ContextCache()
 
@@ -32,19 +31,43 @@ def filter_key() -> str:
     return repr(sorted((key, value) for key, value in request.args.items(multi=True) if value and key not in FILTERS_OUTSIDE_DATA))
 
 
+def context_key(version: str) -> str:
+    return version + filter_key()
+
+
+def current_version():
+    try:
+        return read_live_version()
+    except Exception as error:
+        raise OrdersUnavailable(UNAVAILABLE_MESSAGE) from error
+
+
 def current_context() -> dict:
     try:
         not_before = float(request.form.get("loaded_at", "0"))
     except ValueError as error:
         raise InvalidTableRequest("loaded_at") from error
-    context = contexts.fetch(filter_key(), not_before)
+    opened_version = read_filter("version")
+    context = contexts.fetch(context_key(opened_version), not_before) if opened_version else None
     if context is None:
-        if bima_hybrid_store.health(postgres_store)["status"] in {"PROCESSING", "UNAVAILABLE"}:
-            raise OrdersUnavailable(REFRESHING_MESSAGE)
+        context = contexts.fetch(context_key(current_version().label), not_before)
+    if context is None:
         context = current_app.extensions["work_order_context"]()
     if context["data_warnings"]:
         raise OrdersUnavailable(UNAVAILABLE_MESSAGE)
     return context
+
+
+def page_figures(context: dict) -> dict:
+    presence = context["technician_kpis"]
+    return {
+        "version": context["live_version"],
+        "updated": context["monitoring_last_update"],
+        "counts": {**count_kinds(context["order_rows"]), "found": len(context["search_rows"])},
+        "idle": len(presence["no_wo"]) if presence["available"] else None,
+        "groups_html": render_template("work_orders/group_options.html", dispatch_group=request.args.get("dispatch_group", "").strip().upper(), **context),
+        "free_html": render_template("work_orders/free_technicians.html", free_technicians=least_loaded(context["individual_sections"])),
+    }
 
 
 @ajax.errorhandler(OrdersUnavailable)
@@ -71,12 +94,19 @@ def work_order_rows():
         promise=describe_promise,
         status_labels=STATUS_LABELS,
     )
-    return jsonify(ok=True, html=html, total=len(selected), start=start, length=PAGE_LENGTH)
+    return jsonify(ok=True, html=html, total=len(selected), start=start, length=PAGE_LENGTH, page=page_figures(context))
+
+
+@ajax.route("/work-orders/version", methods=["POST"])
+def work_order_version():
+    version = current_version()
+    return jsonify(ok=True, version=version.label, refreshing=version.refreshing)
 
 
 @ajax.route("/work-orders/<any(regions, technicians, idle):panel>", methods=["POST"])
 def work_order_panel(panel: str):
-    return jsonify(ok=True, html=render_template(f"work_orders/{panel}.html", **current_context()))
+    context = current_context()
+    return jsonify(ok=True, html=render_template(f"work_orders/{panel}.html", **context), page=page_figures(context))
 
 
 @ajax.route("/work-orders/summary", methods=["POST"])

@@ -106,9 +106,10 @@ class ChainTests(unittest.IsolatedAsyncioTestCase):
                   'KPRO_REMOTE_WORKER_JOB_TYPE': 'KPRO_ENDSTATE_N8N',
                   'reporting_sync_date_range': lambda _: ('2026-01-01', '2026-10-08'),
                   'KPRO_DEFAULT_DATE_START': '2026-01-01', 'load_wfm_xlsx_values': Mock(),
-                  'persist_integration_values_to_db': Mock(), 'logger': Mock()}
+                  'persist_integration_values_to_db': Mock(), 'logger': Mock(),
+                  'prepare_web_reports': AsyncMock(), 'BIMA_HYBRID_JOB_LOCK': asyncio.Lock()}
             exec(compile(ast.Module(body=[function], type_ignores=[]), '<actual-n8n-job>', 'exec'), ns)
-            with patch('report_snapshot_cache.queue_report_prewarm'), patch('kpro_queue_guard.expire_abandoned_jobs', return_value=0), patch.object(sync, 'enabled', return_value=True), patch.object(sync, 'sync_snapshot',
+            with patch('kpro_queue_guard.expire_abandoned_jobs', return_value=0), patch.object(sync, 'enabled', return_value=True), patch.object(sync, 'sync_snapshot',
                     new=AsyncMock(side_effect=RuntimeError('expired') if failure else None,
                                   return_value={'run_id': 12, 'rows_written': 1})) as download:
                 await ns[function.name](Mock())

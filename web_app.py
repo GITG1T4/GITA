@@ -41,7 +41,8 @@ from gita.schedule.publishing import EMPTY_LABEL as SCHEDULE_EMPTY_LABEL, STATUS
 from gita.technician_progress.web import pages as technician_progress_pages
 from gita.web.upload_context import UploadContextStore
 from gita.work_orders.listing import LIST_KINDS, PAGE_LENGTH, STATUS_LABELS, count_kinds, describe_promise, least_loaded, number_technicians, select_rows
-from gita.work_orders.web import contexts as work_order_contexts, filter_key
+from gita.work_orders.live_version import read_live_version
+from gita.work_orders.web import context_key, contexts as work_order_contexts
 from gita.log_monitor.service import LOG_STATUS_OPTIONS, remember_integration_columns
 from web_security import LoginThrottle, client_fingerprint, client_ip, csrf_token, security_logger
 from ffg_worker_api import init_ffg_worker_api
@@ -210,7 +211,8 @@ def web_session_is_valid() -> bool:
         session.clear()
         flash("Sesi berakhir. Silakan masuk kembali.", "success")
         return False
-    if now - last_seen_at >= WEB_SESSION_TOUCH_INTERVAL_SECONDS:
+    automatic_refresh = request.headers.get("X-Automatic-Refresh") == "1"
+    if not automatic_refresh and now - last_seen_at >= WEB_SESSION_TOUCH_INTERVAL_SECONDS:
         session["web_last_seen_at"] = now
     return True
 
@@ -3968,10 +3970,9 @@ def _build_bima_kpro_report_from_args() -> tuple[dict[str, Any], dict[str, Any],
         kpi_scope,
     )
     if not getattr(g, 'report_snapshot_worker', False):
-        from report_read_model import SnapshotStore, SnapshotUnavailable, directory, query_for_view, queue_worker
+        from report_read_model import SnapshotStore, SnapshotUnavailable, directory, query_for_view, queue_worker, shared_view
         cache = SnapshotStore(directory())
-        scope = SnapshotStore.digest([session.get('web_username'), session.get('web_role'), session.get('web_authenticated')])
-        view = [cache_key, scope, ReportSnapshotCache('').code_version(Path(__file__).resolve().parent)]
+        view = shared_view(cache_key)
         query = query_for_view(view)
         cache.request(view, query)
         token = request.args.get('report_snapshot')
@@ -5382,6 +5383,11 @@ def work_orders_page(_context_only=False) -> str:
         dispatch_group = ""
     warnings: list[str] = []
     try:
+        live_version = read_live_version().label
+    except Exception:
+        app.logger.warning("Versi data order belum terbaca", exc_info=True)
+        live_version = ""
+    try:
         work_orders = postgres_store.fetch_work_orders(
             search=search,
             active_queue_only=not bool(search),
@@ -5683,6 +5689,7 @@ def work_orders_page(_context_only=False) -> str:
         "individual_sections": individual_sections,
         "data_warnings": warnings,
         "monitoring_last_update": now_local.strftime("%H.%M"),
+        "live_version": live_version,
         "order_rows": monitoring_rows,
         "search_rows": search_results,
         "today": now_local.date(),
@@ -5699,7 +5706,7 @@ def work_orders_page(_context_only=False) -> str:
             "is_aligned": individual_ps_total == expected_ps_total,
         },
     }
-    loaded_at = time.time() if warnings else work_order_contexts.store(filter_key(), context)
+    loaded_at = time.time() if warnings else work_order_contexts.store(context_key(live_version), context)
     if _context_only:
         return context
 

@@ -2,9 +2,9 @@
 {% block content %}
 <section class="surface-card" id="reportSnapshotBanner" role="status" data-token="">
  <h2>Laporan sedang disiapkan</h2>
- <p>Belum ada snapshot lengkap untuk tanggal dan filter ini. Angka belum ditampilkan sampai validasi selesai.</p>
+ <p>Laporan untuk tanggal dan saringan ini sedang dihitung, biasanya kurang dari satu menit. Halaman terbuka sendiri setelah selesai.</p>
  <p data-snapshot-state>Memeriksa antrean pembaruan…</p>
  <button type="button" class="ghost-btn" data-snapshot-retry>Coba lagi</button>
 </section>
-<script src="{{ url_for('static',filename='report_snapshot_live.js',v='20261214-retry1') }}"></script>
+<script src="{{ url_for('static',filename='report_snapshot_live.js',v='20270102-1') }}"></script>
 {% endblock %}

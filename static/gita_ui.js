@@ -55,6 +55,12 @@
     {
         if (select.classList.contains('select2-hidden-accessible'))
         {
+            const emptyOption = emptyOptionOf(select);
+            const shownPlaceholder = jQuery(select).data('select2').selection.placeholder;
+            if (emptyOption && shownPlaceholder)
+            {
+                shownPlaceholder.text = emptyOption.textContent.trim() || 'Pilih';
+            }
             jQuery(select).trigger('change.select2');
         }
     }
