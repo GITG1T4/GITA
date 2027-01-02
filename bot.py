@@ -19792,16 +19792,19 @@ async def send_scheduled_work_order_progress_report(context: ContextTypes.DEFAUL
         message_kwargs = {}
         if WORK_ORDER_PROGRESS_REPORT_MESSAGE_THREAD_ID > 1:
             message_kwargs["message_thread_id"] = WORK_ORDER_PROGRESS_REPORT_MESSAGE_THREAD_ID
+        confirmed = total = 0
         for chat_id in WORK_ORDER_PROGRESS_REPORT_TARGET_CHAT_IDS:
-            await send_work_order_progress_report(
+            delivery = await send_work_order_progress_report(
                 context.bot, chat_id, rows, report_time=report_time,
                 message_kwargs=message_kwargs,
             )
+            confirmed += delivery.confirmed
+            total += delivery.total
         await log_bot_usage(
             None,
             "WORK_ORDER_PROGRESS_REPORT",
-            status="SUCCESS",
-            detail=f"scheduled: {len(rows)} orders; configured group/topic",
+            status="SUCCESS" if confirmed == total else "PARTIAL" if confirmed else "ERROR",
+            detail=f"scheduled: {len(rows)} orders; {confirmed}/{total} messages confirmed",
             extra_payload={"chat_id": ",".join(WORK_ORDER_PROGRESS_REPORT_TARGET_CHAT_IDS)},
             bot=context.bot,
         )
@@ -19826,8 +19829,11 @@ async def work_order_progress_report_command(update: Update, context: ContextTyp
     result = await asyncio.to_thread(postgres_store.fetch_work_orders, service_area='SA PALANGKARAYA', limit=None)
     rows = [r for r in result.get('rows', []) if str(r.get('sto2') or '').upper() in {'PLK', 'PYM', 'KRI', 'KSO', 'KKN'}]
     await update.effective_message.reply_text(f'Laporan progres SA Palangkaraya: {len(rows)} order belum PS. Seluruh order akan ditampilkan.')
-    await send_work_order_progress_report(context.bot, update.effective_chat.id, rows,
+    delivery = await send_work_order_progress_report(context.bot, update.effective_chat.id, rows,
         report_time=datetime.now(LOCAL_TIMEZONE).strftime('%d/%m/%Y %H:%M WIB'))
+    if delivery.confirmed < delivery.total:
+        await update.effective_message.reply_text(
+            f'{delivery.confirmed} dari {delivery.total} pesan dipastikan terkirim. Sisanya belum pasti karena Telegram lambat; periksa chat ini sebelum meminta ulang.')
 
 
 async def work_order_update_menu(update: Update, context: ContextTypes.DEFAULT_TYPE) -> int:

@@ -94,7 +94,7 @@ class FloodTests(unittest.IsolatedAsyncioTestCase):
         results = [None] * 20 + [RetryAfter(30)] + [None] * 10
         client = Mock(send_message=AsyncMock(side_effect=results))
         with patch.object(report.asyncio, "sleep", new=AsyncMock()):
-            self.assertEqual(await report.send_grouped_report(client, 1, rows, report_time="27/12/2026 12:00 WIB", store=store), 30)
+            self.assertEqual(await report.send_grouped_report(client, 1, rows, report_time="27/12/2026 12:00 WIB", store=store), (30, 30))
         self.assertEqual(client.send_message.await_count, 31)
 
 
