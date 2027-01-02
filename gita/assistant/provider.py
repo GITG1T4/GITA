@@ -6,7 +6,9 @@ from typing import Any
 import requests
 
 from gita.assistant.agent import AssistantTool
+from gita.assistant.agent import keep_tool_trace
 from gita.assistant.agent import run_tool_conversation
+from gita.assistant.domain import describe_domain
 from gita.assistant.ollama_client import is_transcription_enabled
 from gita.assistant.ollama_client import ollama_chat
 from gita.config import AI_PROVIDER
@@ -32,7 +34,10 @@ LAST_AI_ERROR = ""
 AI_PREVIOUS_RESPONSE_IDS: dict[str, str] = {}
 
 
-AI_MESSAGE_HISTORY: dict[str, list[dict[str, str]]] = {}
+AI_MESSAGE_HISTORY: dict[str, list[dict[str, Any]]] = {}
+
+
+MAX_REMEMBERED_QUESTIONS = 6
 
 
 def is_real_ai_enabled() -> bool:
@@ -190,14 +195,6 @@ def build_live_ai_context_prompt(question: str, context_text: str) -> str:
     )
 
 
-def append_ai_message_history(conversation_key: str | None, role: str, content: str) -> None:
-    if not conversation_key:
-        return
-    history = AI_MESSAGE_HISTORY.get(conversation_key, [])
-    history.append({"role": role, "content": content})
-    AI_MESSAGE_HISTORY[conversation_key] = history[-12:]
-
-
 def ollama_models_in_order() -> list[str]:
     return [model for model in dict.fromkeys([OLLAMA_MODEL, OLLAMA_FALLBACK_MODEL]) if model]
 
@@ -230,13 +227,16 @@ def build_ollama_messages(system_prompt: str, question: str, conversation_key: s
     return messages
 
 
-def remember_ai_exchange(conversation_key: str | None, question: str, answer: str) -> None:
-    append_ai_message_history(conversation_key, "user", question)
-    append_ai_message_history(conversation_key, "assistant", answer)
+def remember_ai_exchange(conversation_key: str | None, question: str, answer: str, trace: list[dict[str, Any]] | None = None) -> None:
+    if not conversation_key:
+        return
+    history = [*AI_MESSAGE_HISTORY.get(conversation_key, []), {"role": "user", "content": question}, *(trace or []), {"role": "assistant", "content": answer}]
+    starts = [position for position, message in enumerate(history) if message["role"] == "user"][-MAX_REMEMBERED_QUESTIONS:]
+    AI_MESSAGE_HISTORY[conversation_key] = history[starts[0]:]
 
 
 def call_ollama_live_ai(question: str, context_text: str, conversation_key: str | None = None) -> str:
-    system_prompt = "\n\n".join([get_ai_system_instructions(), f"KONTEKS LOKAL TERBARU:\n{context_text}"])
+    system_prompt = "\n\n".join([get_ai_system_instructions(), describe_domain(), f"KONTEKS LOKAL TERBARU:\n{context_text}"])
     answer = ask_ollama_with_fallback(
         lambda model: str(ollama_chat(model, build_ollama_messages(system_prompt, question, conversation_key)).get("content", "")).strip()
     )
@@ -248,17 +248,23 @@ def get_ai_agent_instructions() -> str:
     return (
         f"{get_ai_system_instructions()} "
         "Untuk data internal (order, saldo, PS, absensi, keterlambatan, teknisi, NIK, grup, STO, evident, dokumen Drive) selalu panggil tool yang sesuai "
-        "dan jawab hanya dari hasil tool. Boleh memanggil beberapa tool bila pertanyaan membutuhkan. "
+        "dan jawab hanya dari hasil tool atau PENGETAHUAN TETAP. Boleh memanggil beberapa tool bila pertanyaan membutuhkan. "
         "Jika hasil tool kosong atau tidak cocok, katakan apa adanya. "
-        f"Waktu lokal sekarang: {datetime.now(LOCAL_TIMEZONE).strftime('%d/%m/%Y %H:%M')} WIB."
+        f"Waktu lokal sekarang: {datetime.now(LOCAL_TIMEZONE).strftime('%d/%m/%Y %H:%M')} WIB.\n\n"
+        f"{describe_domain()}"
     )
 
 
 def call_ollama_agent(question: str, tools: list[AssistantTool], conversation_key: str | None = None) -> str:
-    answer = ask_ollama_with_fallback(
-        lambda model: run_tool_conversation(model, build_ollama_messages(get_ai_agent_instructions(), question, conversation_key), tools)
-    )
-    remember_ai_exchange(conversation_key, question, answer)
+    opening = build_ollama_messages(get_ai_agent_instructions(), question, conversation_key)
+    messages: list[dict[str, Any]] = []
+
+    def answer_with(model: str) -> str:
+        messages[:] = opening
+        return run_tool_conversation(model, messages, tools)
+
+    answer = ask_ollama_with_fallback(answer_with)
+    remember_ai_exchange(conversation_key, question, answer, keep_tool_trace(messages[len(opening):]))
     return answer
 
 

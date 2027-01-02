@@ -9,14 +9,24 @@ from typing import Any
 
 import postgres_store
 from gita.assistant.agent import AssistantTool
+from gita.shared.service_areas import (
+    ALL_STO,
+    SERVICE_AREAS,
+    describe_choices,
+    resolve_scope,
+)
 from gita.shared.timezone import LOCAL_TIMEZONE
-from gita.work_orders.listing import STATUS_LABELS, count_kinds, describe_promise, select_rows
+from gita.work_orders.listing import (
+    STATUS_LABELS,
+    count_kinds,
+    describe_promise,
+    select_rows,
+)
 from work_order_reporting import classify_order, summarize_dispatch
 
 CACHE_SECONDS = 60
 LIST_LIMIT = 15
 TECHNICIAN_LIMIT = 30
-SERVICE_AREAS = {"SA PALANGKARAYA", "SA MUARA TEWEH"}
 PS_PREFIXES = ["AO", "MO", "PDA", "SC"]
 BLOCKED_STATUSES = {"BLOCKED", "QUEUE", "REJECTED"}
 ORDER_CODE = re.compile(r"[A-Z0-9][A-Z0-9_./-]{4,39}")
@@ -99,6 +109,24 @@ def order_line(row: dict[str, Any], today: date) -> str:
     return "- " + " | ".join(parts)
 
 
+def count_text(rows: list[dict[str, Any]]) -> str:
+    return ", ".join(f"{name} {total}" for name, total in Counter(row["category"] for row in rows).most_common()) or "tidak ada"
+
+
+def summarize_places(rows: list[dict[str, Any]]) -> list[str]:
+    lines = []
+    for area, codes in SERVICE_AREAS.items():
+        inside = [row for row in rows if str(row["sto2"] or "").upper() in codes]
+        active = [row for row in inside if is_active(row)]
+        waiting = len(select_rows(active, "unassigned"))
+        lines.append(f"{area}: saldo {len(active)}, belum dibagi {waiting}, PS hari ini {len(inside) - len(active)}. Saldo per jenis: {count_text(active)}")
+        for code in codes:
+            here = [row for row in active if str(row["sto2"]).upper() == code]
+            if here:
+                lines.append(f"- {code}: {count_text(here)}")
+    return lines
+
+
 def order_summary() -> str:
     rows = load_orders()
     counts = count_kinds(rows)
@@ -111,7 +139,7 @@ def order_summary() -> str:
         f"Terkendala: {counts['blocked']}",
         f"Mendesak: {counts['urgent']}",
         f"Belum dibagi dengan janji hari ini atau sudah lewat: {counts['due']}",
-        f"PS hari ini: {counts['done']}",
+        f"PS hari ini: {counts['done']} order sudah selesai, semua jenis ({count_text([row for row in rows if not is_active(row)])})",
     ]
     if active:
         by_category = Counter(row["category"] for row in active)
@@ -119,6 +147,7 @@ def order_summary() -> str:
         waiting = Counter(str(row["sto2"] or "BELUM ADA STO") for row in select_rows(active, "unassigned"))
         lines.append("Saldo per jenis: " + ", ".join(f"{name} {total}" for name, total in by_category.most_common()))
         lines.append("Saldo per STO: " + ", ".join(f"{name} {total} (belum dibagi {waiting[name]})" for name, total in by_sto.most_common()))
+    lines += summarize_places(rows)
     return "\n".join(lines)
 
 
@@ -128,11 +157,13 @@ def order_list(jenis: str, sto: str) -> str:
         return "Jenis tidak dikenal. Pilihan: " + ", ".join(ORDER_LISTS)
     kind, title = choice
     rows = select_rows(load_orders(), kind)
-    wanted = {code for code in re.split(r"[,\s]+", sto.strip().upper()) if code}
+    scope = resolve_scope(sto)
+    if scope is None:
+        return describe_choices()
     place = "semua STO"
-    if not wanted & ALL_WORDS:
-        rows = [row for row in rows if str(row["sto2"] or "").upper() in wanted]
-        place = "STO " + ", ".join(sorted(wanted))
+    if scope.codes != ALL_STO:
+        rows = [row for row in rows if str(row["sto2"] or "").upper() in scope.codes]
+        place = scope.label
     today = datetime.now(LOCAL_TIMEZONE).date()
     lines = [f"{title}, {place}: {len(rows)} order."]
     lines += [order_line(row, today) for row in rows[:LIST_LIMIT]]
@@ -180,9 +211,9 @@ def find_order(nomor: str) -> str:
 
 def build_order_tools() -> list[AssistantTool]:
     definitions: list[tuple[str, str, dict[str, str], Callable[..., str]]] = [
-        ("ringkasan_order", "Jumlah saldo order aktif, belum dibagi, berjalan, terkendala, mendesak, PS hari ini, serta saldo per jenis dan per STO.", {}, order_summary),
+        ("ringkasan_order", "Jumlah saldo order aktif, belum dibagi, berjalan, terkendala, mendesak, PS hari ini, serta rinciannya per SA, per STO, dan per jenis.", {}, order_summary),
         ("daftar_order", "Daftar order menurut jenis dan STO, lengkap dengan status, teknisi, dan janji pelanggan.",
-         {"jenis": "Salah satu: " + ", ".join(ORDER_LISTS), "sto": "Kode STO, pisahkan dengan koma, atau SEMUA"}, order_list),
+         {"jenis": "Salah satu: " + ", ".join(ORDER_LISTS), "sto": "Kode STO dipisah koma, nama SA, atau SEMUA"}, order_list),
         ("beban_teknisi", "Jumlah order aktif, terkendala, dan PS hari ini per teknisi.", {"nama": "Nama teknisi, atau SEMUA"}, technician_load),
         ("cari_order", "Status satu order berdasarkan nomor order, SC, atau WO.", {"nomor": "Nomor order, SC, atau WO"}, find_order),
     ]

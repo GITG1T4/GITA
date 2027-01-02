@@ -5,6 +5,8 @@ from collections import Counter, defaultdict
 from datetime import date, datetime, timedelta
 from typing import Any, NamedTuple
 
+from gita.shared.service_areas import SERVICE_AREAS
+
 CLOSED = frozenset({"close", "complete"})
 CARRIED = "assign"
 OPEN = "open"
@@ -17,10 +19,6 @@ LIST_NAME = "List Replace AI BOT"
 TACTICAL = "Tactical"
 BOTH = "Keduanya"
 CATEGORIES = {"req_mati": "Ada tiket & sudah Request Mati", "belum": "Ada tiket, belum Request Mati", "total": "Total ada tiket"}
-SERVICE_AREAS = {
-    "SA PALANGKARAYA": ("KKN", "KRI", "KSO", "PLK", "PYM"),
-    "SA MUARA TEWEH": ("AMP", "BNT", "KKP", "MTW", "PPS", "PRC", "TML"),
-}
 ODP_PATTERN = re.compile(r"ODP-([A-Z0-9]+-[A-Z0-9]+)/(\d+)")
 
 

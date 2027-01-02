@@ -1,5 +1,6 @@
 import json
 import logging
+import re
 from dataclasses import dataclass
 from typing import Any
 from typing import Callable
@@ -10,6 +11,14 @@ from gita.assistant.ollama_client import ollama_chat
 MAX_TOOL_ROUNDS = 3
 MAX_TOOL_RESULT_CHARS = 6000
 MAX_ARGUMENT_CHARS = 120
+NUMBER = re.compile(r"\d+")
+HARMLESS_NUMBER = re.compile(r"(?m)^\W*\d+[.)]\s|\b\d+\W+(?:STO|SA)\b|\b\d{1,2}[:.]\d{2}\b|\b\d{1,2}/\d{1,2}/\d{4}\b")
+FETCH_REMINDER = (
+    "Jawaban tadi memuat angka, padahal belum ada tool yang dipanggil untuk pertanyaan ini. Panggil tool yang sesuai sekarang, lalu jawab. "
+    "Bila pertanyaannya memang tidak membutuhkan data GITA, jawab seperti biasa."
+)
+UNVERIFIED_NOTICE = "⚠️ Angka di bawah ini tidak diambil dari data GITA. Jangan dipakai sebagai angka resmi.\n\n"
+EXPIRED_RESULT = "Hasil lama sudah dihapus. Panggil tool lagi untuk data terbaru."
 
 logger = logging.getLogger(__name__)
 
@@ -60,14 +69,34 @@ def execute_tool(tool: AssistantTool | None, raw_arguments: Any) -> str:
     return (result or "Tidak ada data.")[:MAX_TOOL_RESULT_CHARS]
 
 
+def has_unsourced_number(answer: str, question: str) -> bool:
+    numbers = set(NUMBER.findall(HARMLESS_NUMBER.sub(" ", answer)))
+    return bool(numbers - set(NUMBER.findall(question)))
+
+
+def keep_tool_trace(messages: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    trace = [message for message in messages if message.get("tool_calls") or message["role"] == "tool"]
+    return [{**message, "content": EXPIRED_RESULT} if message["role"] == "tool" else message for message in trace]
+
+
 def run_tool_conversation(model: str, messages: list[dict[str, Any]], tools: list[AssistantTool]) -> str:
     registry = {tool.name: tool for tool in tools}
     schemas = [tool.schema() for tool in tools]
+    question = str(messages[-1]["content"])
+    fetched = reminded = False
     for _ in range(MAX_TOOL_ROUNDS):
         message = ollama_chat(model, messages, tools=schemas)
         tool_calls = message.get("tool_calls") or []
         if not tool_calls:
-            return str(message.get("content", "")).strip()
+            answer = str(message.get("content", "")).strip()
+            if fetched or not has_unsourced_number(answer, question):
+                return answer
+            if reminded:
+                return UNVERIFIED_NOTICE + answer
+            reminded = True
+            messages.append({"role": "user", "content": FETCH_REMINDER})
+            continue
+        fetched = True
         messages.append({"role": "assistant", "content": message.get("content", ""), "tool_calls": tool_calls})
         for call in tool_calls:
             function = call.get("function") or {}

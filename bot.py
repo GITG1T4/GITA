@@ -440,6 +440,8 @@ from gita.shared.text import (
 )
 from gita.assistant.agent import AssistantTool
 from gita.work_orders.assistant_tools import build_order_tools
+from gita.work_orders.capacity import Technician, build_capacity_tools
+from gita.shared.service_areas import resolve_scope, split_words
 from gita.assistant.free_chat import register_owner_chat
 from gita.owner_topics import routes as owner_topics
 from gita.owner_topics.telegram_bot import (
@@ -455,7 +457,6 @@ from gita.assistant.provider import (
     AI_MESSAGE_HISTORY,
     AI_PREVIOUS_RESPONSE_IDS,
     LAST_AI_ERROR,
-    append_ai_message_history,
     build_ai_conversation_key,
     build_ai_diagnostic_message,
     build_ai_help_message,
@@ -11482,11 +11483,13 @@ def build_ai_group_members_message(group_name: str) -> str:
 
 def build_ai_sto_members_message(sto_query: str) -> str:
     sto_key = normalize_text(sto_query).upper()
+    scope = resolve_scope(sto_query)
     members: list[str] = []
     for record in get_teknisi_master_records():
         nama = str(record.get("_display_nama") or find_record_value(record, "nama teknisi", "nama", "teknisi")).strip()
         sto_value = find_record_value(record, "sto")
-        if sto_key and sto_key == normalize_text(sto_value).upper():
+        matches = split_words(sto_value) & scope.codes if scope else sto_key == normalize_text(sto_value).upper()
+        if sto_key and matches:
             profile = get_teknisi_profile(nama)
             real_job = profile.get("real_job", "") or "-"
             members.append(f"- {escape(nama)} | {escape(real_job)}")
@@ -11651,19 +11654,38 @@ def ai_tool_drive_documents(kata_kunci: str) -> str:
     return build_drive_document_context(kata_kunci) or plain_report(build_ai_drive_search_message(kata_kunci))
 
 
+def load_branch_attendance() -> list[Technician]:
+    target = get_target_absen_date()
+    records = fetch_valid_db_tacc_technicians(target, service_areas=BRANCH_ATTENDANCE_SERVICE_AREAS)
+    stats = build_absen_stats(target, technicians_override=records)
+    if not records or not stats.get("valid_db_tacc"):
+        raise RuntimeError("Data hadir belum terbaca")
+    technicians = [
+        Technician(
+            nik=postgres_store.normalize_nik(record.get("nik")),
+            group=map_real_job_to_report_group(str(record.get("job_id_real") or "")),
+            status=stats["status_by_name"].get(normalize_text(str(record.get("full_name") or "")), "BELUM ADA STATUS"),
+            sto=str(record.get("sto") or ""),
+            service_area=str(record.get("service_area") or ""),
+        )
+        for record in records
+    ]
+    return [technician for technician in technicians if technician.group]
+
+
 def build_ai_tools(include_orders: bool = False) -> list[AssistantTool]:
     tools = [
         AssistantTool("daftar_belum_absen", "Daftar teknisi yang belum absen pada tanggal operasional hari ini.", {}, lambda: plain_report(build_pretty_belum_absen_message())),
-        AssistantTool("rekap_absen_hari_ini", "Rekap jumlah status kehadiran teknisi hari ini (masuk, libur, cuti, izin, sakit, belum absen).", {}, lambda: plain_report(build_pretty_rekap_absen_message())),
+        AssistantTool("rekap_absen_hari_ini", "Rekap jumlah status kehadiran teknisi hari ini (masuk, libur, cuti, izin, sakit, belum absen), semua grup, hanya SA Palangkaraya.", {}, lambda: plain_report(build_pretty_rekap_absen_message())),
         AssistantTool("status_semua_teknisi_hari_ini", "Status absen setiap teknisi hari ini, sudah dan belum absen.", {}, lambda: plain_report(build_semua_teknisi_today_report())),
         AssistantTool("rekap_keterlambatan", "Rekap teknisi yang paling sering terlambat absen.", {}, ai_tool_late_recap),
         AssistantTool("cari_teknisi", "Profil teknisi (NIK, STO, grup, job, kontak) berdasarkan nama atau NIK.", {"nama_atau_nik": "Nama teknisi atau NIK angka"}, ai_tool_find_technician),
         AssistantTool("evident_teknisi", "Bukti/evident/lampiran absensi terakhir seorang teknisi.", {"nama": "Nama teknisi"}, ai_tool_technician_evidence),
         AssistantTool("anggota_grup", "Daftar anggota grup kerja teknisi.", {"grup": "Salah satu: " + ", ".join(AI_TOOL_GROUPS)}, ai_tool_group_members),
-        AssistantTool("anggota_sto", "Daftar teknisi pada satu atau beberapa STO.", {"sto": "Kode STO, pisahkan dengan koma, misal PLK, PYM"}, lambda sto: plain_report(build_ai_sto_members_message(sto))),
+        AssistantTool("anggota_sto", "Daftar teknisi pada satu atau beberapa STO, tanpa status hadir.", {"sto": "Kode STO dipisah koma, misal PLK, PYM, atau nama SA"}, lambda sto: plain_report(build_ai_sto_members_message(sto))),
         AssistantTool("cari_dokumen_drive", "Cari dan baca isi dokumen Google Drive (SOP, panduan, file kerja).", {"kata_kunci": "Kata kunci nama dokumen"}, ai_tool_drive_documents),
     ]
-    return tools + build_order_tools() if include_orders else tools
+    return tools + build_order_tools() + build_capacity_tools(load_branch_attendance) if include_orders else tools
 
 
 def build_ai_response(
