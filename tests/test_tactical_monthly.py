@@ -109,7 +109,9 @@ class TacticalMonthlyWebTests(unittest.TestCase):
         self.assertEqual(overview["technician_count"], 1)
         self.assertEqual(overview["masuk_count"], 1)
         self.assertEqual(overview["non_masuk_count"], 1)
-        self.assertEqual(overview["unknown_status_count"], 1)
+        self.assertEqual(overview["absent_count"], 1)
+        self.assertEqual(overview["real_job_rows"][0]["absent"], 1)
+        self.assertEqual(overview["unknown_status_count"], 0)
         self.assertEqual(overview["available_days"], [1, 3])
         self.assertEqual(overview["rows"][0]["service_area"], "SA PALANGKARAYA")
         self.assertEqual(overview["rows"][0]["cells"][1]["state"], "unknown")
@@ -119,12 +121,46 @@ class TacticalMonthlyWebTests(unittest.TestCase):
             {"M": 1, "L": 0, "S": 0, "C": 1, "I": 0, "A": 1},
         )
 
+    def overview_for(self, codes, now):
+        rows = [
+            {"status_date": date(2027, 1, day), "nik": "22020116", "full_name": "ADITYA",
+             "service_area_db": "PALANGKARAYA", "sto_db": "PLK", "real_job_db": "TEKNISI_B2C",
+             "raw_code": raw_code, "normalized_status": tactical_monthly.TACTICAL_MONTHLY_STATUS_MAP.get(raw_code)}
+            for day, raw_code in enumerate(codes, 1)
+        ]
+        with (
+            patch("web_app.web_db_read_enabled", return_value=True),
+            patch("web_app.postgres_store.fetch_tactical_monthly_presence", return_value=rows),
+            patch("web_app.postgres_store.fetch_latest_tactical_monthly_batch", return_value={"id": 9}),
+            patch("web_app.datetime", wraps=datetime) as clock,
+        ):
+            clock.now.return_value = now
+            return web_app.build_tactical_monthly_overview(datetime(2027, 1, 1, tzinfo=web_app.bot.LOCAL_TIMEZONE))
+
+    def test_absence_is_counted_only_until_today(self):
+        zone = web_app.bot.LOCAL_TIMEZONE
+        codes = ["M", "A"] + ["A"] * 29
+        overview = self.overview_for(codes, datetime(2027, 1, 2, 16, 35, tzinfo=zone))
+        cells = overview["rows"][0]["cells"]
+        self.assertEqual(overview["absent_count"], 1)
+        self.assertEqual(overview["rows"][0]["status_totals"]["A"], 1)
+        self.assertEqual((cells[1]["label"], cells[1]["title"]), ("A", "Belum absen"))
+        self.assertEqual({(cell["label"], cell["state"]) for cell in cells[2:]}, {("·", "empty")})
+        self.assertEqual(overview["unmapped_codes"], [])
+        finished = self.overview_for(codes, datetime(2027, 2, 1, 0, 1, tzinfo=zone))
+        self.assertEqual(finished["absent_count"], 30)
+
+    def test_future_leave_stays_visible_and_new_codes_are_named(self):
+        overview = self.overview_for(["M", "X", "L"], datetime(2027, 1, 2, 9, 0, tzinfo=web_app.bot.LOCAL_TIMEZONE))
+        self.assertEqual([cell["label"] for cell in overview["rows"][0]["cells"][:3]], ["M", "X", "L"])
+        self.assertEqual((overview["unmapped_codes"], overview["unknown_status_count"], overview["absent_count"]), (["X"], 1, 0))
+
     def test_monthly_template_explains_person_day_and_unknown_codes(self):
         template = Path("templates/kehadiran_bulanan.html").read_text(encoding="utf-8")
         self.assertIn("Jumlah person-day", template)
         self.assertIn("Tidak dihitung sebagai hadir atau tidak hadir", template)
         self.assertIn("snapshot Master DB", template)
-        self.assertIn("Total kode mentah A", template)
+        self.assertIn("Total belum absen sampai hari ini", template)
 
 
 if __name__ == "__main__":

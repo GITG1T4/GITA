@@ -22,7 +22,7 @@
         <span>{{ "DATA TERSEDIA" if monthly_overview.data_available else "BELUM DISINKRON" }}</span>
         {% if monthly_overview.batch %}
             <strong>Batch #{{ monthly_overview.batch.id }}</strong>
-            <small>{{ monthly_overview.batch.import_status }}</small>
+            <small>{{ "VALID" if monthly_overview.batch.import_status == "VALID_WITH_UNKNOWN_CODES" and not monthly_overview.unmapped_codes else monthly_overview.batch.import_status }}</small>
         {% else %}
             <strong>/tacticalmonthsync {{ monthly_overview.period_value }}</strong>
             <small>Jalankan melalui Telegram owner</small>
@@ -87,17 +87,18 @@
         <small>LIBUR / CUTI / IZIN / SAKIT yang dikenali</small>
     </article>
     <article class="metric-card danger">
-        <span>Kode belum dipetakan</span>
-        <strong>{{ monthly_overview.unknown_status_count }}</strong>
-        <small>Tidak dihitung sebagai hadir atau tidak hadir</small>
+        <span>Belum absen</span>
+        <strong>{{ monthly_overview.absent_count }}</strong>
+        <small>Sampai hari ini; tanggal yang belum lewat tidak dihitung</small>
     </article>
 </section>
 
-{% if monthly_overview.batch and monthly_overview.batch.unknown_codes %}
+{% if monthly_overview.unmapped_codes %}
 <div class="alert warn">
     Kode Tactical yang masih menunggu definisi resmi:
-    <strong>{{ monthly_overview.batch.unknown_codes | join(', ') }}</strong>.
-    Nilainya tetap disimpan mentah untuk audit.
+    <strong>{{ monthly_overview.unmapped_codes | join(', ') }}</strong>
+    ({{ monthly_overview.unknown_status_count }} isian).
+    Tidak dihitung sebagai hadir atau tidak hadir; nilainya tetap disimpan mentah untuk audit.
 </div>
 {% endif %}
 
@@ -117,7 +118,7 @@
                     <th>Teknisi</th>
                     <th>MASUK</th>
                     <th>Non-MASUK</th>
-                    <th>Belum dipetakan</th>
+                    <th>Belum absen</th>
                 </tr>
             </thead>
             <tbody>
@@ -127,7 +128,7 @@
                     <td>{{ row.technician_count }}</td>
                     <td class="text-success">{{ row.masuk }}</td>
                     <td>{{ row.non_masuk }}</td>
-                    <td class="text-warn">{{ row.unknown }}</td>
+                    <td class="text-warn">{{ row.absent }}</td>
                 </tr>
                 {% else %}
                 <tr><td colspan="5" class="empty-state">Belum ada data rekap bulanan untuk periode ini.</td></tr>
@@ -149,7 +150,7 @@
             <span class="sakit">S SAKIT</span>
             <span class="cuti">C CUTI</span>
             <span class="izin">I IZIN</span>
-            <span class="unknown">A Kode mentah</span>
+            <span class="unknown">A BELUM ABSEN</span>
             <span class="empty">· Tidak tersedia</span>
         </div>
     </div>
@@ -164,7 +165,7 @@
                     <th class="status-total" title="Total SAKIT">ΣS</th>
                     <th class="status-total" title="Total CUTI">ΣC</th>
                     <th class="status-total" title="Total IZIN">ΣI</th>
-                    <th class="status-total unknown" title="Total kode mentah A; belum dipetakan">ΣA</th>
+                    <th class="status-total unknown" title="Total belum absen sampai hari ini">ΣA</th>
                 </tr>
             </thead>
             <tbody>
@@ -183,7 +184,7 @@
                     <td class="status-total sakit">{{ row.status_totals.S }}</td>
                     <td class="status-total cuti">{{ row.status_totals.C }}</td>
                     <td class="status-total izin">{{ row.status_totals.I }}</td>
-                    <td class="status-total unknown" title="Kode A belum dipetakan">{{ row.status_totals.A }}</td>
+                    <td class="status-total unknown" title="Total belum absen sampai hari ini">{{ row.status_totals.A }}</td>
                 </tr>
                 {% else %}
                 <tr><td class="empty-state">Belum ada matrix. Jalankan sinkron bulanan terlebih dahulu.</td></tr>

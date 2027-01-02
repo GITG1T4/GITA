@@ -1009,7 +1009,9 @@ def build_empty_tactical_monthly_overview(target_month: datetime) -> dict[str, A
         "known_status_count": 0,
         "masuk_count": 0,
         "non_masuk_count": 0,
+        "absent_count": 0,
         "unknown_status_count": 0,
+        "unmapped_codes": [],
         "available_day_count": 0,
         "available_days": [],
         "batch": None,
@@ -1087,7 +1089,9 @@ def build_tactical_monthly_overview(
         filtered_profiles.append(profile)
 
     matrix_rows: list[dict[str, Any]] = []
-    known_status_count = masuk_count = non_masuk_count = unknown_status_count = 0
+    known_status_count = masuk_count = non_masuk_count = absent_count = unknown_status_count = 0
+    unmapped_codes: set[str] = set()
+    today = datetime.now(bot.LOCAL_TIMEZONE).date()
     available_days: set[int] = set()
     real_job_totals: dict[str, dict[str, Any]] = {}
     for profile in sorted(filtered_profiles, key=lambda item: (item["real_job"], item["full_name"], item["nik"])):
@@ -1100,7 +1104,7 @@ def build_tactical_monthly_overview(
                 "technician_count": 0,
                 "masuk": 0,
                 "non_masuk": 0,
-                "unknown": 0,
+                "absent": 0,
             },
         )
         group["technician_count"] += 1
@@ -1129,11 +1133,20 @@ def build_tactical_monthly_overview(
                 label = normalized_code or raw_code or normalized[:1]
                 state = normalized.lower()
                 title = normalized
+            elif raw_code == "A" and period.replace(day=day) > today:
+                label = "·"
+                state = "empty"
+                title = "Tanggal belum lewat"
+            elif raw_code == "A":
+                absent_count += 1
+                group["absent"] += 1
+                status_totals["A"] += 1
+                label = raw_code
+                state = "unknown"
+                title = "Belum absen"
             elif raw_code:
                 unknown_status_count += 1
-                group["unknown"] += 1
-                if raw_code == "A":
-                    status_totals["A"] += 1
+                unmapped_codes.add(raw_code)
                 label = raw_code
                 state = "unknown"
                 title = f"Kode Tactical {raw_code} belum dipetakan"
@@ -1161,7 +1174,9 @@ def build_tactical_monthly_overview(
         "known_status_count": known_status_count,
         "masuk_count": masuk_count,
         "non_masuk_count": non_masuk_count,
+        "absent_count": absent_count,
         "unknown_status_count": unknown_status_count,
+        "unmapped_codes": sorted(unmapped_codes),
         "available_day_count": len(available_days),
         "available_days": sorted(available_days),
         "batch": batch,
